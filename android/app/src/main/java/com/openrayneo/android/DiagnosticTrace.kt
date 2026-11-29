@@ -33,21 +33,21 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
     private data class Trial(val condition: String, val started: Long, val context: String,
         val rows: MutableList<String> = mutableListOf(), var omitted: Int = 0,
         var ended: Long? = null, val last: MutableMap<String, String> = mutableMapOf())
-    private val trials = ArrayDeque<Trial>()
+    private val trials = mutableListOf<Trial>()
     init {
         for (i in maxOf(0, saved.length() - 3) until saved.length()) {
             val item = saved.optJSONObject(i) ?: continue
             val rows = item.optJSONArray("rows") ?: JSONArray()
             val values = (0 until minOf(rows.length(), 180)).map { rows.optString(it) }.toMutableList()
-            trials.addLast(Trial(item.optString("condition"), item.optLong("started"),
+            trials.add(Trial(item.optString("condition"), item.optLong("started"),
                 item.optString("context"), values, item.optInt("omitted"),
                 item.optLong("ended").takeIf { it > 0 }))
         }
     }
     fun begin(condition: String, at: Long, context: String) {
         end(at)
-        trials.addLast(Trial(condition, at, context))
-        while (trials.size > 3) trials.removeFirst()
+        trials.add(Trial(condition, at, context))
+        while (trials.size > 3) trials.removeAt(0)
     }
     fun end(at: Long) { trials.lastOrNull()?.let { if (it.ended == null) it.ended = at } }
     val activeCondition: String? get() = trials.lastOrNull()?.takeIf { it.ended == null }?.condition
