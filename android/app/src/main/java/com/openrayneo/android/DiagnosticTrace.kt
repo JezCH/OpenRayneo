@@ -38,7 +38,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         for (i in maxOf(0, saved.length() - 3) until saved.length()) {
             val item = saved.optJSONObject(i) ?: continue
             val rows = item.optJSONArray("rows") ?: JSONArray()
-            val values = (0 until minOf(rows.length(), 240)).map { rows.optString(it) }.toMutableList()
+            val values = (0 until minOf(rows.length(), 180)).map { rows.optString(it) }.toMutableList()
             trials.addLast(Trial(item.optString("condition"), item.optLong("started"),
                 item.optString("context"), values, item.optInt("omitted"),
                 item.optLong("ended").takeIf { it > 0 }))
@@ -53,10 +53,13 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
     fun add(at: Long, category: String, detail: String, scope: String, snapshot: Boolean): Boolean {
         val trial = trials.lastOrNull()?.takeIf { it.ended == null } ?: return false
         if (!relevant(category)) return false
-        val value = ("$scope $detail").replace('\n', ' ').replace('\r', ' ').take(850)
+        val value = ("$scope $detail").replace('\n', ' ').replace('\r', ' ').take(500)
         if (snapshot && trial.last[category] == value) return false
         if (snapshot) trial.last[category] = value
-        if (trial.rows.size >= 240) { trial.rows.removeAt(60); trial.omitted++ }
+        if (trial.rows.size >= 180) {
+            val remove = (60 until trial.rows.size).firstOrNull { " | link-user-observation | " !in trial.rows[it] } ?: 60
+            trial.rows.removeAt(remove); trial.omitted++
+        }
         trial.rows.add("$at | $category | $value")
         return true
     }
@@ -68,8 +71,55 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
     fun export(): String = if (trials.isEmpty()) "No labelled trial. Select a condition before connecting." else
         trials.joinToString("\n\n") { trial ->
             "condition=${trial.condition} userReported=true started=${trial.started} ended=${trial.ended ?: "active"} omitted=${trial.omitted} ${trial.context}\n" +
-                trial.rows.joinToString("\n")
+                summarize(trial) + "\n" + trial.rows.joinToString("\n")
         }
+    /** Classify only the observed boundary within explicitly marked windows.
+     * A missing event is never proof of a firmware state or packet non-emission. */
+    private fun summarize(trial: Trial): String {
+        fun marker(row: String): String? = if (" | link-user-observation | " in row)
+            row.substringAfter("event=").substringBefore(' ') else null
+        val featureProtocol = mapOf("test-caption" to "13", "test-hint" to "17", "test-wake" to "d", "test-nav" to "20")
+        val results = setOf("official-app-required-on-hud", "native-feature-worked-on-hud", "native-feature-no-result")
+        val scopePattern = Regex("serviceEpoch=([0-9]+) g=([0-9]+) spp=([0-9]+)")
+        val summaries = mutableListOf<String>()
+        var start = -1
+        for ((index, row) in trial.rows.withIndex()) {
+            val mark = marker(row) ?: continue
+            if (mark in featureProtocol) {
+                if (start >= 0) summaries.add("feature=${marker(trial.rows[start])} result=missing")
+                start = index
+            } else if (mark in results && start >= 0) {
+                val first = trial.rows[start]
+                val feature = marker(first)
+                val protocol = featureProtocol[feature] ?: ""
+                val window = trial.rows.subList(start + 1, index)
+                val scope = scopePattern.find(first)?.value
+                val changed = scope == null || scope != scopePattern.find(row)?.value ||
+                    window.any { " | link-phase | " in it && "to=FULL" !in it }
+                val ingress = window.any { " | wire-0x$protocol | " in it && " type=1 " in it }
+                val gate = window.lastOrNull { " | native-gate | " in it && "protocol=0x$protocol " in it }
+                    ?.substringAfter("blockedAt=")?.substringBefore(' ')
+                val decoderIssue = window.any { " | link-decoder | " in it && "event=issue" in it }
+                val preauthDrop = window.any { " | link-ingress | " in it && "event=preauth-drop" in it &&
+                    "protocol=${protocol.toIntOrNull(16)} " in it }
+                val boundary = when {
+                    trial.condition == "official-only" -> "reference-HUD-only"
+                    mark == "native-feature-worked-on-hud" -> "HUD-worked-user-reported"
+                    changed || "phase=FULL" !in first -> "link-not-full-or-changed"
+                    gate != null -> "host-gate-$gate"
+                    ingress -> "start-reached-host; inspect reply/write/audio evidence"
+                    preauthDrop -> "host-dropped-preauth-frame"
+                    decoderIssue -> "decode-issue-observed; feature-correlation-unknown"
+                    trial.omitted > 0 -> "incomplete-retained-window"
+                    else -> "no-start-observed; peer-gate-vs-transport-unknown"
+                }
+                summaries.add("feature=$feature result=$mark boundary=$boundary")
+                start = -1
+            }
+        }
+        if (start >= 0) summaries.add("feature=${marker(trial.rows[start])} result=missing")
+        return "[Observed boundaries, not root-cause verdicts]\n" + summaries.takeLast(20).joinToString("\n").ifEmpty { "No completed feature observation." }
+    }
     fun clear() { trials.clear() }
     companion object {
         fun relevant(category: String): Boolean = category.startsWith("link-") ||
@@ -106,7 +156,7 @@ internal class DiagnosticTrace(context: Context) {
     fun flush() { main.removeCallbacks(write); pending = false; save() }
     fun export() = timeline.entries().joinToString("\n")
     fun exportLinkTrials() = trials.export()
-    fun exportLinkHistory() = timeline.entries().filter { LinkTrialJournal.relevant(it.substringAfter(" | ").substringBefore(" | ")) }.joinToString("\n")
+    fun exportLinkHistory() = timeline.entries().filter { LinkTrialJournal.relevant(it.substringAfter(" | ").substringBefore(" | ")) }.takeLast(100).joinToString("\n")
     fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); trials.clear(); prefs.edit().remove("events").remove("link-trials").apply() }
 }
 

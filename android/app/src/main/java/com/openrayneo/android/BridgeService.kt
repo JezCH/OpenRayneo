@@ -4099,7 +4099,7 @@ internal class BridgeService : Service() {
         return buildString {
             appendLine("OpenRayneo link comparison v2 version=${BuildConfig.VERSION_CODE} commit=${BuildConfig.GIT_COMMIT}")
             appendLine("Phone-side evidence; condition and HUD observations are user-labelled. RNLink internal bit and official app ownership are not measured. No raw payloads.")
-            appendLine("[Labelled trials, up to 3; first 60 and latest 180 events if overflow]")
+            appendLine("[Labelled trials, up to 3; first 60 and up to 120 later events, prioritizing observation markers]")
             appendLine(diagnosticTrace.exportLinkTrials())
             appendLine("[Recent link/feature metadata for unlabelled attempts]")
             appendLine(diagnosticTrace.exportLinkHistory())

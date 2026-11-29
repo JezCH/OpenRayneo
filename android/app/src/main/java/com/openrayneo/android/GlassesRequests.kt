@@ -87,7 +87,7 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
         val current = pending ?: return
         if (current.protocol == frame.protocol) {
             if (current.matches(message.type, body)) {
-                trace(current, "reply-match", "rxRoute=$source replyType=${message.type}")
+                trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=existing-matcher-only")
                 current.result = body; pending = null; current.latch.countDown()
             } else trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
         }

@@ -94,7 +94,10 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var bleRxFrames = 0L
     private var bleRxAcks = 0L
     val diagnosticScope: String get() = "g=$generation spp=$sppAttempt auth=$authenticationHandled ready=$ready"
-    fun recordDiagnosticEnvironment() = environmentEvidence("user-marker")
+    fun recordDiagnosticEnvironment() {
+        environmentEvidence("user-marker")
+        evidence("link-decoder", "event=snapshot source=BLE bytes=$bleRxBytes frames=$bleRxFrames acks=$bleRxAcks ${bleDecoder.diagnosticState}")
+    }
 
     // Only fixed labels, counts and booleans. No identities, raw packet data,
     // error messages or conversation content enter the persistent timeline.
@@ -235,7 +238,9 @@ internal class RayneoConnection(private val context: Context, private val listen
         this.bleOnly = bleOnly
         expectedAddress = device.classicAddress
         pairingSequence = 0
-        bleDecoder = ProtocolCodec.StreamDecoder()
+        bleDecoder = ProtocolCodec.StreamDecoder().also { decoder ->
+            decoder.diagnostic = { detail -> evidence("link-decoder", "event=issue source=BLE $detail") }
+        }
         evidence("link-lifecycle", "event=attempt automatic=$automatic bleOnly=$bleOnly")
         environmentEvidence("attempt")
         // The official SDK and upstream Mac register over BLE before a new
@@ -762,7 +767,11 @@ internal class RayneoConnection(private val context: Context, private val listen
 
     private fun startReader(connection: BluetoothSocket, session: Int) {
         Thread({
-            val decoder = ProtocolCodec.StreamDecoder()
+            val decoder = ProtocolCodec.StreamDecoder().also { decoder ->
+                decoder.diagnostic = { detail -> main.post {
+                    if (session == generation && socket === connection) evidence("link-decoder", "event=issue source=SPP $detail")
+                } }
+            }
             val buffer = ByteArray(4096)
             var readBytes = 0L
             var parsedFrames = 0L
@@ -808,7 +817,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             } catch (error: Exception) {
                 val origin = if (eof) "read-eof" else "read-exception"
                 val age = if (lastRead < 0L) -1L else android.os.SystemClock.elapsedRealtime() - lastRead
-                val metrics = "error=${error.javaClass.simpleName} bytes=$readBytes frames=$parsedFrames acks=$ackFrames lastReadAgeMs=$age"
+                val metrics = "error=${error.javaClass.simpleName} bytes=$readBytes frames=$parsedFrames acks=$ackFrames lastReadAgeMs=$age ${decoder.diagnosticState}"
                 main.post { sppFailed(connection, session, "데이터 연결 종료: ${error.message}", origin, metrics) }
             }
         }, "rayneo-reader").start()
@@ -897,7 +906,7 @@ internal class RayneoConnection(private val context: Context, private val listen
     fun disconnect() { resetConnection("explicit-disconnect"); state("연결 끊김") }
 
     private fun resetConnection(origin: String) {
-        if (gatt != null || socket != null || authenticationHandled) evidence("link-lifecycle", "event=reset-before-close origin=$origin bleBytes=$bleRxBytes bleFrames=$bleRxFrames bleAcks=$bleRxAcks")
+        if (gatt != null || socket != null || authenticationHandled) evidence("link-lifecycle", "event=reset-before-close origin=$origin bleBytes=$bleRxBytes bleFrames=$bleRxFrames bleAcks=$bleRxAcks ${bleDecoder.diagnosticState}")
         generation++
         sppAttempt = 0
         bleRxBytes = 0L; bleRxFrames = 0L; bleRxAcks = 0L
