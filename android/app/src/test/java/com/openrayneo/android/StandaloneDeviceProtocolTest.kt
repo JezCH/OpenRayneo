@@ -15,6 +15,31 @@ class StandaloneDeviceProtocolTest {
         assertFalse(NativeRecorderState.IDLE.occupied)
         assertFalse(NativeRecorderState.UNKNOWN.occupied)
     }
+    @Test fun staleTruncatedFrameDoesNotSwallowNewTraffic() {
+        var now = 0L
+        val decoder = ProtocolCodec.StreamDecoder { now }
+        // An incomplete maximum-sized frame prefix can otherwise block all later frames.
+        assertTrue(decoder.append(byteArrayOf(0xaa.toByte(), 0x55, -1, -1)).isEmpty())
+        now = 30_000L
+        val frame = decoder.append(ProtocolCodec.frame(0x13, 42, byteArrayOf(1, 2))).single()
+        assertEquals(0x13, frame.protocol)
+        assertEquals(42, frame.sequence)
+        assertArrayEquals(byteArrayOf(1, 2), frame.payload)
+    }
+
+    @Test fun fragmentedFramesWithinIdleDeadlineStillDecodeNormally() {
+        var now = 0L
+        val decoder = ProtocolCodec.StreamDecoder { now }
+        val encoded = ProtocolCodec.frame(0x17, 43, ByteArray(20) { it.toByte() })
+        assertTrue(decoder.append(encoded.copyOfRange(0, 5)).isEmpty())
+        now = 29_000L
+        assertTrue(decoder.append(encoded.copyOfRange(5, 10)).isEmpty())
+        now = 31_000L
+        val frame = decoder.append(encoded.copyOfRange(10, encoded.size)).single()
+        assertEquals(43, frame.sequence)
+        assertArrayEquals(ByteArray(20) { it.toByte() }, frame.payload)
+    }
+
     @Test fun firmwareVersionRequestUsesEmptyFieldsExactlyAsUpstream() {
         val f = ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x09, 1, 1, "", byteArrayOf())).single()
         assertEquals(0x09, f.protocol)
