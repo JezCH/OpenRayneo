@@ -555,6 +555,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                     if (bleOnly) {
                         main.removeCallbacks(timeout)
                         ready = true
+                        pairingStarted = false
                         state("BLE  인증됨, 알림 시도 가능 (완전한 페어링은 미검증)", ready = true)
                     } else {
                         replyBleCapability()
@@ -740,6 +741,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                     if (session != generation || socket !== pending) return@post
                     sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
                     ready = true
+                    pairingStarted = false
                     evidence("link-spp", "event=connect-success")
                     startReader(pending, session)
                     state("연결됨: BLE 인증과 RFCOMM 모두 정상", ready = true)
