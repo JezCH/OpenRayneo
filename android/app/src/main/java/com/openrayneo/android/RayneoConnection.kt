@@ -49,6 +49,7 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var ready = false
     // At most one in-place RFCOMM recovery per authenticated BLE generation.
     private var sppRecoveryUsed = false
+    private var sppConnectDeadline: Runnable? = null
     private var expectedAddress: String? = null
     val resolvedClassicAddress: String? get() = expectedAddress
     private var classicAddress = byteArrayOf()
@@ -653,20 +654,25 @@ internal class RayneoConnection(private val context: Context, private val listen
         ensureBond(target) { connectRfcomm(target) }
     }
 
-    /** Recover only a previously open SPP socket on the still-authenticated,
-     * existing bond. No new registration or guessed wire command. A second
-     * loss or a BLE failure falls back to the supervisor's full reconnect. */
+    /** Keep the existing authenticated BLE transport on one failed SPP
+     * attempt, including the first reconnect on an existing bond. Never
+     * retry a new registration through this path or replay business traffic. */
     private fun sppFailed(connection: BluetoothSocket, session: Int, reason: String, origin: String, metrics: String = "") {
         if (session != generation || socket !== connection) return
         evidence("link-spp", "event=failure origin=$origin $metrics")
         environmentEvidence("spp-failure")
         val peer = runCatching { expectedAddress?.let(adapter::getRemoteDevice) }.getOrNull()
-        if (!ready || bleOnly || sppRecoveryUsed || !authenticationHandled || gatt == null ||
+        val wasReady = ready
+        val existingReconnect = connectionPairValue == 2.toByte()
+        // A failed initial RFCOMM connect must not immediately remove the only
+        // authenticated transport on an existing registered connection.
+        if ((!wasReady && !existingReconnect) || bleOnly || sppRecoveryUsed || !authenticationHandled || gatt == null ||
             peer == null || runCatching { peer.bondState }.getOrNull() != BluetoothDevice.BOND_BONDED) {
             fail(reason, "spp-fallback")
             return
         }
-        evidence("link-lifecycle", "event=spp-only-recovery")
+        evidence("link-lifecycle", "event=spp-only-recovery previouslyReady=$wasReady")
+        sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
         sppRecoveryUsed = true
         ready = false
         socket = null
@@ -675,7 +681,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         log(reason)
         // Publish loss before opening the replacement so every higher-level
         // session and outstanding command is invalidated, not replayed.
-        state("SPP 연결 끊김 · 인증된 BLE 유지 후 데이터 연결 복구 중", busy = true)
+        state(if (wasReady) "SPP 연결 끊김 · 인증된 BLE 유지 후 데이터 연결 복구 중"
+            else "SPP 최초 연결 실패 · 인증된 BLE 유지 후 한 번 재시도", busy = true)
         main.postDelayed({
             if (session == generation && gatt != null && authenticationHandled && socket == null) {
                 guarded {
@@ -695,14 +702,21 @@ internal class RayneoConnection(private val context: Context, private val listen
         val pending = target.createRfcommSocketToServiceRecord(SPP)
         socket = pending
         main.removeCallbacks(timeout)
-        main.postDelayed(timeout, 20_000)
+        val deadline = Runnable {
+            if (session == generation && socket === pending && !ready) {
+                sppFailed(pending, session, "SPP 연결 시간 초과", "connect-timeout")
+            }
+        }
+        sppConnectDeadline?.let(main::removeCallbacks)
+        sppConnectDeadline = deadline
+        main.postDelayed(deadline, 20_000)
         io.execute {
             try {
                 adapter.cancelDiscovery()
                 pending.connect()
                 main.post {
                     if (session != generation || socket !== pending) return@post
-                    main.removeCallbacks(timeout)
+                    sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
                     ready = true
                     evidence("link-spp", "event=connect-success")
                     startReader(pending, session)
@@ -710,7 +724,11 @@ internal class RayneoConnection(private val context: Context, private val listen
                     if (session == generation) guarded { replyBleCapability() }
                 }
             } catch (error: Exception) {
-                main.post { if (session == generation && socket === pending) { evidence("link-spp", "event=connect-failure error=${error.javaClass.simpleName}"); fail("SPP  연결 실패: ${error.message}", "spp-connect") } }
+                main.post {
+                    if (session == generation && socket === pending) {
+                        sppFailed(pending, session, "SPP 연결 실패: ${error.message}", "connect-exception", "error=${error.javaClass.simpleName}")
+                    }
+                }
             }
         }
     }
@@ -860,6 +878,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         stopScan()
         ready = false
         sppRecoveryUsed = false
+        sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
         authenticationHandled = false
         connectionPairValue = 1
         pendingCapability = null
