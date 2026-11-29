@@ -599,9 +599,10 @@ internal class RayneoConnection(private val context: Context, private val listen
         return id.takeLast(12).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     }
 
-    /** AIX IO queries Launcher general status on authenticated BLE before using
-     * SPP. Reuse the known read-only request, with a bounded wait; absence of
-     * a reply is evidence, not permission to alter pairing or disable GPT. */
+    /** Keep the AIX IO authenticated BLE readback as an independent probe.
+     * Stock Android SDK j0.b -> o0.n conditionally starts HIGH_SPP after
+     * authentication; a Launcher business reply is not a prerequisite in
+     * that path. Never hold the existing bonded SPP connection on this read. */
     private fun beginInitialLauncherRead() {
         val session = generation
         // AIX readback is for an established bond. Do not delay first registration.
@@ -620,14 +621,17 @@ internal class RayneoConnection(private val context: Context, private val listen
         }
         val deadline = Runnable {
             if (session == generation && initialLauncherWait != null) {
-                initialLauncherStatus = "SPP 전 BLE 상태 회신 미확인"
-                guarded { finishInitialLauncherRead() }
+                initialLauncherStatus = "초기 BLE 상태 회신 미확인"
+                finishInitialLauncherRead(replied = false)
             }
         }
         initialLauncherWait = deadline
         initialLauncherStatus = "인증 후 BLE 상태 조회 중"
         main.postDelayed(deadline, 1_500)
         enqueueBleFrame(bytes, "초기 BLE 기기 상태 조회 전송")
+        // Keep the known read-only probe, but let RFCOMM setup proceed while
+        // its reply is outstanding. This is not an additional auth exchange.
+        openRfcomm()
     }
 
     private fun observeInitialLauncher(frame: ProtocolCodec.Frame) {
@@ -635,18 +639,17 @@ internal class RayneoConnection(private val context: Context, private val listen
         if (message.type != 1) return
         val status = runCatching { JSONObject(message.json ?: return).optJSONObject("generalStatus") }.getOrNull() ?: return
         if (status.length() == 0) return
-        initialLauncherStatus = "SPP 전 BLE 기기 상태 회신 수신"
-        finishInitialLauncherRead()
+        initialLauncherStatus = "초기 BLE 기기 상태 회신 수신"
+        finishInitialLauncherRead(replied = true)
     }
 
-    private fun finishInitialLauncherRead() {
+    private fun finishInitialLauncherRead(replied: Boolean) {
         val deadline = initialLauncherWait ?: return
         initialLauncherWait = null
         main.removeCallbacks(deadline)
-        evidence("link-peer", "event=initial-launcher-finished replied=${initialLauncherStatus == "SPP 전 BLE 기기 상태 회신 수신"}")
+        evidence("link-peer", "event=initial-launcher-finished replied=$replied")
         log(initialLauncherStatus)
-        // Keep existing bond/normal RFCOMM setup and subsequent full readback.
-        openRfcomm()
+        // Observation only: no socket creation, retry, or state transition.
     }
 
     private fun openRfcomm() {
