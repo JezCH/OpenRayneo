@@ -240,15 +240,19 @@ internal object ProtocolCodec {
 
     class StreamDecoder(private val monotonicMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
         private var pending = byteArrayOf()
-        private var lastProgressAt: Long? = null
+        private var incompleteSince: Long? = null
 
         fun append(bytes: ByteArray): List<Frame> {
             if (bytes.isEmpty()) return emptyList()
             val now = monotonicMs()
             // Stock SDK pc/h has a 30-second incomplete-buffer reset. A stale
             // truncated header must not swallow later independent messages.
-            // Use an idle deadline, not a periodic heartbeat or link reset.
-            if (lastProgressAt?.let { now - it >= 30_000L } == true) pending = byteArrayOf()
+            // Bound the age of an incomplete prefix, not the gap between reads:
+            // continuous subsequent input must not indefinitely renew it.
+            if (incompleteSince?.let { now - it >= 30_000L } == true) {
+                pending = byteArrayOf()
+                incompleteSince = null
+            }
             pending += bytes
             val frames = mutableListOf<Frame>()
             while (pending.size >= 4) {
@@ -258,13 +262,16 @@ internal object ProtocolCodec {
                 }
                 if (start == null) {
                     pending = pending.takeLast(1).toByteArray()
+                    incompleteSince = null
                     break
                 }
+                if (start > 0) incompleteSince = null
                 pending = pending.copyOfRange(start, pending.size)
                 if (pending.size < 4) break
                 val length = u16(pending, 2)
                 if (length < 4) {
                     pending = pending.copyOfRange(1, pending.size)
+                    incompleteSince = null
                     continue
                 }
                 val total = length + 6
@@ -272,6 +279,7 @@ internal object ProtocolCodec {
                 val body = pending.copyOfRange(4, 4 + length)
                 if (crc16(body) != u16(pending, 4 + length)) {
                     pending = pending.copyOfRange(1, pending.size)
+                    incompleteSince = null
                     continue
                 }
                 val flags = body[2].toInt() and 255
@@ -281,8 +289,9 @@ internal object ProtocolCodec {
                         body.copyOfRange(protocolOffset + 1, body.size), flags, pending[0] == 0x55.toByte())
                 }
                 pending = pending.copyOfRange(total, pending.size)
+                incompleteSince = null
             }
-            lastProgressAt = if (pending.isEmpty()) null else now
+            incompleteSince = if (pending.isEmpty()) null else incompleteSince ?: now
             return frames
         }
     }
