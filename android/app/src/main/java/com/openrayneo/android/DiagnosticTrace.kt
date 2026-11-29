@@ -50,9 +50,12 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         while (trials.size > 3) trials.removeFirst()
     }
     fun end(at: Long) { trials.lastOrNull()?.let { if (it.ended == null) it.ended = at } }
+    val activeCondition: String? get() = trials.lastOrNull()?.takeIf { it.ended == null }?.condition
     fun add(at: Long, category: String, detail: String, scope: String, snapshot: Boolean): Boolean {
         val trial = trials.lastOrNull()?.takeIf { it.ended == null } ?: return false
         if (!relevant(category)) return false
+        // New feature windows must not deduplicate observations against a previous test.
+        if (category == "link-user-observation" && detail.startsWith("event=test-")) trial.last.clear()
         val value = ("$scope $detail").replace('\n', ' ').replace('\r', ' ').take(500)
         if (snapshot && trial.last[category] == value) return false
         if (snapshot) trial.last[category] = value
@@ -90,7 +93,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
                 start = index
             } else if (mark in results && start >= 0) {
                 val first = trial.rows[start]
-                val feature = marker(first)
+                val feature = marker(first).orEmpty()
                 val protocol = featureProtocol[feature] ?: ""
                 val window = trial.rows.subList(start + 1, index)
                 val scope = scopePattern.find(first)?.value
@@ -108,7 +111,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
                     changed || "phase=FULL" !in first -> "link-not-full-or-changed"
                     gate != null -> "host-gate-$gate"
                     ingress -> "start-reached-host; inspect reply/write/audio evidence"
-                    preauthDrop -> "host-dropped-preauth-frame"
+                    preauthDrop -> "host-dropped-preauth-business-frame; feature-correlation-unknown"
                     decoderIssue -> "decode-issue-observed; feature-correlation-unknown"
                     trial.omitted > 0 -> "incomplete-retained-window"
                     else -> "no-start-observed; peer-gate-vs-transport-unknown"
@@ -151,6 +154,7 @@ internal class DiagnosticTrace(context: Context) {
             pending = true; main.postDelayed(write, 500L)
         }
     }
+    val activeLinkTrial: String? get() = trials.activeCondition
     fun beginLinkTrial(condition: String, scope: String) { trials.begin(condition, System.currentTimeMillis(), scope); flush() }
     fun endLinkTrial() { trials.end(System.currentTimeMillis()); flush() }
     fun flush() { main.removeCallbacks(write); pending = false; save() }

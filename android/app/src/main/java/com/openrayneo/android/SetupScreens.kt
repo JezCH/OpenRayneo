@@ -498,6 +498,8 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
             Text("최근 연결 종료 및 복구", style = MaterialTheme.typography.titleMedium)
             OfficialAppConnectionControls()
             if (s.available) {
+                val activeTrial = model.service().activeLinkTrial
+                Note("진행 중인 시험: " + when (activeTrial) { "official-only" -> "A 공식 앱만"; "own-only" -> "B 자체 앱만"; "coexistence-observed" -> "C 두 앱 연결 관찰"; else -> "없음" })
                 Note("연결 조건을 먼저 선택한 뒤 연결을 시작하세요. 조건별 초기 통신과 최근 실패가 별도로 보존됩니다. 순정 기능 실행 직전에 시험 항목, 직후 실제 안경 결과를 기록하고 시험을 종료하세요. 버튼은 연결을 변경하지 않습니다.")
                 listOf(
                     "official-only" to "시험 A 시작: 공식 앱만",
@@ -512,7 +514,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                     "native-feature-no-result" to "결과: 무응답 또는 기능 미작동",
                     "trial-end" to "현재 시험 종료"
                 ).forEach { (key, label) ->
-                    TextButton(onClick = {
+                    TextButton(enabled = activeTrial != null || key in setOf("official-only", "own-only", "coexistence-observed"), onClick = {
                         model.attempt { model.service().markLinkDiagnostic(key); model.notice = "실기 관찰 기록 완료" }
                     }) { Text(label) }
                 }

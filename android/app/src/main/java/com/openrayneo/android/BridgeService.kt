@@ -41,8 +41,9 @@ internal class BridgeService : Service() {
         val observations = setOf("test-caption", "test-hint", "test-wake", "test-nav", "official-app-required-on-hud",
             "native-feature-worked-on-hud", "native-feature-no-result", "trial-end")
         if (observation !in conditions && observation !in observations) return
-        if (!::diagnosticTrace.isInitialized || !initialized || destroyed) return
+        check(::diagnosticTrace.isInitialized && initialized && !destroyed) { "연결 진단 준비 중입니다" }
         if (observation in conditions) diagnosticTrace.beginLinkTrial(observation, diagnosticScope())
+        else check(diagnosticTrace.activeLinkTrial != null) { "시험 A/B/C 중 하나를 먼저 시작하세요" }
         diagnosticEvent("link-user-observation", "event=$observation userReported=true mono=${SystemClock.elapsedRealtime()} phase=${state.link.phase.name}")
         connection.recordDiagnosticEnvironment()
         val privacy = deviceSettings.state.settings.optJSONObject("privacyConfig")
@@ -50,8 +51,10 @@ internal class BridgeService : Service() {
         diagnosticEvent("link-observation-state", "phase=${state.link.phase.name} foreground=$foreground visible=$hostVisible readback=${deviceSettings.state.readback} mic=${privacy?.deviceFlag("mic_switch")} ai=${assistant?.deviceFlag("enabled")} wake=${assistant?.deviceFlag("voiceWakeup")} owner=${state.ownership} recorder=${deviceSettings.state.initialization.recorder}")
         collectFeatureDiagnostics()
         if (observation == "trial-end") diagnosticTrace.endLinkTrial() else diagnosticTrace.flush()
+        notifyUI()
     }
-    fun clearDiagnosticTrace() { if (::diagnosticTrace.isInitialized) diagnosticTrace.clear(); diagnosticErrors.clear() }
+    val activeLinkTrial: String? get() = if (::diagnosticTrace.isInitialized) diagnosticTrace.activeLinkTrial else null
+    fun clearDiagnosticTrace() { if (::diagnosticTrace.isInitialized) diagnosticTrace.clear(); diagnosticErrors.clear(); notifyUI() }
     lateinit var settings: AppSettings; private set
     lateinit var conversations: ConversationController; private set
     lateinit var voiceTransport: GlassesVoiceTransport; private set
@@ -4067,7 +4070,7 @@ internal class BridgeService : Service() {
             (body?.opt(key) as? Int)?.let { "$key=$it" }
         }.joinToString(" ")
         diagnosticEvent("wire-0x" + frame.protocol.toString(16),
-            "rx=$source type=${message.type} mode=${message.mode} version=${message.version} $codes", true)
+            "rx=$source type=${message.type} mode=${message.mode} version=${message.version} $codes", message.type != 1)
     }
 
     private fun collectFeatureDiagnostics() {
