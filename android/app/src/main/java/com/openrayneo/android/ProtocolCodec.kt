@@ -238,10 +238,17 @@ internal object ProtocolCodec {
     private fun u16(bytes: ByteArray, offset: Int) =
         ((bytes[offset].toInt() and 255) shl 8) or (bytes[offset + 1].toInt() and 255)
 
-    class StreamDecoder {
+    class StreamDecoder(private val monotonicMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
         private var pending = byteArrayOf()
+        private var lastProgressAt: Long? = null
 
         fun append(bytes: ByteArray): List<Frame> {
+            if (bytes.isEmpty()) return emptyList()
+            val now = monotonicMs()
+            // Stock SDK pc/h has a 30-second incomplete-buffer reset. A stale
+            // truncated header must not swallow later independent messages.
+            // Use an idle deadline, not a periodic heartbeat or link reset.
+            if (lastProgressAt?.let { now - it >= 30_000L } == true) pending = byteArrayOf()
             pending += bytes
             val frames = mutableListOf<Frame>()
             while (pending.size >= 4) {
@@ -275,6 +282,7 @@ internal object ProtocolCodec {
                 }
                 pending = pending.copyOfRange(total, pending.size)
             }
+            lastProgressAt = if (pending.isEmpty()) null else now
             return frames
         }
     }
