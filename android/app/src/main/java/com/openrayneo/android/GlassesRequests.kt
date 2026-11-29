@@ -23,8 +23,14 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
         return try { action() } finally { schedulingAllowed = old }
     }
     private var sequence = 0x6200
-    private data class Pending(val protocol: Int, val matches: (Int, JSONObject) -> Boolean,
-        val latch: CountDownLatch, var result: JSONObject? = null, var error: Throwable? = null)
+    private var diagnosticSequence = 0L
+    var diagnostic: (String) -> Unit = {}
+    private data class Pending(val protocol: Int, val type: Int, val route: String, val id: Long, val generation: Int,
+        val matches: (Int, JSONObject) -> Boolean, val latch: CountDownLatch,
+        var result: JSONObject? = null, var error: Throwable? = null)
+    private fun trace(op: Pending, event: String, detail: String = "") {
+        runCatching { diagnostic("op=${op.id} requestGeneration=${op.generation} protocol=${op.protocol} type=${op.type} txRoute=${op.route} event=$event $detail") }
+    }
     private var pending: Pending? = null
     var observe: (Int, Int, JSONObject) -> Unit = { _, _, _ -> }
     fun <T> perform(work: () -> T, completion: (Result<T>) -> Unit) {
@@ -38,20 +44,25 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
     fun request(protocol: Int, type: Int, body: JSONObject?, wait: Boolean = true, overBle: Boolean = false,
                 matches: (Int, JSONObject) -> Boolean = { reply, _ -> reply == type }): JSONObject? {
         check(Looper.myLooper() != Looper.getMainLooper()) { "기기 요청이 UI를 막아서는 안 됨" }
-        val operation = Pending(protocol, matches, CountDownLatch(1))
         val token = operationGeneration; val allowed = operationAllowed
+        val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1))
         main.post {
-            if (token != generation || !allowed()) { operation.error = IllegalStateException("기기 연결이 전환되어 이전 작업이 취소됨"); operation.latch.countDown(); return@post }
+            if (token != generation || !allowed()) { trace(operation, "cancel-before-send"); operation.error = IllegalStateException("기기 연결이 전환되어 이전 작업이 취소됨"); operation.latch.countDown(); return@post }
+            trace(operation, "send", "wait=$wait")
             if (wait) pending = operation
             val sender = if (overBle) writeBle else write
             try { sender(ProtocolCodec.display(protocol, sequence++ and 65535, type, body?.toString().orEmpty(),
                 if (protocol == 0x0e || protocol == 0x09) byteArrayOf() else null)) { result ->
+                trace(operation, "write-result", "success=${result.isSuccess}")
                 if (result.isFailure) { operation.error = result.exceptionOrNull(); operation.latch.countDown() }
                 else if (!wait) operation.latch.countDown()
-            } } catch (error: Exception) { operation.error = error; operation.latch.countDown() }
+            } } catch (error: Exception) { trace(operation, "write-exception", "error=${error.javaClass.simpleName}"); operation.error = error; operation.latch.countDown() }
         }
         val replied = operation.latch.await(6, TimeUnit.SECONDS)
-        main.post { if (pending === operation) pending = null }
+        main.post {
+            if (!replied) trace(operation, "timeout")
+            if (pending === operation) pending = null
+        }
         operation.error?.let { throw it }
         if (!replied) throw IllegalStateException("기기가 제때 응답하지 않았습니다. 변경 결과는 재조회 확인 대기")
         return operation.result
@@ -68,16 +79,19 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
         check(latch.await(6, TimeUnit.SECONDS)) { "데이터 전송 시간 초과" }
         error?.let { throw it }
     }
-    fun receive(frame: ProtocolCodec.Frame) {
+    fun receive(frame: ProtocolCodec.Frame, source: String = "unknown") {
         if (frame.protocol !in setOf(0x0f, 0x16, 0x14, 0x0e, 0x09)) return
         val message = ProtocolCodec.message(frame.payload)
         val body = message.json?.let(::JSONObject) ?: return
         observe(frame.protocol, message.type, body)
         val current = pending ?: return
-        if (current.protocol == frame.protocol && current.matches(message.type, body)) {
-            current.result = body; pending = null; current.latch.countDown()
+        if (current.protocol == frame.protocol) {
+            if (current.matches(message.type, body)) {
+                trace(current, "reply-match", "rxRoute=$source replyType=${message.type}")
+                current.result = body; pending = null; current.latch.countDown()
+            } else trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
         }
     }
-    fun disconnected() { generation++; pending?.let { it.error = IllegalStateException("안경 연결이 끊김"); it.latch.countDown() }; pending = null }
+    fun disconnected() { generation++; pending?.let { trace(it, "link-cancel"); it.error = IllegalStateException("안경 연결이 끊김"); it.latch.countDown() }; pending = null }
     fun close() { disconnected(); worker.shutdownNow() }
 }

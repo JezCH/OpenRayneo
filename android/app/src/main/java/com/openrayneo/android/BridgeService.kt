@@ -17,10 +17,13 @@ internal class BridgeService : Service() {
     val devices = linkedMapOf<String, RayneoConnection.Device>()
     val logs = ArrayDeque<String>()
     private lateinit var diagnosticTrace: DiagnosticTrace
+    private val diagnosticServiceEpoch = SystemClock.elapsedRealtime()
+    private fun diagnosticScope(): String = "serviceEpoch=$diagnosticServiceEpoch " +
+        if (::supervisor.isInitialized) connection.diagnosticScope else "link-uninitialized"
     private fun diagnosticEvent(category: String, detail: String, snapshot: Boolean = false) {
         if (!::diagnosticTrace.isInitialized || destroyed) return
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { diagnosticEvent(category, detail, snapshot) }; return }
-        runCatching { diagnosticTrace.event(category, detail, snapshot) }
+        runCatching { diagnosticTrace.event(category, detail, snapshot, diagnosticScope()) }
     }
     private val diagnosticErrors = ArrayDeque<String>()
     private fun diagnosticFailure(category: String, error: Throwable) {
@@ -34,9 +37,19 @@ internal class BridgeService : Service() {
     fun diagnosticUiFailure(error: Exception) = diagnosticFailure("UI", error)
     // User observations are labels, not verified device state. No free-text payload.
     fun markLinkDiagnostic(observation: String) {
-        if (observation !in setOf("official-only", "own-only", "coexistence-observed", "official-app-required-on-hud", "native-feature-worked-on-hud")) return
+        val conditions = setOf("official-only", "own-only", "coexistence-observed")
+        val observations = setOf("test-caption", "test-hint", "test-wake", "test-nav", "official-app-required-on-hud",
+            "native-feature-worked-on-hud", "native-feature-no-result", "trial-end")
+        if (observation !in conditions && observation !in observations) return
+        if (!::diagnosticTrace.isInitialized || !initialized || destroyed) return
+        if (observation in conditions) diagnosticTrace.beginLinkTrial(observation, diagnosticScope())
         diagnosticEvent("link-user-observation", "event=$observation userReported=true mono=${SystemClock.elapsedRealtime()} phase=${state.link.phase.name}")
-        if (::diagnosticTrace.isInitialized) runCatching { diagnosticTrace.flush() }
+        connection.recordDiagnosticEnvironment()
+        val privacy = deviceSettings.state.settings.optJSONObject("privacyConfig")
+        val assistant = deviceSettings.state.settings.optJSONObject("voiceAssistantConfig")
+        diagnosticEvent("link-observation-state", "phase=${state.link.phase.name} foreground=$foreground visible=$hostVisible readback=${deviceSettings.state.readback} mic=${privacy?.deviceFlag("mic_switch")} ai=${assistant?.deviceFlag("enabled")} wake=${assistant?.deviceFlag("voiceWakeup")} owner=${state.ownership} recorder=${deviceSettings.state.initialization.recorder}")
+        collectFeatureDiagnostics()
+        if (observation == "trial-end") diagnosticTrace.endLinkTrial() else diagnosticTrace.flush()
     }
     fun clearDiagnosticTrace() { if (::diagnosticTrace.isInitialized) diagnosticTrace.clear(); diagnosticErrors.clear() }
     lateinit var settings: AppSettings; private set
@@ -1155,21 +1168,24 @@ internal class BridgeService : Service() {
         val revision = ++hostVisibilityRevision
         val label = if (hostVisible) "전경" else "백그라운드"
         hostVisibilityStatus = "$label 상태 전송 중"
+        diagnosticEvent("link-visibility", "event=send visible=$hostVisible")
         recordingVisibilityStatus = "$label 상태 전송 중"
         runCatching {
             connection.sendFrame(ProtocolCodec.hostVisibility(hostVisibilitySequence++ and 65535, hostVisible)) { result ->
                 if (revision != hostVisibilityRevision || destroyed || state.link.phase != LinkPhase.FULL) return@sendFrame
+                diagnosticEvent("link-visibility", "event=host-write success=${result.isSuccess} peerAppliedUnknown=true")
                 hostVisibilityStatus = if (result.isSuccess) "$label 상태 전송됨 · 기기 적용 미확인" else "$label 상태 전송 실패"
                 notifyUI()
             }
-        }.onFailure { hostVisibilityStatus = "$label 상태 전송 실패" }
+        }.onFailure { hostVisibilityStatus = "$label 상태 전송 실패"; diagnosticEvent("link-visibility", "event=host-write-exception") }
         runCatching {
             connection.sendFrame(ProtocolCodec.recordingVisibility(hostVisibilitySequence++ and 65535, hostVisible)) { result ->
                 if (revision != hostVisibilityRevision || destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting) return@sendFrame
+                diagnosticEvent("link-visibility", "event=recording-write success=${result.isSuccess} peerAppliedUnknown=true")
                 recordingVisibilityStatus = if (result.isSuccess) "$label 녹음 상태 전송됨 · 적용 미확인" else "$label 녹음 상태 전송 실패"
                 notifyUI()
             }
-        }.onFailure { recordingVisibilityStatus = "$label 녹음 상태 전송 실패" }
+        }.onFailure { recordingVisibilityStatus = "$label 녹음 상태 전송 실패"; diagnosticEvent("link-visibility", "event=recording-write-exception") }
         notifyUI()
     }
     private var foreground = false
@@ -1371,7 +1387,7 @@ internal class BridgeService : Service() {
                 }
                 if (receiveEarlyAssistant(frame, source)) return@runCatching
                 teleprompter.observe(frame)
-                requests.receive(frame)
+                requests.receive(frame, source)
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
                 if (frame.protocol == 0x0d) ProtocolCodec.message(frame.payload).let { m ->
                     if (m.type !in setOf(3, 163, 164)) onLog("음성 이벤트 수신 type=${m.type} · binary=${m.audio?.size ?: 0}")
@@ -1383,6 +1399,7 @@ internal class BridgeService : Service() {
             bleHostCapabilityWritten = { if (!destroyed) nativeHostCapabilityDirty = true },
             linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) })
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
+        requests.diagnostic = { detail -> diagnosticEvent("request-wire", detail) }
         deviceSettings = GlassesDeviceSettings(requests, ::notifyUI)
         content = CompanionContent(this, requests, { connection.resolvedClassicAddress?.takeIf { state.link.phase == LinkPhase.FULL } }, ::notifyUI)
         teleprompter = TeleprompterLibrary(this, requests, ::notifyUI) {
@@ -1574,6 +1591,7 @@ internal class BridgeService : Service() {
                 val transition = GlassesCoordinator.reduce(state, currentEvent)
                 val previous = state
                 state = transition.state
+                if (previous.link.phase != state.link.phase) diagnosticEvent("link-phase", "from=${previous.link.phase.name} to=${state.link.phase.name} recovery=${state.link.reconnectWaiting}")
                 if (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING) {
                     initialAssistantWake = null
                     nativeMenuEvidence.clear()
@@ -3075,6 +3093,7 @@ internal class BridgeService : Service() {
         noteNativeMenu(frame.protocol, "시작 요청 수신 ($source, ${state.link.phase.name})")
         if (frame.protocol == 0x17) return handleNativeHintStart(frame, source)
         val request = NativeSubtitleStart.parseResult(frame).getOrElse { error ->
+            diagnosticEvent("native-gate", "protocol=0x13 blockedAt=parse")
             val detail = nativeStartRejection(frame, error)
             noteNativeMenu(0x13, "시작 요청 수신 ($source) · 거부: $detail")
             onLog("안경 자막 시작 요청 거부 ($source): $detail")
@@ -3085,13 +3104,19 @@ internal class BridgeService : Service() {
             return true
         }
         var starting = false
+        var stage = "link"
         runCatching {
             check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "안경 연결 준비 중" }
-            requireNativeRecorderFree(); requirePrompterFree(); requireCaptureFree()
+            stage = "recorder"; requireNativeRecorderFree()
+            stage = "prompter"; requirePrompterFree()
+            stage = "capture"; requireCaptureFree()
+            stage = "ownership"
             check(state.intent == DisplayIntent.Idle && state.session == null && !state.navigation.enabled && audioOwner == null &&
                 !reconnectCapture.pending && !migration.state.busy && wakeRequest == null && !agent.running && !codex.running &&
                 !speechOutput.speaking && !translator.mediaTranslation.state.preparing) { "다른 화면·기록·AI 작업 진행 중" }
+            stage = "microphone"
             check(deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true) { "안경 마이크 허용 상태 미확인" }
+            stage = "session-start"
             val config = settings.read()
             cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery()
             starting = true
@@ -3104,6 +3129,7 @@ internal class BridgeService : Service() {
             noteNativeMenu(0x13, "세션 시작 · 요청 언어 ${request.source} → 적용 ${negotiated.source} · 안경 표시 확인 필요")
         }.onFailure { error ->
             diagnosticFailure("native-caption-start", error)
+            diagnosticEvent("native-gate", "protocol=0x13 blockedAt=$stage phase=${state.link.phase.name} foreground=$foreground mic=${deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")}")
             if (state.session?.nativeSubtitle?.sid == request.sid) {
                 translator.stop(); dispatch(GlassesEvent.PauseDisplay)
             } else if (starting && translator.active) translator.stop()
@@ -3118,6 +3144,7 @@ internal class BridgeService : Service() {
      * The device SID is not replaced with a second phone-originated start. */
     private fun handleNativeHintStart(frame: ProtocolCodec.Frame, source: String): Boolean {
         val request = NativeHintStart.parseResult(frame).getOrElse { error ->
+            diagnosticEvent("native-gate", "protocol=0x17 blockedAt=parse")
             val detail = nativeStartRejection(frame, error)
             noteNativeMenu(0x17, "시작 요청 수신 ($source) · 거부: $detail")
             onLog("안경 AI 힌트 시작 요청 거부 ($source): $detail")
@@ -3129,19 +3156,27 @@ internal class BridgeService : Service() {
             return true
         }
         var starting = false
+        var stage = "link"
         runCatching {
             check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "안경 연결 준비 중" }
-            requireCaptureFree(); requirePrompterFree()
+            stage = "capture"; requireCaptureFree()
+            stage = "prompter"; requirePrompterFree()
+            stage = "ownership"
             check(pendingNativeHint == null && state.intent == DisplayIntent.Idle && state.session == null &&
                 !state.navigation.enabled && audioOwner == null && !reconnectCapture.pending && !migration.state.busy &&
                 wakeRequest == null && !agent.running && !codex.running && !speechOutput.speaking &&
                 !translator.mediaTranslation.state.preparing) { "다른 화면·기록·AI 작업 진행 중" }
+            stage = "microphone"
             check(deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true) { "안경 마이크 허용 상태 미확인" }
+            stage = "ai-model"
             check(aiReady()) { "선택한 AI 모델 연결을 확인하세요" }
+            stage = "focus"
             check(focusPolicy.allows(FocusPolicy.Output.PASSIVE_HINT)) { "집중 모드에서 AI 힌트가 제한됨" }
             // Same recording/retention and model settings as the explicit phone hint feature.
             // Do not change retention or enable AlwaysOn/reconnect recovery here.
+            stage = "speech-model"
             check(SpeechRounds.ready(this, settings.read())) { "음성 인식 모델을 먼저 준비하세요" }
+            stage = "session-start"
             val negotiated = request.withPhoneLanguage(settings.read())
             pendingNativeHint = negotiated
             starting = true
@@ -3157,6 +3192,7 @@ internal class BridgeService : Service() {
             }, 3_000)
         }.onFailure { error ->
             diagnosticFailure("native-hint-start", error)
+            diagnosticEvent("native-gate", "protocol=0x17 blockedAt=$stage phase=${state.link.phase.name} foreground=$foreground mic=${deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")}")
             if (pendingNativeHint?.sid == request.sid) pendingNativeHint = null
             if (starting && conversations.state.running && conversations.state.source == ConversationSource.REALTIME) conversations.stop()
             noteNativeMenu(0x17, "시작 보류 · 연결/마이크/AI 준비 확인")
@@ -4016,7 +4052,7 @@ internal class BridgeService : Service() {
     /** Inspect only protocol type/mode/version and known integer result codes.
      * Voice data, JSON payloads and identifiers are never recorded. */
     private fun traceIncomingFeature(frame: ProtocolCodec.Frame, source: String) {
-        if (frame.acknowledgement || frame.protocol !in setOf(0x06, 0x20, 0x13, 0x17)) return
+        if (frame.acknowledgement || frame.protocol !in setOf(0x06, 0x20, 0x13, 0x17, 0x0d)) return
         if (frame.payload.size > 65531) return
         if (frame.protocol == 0x06) {
             diagnosticEvent("wire-capability", "rx=$source " + DiagnosticCapabilityShape.describe(frame.payload), true)
@@ -4024,6 +4060,7 @@ internal class BridgeService : Service() {
         }
         val message = runCatching { ProtocolCodec.message(frame.payload) }.getOrNull() ?: return
         if (frame.protocol in setOf(0x13, 0x17) && message.type !in 1..5) return
+        if (frame.protocol == 0x0d && message.type != 1) return
         if (message.audio?.isNotEmpty() == true) return
         val body = message.json?.takeIf { it.length <= 8192 }?.let { runCatching { JSONObject(it) }.getOrNull() }
         val codes = listOf("code", "reason_code", "failed_type", "protocol_version").mapNotNull { key ->
@@ -4056,6 +4093,19 @@ internal class BridgeService : Service() {
         }
     }
 
+    fun linkDiagnosticReport(): String {
+        collectFeatureDiagnostics()
+        diagnosticTrace.flush()
+        return buildString {
+            appendLine("OpenRayneo link comparison v2 version=${BuildConfig.VERSION_CODE} commit=${BuildConfig.GIT_COMMIT}")
+            appendLine("Phone-side evidence; condition and HUD observations are user-labelled. RNLink internal bit and official app ownership are not measured. No raw payloads.")
+            appendLine("[Labelled trials, up to 3; first 60 and latest 180 events if overflow]")
+            appendLine(diagnosticTrace.exportLinkTrials())
+            appendLine("[Recent link/feature metadata for unlabelled attempts]")
+            appendLine(diagnosticTrace.exportLinkHistory())
+        }
+    }
+
     fun diagnosticReport(includeDetails: Boolean, includeAi: Boolean): String {
         collectFeatureDiagnostics()
         return buildString {
@@ -4063,6 +4113,8 @@ internal class BridgeService : Service() {
             appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
             appendLine("exportedAt=${System.currentTimeMillis()} Android=${android.os.Build.VERSION.SDK_INT}")
             appendLine("Phone-side evidence only; no physical HUD or device RNLink confirmation. Times are Unix ms; mono is elapsedRealtime ms since boot. g is BLE generation, spp is socket attempt within that generation. Official app permission and ACL broadcasts do not establish current app ownership or disconnect initiator.")
+            appendLine("[Labelled link trials]")
+            appendLine(diagnosticTrace.exportLinkTrials())
             appendLine("[Recent feature timeline, bounded to 400 events, 40 per category]")
             appendLine(diagnosticTrace.export())
             appendLine("[AI request states, no prompt or payload]")

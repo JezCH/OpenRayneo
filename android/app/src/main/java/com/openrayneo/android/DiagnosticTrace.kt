@@ -26,25 +26,88 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
     fun clear() { rows.clear(); last.clear() }
 }
 
+/** Separate bounded evidence for a user-labelled A/B trial. Keep the initial
+ * handshake and recent failure even if a later feature streams events.
+ * Labels and scope are local diagnostic metadata, not claims about peer state. */
+internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
+    private data class Trial(val condition: String, val started: Long, val context: String,
+        val rows: MutableList<String> = mutableListOf(), var omitted: Int = 0,
+        var ended: Long? = null, val last: MutableMap<String, String> = mutableMapOf())
+    private val trials = ArrayDeque<Trial>()
+    init {
+        for (i in maxOf(0, saved.length() - 3) until saved.length()) {
+            val item = saved.optJSONObject(i) ?: continue
+            val rows = item.optJSONArray("rows") ?: JSONArray()
+            val values = (0 until minOf(rows.length(), 240)).map { rows.optString(it) }.toMutableList()
+            trials.addLast(Trial(item.optString("condition"), item.optLong("started"),
+                item.optString("context"), values, item.optInt("omitted"),
+                item.optLong("ended").takeIf { it > 0 }))
+        }
+    }
+    fun begin(condition: String, at: Long, context: String) {
+        end(at)
+        trials.addLast(Trial(condition, at, context))
+        while (trials.size > 3) trials.removeFirst()
+    }
+    fun end(at: Long) { trials.lastOrNull()?.let { if (it.ended == null) it.ended = at } }
+    fun add(at: Long, category: String, detail: String, scope: String, snapshot: Boolean): Boolean {
+        val trial = trials.lastOrNull()?.takeIf { it.ended == null } ?: return false
+        if (!relevant(category)) return false
+        val value = ("$scope $detail").replace('\n', ' ').replace('\r', ' ').take(850)
+        if (snapshot && trial.last[category] == value) return false
+        if (snapshot) trial.last[category] = value
+        if (trial.rows.size >= 240) { trial.rows.removeAt(60); trial.omitted++ }
+        trial.rows.add("$at | $category | $value")
+        return true
+    }
+    fun json(): JSONArray = JSONArray().also { array -> trials.forEach { trial ->
+        array.put(JSONObject().put("condition", trial.condition).put("started", trial.started)
+            .put("context", trial.context).put("ended", trial.ended ?: 0L)
+            .put("omitted", trial.omitted).put("rows", JSONArray(trial.rows)))
+    } }
+    fun export(): String = if (trials.isEmpty()) "No labelled trial. Select a condition before connecting." else
+        trials.joinToString("\n\n") { trial ->
+            "condition=${trial.condition} userReported=true started=${trial.started} ended=${trial.ended ?: "active"} omitted=${trial.omitted} ${trial.context}\n" +
+                trial.rows.joinToString("\n")
+        }
+    fun clear() { trials.clear() }
+    companion object {
+        fun relevant(category: String): Boolean = category.startsWith("link-") ||
+            category.startsWith("native-menu-") || category.startsWith("wire-") ||
+            category in setOf("service", "firmware", "connection", "host-capability", "display-wire",
+                "voice-wire", "request-wire", "native-gate", "audio", "caption", "display",
+                "navigation-reply", "navigation-schema", "navigation-wire", "navigation", "navigation-setup")
+    }
+}
+
 internal class DiagnosticTrace(context: Context) {
     private val prefs = context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE)
     private val timeline = DiagnosticTimeline(runCatching {
         val saved = JSONArray(prefs.getString("events", "[]"))
         (maxOf(0, saved.length() - 400) until saved.length()).map { saved.getString(it) }
     }.getOrDefault(emptyList()))
+    private val trials = LinkTrialJournal(runCatching { JSONArray(prefs.getString("link-trials", "[]")) }.getOrDefault(JSONArray()))
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var pending = false
     private val write = Runnable { pending = false; save() }
-    private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString()).apply() }
+    private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString())
+        .putString("link-trials", trials.json().toString()).apply() }
     // Coalesce bursts of state changes into one private metadata write.
-    fun event(category: String, detail: String, snapshot: Boolean = false) {
-        if (timeline.add(System.currentTimeMillis(), category, detail, snapshot) && !pending) {
+    fun event(category: String, detail: String, snapshot: Boolean = false, scope: String = "") {
+        val at = System.currentTimeMillis()
+        val added = timeline.add(at, category, detail, snapshot)
+        val captured = trials.add(at, category, detail, scope, snapshot)
+        if ((added || captured) && !pending) {
             pending = true; main.postDelayed(write, 500L)
         }
     }
+    fun beginLinkTrial(condition: String, scope: String) { trials.begin(condition, System.currentTimeMillis(), scope); flush() }
+    fun endLinkTrial() { trials.end(System.currentTimeMillis()); flush() }
     fun flush() { main.removeCallbacks(write); pending = false; save() }
     fun export() = timeline.entries().joinToString("\n")
-    fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); prefs.edit().remove("events").apply() }
+    fun exportLinkTrials() = trials.export()
+    fun exportLinkHistory() = timeline.entries().filter { LinkTrialJournal.relevant(it.substringAfter(" | ").substringBefore(" | ")) }.joinToString("\n")
+    fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); trials.clear(); prefs.edit().remove("events").remove("link-trials").apply() }
 }
 
 /** Report wire structure rather than raw JSON or arbitrary capability names. */
