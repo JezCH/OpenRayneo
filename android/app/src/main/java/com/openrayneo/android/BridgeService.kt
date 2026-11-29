@@ -4061,7 +4061,10 @@ internal class BridgeService : Service() {
             diagnosticEvent("wire-capability", "rx=$source " + DiagnosticCapabilityShape.describe(frame.payload), true)
             return
         }
-        val message = runCatching { ProtocolCodec.message(frame.payload) }.getOrNull() ?: return
+        val message = runCatching { ProtocolCodec.message(frame.payload) }.getOrElse {
+            diagnosticEvent("wire-parse", "protocol=0x${frame.protocol.toString(16)} rx=$source bytes=${frame.payload.size} result=malformed-envelope")
+            return
+        }
         if (frame.protocol in setOf(0x13, 0x17) && message.type !in 1..5) return
         if (frame.protocol == 0x0d && message.type != 1) return
         if (message.audio?.isNotEmpty() == true) return

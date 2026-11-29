@@ -93,10 +93,20 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var bleRxBytes = 0L
     private var bleRxFrames = 0L
     private var bleRxAcks = 0L
+    private data class SppRxSnapshot(val bytes: Long = 0, val frames: Long = 0, val acks: Long = 0, val pending: Int = 0, val lastRead: Long = -1)
+    private class SppRxEvidence(val session: Int, val attempt: Int) {
+        @Volatile var snapshot = SppRxSnapshot()
+    }
+    private var sppRxEvidence: SppRxEvidence? = null
     val diagnosticScope: String get() = "g=$generation spp=$sppAttempt auth=$authenticationHandled ready=$ready"
     fun recordDiagnosticEnvironment() {
         environmentEvidence("user-marker")
         evidence("link-decoder", "event=snapshot source=BLE bytes=$bleRxBytes frames=$bleRxFrames acks=$bleRxAcks ${bleDecoder.diagnosticState}")
+        val spp = sppRxEvidence?.takeIf { it.session == generation && it.attempt == sppAttempt }?.snapshot
+        if (spp != null) {
+            val age = if (spp.lastRead < 0L) -1L else android.os.SystemClock.elapsedRealtime() - spp.lastRead
+            evidence("link-decoder", "event=snapshot source=SPP bytes=${spp.bytes} frames=${spp.frames} acks=${spp.acks} pending=${spp.pending} lastReadAgeMs=$age")
+        } else evidence("link-decoder", "event=snapshot source=SPP reader=absent")
     }
 
     // Only fixed labels, counts and booleans. No identities, raw packet data,
@@ -766,6 +776,8 @@ internal class RayneoConnection(private val context: Context, private val listen
     }
 
     private fun startReader(connection: BluetoothSocket, session: Int) {
+        val readerEvidence = SppRxEvidence(session, sppAttempt)
+        sppRxEvidence = readerEvidence
         Thread({
             val decoder = ProtocolCodec.StreamDecoder().also { decoder ->
                 decoder.diagnostic = { detail -> main.post {
@@ -792,6 +804,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                     val frames = decoder.append(buffer.copyOf(count))
                     parsedFrames += frames.size
                     ackFrames += frames.count { it.acknowledgement }
+                    readerEvidence.snapshot = SppRxSnapshot(readBytes, parsedFrames, ackFrames, decoder.pendingBytes, lastRead)
                     // Match upstream transport semantics: reply on the same SPP stream
                     // to frames requesting receipts. ACK frames themselves never get ACKed.
                     val acks = ProtocolCodec.transportAcknowledgements(frames)
@@ -910,6 +923,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         generation++
         sppAttempt = 0
         bleRxBytes = 0L; bleRxFrames = 0L; bleRxAcks = 0L
+        sppRxEvidence = null
         main.removeCallbacks(timeout)
         stopObservingBond()
         stopScan()

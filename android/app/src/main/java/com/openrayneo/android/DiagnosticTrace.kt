@@ -103,6 +103,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
                 val gate = window.lastOrNull { " | native-gate | " in it && "protocol=0x$protocol " in it }
                     ?.substringAfter("blockedAt=")?.substringBefore(' ')
                 val decoderIssue = window.any { " | link-decoder | " in it && "event=issue" in it }
+                val malformedEnvelope = window.any { " | wire-parse | " in it && "protocol=0x$protocol " in it }
                 val preauthDrop = window.any { " | link-ingress | " in it && "event=preauth-drop" in it &&
                     "protocol=${protocol.toIntOrNull(16)} " in it }
                 val boundary = when {
@@ -112,6 +113,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
                     gate != null -> "host-gate-$gate"
                     ingress -> "start-reached-host; inspect reply/write/audio evidence"
                     preauthDrop -> "host-dropped-preauth-business-frame; feature-correlation-unknown"
+                    malformedEnvelope -> "malformed-business-envelope-observed; feature-correlation-unknown"
                     decoderIssue -> "decode-issue-observed; feature-correlation-unknown"
                     trial.omitted > 0 -> "incomplete-retained-window"
                     else -> "no-start-observed; peer-gate-vs-transport-unknown"

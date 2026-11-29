@@ -247,6 +247,7 @@ internal object ProtocolCodec {
         private var invalidOffsets = 0L
         private var staleResets = 0L
         var diagnostic: ((String) -> Unit)? = null
+        val pendingBytes: Int get() = pending.size
         val diagnosticState: String get() = "pending=${pending.size} discarded=$discardedBytes invalidLength=$invalidLengths crcFailure=$invalidCrc invalidOffset=$invalidOffsets staleReset=$staleResets"
 
         fun append(bytes: ByteArray): List<Frame> {
