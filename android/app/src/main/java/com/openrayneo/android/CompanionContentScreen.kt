@@ -195,7 +195,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 }
                 if (state.todos.isEmpty()) Note("표시할 할 일이 없습니다. 연결 후 콘텐츠를 읽거나 새 할 일을 추가하세요.")
                 val completedCount = state.todos.count { it.optInt("status") == 1 && it.optString("syncState") != "outcome_unknown" }
-                if (completedCount > 0) FilterChip(showCompleted, { showCompleted = it }, label = { Text("완료 항목 ${completedCount}개 포함") })
+                if (completedCount > 0) FilterChip(showCompleted, { showCompleted = !showCompleted }, label = { Text("완료 항목 ${completedCount}개 포함") })
                 val visibleTodos = state.todos.filter { showCompleted || it.optInt("status") != 1 || it.optString("syncState") == "outcome_unknown" }
                 if (visibleTodos.isEmpty() && state.todos.isNotEmpty()) Note("미완료 할 일이 없습니다.")
                 visibleTodos.forEach { row ->
