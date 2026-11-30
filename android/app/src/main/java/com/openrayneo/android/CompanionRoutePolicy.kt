@@ -30,8 +30,12 @@ internal object CompanionRoutePolicy {
         "record-migration" to "기존 기록 가져오기",
     )
 
+    // Internal entry variants focus an existing workspace, not new screens or external links.
+    // Each entry has its own saveable navigation state; editable data remains ViewModel-owned.
+    private val focusedEntries = mapOf("voice-asr" to "voice-settings", "content-tasks" to "content")
+
     fun title(target: String, validation: Boolean = false): String? =
-        titles[target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
+        titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
 
     fun open(stack: List<String>, target: String, validation: Boolean = false): List<String> {
         if (title(target, validation) == null) return stack

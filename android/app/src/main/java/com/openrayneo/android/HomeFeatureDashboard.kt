@@ -104,7 +104,7 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
         if (!editing && captureBusy) Note("음성 기능을 사용 중입니다. 호출·힌트 설정을 바꾸려면 먼저 종료하세요.")
         FeatureStateRow("기본 AI 호출", nativeStatus,
             if (!linked) "안경 연결" else if (!speechReady) "음성 설정" else if (!ai || !receiver) "AI 연결 상태" else "기기·호출 설정",
-            { if (!linked) connect() else if (!speechReady) open("voice-settings") else if (!ai || !receiver) open(aiRoute) else open("korean-wake") },
+            { if (!linked) connect() else if (!speechReady) open("voice-asr") else if (!ai || !receiver) open(aiRoute) else open("korean-wake") },
             native, editing) { toggle("nativeAutoAnswer", "기본 AI 호출", it, true) }
         HorizontalDivider()
         FeatureStateRow("한국어 호출", ambientStatus, "호출·기록 제어", { open("korean-wake") },

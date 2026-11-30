@@ -40,11 +40,11 @@ private data class ContentDeleteReview(val page: Int, val id: Long, val title: S
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts) {
+internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts, initialPage: Int = 0) {
     val state = model.state.content
     val connected = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val editable = connected && !state.busy
-    var page by rememberSaveable { mutableIntStateOf(0) }
+    var page by rememberSaveable { mutableIntStateOf(initialPage) }
     var todoEditor by rememberSaveable { mutableStateOf(drafts.todo.dirty || drafts.todo.unresolved || drafts.todo.id != null) }
     var scheduleEditor by rememberSaveable { mutableStateOf(drafts.schedule.dirty || drafts.schedule.unresolved || drafts.schedule.id != null) }
     var showCompleted by rememberSaveable { mutableStateOf(false) }

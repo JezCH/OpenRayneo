@@ -147,10 +147,10 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "local-clock" -> LocalClockScreen(model)
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions)
-                "voice-settings" -> VoiceSettingsScreen(model, actions) { openRoute("about-you") }
+                "voice-settings", "voice-asr" -> VoiceSettingsScreen(model, actions, initialCategory = if (route == "voice-asr") 0 else 1) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model)
-                "content" -> CompanionContentScreen(model, contentDrafts)
+                "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0)
                 "teleprompter" -> TeleprompterScreen(model, manuscript)
                 "agent-api" -> AgentServerScreen(model, actions.bluetoothPermission)
                 "navigation" -> NavigationScreen(model, actions, { sources = true }, { key ->
@@ -159,8 +159,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 }, { devices = true })
                 "translation" -> TranslationToolScreen(model)
                 "media-captions" -> MediaCaptionScreen(model, actions.mediaCaption, { openRoute("voice-settings") }, { devices = true })
-                "captions" -> CaptionToolScreen(model, { openRoute("voice-settings") }, { openRoute("media-captions") })
-                "korean-wake" -> KoreanWakeScreen(model, { openRoute("voice-settings") }, { openRoute("device-settings") })
+                "captions" -> CaptionToolScreen(model, { openRoute("voice-asr") }, { openRoute("media-captions") })
+                "korean-wake" -> KoreanWakeScreen(model, { openRoute("voice-asr") }, { openRoute("device-settings") })
                 "korean-glyphs" -> KoreanGlyphScreen(model)
                 "phone-notifications" -> PhoneNotificationScreen(model, actions)
                 "record-migration" -> RecordMigrationScreen(model)
