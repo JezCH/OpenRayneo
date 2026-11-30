@@ -547,6 +547,10 @@ def main():
                         failures.append(failure)
                         print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                     _, root = tree()
+                    # Returning from detail can restore the tool library scroll.
+                    # The existing navigation test starts at its search field.
+                    if a.task_first and scale == 1.0:
+                        _, root = seek_label(root, "도구 찾기", size, direction=-1, steps=22)
                 if a.task_first and (index == 2 or index == 3 and scale == 1.0):
                     check = "memory-library" if index == 2 else "navigation-task"
                     try:
