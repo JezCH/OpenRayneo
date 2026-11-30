@@ -26,6 +26,7 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
     private var guard = false
     private var receiverRegistered = false
     private var callbackRegistered = false
+    private var timeout: Runnable? = null
     private fun safeRoute(): Boolean = runCatching {
         val routes = audio.getAudioDevicesForAttributes(attributes)
         routes.isNotEmpty() && routes.all { it.type in setOf(AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
@@ -67,6 +68,10 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
             } catch (_: Exception) { fail("이어폰 경로 감시를 시작하지 못했습니다"); return }
         }
         val spoken = text.take(2000)
+        val utteranceId = "ko-$token"
+        // The engine must acknowledge the exact attributes used for route
+        // prediction. An unavailable/failed engine must never fall back to audio.
+        try {
         engine = TextToSpeech(context) { result -> main.post {
             if (closed || token != generation) return@post
             val tts = engine ?: return@post
@@ -82,25 +87,54 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
                 fail("음성 속도 또는 높이를 적용하지 못했습니다"); return@post
             }
             if (guard && !safeRoute()) { fail("이어폰 출력이 확인되지 않아 재생하지 않습니다"); return@post }
-            tts.setAudioAttributes(attributes)
-            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) { main.post { if (token == generation) { status = "한국어 음성 재생 중"; changed() } } }
-                override fun onDone(id: String?) { main.post { if (token == generation) { stop(); status = "음성 재생 완료"; changed() } } }
-                override fun onError(id: String?) { main.post { if (token == generation) fail("한국어 음성 재생 실패") } }
-            })
+            if (runCatching { tts.setAudioAttributes(attributes) }.getOrDefault(TextToSpeech.ERROR) != TextToSpeech.SUCCESS) {
+                fail("음성 출력 속성을 적용하지 못해 재생하지 않습니다"); return@post
+            }
+            val listener = object : UtteranceProgressListener() {
+                override fun onStart(id: String?) { main.post {
+                    if (token != generation || id != utteranceId) return@post
+                    if (guard && !safeRoute()) fail("이어폰 출력 경로가 변경되어 음성을 중지했습니다")
+                    else { status = "한국어 음성 재생 중"; changed() }
+                } }
+                override fun onDone(id: String?) { main.post {
+                    if (token == generation && id == utteranceId) {
+                        stop(); status = "음성 재생 완료"; changed()
+                    }
+                } }
+                override fun onError(id: String?) { main.post {
+                    if (token == generation && id == utteranceId) fail("한국어 음성 재생 실패")
+                } }
+                override fun onStop(id: String?, interrupted: Boolean) { main.post {
+                    if (token == generation && id == utteranceId) fail("음성 재생이 중단되었습니다")
+                } }
+            }
+            if (runCatching { tts.setOnUtteranceProgressListener(listener) }.getOrDefault(TextToSpeech.ERROR) != TextToSpeech.SUCCESS) {
+                fail("음성 재생 상태를 감시할 수 없어 재생하지 않습니다"); return@post
+            }
             if (guard && !safeRoute()) { fail("이어폰 출력 경로가 변경되었습니다"); return@post }
-            if (tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "ko-$token") != TextToSpeech.SUCCESS) fail("한국어 음성 재생 실패")
+            if (runCatching { tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, utteranceId) }.getOrDefault(TextToSpeech.ERROR) != TextToSpeech.SUCCESS)
+                fail("한국어 음성 재생 실패")
         } }
-        main.postDelayed({ if (token == generation && speaking) fail("음성 출력 제한 시간 초과") }, 180_000)
+        } catch (_: Exception) {
+            fail("휴대폰 TTS 엔진을 시작하지 못했습니다"); return
+        }
+        timeout = Runnable { if (token == generation && speaking) fail("음성 출력 제한 시간 초과") }
+            .also { main.postDelayed(it, 180_000) }
     }
     private fun fail(message: String) { stop(); status = message; changed() }
     fun stop() {
         generation++
         main.removeCallbacks(routeWatch)
+        timeout?.let { main.removeCallbacks(it) }
+        timeout = null
         guard = false
         if (callbackRegistered) { runCatching { audio.unregisterAudioDeviceCallback(deviceCallback) }; callbackRegistered = false }
         if (receiverRegistered) { runCatching { context.unregisterReceiver(noisy) }; receiverRegistered = false }
-        engine?.stop(); engine?.shutdown(); engine = null
+        val previous = engine
+        engine = null
+        // Cleanup each operation independently, even if the engine has died.
+        runCatching { previous?.stop() }
+        runCatching { previous?.shutdown() }
         speaking = false; status = "음성 출력 대기"; changed()
     }
     fun close() { closed = true; stop() }
