@@ -208,9 +208,10 @@ internal class MediaPlaybackCaptureService : Service() {
                     lastCheck = now
                 }
                 val chunk = remote.readPcm()
-                check(chunk.size <= pcm.size) { "잘못된 별도 오디오 데이터 크기" }
-                chunk.copyInto(pcm)
-                chunk.size
+                check(chunk.size % 2 == 0 && chunk.size <= pcm.size * 2) { "잘못된 별도 오디오 데이터 크기" }
+                val count = chunk.size / 2
+                for (i in 0 until count) pcm[i] = ((chunk[2 * i].toInt() and 0xff) or (chunk[2 * i + 1].toInt() shl 8)).toShort()
+                count
             }
         } catch (e: Exception) {
             if (!stopping) failure = e.message ?: "화면 공유 없는 오디오 수집 실패"

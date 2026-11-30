@@ -58,14 +58,20 @@ class PlaybackCaptionUserService @Keep constructor(private val context: Context)
         } finally { Binder.restoreCallingIdentity(identity) }
     }
 
-    @Synchronized override fun readPcm(): ShortArray {
+    @Synchronized override fun readPcm(): ByteArray {
         checkApp()
         val next = checkNotNull(record) { "오디오 세션 종료" }
         val identity = Binder.clearCallingIdentity()
         try {
             val count = next.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
             check(count >= 0) { "별도 PCM 읽기 실패 ($count)" }
-            return buffer.copyOf(count)
+            return ByteArray(count * 2).also { bytes ->
+                for (i in 0 until count) {
+                    val sample = buffer[i].toInt()
+                    bytes[2 * i] = sample.toByte()
+                    bytes[2 * i + 1] = (sample shr 8).toByte()
+                }
+            }
         } finally { Binder.restoreCallingIdentity(identity) }
     }
 
