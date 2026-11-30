@@ -129,7 +129,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             true
                         }
                     }
-                    if (accepted) complete(result.map { it.text })
+                    if (accepted) {
+                        complete(result.map { it.text })
+                        // Match the relay path: delivered means the completion callback
+                        // returned, not that a physical HUD displayed the answer.
+                        if (result.isSuccess) synchronized(lock) { request.delivered = true; persist() }
+                    }
                 }
             }
         } else if (kind == "task") scheduleUnclaimed(request)
