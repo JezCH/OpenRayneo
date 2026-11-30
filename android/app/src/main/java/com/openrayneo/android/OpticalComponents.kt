@@ -5,6 +5,8 @@ package com.openrayneo.android
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -91,7 +93,8 @@ internal fun OpticalQuickPair(first: @Composable (Modifier) -> Unit, second: @Co
 @Composable
 internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector, modifier: Modifier, click: () -> Unit) {
     Surface(onClick = click, modifier = modifier.heightIn(min = 64.dp),
-        shape = OpticalControlShape, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        shape = OpticalControlShape, color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
@@ -100,6 +103,49 @@ internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** Semantic inks are shared by the existing state policies, without changing their logic. */
+internal enum class OpticalStatusTone { NEUTRAL, READY, ACTIVE, WAITING, ACTION, ERROR }
+
+@Composable
+internal fun opticalStatusInk(tone: OpticalStatusTone): Color = when (tone) {
+    OpticalStatusTone.ACTIVE -> OpticalActiveInk()
+    OpticalStatusTone.READY -> MaterialTheme.colorScheme.primary
+    OpticalStatusTone.WAITING -> MaterialTheme.colorScheme.secondary
+    OpticalStatusTone.ACTION -> MaterialTheme.colorScheme.tertiary
+    OpticalStatusTone.ERROR -> MaterialTheme.colorScheme.error
+    OpticalStatusTone.NEUTRAL -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+/** Text remains authoritative; the dot is decorative, not a separate accessibility node. */
+@Composable
+internal fun OpticalStateLine(label: String, tone: OpticalStatusTone, modifier: Modifier = Modifier) {
+    val ink = opticalStatusInk(tone)
+    Row(modifier, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.size(7.dp).background(ink, CircleShape))
+        Text(label, color = ink, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+    }
+}
+
+/** Additional activities use a restrained row, not another large hero card. */
+@Composable
+internal fun OpticalActivityActionRow(title: String, action: String, enabled: Boolean, onAction: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 260.dp || LocalDensity.current.fontScale > 1.3f) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                ToolOutlinedButton(onClick = onAction, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(action) }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                ToolOutlinedButton(onClick = onAction, enabled = enabled, modifier = Modifier.weight(1f)) { Text(action) }
             }
         }
     }
