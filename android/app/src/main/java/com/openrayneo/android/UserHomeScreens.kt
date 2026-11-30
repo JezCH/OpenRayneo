@@ -105,7 +105,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 } else {
                     ToolButton(onClick = {
                         if (!linked) connect()
-                        else if (!c.modelReady) open("voice-settings")
+                        else if (!c.modelReady) open("voice-asr")
                         else if (otherMode) open("display-controls")
                         else { resume = false; requested = ConversationMode.DAILY }
                     }, enabled = !c.stopping, modifier = Modifier.fillMaxWidth()) {
@@ -124,7 +124,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 OpticalQuickTile("AI에게 질문", "질문 · PC 작업", Icons.AutoMirrored.Outlined.Chat, tileModifier) { navigate(1) }
             }, second = { tileModifier ->
                 OpticalQuickTile("회의 기록", "전사 · 요약", Icons.Outlined.GraphicEq, tileModifier) {
-                    if (!linked) connect() else if (!c.modelReady) open("voice-settings")
+                    if (!linked) connect() else if (!c.modelReady) open("voice-asr")
                     else if (c.running || c.stopping || otherMode || s.alwaysOnResumePending) navigate(2)
                     else { resume = false; requested = ConversationMode.MEETING }
                 }
@@ -133,7 +133,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         item {
             OpticalQuickPair(first = { tileModifier ->
                 OpticalQuickTile("실시간 힌트", "대화 중 짧은 도움", Icons.Outlined.AutoAwesome, tileModifier) {
-                    if (!linked) connect() else if (!c.modelReady || !model.speechConfigured) open("voice-settings")
+                    if (!linked) connect() else if (!c.modelReady || !model.speechConfigured) open("voice-asr")
                     else if (c.running || c.stopping || otherMode || s.alwaysOnResumePending) navigate(2)
                     else if (!model.aiConfigured || !model.aiReady) open("model") else hintRequested = true
                 }
@@ -307,7 +307,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
         "생활 및 업무" to listOf(
                 ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
                 ToolDestination("길 안내", "네이버지도 · 카카오 도보 · GPX · 오프라인 경로", Icons.Outlined.NearMe, status = if (visible && s.glasses.navigation.enabled) "길 안내 세션 사용 중" else null) { open("navigation") },
-                ToolDestination("할 일 · 일정 · 날씨", "안경 홈 화면과 생활 정보 관리", Icons.Outlined.Dashboard) { open("content") },
+                ToolDestination("할 일 · 일정 · 날씨", "할 일 목록 · 일정 확인 · 날씨 관리", Icons.Outlined.Dashboard) { open("content-tasks") },
                 ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer) { open("local-clock") },
             ),
         "안경 확인" to listOf(
