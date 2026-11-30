@@ -182,6 +182,76 @@ def seek_exact_action(root, token, size, direction=1, steps=20):
         _, root = tree()
     raise RuntimeError(f"exact clickable action not reachable: {token}")
 
+def check_clock_task(root, size, scale, out, case):
+    # Actual disconnected app: preset, numeric edit and execution guard.
+    # No device connection, command send, timer or stopwatch start.
+    node, root = seek_label(root, "타이머 · 스톱워치", size, steps=22)
+    tap_node(node)
+    try:
+        _, root = tree()
+        node, root = seek_exact_action(root, "3분", size)
+        tap_node(node)
+        _, root = tree()
+        assert selected_label(root, "3분"), "preset selection not observed"
+        _, root = seek_label(root, "설정할 시간: 3분 0초", size)
+        save_check(out, case + "-clock-preset", tree()[0])
+        if scale == 1.0:
+            # Both numeric inputs normally share a row; locate the second
+            # editable by actual position, not screen coordinates.
+            for attempt in range(16):
+                fields = [n for n in root.iter("node")
+                          if n.get("package") == PACKAGE
+                          and n.get("class", "").endswith("EditText")
+                          and n.get("enabled") == "true"
+                          and bounds(n)[2] - bounds(n)[0] > int(size.split("x")[0]) * .18
+                          and bounds(n)[3] - bounds(n)[1] > int(size.split("x")[0]) * .08]
+                if len(fields) == 2:
+                    break
+                scroll_content(root, size, -1 if attempt < 8 else 1)
+                _, root = tree()
+            else:
+                raise RuntimeError("both numeric timer fields not visibly usable")
+            second = sorted(fields, key=lambda n: (bounds(n)[1] // 40, bounds(n)[0]))[-1]
+            tap_node(second)
+            adb("shell", "input", "keyevent", "123")
+            adb("shell", "input", "keyevent", "67")
+            adb("shell", "input", "text", "45")
+            time.sleep(.8)
+            raw, root = tree()
+            assert any(n.get("focused") == "true" and "45" in n.get("text", "")
+                       for n in root.iter("node") if n.get("class", "").endswith("EditText")), "numeric edit not visible with IME"
+            save_check(out, case + "-clock-numeric-focused", raw)
+            adb("shell", "input", "keyevent", "4")
+            time.sleep(.7)
+            _, root = tree()
+            _, root = seek_label(root, "설정할 시간: 3분 45초", size)
+            save_check(out, case + "-clock-numeric-retained", tree()[0])
+        node, root = seek_label(root, "타이머 시작", size)
+        parents = {child: parent for parent in root.iter() for child in parent}
+        current = node
+        disabled = False
+        while current is not None:
+            if current.get("enabled") == "false":
+                disabled = True
+                break
+            current = parents.get(current)
+        assert disabled, "disconnected timer start not disabled"
+        _, root = seek_label(root, "스톱워치 초기화", size, steps=22)
+        save_check(out, case + "-clock-controls", tree()[0])
+        return {"preset_selected": True, "numeric_edit_checked": scale == 1.0,
+                "disconnected_start_disabled": True, "stopwatch_controls_reachable": True}
+    except (AssertionError, RuntimeError, subprocess.SubprocessError):
+        save_check(out, case + "-clock-failure-before-back", tree()[0])
+        raise
+    finally:
+        # If a keyboard is still open the first Back closes it.
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+        _, root = tree()
+        if matching_nodes(root, "타이머 및 스톱워치"):
+            adb("shell", "input", "keyevent", "4")
+            time.sleep(.7)
+
 def check_ai_edit(root, size, scale, out, case):
     # Require a usable visible field, not just a clipped accessibility node.
     width, height = map(int, size.split("x"))
@@ -395,6 +465,7 @@ def main():
     p.add_argument("--task-first", action="store_true", help="check task-first memory and navigation UX")
     p.add_argument("--ai-edit", action="store_true", help="verify focused input and draft retention without sending")
     p.add_argument("--settings-ux", action="store_true", help="exercise recovery, model browsing and voice category changes")
+    p.add_argument("--clock-ux", action="store_true", help="check actual timer preparation and disconnected guard")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
@@ -466,6 +537,16 @@ def main():
                         failures.append(failure)
                         raw, _ = tree()
                         save_check(a.out, case + "-ai-edit-failure", raw)
+                if a.clock_ux and index == 3 and case in ("dark-393dp", "dark-320dp-large"):
+                    try:
+                        result = check_clock_task(root, size, scale, a.out, case)
+                        checks.append({"case": case, "check": "clock-task", "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": "clock-task", "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                    _, root = tree()
                 if a.task_first and (index == 2 or index == 3 and scale == 1.0):
                     check = "memory-library" if index == 2 else "navigation-task"
                     try:
@@ -504,6 +585,7 @@ def main():
             pass
     assert len(evidence) == 15, f"captured only {len(evidence)} screens"
     expected_checks = (11 if a.task_first else 6) + (3 if a.ai_edit else 0) + (2 if a.settings_ux else 0)
+    expected_checks += 2 if a.clock_ux else 0
     assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 
