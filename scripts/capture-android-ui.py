@@ -147,6 +147,76 @@ def check_ai(root, size, scale, out, case):
             raw, _ = tree()
             save_check(out, case + "-ai-scroll-failure", raw)
 
+def tap_node(node):
+    x1, y1, x2, y2 = bounds(node)
+    assert x2 > x1 and y2 > y1, "invalid action bounds"
+    adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+    time.sleep(.8)
+
+def seek_label(root, token, size, direction=1, steps=14):
+    for _ in range(steps):
+        matches = matching_nodes(root, token)
+        if matches:
+            return matches[0], root
+        scroll_content(root, size, direction)
+        _, root = tree()
+    raise RuntimeError(f"action not reachable: {token}")
+
+def check_memory(root, size, scale, out, case):
+    # The disconnected, empty debug library must not open recording setup by default.
+    assert not matching_nodes(root, "일상 기록 시작"), "recording setup shown on library entry"
+    initial = bool(matching_nodes(root, "원문, 인물, 기억 검색"))
+    if scale == 1.0:
+        assert initial, "library search not visible at standard font size"
+    _, root = seek_label(root, "원문, 인물, 기억 검색", size)
+    node, root = seek_label(root, "새 기록 시작", size, direction=-1)
+    tap_node(node)
+    _, root = tree()
+    _, root = seek_label(root, "일상 기록 시작", size)
+    raw, _ = tree()
+    save_check(out, case + "-memory-record-setup", raw)
+    node, _ = seek_label(root, "새 기록 설정 접기", size, direction=-1)
+    tap_node(node)
+    _, root = tree()
+    _, root = seek_label(root, "원문, 인물, 기억 검색", size)
+    assert not matching_nodes(root, "일상 기록 시작"), "recording setup did not collapse"
+    raw, _ = tree()
+    save_check(out, case + "-memory-library", raw)
+    return {"search_initial": initial, "search_reachable": True,
+            "record_setup_opened_and_closed": True}
+
+def check_navigation_task(root, size, out, case):
+    # Search an actual provider name through the tool library. No network call,
+    # location permission, pairing, route start or API credential is needed.
+    _, root = seek_label(root, "도구 찾기", size)
+    edit = editable_node(root)
+    assert edit is not None, "tool search field not editable"
+    tap_node(edit)
+    adb("shell", "input", "text", "GPX")
+    time.sleep(.6)
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(.6)
+    raw, root = tree()
+    node, root = seek_label(root, "길 안내", size)
+    assert matching_nodes(root, "검색 결과 1개"), "GPX search did not isolate navigation"
+    save_check(out, case + "-tool-search", raw)
+    tap_node(node)
+    try:
+        _, root = tree()
+        node, root = seek_label(root, "카카오 도보", size)
+        # Select the quick path, not the API operation.
+        tap_node(node)
+        _, root = tree()
+        _, root = seek_label(root, "카카오 API 설정", size)
+        assert not matching_nodes(root, "카카오 REST API 키"), "optional API form expanded by default"
+        raw, _ = tree()
+        save_check(out, case + "-navigation-kakao", raw)
+        return {"gpx_tool_search": True, "navigation_opened": True,
+                "kakao_shortcut_reachable": True, "credential_form_collapsed": True}
+    finally:
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+
 def launch(appearance, size, density, scale):
     adb("shell", "am", "force-stop", PACKAGE)
     adb("shell", "wm", "size", size)
@@ -161,6 +231,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--apk", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--task-first", action="store_true", help="check task-first memory and navigation UX")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
@@ -204,7 +275,7 @@ def main():
                     find_tab(root, title)
                 visible = labels(root)
                 required = {0: ("현재 활동",), 1: ("AI에 연결해야", "AI 연결 대기", "무엇을 도와드릴까요?", "질문 입력 가능", "연결 또는 설정 확인", "서비스 상태 미확인"),
-                            2: ("기억 및 음성 기록",), 3: ("기능 라이브러리",),
+                            2: ("기억 및 음성 기록", "저장된 기록"), 3: ("기능 라이브러리",),
                             4: ("RayNeo iO", "통신 및 기기 응답", "안경 사용 및 설정")}[index]
                 if not any(any(expected in label for label in visible) for expected in required):
                     raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")
@@ -221,6 +292,19 @@ def main():
                         checks.append(failure)
                         failures.append(failure)
                         print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                elif a.task_first and (index == 2 or index == 3 and scale == 1.0):
+                    check = "memory-library" if index == 2 else "navigation-task"
+                    try:
+                        result = (check_memory(root, size, scale, a.out, case) if index == 2
+                                  else check_navigation_task(root, size, a.out, case))
+                        checks.append({"case": case, "check": check, "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                        raw, _ = tree()
+                        save_check(a.out, case + "-" + check + "-failure", raw)
     finally:
         (a.out / "manifest.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
         (a.out / "interaction-checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
@@ -231,7 +315,8 @@ def main():
         except (OSError, subprocess.SubprocessError):
             pass
     assert len(evidence) == 15, f"captured only {len(evidence)} screens"
-    assert len(checks) == 6, f"completed only {len(checks)} interaction checks"
+    expected_checks = 11 if a.task_first else 6
+    assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 
 if __name__ == "__main__":
