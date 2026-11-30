@@ -10,6 +10,7 @@ import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -275,10 +276,10 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val visible = s.available
     val recordingStatus = if (visible && (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending)) recording(s).label else null
     val translationPreparing = visible && s.mediaTranslation.preparing && s.mediaTranslation.language == MediaTranslationRoute.BILINGUAL
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { OpticalWorkspaceHeading("기능 라이브러리", "안경과 휴대폰의 도구", 3) }
-        item {
-            ToolDestinationGroup("자막 및 번역", listOf(
+    var query by rememberSaveable { mutableStateOf("") }
+    val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    val groups = listOf(
+        "자막 및 번역" to listOf(
                 ToolDestination("유튜브·영상 자막", "휴대폰 영상 소리 → 원문 또는 한국어 자막", Icons.Outlined.GraphicEq, status = when {
                     !visible -> null
                     s.mediaCaption.busy -> s.mediaCaption.detail
@@ -292,10 +293,8 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                     translationPreparing || s.offlinePreparing -> "번역 준비 중"
                     else -> null
                 }) { open("translation") },
-            ))
-        }
-        item {
-            ToolDestinationGroup("AI 및 기록", listOf(
+            ),
+        "AI 및 기록" to listOf(
                 ToolDestination("한국어 호출", "내 호출어 설정 · 듣기 시작/중지", Icons.Outlined.Mic, status = when {
                     !visible -> null
                     s.wakeActive -> "호출 대기 중"
@@ -304,20 +303,41 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                     else -> null
                 }) { open("korean-wake") },
                 ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus) { navigate(2) },
-            ))
-        }
-        item {
-            ToolDestinationGroup("생활 및 업무", listOf(
+            ),
+        "생활 및 업무" to listOf(
                 ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
-                ToolDestination("길 안내", "네이버지도 길 안내를 안경에 표시", Icons.Outlined.NearMe, status = if (visible && s.glasses.navigation.enabled) "길 안내 세션 사용 중" else null) { open("navigation") },
+                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · GPX · 오프라인 경로", Icons.Outlined.NearMe, status = if (visible && s.glasses.navigation.enabled) "길 안내 세션 사용 중" else null) { open("navigation") },
                 ToolDestination("할 일 · 일정 · 날씨", "안경 홈 화면과 생활 정보 관리", Icons.Outlined.Dashboard) { open("content") },
-                ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Dashboard) { open("local-clock") },
-            ))
-        }
-        item {
-            ToolDestinationGroup("안경 확인", listOf(
+                ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer) { open("local-clock") },
+            ),
+        "안경 확인" to listOf(
                 ToolDestination("안경 화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility) { open("display-controls") },
-            ))
+            ),
+    )
+    val matches = groups.mapNotNull { (group, destinations) ->
+        val results = destinations.filter { destination ->
+            val searchable = "$group ${destination.title} ${destination.subtitle}"
+            terms.all { searchable.contains(it, ignoreCase = true) }
+        }
+        if (results.isEmpty()) null else group to results
+    }
+    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            OpticalWorkspaceHeading("기능 라이브러리", "안경과 휴대폰의 도구", 3)
+            OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(),
+                label = { Text("도구 찾기") }, singleLine = true,
+                leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                trailingIcon = { if (query.isNotBlank()) IconButton(onClick = { query = "" }) {
+                    Icon(Icons.Outlined.Clear, "검색어 지우기")
+                } })
+            if (terms.isNotEmpty()) Note("검색 결과 ${matches.sumOf { it.second.size }}개")
+        }
+        matches.forEach { (group, destinations) ->
+            item(key = group) { ToolDestinationGroup(group, destinations) }
+        }
+        if (matches.isEmpty()) item {
+            Note("일치하는 도구가 없습니다. 검색어를 바꾸거나 전체 도구를 확인하세요.")
+            ToolOutlinedButton(onClick = { query = "" }, modifier = Modifier.fillMaxWidth()) { Text("전체 도구 보기") }
         }
         item { Note("안경 화면과 마이크를 공유하는 기능은 동시에 사용하지 못할 수 있습니다. 실행 중인 기능은 홈에서 중지하세요.") }
     }
