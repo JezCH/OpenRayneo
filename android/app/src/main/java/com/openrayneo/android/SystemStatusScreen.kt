@@ -192,14 +192,15 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         }, if(updates.downloading && updates.downloadTotal > 0) "전송 ${(updates.downloadProgress * 100 / updates.downloadTotal).coerceIn(0,100)}% · 복원 별도" else "서명 검증 후 사용자 승인", "app-update")
     }
 }
-@Composable private fun statusColor(phase: Phase): Color = when(phase) {
-    Phase.ERROR -> MaterialTheme.colorScheme.error
-    Phase.BLOCKED -> MaterialTheme.colorScheme.tertiary
-    Phase.ACTIVE -> OpticalActiveInk()
-    Phase.READY -> MaterialTheme.colorScheme.primary
-    Phase.BUSY -> MaterialTheme.colorScheme.secondary
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
+private fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
+    Phase.ERROR -> OpticalStatusTone.ERROR
+    Phase.BLOCKED -> OpticalStatusTone.ACTION
+    Phase.ACTIVE -> OpticalStatusTone.ACTIVE
+    Phase.READY -> OpticalStatusTone.READY
+    Phase.BUSY, Phase.WAITING -> OpticalStatusTone.WAITING
+    else -> OpticalStatusTone.NEUTRAL
 }
+@Composable private fun statusColor(phase: Phase): Color = opticalStatusInk(statusTone(phase))
 @Composable internal fun SystemStatusStrip(model: AppModel, phoneInput: String?, compact: Boolean = false, open: () -> Unit) {
     val s = model.state
     val rec = recording(s)
@@ -315,16 +316,21 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
         sections.forEach { (group, entries) ->
             item(key = "group:"+group) { SectionLabel(group) }
             items(entries, key = { it.title }) { row ->
-                Card(onClick = { go(row.route) }, modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    ListItem(headlineContent = { Text(row.title) }, supportingContent = {
-                        Column {
-                            Text(row.status.label, color = statusColor(row.status.phase), style = MaterialTheme.typography.labelLarge)
-                            Text(row.detail)
-                            row.permitted?.let { Text(if(it) "허용 설정 켜짐" else "허용 설정 꺼짐", style = MaterialTheme.typography.labelSmall) }
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = { go(row.route) })
+                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(row.title, style = MaterialTheme.typography.titleSmall)
+                            OpticalStateLine(row.status.label, statusTone(row.status.phase))
+                            Note(row.detail)
+                            row.permitted?.let { Text(if(it) "허용 설정 켜짐" else "허용 설정 꺼짐",
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
-                    }, trailingContent = { Icon(Icons.Outlined.ChevronRight,"관리") },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent))
+                        Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
