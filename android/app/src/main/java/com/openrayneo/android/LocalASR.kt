@@ -442,12 +442,12 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             if (windowSize == WINDOW) {
                 val chunk = window.copyOf()
                 detector.acceptWaveform(chunk); windowSize = 0
-                if (nativeActivity != null) {
-                    val speaking = detector.isSpeechDetected()
-                    if (speaking != nativeSpeaking) { nativeSpeaking = speaking; nativeActivity.invoke(speaking) }
-                }
+                val speaking = nativeActivity != null && detector.isSpeechDetected()
+                if (speaking && !nativeSpeaking) { nativeSpeaking = true; nativeActivity?.invoke(true) }
                 if (interim != null) track(detector, chunk)
                 drain(detector)
+                // Publish silence only after this PCM window's final decoding.
+                if (!speaking && nativeSpeaking) { nativeSpeaking = false; nativeActivity?.invoke(false) }
             }
         }
     }
@@ -541,6 +541,7 @@ internal class StreamASR(private val context: Context, private val source: Local
     private val nativeWindow = FloatArray(512)
     private var nativeWindowSize = 0
     private var nativeSpeaking = false
+    private var nativeActivityPublished = false
     private var partial = ""
     private var index = 0
 
@@ -606,7 +607,8 @@ internal class StreamASR(private val context: Context, private val source: Local
             if (nativeWindowSize == nativeWindow.size) {
                 detector.acceptWaveform(nativeWindow); nativeWindowSize = 0
                 val speaking = detector.isSpeechDetected()
-                if (speaking != nativeSpeaking) { nativeSpeaking = speaking; nativeActivity?.invoke(speaking) }
+                nativeSpeaking = speaking
+                if (speaking && !nativeActivityPublished) { nativeActivityPublished = true; nativeActivity?.invoke(true) }
                 // This detector is only an activity gate. Do not retain its audio segments.
                 while (!detector.empty()) detector.pop()
             }
@@ -622,6 +624,8 @@ internal class StreamASR(private val context: Context, private val source: Local
         val text = model.getResult(current).text.trim()
         if (text.isNotEmpty() && text != partial) { partial = text; interim?.invoke(text) }
         if (model.isEndpoint(current)) { close(text); model.reset(current); configure(current) }
+        // Silence is not ready until the same audio has passed recognition.
+        if (!nativeSpeaking && nativeActivityPublished) { nativeActivityPublished = false; nativeActivity?.invoke(false) }
     }
     /** The language must be set before audio; set it again after each reset in case reset clears options. */
     private fun configure(stream: OnlineStream) { language?.let { stream.setOption("language", it) } }
