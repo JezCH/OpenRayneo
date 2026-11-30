@@ -35,7 +35,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         var ended: Long? = null, val last: MutableMap<String, String> = mutableMapOf())
     private val trials = mutableListOf<Trial>()
     init {
-        for (i in maxOf(0, saved.length() - 3) until saved.length()) {
+        for (i in maxOf(0, saved.length() - 4) until saved.length()) {
             val item = saved.optJSONObject(i) ?: continue
             val rows = item.optJSONArray("rows") ?: JSONArray()
             val values = (0 until minOf(rows.length(), 180)).map { rows.optString(it) }.toMutableList()
@@ -51,7 +51,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         // the other comparison baseline.
         trials.removeAll { it.condition == condition }
         trials.add(Trial(condition, at, context))
-        while (trials.size > 3) trials.removeAt(0)
+        while (trials.size > 4) trials.removeAt(0)
     }
     fun end(at: Long) { trials.lastOrNull()?.let { if (it.ended == null) it.ended = at } }
     val activeCondition: String? get() = trials.lastOrNull()?.takeIf { it.ended == null }?.condition

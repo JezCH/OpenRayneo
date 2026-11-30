@@ -44,7 +44,9 @@ internal fun nativeStartRejection(frame: ProtocolCodec.Frame, error: Throwable?)
  * Exact device-originated behavior on 1.0.7.11 needs hardware verification.
  * No force-start, recording retention, arbitrary language or mode. */
 internal data class NativeSubtitleStart(
-    val sid: String, val mode: String, val source: String, val target: String, val direction: String
+    val sid: String, val mode: String, val source: String, val target: String, val direction: String,
+    // Local-only policy flag; never serialized in the stock protocol.
+    val promotedClassic: Boolean = false
 ) {
     val captions get() = mode == "classic"
     val languageHint get() = language(source)
@@ -60,7 +62,7 @@ internal data class NativeSubtitleStart(
         if (language(source) in setOf("zh", "ja")) return copy(target = "")
         if (language(phone) in setOf("zh", "ja")) return copy(source = phone, target = "")
         val primary = if (phone == "en-US") "en-US" else "ko-KR"
-        return copy(mode = "bilingual", source = primary, target = if (primary == "ko-KR") "en-US" else "ko-KR")
+        return copy(mode = "bilingual", source = primary, target = if (primary == "ko-KR") "en-US" else "ko-KR", promotedClassic = true)
     }
 
     fun reply() = JSONObject().put("sid", sid).put("code", 1).put("final_settings",

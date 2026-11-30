@@ -127,13 +127,18 @@ internal class LiveTranslator(
         startSpeech(speech, captions, local, bundledBilingual = bundled && !captions)
     }
 
-    /** On-glasses captions use installed ASR. Translation uses the selected model. */
+    /** Native dual captions use installed ASR and signed bundled translation. */
     fun startNativeSubtitle(settings: JSONObject, request: NativeSubtitleStart) {
         if (!request.captions) {
-            // Native dual captions stay on device, even when a cloud ASR or
-            // Korean-only stream is selected for other features. Do not upload
-            // transcripts or silently change the user's everyday ASR settings.
-            val speech = JSONObject().put("asrLanguage", "ko,en").put("asrEngine", when {
+            // Translation output and speech input are separate. For a classic
+            // Korean caption promoted to dual output, preserve the user's fast
+            // Korean streaming recognizer. An explicit bilingual request (or
+            // multilingual preference) uses installed multilingual recognition.
+            // No cloud fallback or mutation of the user's normal ASR settings.
+            val koreanStream = request.promotedClassic && request.source == "ko-KR" &&
+                SpeechRounds.engine(settings) == "stream" && LocalModels.zipformer.installed(context)
+            val speech = JSONObject().put("asrLanguage", if (koreanStream) "ko" else "ko,en").put("asrEngine", when {
+                koreanStream -> "stream"
                 SpeechRounds.engine(settings) == "nemotron" && LocalModels.nemotron.installed(context) -> "nemotron"
                 LocalModels.senseVoice.installed(context) -> "local"
                 LocalModels.nemotron.installed(context) -> "nemotron"
@@ -155,7 +160,9 @@ internal class LiveTranslator(
                                 val id = java.util.UUID.randomUUID().toString()
                                 conversationTranslationId = id
                                 mediaTranslation.begin(id, MediaTranslationRoute.BILINGUAL)
+                                status = listening()
                                 nativePendingFinal?.let { (sequence, text) -> submitNativeTranslation(token, sequence, text) }
+                                changed()
                             } else {
                                 nativePendingFinal = null
                                 targetLine = ""; status = listening(); render(); changed()
