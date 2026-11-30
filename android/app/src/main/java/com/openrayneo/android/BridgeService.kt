@@ -1605,6 +1605,8 @@ internal class BridgeService : Service() {
                 if (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING) {
                     initialAssistantWake = null
                     clearEarlyNativeMenu("new connection")
+                    nativeSubtitleRequests.clear()
+                    nativeHintRequests.clear()
                     nativeMenuEvidence.clear()
                     resetNativeNavigationProbe()
                     // Authenticated BLE can report settings before FULL. Never
@@ -1661,8 +1663,12 @@ internal class BridgeService : Service() {
                     requests.disconnected(); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
                 }
                 if (previous.link.phase != LinkPhase.FULL && state.link.phase == LinkPhase.FULL) {
-                    nativeSubtitleRequests.clear()
-                    nativeHintRequests.clear()
+                    // Clear once on the new connection, not after an authenticated
+                    // early start/exit pair has already populated the SID sets.
+                    if (previous.link.phase != LinkPhase.CONNECTING) {
+                        nativeSubtitleRequests.clear()
+                        nativeHintRequests.clear()
+                    }
                     nativeWakeStatus = "현재 연결에서 아직 안경 깨우기 이벤트 없음"
                     capabilityStatus = "현재 연결의 SPP 협상 요청 미수신"
                     syncHostVisibility()
@@ -3181,8 +3187,9 @@ internal class BridgeService : Service() {
             conversations.state.running || conversations.state.stopping || translator.active || mediaCaptionState.busy ||
             prompterReserved || deviceSettings.state.initialization.recorder.occupied) return false
         val prior = earlyNativeMenu
-        if (prior?.frame?.protocol == frame.protocol && prior.sid == sid) return true // Do not extend the lifetime on retransmission.
+        if (prior != null && prior.frame.protocol == frame.protocol && prior.sid == sid) return true // Do not extend the lifetime on retransmission.
         clearEarlyNativeMenu("new menu request")
+        initialAssistantWake = null
         val pending = EarlyNativeMenu(frame, source, sid, SystemClock.elapsedRealtime())
         earlyNativeMenu = pending
         noteNativeMenu(frame.protocol, "시작 요청 수신 · 현재 연결/마이크 확인 대기")
@@ -3204,8 +3211,11 @@ internal class BridgeService : Service() {
         if (message.type == 3) {
             val pending = earlyNativeMenu
             val body = runCatching { JSONObject(message.json ?: "") }.getOrNull()
-            if (pending != null && pending.frame.protocol == frame.protocol && body?.optString("sid") == pending.sid &&
+            if (pending != null && pending.frame.protocol == frame.protocol && body != null && body.optString("sid") == pending.sid &&
                 body.optInt("reason_code", -1) in setOf(1, 2, 3, 4, 5, 6, 7, 10, 11, 14)) {
+                val cancelled = if (frame.protocol == 0x13) nativeSubtitleRequests else nativeHintRequests
+                cancelled.add(pending.sid)
+                if (cancelled.size > 64) cancelled.remove(cancelled.first())
                 clearEarlyNativeMenu("peer ended")
                 return true
             }
