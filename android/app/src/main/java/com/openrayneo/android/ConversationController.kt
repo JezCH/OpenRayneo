@@ -85,6 +85,17 @@ internal class ConversationController(private val context: Context, private val 
     private var roundId: String? = null
     private val pendingSentences = mutableListOf<SpeechSegment>()
     private val pendingAgent = mutableListOf<SpeechSegment>()
+    // A sentence final is not necessarily a native assistant turn final. Keep
+    // a bounded quiet window for adjacent finals and changing partials.
+    private var nativeBatchWake: String? = null
+    private var nativeBatchStart = 0L
+    private var nativeBatchChange = 0L
+    private var nativeBatchSize = 0
+    private var nativeBatchTimer: Runnable? = null
+    private fun resetNativeBatch() {
+        nativeBatchTimer?.let(worker::removeCallbacks); nativeBatchTimer = null
+        nativeBatchWake = null; nativeBatchStart = 0L; nativeBatchChange = 0L; nativeBatchSize = 0
+    }
     @Volatile private var agentContextGeneration = 0
     private var previous = emptyList<String>()
     private var previousReply = ""
@@ -175,7 +186,7 @@ internal class ConversationController(private val context: Context, private val 
             liveBackfill = false; replaying = false; replayFailed = false; tail?.close(); tail = null; cancelASR()
             resourcePauseReason = if (mode == ConversationMode.ENROLL) null else resourceConstraint(liveTranscriptOnly = only)
             deferredProcessing = mode != ConversationMode.ENROLL && (!SpeechRounds.ready(context, cfg) || resourcePauseReason != null)
-            pendingSentences.clear(); pendingAgent.clear(); dispatching = false; manualSpeakers.clear(); laneStarts.clear(); inputThrough.clear()
+            pendingSentences.clear(); pendingAgent.clear(); resetNativeBatch(); dispatching = false; manualSpeakers.clear(); laneStarts.clear(); inputThrough.clear()
             resamplers = List(2) { ConversationAudio() }; enrollmentTarget = target
             record = ConversationRecord(mode = mode, source = source, audioAnchors = listOf(AudioAnchor(0, System.currentTimeMillis())),
                 channelPolicy = "pending_actual_channels", audioPending = mode != ConversationMode.ENROLL && !only,
@@ -296,7 +307,13 @@ internal class ConversationController(private val context: Context, private val 
             }
         } }, if (state.source != ConversationSource.NATIVE || wake == null) null else { text -> worker.post {
             // Live partial for the native assistant page; the final sentence still goes through drainSentences.
-            if (token == generation && epoch == asrEpoch && state.running) partial?.invoke(text, wake)
+            if (token == generation && epoch == asrEpoch && state.running) {
+                if (wake == roundId && nativeBatchWake == wake && text.isNotBlank()) {
+                    nativeBatchChange = android.os.SystemClock.elapsedRealtime()
+                    drainAgent()
+                }
+                partial?.invoke(text, wake)
+            }
         } })
         rounds[round] = info; activeASR[channel] = round; round.start()
     }
@@ -316,6 +333,10 @@ internal class ConversationController(private val context: Context, private val 
             record = record?.let { it.copy(audioAnchors = it.audioAnchors.filter { a -> a.offsetMS != base / 16 } + AudioAnchor(base / 16, receivedAt)) }; saveRecord()
             if (liveBackfill) return@post
             engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
+            if (state.source == ConversationSource.NATIVE) {
+                resetNativeBatch()
+                pendingAgent.removeAll { it.roundId != wakeId }
+            }
             lanes().forEach { laneStarts[it] = base }
         } }
     }
@@ -385,6 +406,29 @@ internal class ConversationController(private val context: Context, private val 
     }
     private fun drainAgent() {
         if (dispatching || pendingAgent.isEmpty() || !state.running) return
+        if (state.source == ConversationSource.NATIVE) {
+            // Never combine old wake segments with a new command or include backfill.
+            pendingAgent.removeAll { it.roundId != roundId || it.processingMode == "backfill" }
+            val wake = roundId
+            if (wake == null || pendingAgent.isEmpty() || closing) { resetNativeBatch(); return }
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (nativeBatchWake != wake) {
+                resetNativeBatch(); nativeBatchWake = wake; nativeBatchStart = now; nativeBatchChange = now
+            }
+            if (nativeBatchSize != pendingAgent.size) { nativeBatchSize = pendingAgent.size; nativeBatchChange = now }
+            val delay = minOf(nativeBatchChange + 650L, nativeBatchStart + 2_000L) - now
+            if (delay > 0L) {
+                nativeBatchTimer?.let(worker::removeCallbacks)
+                val token = generation; val contextToken = agentContextGeneration
+                nativeBatchTimer = Runnable {
+                    nativeBatchTimer = null
+                    if (token == generation && contextToken == agentContextGeneration && roundId == wake) drainAgent()
+                }.also { worker.postDelayed(it, delay) }
+                return
+            }
+            resetNativeBatch()
+            pendingAgent.sortWith(compareBy({ it.beginMS }, { it.sourceChannel }))
+        }
         if (state.source == ConversationSource.ALWAYS_ON && !liveBackfill && !replaying && rounds.isNotEmpty()) return
         val input = pendingAgent.toList(); val token = generation; val source = state.source; val contextGeneration = agentContextGeneration
         val payload = modePolicy.input(source, input, repository.people, previous, previousReply).put("recordId", record?.id).put("recordRevision", record?.revision)
@@ -450,7 +494,7 @@ internal class ConversationController(private val context: Context, private val 
     private fun resumeLive() { try { beginBackfill(true) } catch (error: Exception) { pauseLive(error.message ?: "복구 초기화 실패") } }
     fun resetAgentConversation() {
         agentContextGeneration++
-        worker.post { previous = emptyList(); previousReply = ""; pendingAgent.clear(); dispatching = false }
+        worker.post { previous = emptyList(); previousReply = ""; pendingAgent.clear(); resetNativeBatch(); dispatching = false }
     }
     fun rememberReply(question: String, reply: String) {
         val contextGeneration = agentContextGeneration
@@ -509,7 +553,7 @@ internal class ConversationController(private val context: Context, private val 
             main.post { if (contextGeneration == agentContextGeneration) request(voice) }
         }
         transcriptStopReady = false
-        replaying = false; pendingSentences.clear(); pendingAgent.clear(); dispatching = false; engines.values.forEach { it.reset() }; manualSpeakers.clear(); closing = false
+        replaying = false; pendingSentences.clear(); pendingAgent.clear(); resetNativeBatch(); dispatching = false; engines.values.forEach { it.reset() }; manualSpeakers.clear(); closing = false
         publish(state.copy(running = false, stopping = false, reprocessing = false, liveTranscriptOnly = false, segments = finished?.segments.orEmpty(), activeRecord = null, records = repository.records, status = finalMessage))
         if (finished != null && finished.mode != ConversationMode.ENROLL && !finished.processingPending && finished.segments.isNotEmpty()) { enqueueSummary(finished.id, "record_end"); scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON) }
         val continuation = stopAfter; stopAfter = null; main.post { if (continuation != null) continuation() else stopped() }
