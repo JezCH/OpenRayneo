@@ -81,9 +81,10 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 })
         }
     }
-    val listScope = rememberCoroutineScope()
-    val savedRecordsIndex = 1 + (if (state.lastHint.isNotBlank()) 1 else 0) +
-        (if (state.running && state.segments.isNotEmpty()) 1 + minOf(12, state.segments.size) else 0)
+    // The memory tab is a library first. Recording setup/live transcript is a separate
+    // task, while the current session and emergency stop stay in the compact header.
+    var recordingExpanded by rememberSaveable { mutableStateOf(false) }
+    val liveRecording = state.running || state.stopping || s.alwaysOnResumePending
     val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
     val startReady = linked && state.modelReady && model.recommendedEditable &&
         !state.running && !state.stopping && !s.alwaysOnResumePending &&
@@ -103,19 +104,42 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         }) { Text("동의하고 시작") } },
         dismissButton = { TextButton(onClick = { pendingStart = null }) { Text("취소") } })
     LazyColumn(state = recordListState, modifier = Modifier.imePadding(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item {
-            OpticalHeroPanel {
-                OpticalWorkspaceHeading(if (state.running || state.stopping || s.alwaysOnResumePending) "현재 기록" else "새 기록", "기억 및 음성 기록", 2)
-                Text(recording(s).label, style = MaterialTheme.typography.labelLarge,
-                    color = if (recording(s).phase == SystemStatusPolicy.Phase.ACTIVE) OpticalActiveInk() else MaterialTheme.colorScheme.onSurfaceVariant)
+        item(key = "memory-workspace") {
+            OpticalWorkspaceHeading("기억", "저장된 기록 ${state.records.size}개", 2)
+            val status = recording(s)
+            if (liveRecording) {
+                OpticalPanel {
+                    Text("현재 기록", style = MaterialTheme.typography.titleSmall)
+                    Text(status.label, style = MaterialTheme.typography.titleMedium,
+                        color = when (status.phase) {
+                            SystemStatusPolicy.Phase.ACTIVE -> OpticalActiveInk()
+                            SystemStatusPolicy.Phase.ERROR -> MaterialTheme.colorScheme.error
+                            SystemStatusPolicy.Phase.BLOCKED -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        })
+                    ToolButton(onClick = { model.attempt { model.service().stopConversation() } },
+                        enabled = !state.stopping && s.available, modifier = Modifier.fillMaxWidth()) {
+                        Text(when {
+                            state.stopping -> "마무리 중…"
+                            s.alwaysOnResumePending -> "자동 재개 취소 및 기록 중지"
+                            state.reprocessing -> "재전사 중지"
+                            else -> "기록 및 음성 수신 중지"
+                        })
+                    }
+                    TextButton(onClick = { recordingExpanded = !recordingExpanded }) {
+                        Text(if (recordingExpanded) "현재 기록 접기" else "현재 대화 및 상세 보기")
+                    }
+                }
+            } else ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
+                modifier = Modifier.fillMaxWidth()) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }
+        }
+        if (recordingExpanded) item(key = "recording-workspace") {
+            OpticalPanel {
+                Text(if (liveRecording) "현재 기록 상세" else "새 기록 설정", style = MaterialTheme.typography.titleMedium)
                 if (!s.available) Note("서비스 상태를 확인하고 있습니다.")
-                TextButton(onClick = { listScope.launch { recordListState.scrollToItem(savedRecordsIndex) } },
-                    modifier = Modifier.fillMaxWidth()) { Text("저장된 기록 찾기 · ${state.records.size}개") }
-                if (!state.running && !state.stopping && !s.alwaysOnResumePending)
-                    Note("일상과 회의를 기록합니다. 참여자 동의와 장소의 보안 규칙을 먼저 확인하세요.")
+                if (!liveRecording) Note("일상과 회의를 기록합니다. 참여자 동의와 장소의 보안 규칙을 먼저 확인하세요.")
                 if (model.state.alwaysOnResumePending) {
                     Note("안경 연결이 끊겼습니다. 이번에 허용한 종일 일상 기록은 이전 기록 저장이 끝나고 같은 안경에 자동 재연결되면 이탈 시간과 관계없이 다시 시작합니다. 직접 중지하거나 서비스가 종료되면 재개하지 않습니다.")
-                    ToolButton(onClick = { model.attempt { model.service().stopConversation() } }) { Text("자동 재개 취소 및 기록 중지") }
                 } else if (!state.running && !state.stopping) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ConversationSource.entries.forEach { option -> FilterChip(source == option, { source = option }, label = { Text(when (option) { ConversationSource.ALWAYS_ON -> "종일 기록"; ConversationSource.REALTIME -> "실시간 힌트"; ConversationSource.NATIVE -> "음성 깨우기" }) }) }
@@ -147,7 +171,6 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     Text(if (state.reprocessing) "저장된 원본 재전사 중 · 새 녹음 아님" else recording(s).label + " · " + state.mode.title + " · 오디오 ${state.decodedSeconds.toInt()}초 수신")
                     if (state.activeRecord?.transcriptOnly == true) Note("기기 내장 전사 · 원본 음성 미보존")
                     if (state.voiceGate.isNotEmpty()) Text(state.voiceGate)
-                    ToolButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !state.stopping, modifier = Modifier.fillMaxWidth()) { Text(if (state.stopping) "마무리 중…" else if (state.reprocessing) "재전사 중지" else "기록 및 음성 수신 중지") }
                 }
                 Note(state.status)
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -159,10 +182,10 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 }
             }
         }
-        if (state.lastHint.isNotBlank()) item {
+        if (recordingExpanded && state.lastHint.isNotBlank()) item {
             ContentCard { Text("최근 짧은 힌트", style = MaterialTheme.typography.titleMedium); Text(state.lastHint) }
         }
-        if (state.running && state.segments.isNotEmpty()) {
+        if (recordingExpanded && state.running && state.segments.isNotEmpty()) {
             item { SectionLabel("현재 대화") }
             items(state.segments.takeLast(12), key = { it.id }) { segment -> SpeechRow(segment, state.people, state.activeRecord) { liveSpeaker = segment } }
         }
