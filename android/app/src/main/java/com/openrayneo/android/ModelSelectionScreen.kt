@@ -87,8 +87,10 @@ internal fun ModelSelectionScreen(model: AppModel) {
                     Note("인증 저장됨 · 실제 모델 응답 확인 별도")
                     info.email?.let { Note("계정: " + it) }
                     if (plan != null) Note("저장된 모델: " + plan.model)
-                    ToolOutlinedButton(onClick = { showAccountModels = !showAccountModels }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (showAccountModels) "모델 목록 접기" else "계정 모델 선택 · ${info.models.size}개")
+                    if (plan != null && info.models.isNotEmpty()) {
+                        ToolOutlinedButton(onClick = { showAccountModels = !showAccountModels }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (showAccountModels) "모델 목록 접기" else "계정 모델 선택 · ${info.models.size}개")
+                        }
                     }
                     if (showAccountModels || info.models.isEmpty() || plan == null) {
                     ToolOutlinedButton(onClick = { model.refreshSubscriptionModels() }, enabled = model.aiSwitchAllowed) { Text("계정 모델 목록 갱신") }
