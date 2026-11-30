@@ -41,11 +41,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         s.alwaysOnResumePending || c.stopping || c.running -> recording(s).label
         s.wakeActive -> "한국어 호출 대기 중"
         s.wakePending -> "한국어 호출 응답 대기 중"
-        s.mediaCaption.busy -> "미디어 자막 · " + s.mediaCaption.detail
-        s.captionActive && s.glasses.session?.nativePaused == true -> "주변 자막 일시정지"
-        s.translationActive && s.glasses.session?.nativePaused == true -> "실시간 번역 일시정지"
-        s.captionActive -> "실시간 자막 세션"
-        s.translationActive -> "실시간 번역 세션"
+        s.realtimeCaptionActive -> s.realtimeCaptionLabel
         s.teleprompter.active != null -> "프롬프터 사용 중"
         s.teleprompter.busy -> "프롬프터 준비 중"
         s.glasses.navigation.enabled -> "길 안내 중"
@@ -65,12 +61,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             add(HomeActivityAction(recording(s).label, if (c.stopping) "마무리 중…" else if (c.reprocessing) "재전사 중지" else "기록 중지", !c.stopping) { model.attempt { model.service().stopConversation() } })
         if (s.wakeActive || s.wakePending)
             add(HomeActivityAction(if (s.wakePending) "한국어 호출 응답 대기" else "한국어 호출 대기", "한국어 호출 중지") { model.attempt { model.service().cancelKoreanWake() } })
-        if (s.mediaCaption.busy)
-            add(HomeActivityAction("미디어 자막 · " + s.mediaCaption.detail, "미디어 자막 종료", s.mediaCaption.phase != MediaCapturePhase.STOPPING) { model.attempt { model.service().stopMediaCaption() } })
-        if (s.captionActive)
-            add(HomeActivityAction(if (s.glasses.session?.nativePaused == true) "주변 자막 일시정지" else "주변 자막 세션", "자막 종료") { model.attempt { model.service().stopCaption() } })
-        if (s.translationActive && !s.mediaCaption.busy)
-            add(HomeActivityAction(if (s.glasses.session?.nativePaused == true) "통역 일시정지" else "번역 세션", "번역 종료") { model.attempt { model.service().stopTranslation() } })
+        if (s.realtimeCaptionActive)
+            add(HomeActivityAction(s.realtimeCaptionLabel, "실시간 자막 종료", s.mediaCaption.phase != MediaCapturePhase.STOPPING) { model.attempt { model.service().stopRealtimeCaption() } })
         if (s.teleprompter.active != null || s.teleprompter.busy)
             add(HomeActivityAction(if (s.teleprompter.active != null) "프롬프터 사용 중" else "프롬프터 준비 중", "프롬프터 제어") { open("teleprompter") })
         if (s.glasses.navigation.enabled)
@@ -80,7 +72,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         if (s.migration.busy)
             add(HomeActivityAction("기록 이전 중", "기록 이전 확인") { open("record-migration") })
         if (s.mediaTranslation.preparing || s.offlinePreparing)
-            add(HomeActivityAction("번역 엔진 준비 중", "번역 준비 상태") { open(if (s.mediaTranslation.language == MediaTranslationRoute.BILINGUAL || s.offlinePreparing) "translation" else "media-captions") })
+            add(HomeActivityAction("번역 엔진 준비 중", "번역 준비 상태") { open("captions") })
         if (s.speechPlaying)
             add(HomeActivityAction("음성 재생 중", "음성 재생 중지") { model.attempt { model.service().speechOutput.stop() } })
         if (s.nativeWakeAvailable)
@@ -143,9 +135,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item {
             OpticalQuickPair(first = { tileModifier ->
-                OpticalQuickTile("영상 자막", "휴대폰 소리 번역", Icons.Outlined.GraphicEq, tileModifier) { open("media-captions") }
+                OpticalQuickTile("실시간 자막", "대화·번역·영상 자막", Icons.Outlined.GraphicEq, tileModifier) { open("captions") }
             }, second = { tileModifier ->
-                OpticalQuickTile("한영 통역", "안경 음성 번역", Icons.Outlined.Translate, tileModifier) { open("translation") }
+                OpticalQuickTile("길 안내", "도보 경로", Icons.Outlined.NearMe, tileModifier) { open("navigation") }
             })
         }
         if (s.available && activityActions.size > 1) item {
@@ -275,25 +267,18 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val s = model.state
     val visible = s.available
     val recordingStatus = if (visible && (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending)) recording(s).label else null
-    val translationPreparing = visible && s.mediaTranslation.preparing && s.mediaTranslation.language == MediaTranslationRoute.BILINGUAL
     var query by rememberSaveable { mutableStateOf("") }
     val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     val groups = listOf(
-        "자막 및 번역" to listOf(
-                ToolDestination("유튜브·영상 자막", "휴대폰 영상 소리 → 원문 또는 한국어 자막", Icons.Outlined.GraphicEq, status = when {
+        "자막" to listOf(
+            ToolDestination("실시간 자막", "안경 마이크 · YouTube · 미디어 · 원문 · 번역 · 통역", Icons.Outlined.GraphicEq,
+                status = when {
                     !visible -> null
-                    s.mediaCaption.busy -> s.mediaCaption.detail
-                    s.mediaTranslation.preparing && !translationPreparing -> "번역 준비 중"
+                    s.realtimeCaptionActive -> s.realtimeCaptionLabel
+                    s.mediaTranslation.preparing || s.offlinePreparing -> "번역 준비 중"
                     else -> null
-                }) { open("media-captions") },
-                ToolDestination("주변 대화 자막", "안경 마이크로 듣고 글자로 표시", Icons.Outlined.GraphicEq, status = if (visible && s.captionActive) s.glasses.displayDescription else null) { open("captions") },
-                ToolDestination("주변 대화 번역", "한국어 ↔ 영어 · 기본 내장 모델", Icons.Outlined.Translate, status = when {
-                    !visible -> null
-                    s.translationActive && !s.captionActive && !s.mediaCaption.busy -> s.glasses.displayDescription
-                    translationPreparing || s.offlinePreparing -> "번역 준비 중"
-                    else -> null
-                }) { open("translation") },
-            ),
+                }) { open("captions") },
+        ),
         "AI 및 기록" to listOf(
                 ToolDestination("한국어 호출", "내 호출어 설정 · 듣기 시작/중지", Icons.Outlined.Mic, status = when {
                     !visible -> null
@@ -341,109 +326,6 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
         }
         item { Note("안경 화면과 마이크를 공유하는 기능은 동시에 사용하지 못할 수 있습니다. 실행 중인 기능은 홈에서 중지하세요.") }
     }
-}
-
-@Composable
-internal fun TranslationToolScreen(model: AppModel) {
-    val s = model.state
-    var confirm by remember { mutableStateOf(false) }
-    var mode by remember { mutableStateOf("bundled") }
-    val bundled = mode == "bundled"
-    val local = mode == "external"
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var pendingStart by remember { mutableStateOf(false) }
-    val mt = s.mediaTranslation
-    var address by remember { mutableStateOf(model.config.optString("offlineTranslationUrl").ifBlank { "http://127.0.0.1:8080/v1" }) }
-    var translationModel by remember { mutableStateOf(model.config.optString("offlineTranslationModel")) }
-    var localKey by remember { mutableStateOf(model.config.optString("offlineTranslationKey")) }
-    val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") && translationModel.trim() == model.config.optString("offlineTranslationModel") && localKey.trim() == model.config.optString("offlineTranslationKey")
-    val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
-    val problem = if (s.translationActive) null else if (!s.available) "연결 서비스 준비 중" else
-        if (local && !prepared) "저장된 로컬 번역 모델 연결을 먼저 확인하세요" else
-            runCatching { model.service().checkTranslation(local, bundled, requirePrepared = false) }.exceptionOrNull()?.let { it.message ?: "번역 준비 상태 확인 실패" }
-    LaunchedEffect(pendingStart, mt.phase, mt.language, bundled, s.available) {
-        if (!pendingStart) return@LaunchedEffect
-        if (!bundled || !s.available) { pendingStart = false; return@LaunchedEffect }
-        if (mt.preparing) return@LaunchedEffect
-        pendingStart = false
-        val lifecycle = (context as? androidx.lifecycle.LifecycleOwner)?.lifecycle
-        if (mt.readyFor(MediaTranslationRoute.BILINGUAL) && lifecycle?.currentState == androidx.lifecycle.Lifecycle.State.RESUMED)
-            model.attempt { model.service().startTranslation(bundled = true) }
-        else if (mt.readyFor(MediaTranslationRoute.BILINGUAL))
-            model.notice = "내장 통역 준비 완료 · 화면에서 다시 시작하세요."
-    }
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { OpticalPanel {
-            Text(if (s.translationActive) "현재 통역 세션" else "한국어 ↔ 영어", style = MaterialTheme.typography.headlineSmall)
-            Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
-            Note(s.translationStatus)
-            if (s.translationActive) {
-                Note("음성 수신: " + s.glasses.audio.detail)
-                Note("표시 세션: " + s.glasses.displayDescription + " · 실제 안경 표시 별도 확인")
-            }
-            if (!s.translationActive) {
-                SectionLabel("번역 방식")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(bundled, { mode = "bundled" }, enabled = !mt.preparing); Text("앱 내장 한영 통역")
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(local, { mode = "external" }, enabled = !mt.preparing); Text("외부 로컬 서버 (고급)")
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(mode == "cloud", { mode = "cloud" }, enabled = !mt.preparing); Text("기존 AI 번역 (고급)")
-                }
-                if (bundled) {
-                    Note("안경 마이크의 한국어·영어를 인식하여 양방향 번역합니다. 별도 모델 설치·서버·인터넷이 필요하지 않습니다.")
-                    if (mt.language == MediaTranslationRoute.BILINGUAL) Note(mt.detail)
-                    if (pendingStart && mt.preparing) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        ToolOutlinedButton(onClick = { pendingStart = false; model.attempt { model.service().cancelMediaTranslationPreparation() } }) { Text("시작 취소") }
-                    }
-                } else if (local) {
-                    Note(s.offlineStatus)
-                    OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), label = { Text("휴대폰 로컬 서버 주소") }, singleLine = true)
-                    OutlinedTextField(translationModel, { translationModel = it }, Modifier.fillMaxWidth(), label = { Text("로컬 모델 이름") }, singleLine = true)
-                    OutlinedTextField(localKey, { localKey = it }, Modifier.fillMaxWidth(), label = { Text("로컬 API 키 (선택)") }, singleLine = true,
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-                    ToolOutlinedButton(onClick = {
-                        model.saveConfig(mapOf("offlineTranslationUrl" to address, "offlineTranslationModel" to translationModel, "offlineTranslationKey" to localKey))
-                        model.attempt {
-                            check(address.trim() == model.config.optString("offlineTranslationUrl") &&
-                                translationModel.trim() == model.config.optString("offlineTranslationModel") &&
-                                localKey.trim() == model.config.optString("offlineTranslationKey")) { "로컬 번역 설정 저장 실패" }
-                            model.service().translator.offline.prepare(model.config)
-                        }
-                    }, enabled = !s.offlinePreparing && translationModel.isNotBlank()) { Text("로컬 모델 연결 시험") }
-                    Note("휴대폰에서 실행 중인 llama.cpp 호환 번역 모델이 필요합니다. SenseVoice 또는 Nemotron 로컬 음성 모델과 함께 사용합니다. 이 앱은 127.0.0.1에만 연결합니다. 로컬 서버 자체가 클라우드를 중계하지 않는지 확인하세요. 이 선택은 별도의 로컬 서버를 계속 이용하려는 경우에만 사용합니다.")
-                } else Note("설정된 ASR 및 AI 서비스에 발화가 전달될 수 있으며 비용이 발생할 수 있습니다.")
-            }
-            if (s.wakeActive || s.wakePending) Note("한국어 호출을 먼저 종료하세요.")
-            else if (s.mediaCaption.busy) Note("미디어 자막을 먼저 종료하세요.")
-            else if (s.captionActive) Note("실시간 자막을 먼저 종료하세요.")
-            else if (s.translationActive) ToolButton(onClick = { model.attempt { model.service().stopTranslation() } }, modifier = Modifier.fillMaxWidth()) { Text("번역 종료") }
-            else {
-                problem?.let { Note("시작할 수 없는 이유: " + it) }
-                ToolButton(onClick = { confirm = true }, enabled = problem == null && !pendingStart && !mt.preparing, modifier = Modifier.fillMaxWidth()) { Text(if (pendingStart) "통역 준비 중…" else "번역 시작") }
-            }
-            if (!linked) Note("먼저 안경을 연결하세요.")
-        } }
-        item { GlassesOutputPreview(s.glasses) }
-    }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("실시간 번역을 시작할까요?") },
-        text = { Text(if (bundled) "안경 마이크와 앱 내장 음성·번역 모델을 사용합니다. 인터넷으로 발화를 보내거나 녹음을 저장하지 않습니다. 참여자 동의와 장소 보안 규칙을 확인하세요." else if (local) "로컬 음성 인식과 휴대폰 내 모델 서버를 사용합니다. 서버의 오프라인 설정을 확인하세요. 다른 기록과 화면 기능은 먼저 종료해야 합니다. 참여자 동의와 장소 보안 규칙을 확인하세요." else "다른 기록과 화면 기능은 먼저 종료해야 하며 음성 및 텍스트가 설정된 서비스로 전송될 수 있습니다. 참여자 동의와 이용량을 확인하세요.") },
-        confirmButton = { TextButton(enabled = problem == null && !s.translationActive,
-            onClick = {
-                confirm = false
-                model.attempt {
-                    if (bundled && !mt.readyFor(MediaTranslationRoute.BILINGUAL)) {
-                        model.service().checkTranslation(false, bundled = true, requirePrepared = false)
-                        model.service().prepareMediaTranslation(MediaTranslationRoute.BILINGUAL)
-                        pendingStart = true
-                    } else model.service().startTranslation(local, bundled)
-                }
-            }) { Text("동의하고 시작") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("취소") } })
 }
 
 /** Explicitly yield our transport; never infer or change another app's connection. */
@@ -535,53 +417,4 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
             ConnectionReleaseControls(model)
         } }
     }
-}
-
-@Composable
-internal fun CaptionToolScreen(model: AppModel, voiceSettings: () -> Unit, mediaCaptions: () -> Unit) {
-    val s = model.state
-    val context = model.getApplication<android.app.Application>()
-    val config = model.config
-    val localReady = SpeechRounds.model(config) != null && SpeechRounds.ready(context, config)
-    val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
-    val busy = s.translationActive || s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending ||
-        s.glasses.intent != DisplayIntent.Idle || s.glasses.session != null || s.glasses.navigation.enabled ||
-        s.teleprompter.active != null || s.teleprompter.busy || s.nativeWakeAvailable || s.phoneRunning || s.computerRunning
-    var confirm by remember { mutableStateOf(false) }
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { OpticalPanel {
-            Text(if (s.captionActive) "현재 주변 자막 세션" else "안경 마이크 자막 시작", style = MaterialTheme.typography.headlineSmall)
-            Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
-            Note(s.captionStatus)
-            if (s.captionActive) {
-                ToolButton(onClick = { model.attempt { model.service().stopCaption() } }, modifier = Modifier.fillMaxWidth()) { Text("주변 자막 종료") }
-                Note("음성 수신: " + s.glasses.audio.detail)
-                Note("표시 세션: " + s.glasses.displayDescription + " · 실제 안경 표시 별도 확인")
-            }
-            else {
-                if (!linked) Note("먼저 안경을 연결하세요.")
-                if (!localReady) {
-                    Note("기기 내장 음성 모델을 선택하고 설치해야 합니다. 클라우드로 자동 전환하지 않습니다.")
-                    ToolOutlinedButton(onClick = voiceSettings) { Text("음성 인식 설정") }
-                }
-                if (busy) Note("다른 기록·안경 화면·AI 작업을 먼저 종료하세요.")
-                ToolButton(onClick = { confirm = true }, enabled = linked && localReady && !busy, modifier = Modifier.fillMaxWidth()) { Text("자막 시작") }
-            }
-            Note("안경 마이크로 들은 말을 휴대폰의 로컬 음성 모델로 인식해 안경에 표시합니다. 번역·AI 요청·대화 기록 저장을 하지 않습니다. 모델을 내려받은 후에는 네트워크 없이 사용할 수 있습니다.")
-        } }
-        item { GlassesOutputPreview(s.glasses) }
-        item { ContentCard {
-            Text("휴대폰 재생음 자막", style = MaterialTheme.typography.titleMedium)
-            Note("유튜브나 이어폰의 내부 재생음을 자막으로 보려면 미디어 자막을 사용하세요.")
-            ToolOutlinedButton(onClick = mediaCaptions, modifier = Modifier.fillMaxWidth()) { Text("유튜브·미디어 자막 열기") }
-        } }
-    }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("실시간 자막을 시작할까요?") },
-        text = { Text("안경 마이크를 사용합니다. 원문과 음성은 저장하지 않지만 주변 참여자의 동의와 장소 보안 규칙을 확인하세요.") },
-        confirmButton = { TextButton(enabled = linked && localReady && !busy, onClick = {
-            confirm = false
-            model.attempt { model.service().startCaption() }
-        }) { Text("동의하고 시작") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("취소") } })
 }

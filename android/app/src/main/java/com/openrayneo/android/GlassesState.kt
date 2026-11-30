@@ -103,7 +103,7 @@ internal sealed interface GlassesEvent {
     data object PauseDisplay : GlassesEvent
     data object OpenStandby : GlassesEvent
     data object StartTranslation : GlassesEvent
-    data class StartNativeSubtitle(val request: NativeSubtitleStart) : GlassesEvent
+    data class StartNativeSubtitle(val request: NativeSubtitleStart, val media: Boolean = false) : GlassesEvent
     data class StartNativeHint(val request: NativeHintStart) : GlassesEvent
     data object StartCaption : GlassesEvent
     data object StartMediaCaption : GlassesEvent

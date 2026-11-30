@@ -157,9 +157,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                     if (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending) pendingNavigation = key
                     else model.attempt { model.service().followNavigation(key) }
                 }, { devices = true })
-                "translation" -> TranslationToolScreen(model)
-                "media-captions" -> MediaCaptionScreen(model, actions.mediaCaption, { openRoute("voice-settings") }, { devices = true })
-                "captions" -> CaptionToolScreen(model, { openRoute("voice-asr") }, { openRoute("media-captions") })
+                "translation", "media-captions", "captions" -> RealtimeCaptionScreen(model, actions.mediaCaption, { openRoute("voice-asr") }, { devices = true })
                 "korean-wake" -> KoreanWakeScreen(model, { openRoute("voice-asr") }, { openRoute("device-settings") })
                 "korean-glyphs" -> KoreanGlyphScreen(model)
                 "phone-notifications" -> PhoneNotificationScreen(model, actions)
@@ -322,24 +320,11 @@ private fun GlassesScreen(
                     }
                     if (model.state.wakeActive || model.state.wakePending)
                         TextButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("한국어 호출 중지") }
-                    if (model.state.captionActive)
-                        TextButton(onClick = { model.attempt { model.service().stopCaption() } }) { Text("실시간 자막 종료") }
-                    if (!model.state.translationActive)
-                        ToolOutlinedButton(
-                            onClick = { configure("translation") }
-                        ) {
-                            Text("실시간 번역 (한국어 ↔ 영어)")
-                        }
-                    if (model.state.mediaCaption.busy) {
-                        Note(model.state.mediaCaption.detail)
-                        TextButton(onClick = { model.attempt { model.service().stopMediaCaption() } }) { Text("미디어 자막 종료") }
-                    } else if (model.state.translationActive && !model.state.captionActive && !model.state.wakeActive) {
-                        Note("실시간 번역 (한국어 ↔ 영어): ${model.state.translationStatus}")
-                        TextButton(onClick = { model.attempt { model.service().stopTranslation() } }) {
-                            Text("번역 종료")
-                        }
-                    } else if (model.state.translationStatus != "실시간 번역 꺼짐") Note(model.state.translationStatus)
-                    if (!model.state.mediaCaption.busy && state.session?.mode == PageMode.PROMPT && state.session.phase == PagePhase.READY)
+                    if (model.state.realtimeCaptionActive) {
+                        Note(model.state.realtimeCaptionLabel)
+                        TextButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }) { Text("실시간 자막 종료") }
+                    } else ToolOutlinedButton(onClick = { configure("captions") }) { Text("실시간 자막") }
+                    if (!model.state.realtimeCaptionActive && state.session?.mode == PageMode.PROMPT && state.session.phase == PagePhase.READY)
                         TextButton(onClick = { model.attempt { model.service().clearDisplay() } }) {
                             Text("화면 지우기 (음성 수신 유지)")
                         }

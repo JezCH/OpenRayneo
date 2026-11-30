@@ -1490,7 +1490,7 @@ internal class BridgeService : Service() {
                 current.nativePaused && current.phase != PagePhase.CLOSING &&
                 audioOwner == null && !prompterReserved && !deviceSettings.state.initialization.recorder.occupied &&
                 !voiceTransport.nativeActive && voiceTransport.source == null && !speechOutput.speaking &&
-                deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true &&
+                (!current.receivesGlassesAudio || deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true) &&
                 ((current.nativeSubtitle != null && state.intent == DisplayIntent.Translation && translator.active) ||
                     (current.nativeHint != null && state.intent == DisplayIntent.PromptStandby &&
                         conversations.state.running && !conversations.state.stopping &&
@@ -3067,7 +3067,41 @@ internal class BridgeService : Service() {
         }
     }
     fun pausePrompt() { stopConversation(); dispatch(GlassesEvent.PauseDisplay) }
-    fun startCaption() = startCaptionMode(false, false)
+    fun checkRealtimeCaption(request: RealtimeCaptionRequest, requirePrepared: Boolean = true) {
+        when (request) {
+            RealtimeCaptionRequest.AmbientOriginal -> {
+                check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
+                requirePrompterFree(); requireCaptureFree()
+                check(!migration.state.busy && !reconnectCapture.pending && wakeRequest == null &&
+                    state.intent == DisplayIntent.Idle && state.session == null && state.ownership == DisplayOwnership.APP &&
+                    !state.navigation.enabled && audioOwner == null && !agent.running && !codex.running &&
+                    !speechOutput.speaking && !translator.mediaTranslation.state.preparing) {
+                    "현재 기록·화면·AI 작업을 먼저 종료하세요"
+                }
+                translator.captionConfig(settings.read())
+            }
+            is RealtimeCaptionRequest.AmbientTranslation -> checkTranslation(request.local, request.bundled, requirePrepared)
+            is RealtimeCaptionRequest.Media -> checkMediaCaption(request.options, requirePrepared)
+        }
+    }
+
+    fun startRealtimeCaption(request: RealtimeCaptionRequest, resultCode: Int? = null, consent: Intent? = null) {
+        checkRealtimeCaption(request)
+        when (request) {
+            RealtimeCaptionRequest.AmbientOriginal -> startCaptionMode(false, false)
+            is RealtimeCaptionRequest.AmbientTranslation -> startTranslation(request.local, request.bundled)
+            is RealtimeCaptionRequest.Media -> startMediaCaption(request.options, checkNotNull(resultCode), checkNotNull(consent))
+        }
+    }
+
+    fun stopRealtimeCaption() {
+        // The separate Korean wake/Answer path is not a caption session.
+        if (translator.wakeActive) return
+        if (mediaCaptionState.busy || translator.active && state.intent == DisplayIntent.Translation) stopTranslation()
+        else if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
+    }
+
+    fun startCaption() = startRealtimeCaption(RealtimeCaptionRequest.AmbientOriginal)
 
     /** A native menu request is a bounded foreground feature session, never an automatic reconnect recording. */
     private fun handleNativeMenuFrame(frame: ProtocolCodec.Frame, source: String): Boolean {
@@ -3241,7 +3275,16 @@ internal class BridgeService : Service() {
         mediaCaptionState = MediaCaptionState(MediaCapturePhase.STARTING, id, options, "미디어 캡처 준비 중")
         try {
             translator.startMediaCaption(id, options)
-            dispatch(GlassesEvent.StartMediaCaption)
+            // Media is the same native subtitle display, but never consumes the glasses microphone.
+            val language = when (options.language) {
+                "en" -> "en-US"; "ja" -> "ja-JP"; "zh" -> "zh-CN"; else -> "ko-KR"
+            }
+            val translated = MediaTranslationRoute.required(options.language, options.translateToKorean)
+            // The verified bilingual native contract is ko/en. Other translated media
+            // display the translated line in classic mode; the phone retains both lines.
+            val subtitle = if (translated && options.language == "en") NativeSubtitleStart.phone(language, "ko-KR")
+                else NativeSubtitleStart.phone(if (translated) "ko-KR" else language)
+            dispatch(GlassesEvent.StartNativeSubtitle(subtitle, media = true))
             check(mediaCaptionState.id == id && mediaCaptionState.phase == MediaCapturePhase.STARTING && state.mediaCaptionMode) {
                 "안경 자막 화면을 시작하지 못했습니다"
             }
@@ -3341,7 +3384,13 @@ internal class BridgeService : Service() {
             wakeResult = "호출 대기 · ${options.listenSeconds}초 · " + options.phrases.joinToString(" / ")
             translator.startWake(config, keyword) { question -> handleKoreanWake(question, allowAI) }
         } else translator.start(config, captions = true)
-        dispatch(GlassesEvent.StartCaption)
+        if (wake) dispatch(GlassesEvent.StartCaption)
+        else {
+            dispatch(GlassesEvent.StartNativeSubtitle(NativeSubtitleStart.phone(NativeSpeechLanguage.source(config))))
+            if (state.session?.nativeSubtitle?.phoneOriginated != true) {
+                translator.stop(); error("실시간 자막 화면을 시작하지 못했습니다")
+            }
+        }
         if (wake && translator.wakeActive) dispatch(GlassesEvent.TranslationText(TranslationView("한국어 호출 대기", KoreanWakeOptions.from(config.optString("wakePhrases"), config.optString("wakeSeconds"), config.optString("wakeFollowSeconds")).phrases.first() + ", 질문하세요")))
     }
     fun stopCaption() { if (translator.active && translator.captionOnly) stopTranslation() }
@@ -3565,8 +3614,8 @@ internal class BridgeService : Service() {
         conversationOwnsDisplay = false
         try {
             translator.start(settings.read(), local = local, bundled = bundled)
-            dispatch(GlassesEvent.StartTranslation)
-            check(translator.active && state.intent == DisplayIntent.Translation) { "번역 화면을 시작하지 못했습니다" }
+            dispatch(GlassesEvent.StartNativeSubtitle(NativeSubtitleStart.phone("ko-KR", "en-US")))
+            check(translator.active && state.intent == DisplayIntent.Translation && state.session?.nativeSubtitle?.phoneOriginated == true) { "번역 화면을 시작하지 못했습니다" }
         } catch (error: Exception) {
             translator.stop(error.message ?: "번역 시작 실패")
             if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)

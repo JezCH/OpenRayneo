@@ -21,9 +21,9 @@ internal object CompanionRoutePolicy {
         "agent-api" to "AI 연결 및 동기화",
         "navigation" to "길 안내",
         "display-controls" to "안경 화면 및 오디오",
-        "translation" to "실시간 번역",
-        "captions" to "주변 대화 자막",
-        "media-captions" to "유튜브·미디어 자막",
+        "translation" to "실시간 자막",
+        "captions" to "실시간 자막",
+        "media-captions" to "실시간 자막",
         "korean-wake" to "한국어 호출",
         "korean-glyphs" to "한글 표시 검사",
         "phone-notifications" to "휴대폰 알림",
@@ -39,8 +39,9 @@ internal object CompanionRoutePolicy {
 
     fun open(stack: List<String>, target: String, validation: Boolean = false): List<String> {
         if (title(target, validation) == null) return stack
-        val existing = stack.indexOf(target)
-        return if (existing >= 0) stack.take(existing + 1) else stack + target
+        val canonical = if (target in setOf("translation", "media-captions")) "captions" else target
+        val existing = stack.indexOfFirst { it == canonical || (canonical == "captions" && it in setOf("translation", "media-captions")) }
+        return if (existing >= 0) stack.take(existing) + canonical else stack + canonical
     }
 
     fun back(stack: List<String>): List<String> = stack.dropLast(1)

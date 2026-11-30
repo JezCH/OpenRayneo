@@ -98,7 +98,15 @@ internal data class CompanionState(
     val notificationReadStatus: String = "알림 리스너 서비스 대기 중",
     val notificationSnapshotAt: Long = 0,
     val notificationReadPhase: NotificationReadPhase = NotificationReadPhase.DISCONNECTED,
-)
+) {
+    val realtimeCaptionActive get() = translationActive && !wakeActive
+    val realtimeCaptionLabel get() = "실시간 자막 · " + when {
+        glasses.session?.nativePaused == true -> "일시정지"
+        mediaCaption.busy -> if (mediaCaption.options.scope == MediaCaptionScope.YOUTUBE) "YouTube" else "휴대폰 재생음"
+        captionActive -> "주변 대화 원문"
+        else -> "주변 대화 번역"
+    }
+}
 
 internal class AppModel(application: Application) : AndroidViewModel(application) {
     private val context = application

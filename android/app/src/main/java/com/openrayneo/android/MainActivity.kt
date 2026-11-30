@@ -141,7 +141,7 @@ internal class MainActivity : ComponentActivity() {
         pendingMediaCaption = null
         val data = result.data
         if (options != null && result.resultCode == RESULT_OK && data != null)
-            model.attempt { model.service().startMediaCaption(options, result.resultCode, data) }
+            model.attempt { model.service().startRealtimeCaption(RealtimeCaptionRequest.Media(options), result.resultCode, data) }
         else if (result.resultCode == RESULT_OK) model.error = "미디어 자막 요청이 변경되었습니다. 다시 시작하세요."
         else model.notice = "미디어 캡처 승인이 취소되었습니다."
     }
@@ -157,7 +157,7 @@ internal class MainActivity : ComponentActivity() {
     }
     private fun requestMediaCaption(options: MediaCaptionOptions) = model.attempt {
         check(pendingMediaCaption == null) { "시스템 캡처 승인 대기 중입니다." }
-        model.service().checkMediaCaption(options)
+        model.service().checkRealtimeCaption(RealtimeCaptionRequest.Media(options))
         pendingMediaCaption = options
         try {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) launchMediaConsent()
