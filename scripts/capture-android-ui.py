@@ -162,6 +162,26 @@ def seek_label(root, token, size, direction=1, steps=14):
         _, root = tree()
     raise RuntimeError(f"action not reachable: {token}")
 
+def seek_exact_action(root, token, size, direction=1, steps=20):
+    # Do not tap prose that happens to contain a category label.
+    # Resolve the actual clickable ancestor and require meaningful visible bounds.
+    width, _ = map(int, size.split("x"))
+    for _ in range(steps):
+        parents = {child: parent for parent in root.iter() for child in parent}
+        for node in matching_nodes(root, token):
+            if token not in (node.get("text"), node.get("content-desc")):
+                continue
+            current = node
+            while current is not None and current.get("clickable") != "true":
+                current = parents.get(current)
+            if current is not None and current.get("enabled") == "true":
+                x1, y1, x2, y2 = bounds(current)
+                if x2 - x1 >= width * .08 and y2 - y1 >= width * .06:
+                    return current, root
+        scroll_content(root, size, direction)
+        _, root = tree()
+    raise RuntimeError(f"exact clickable action not reachable: {token}")
+
 def check_ai_edit(root, size, scale, out, case):
     # Require a usable visible field, not just a clipped accessibility node.
     width, height = map(int, size.split("x"))
@@ -252,6 +272,112 @@ def check_navigation_task(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.7)
 
+def check_recovery(root, size, out, case):
+    node, _ = seek_label(root, "연결 문제 해결", size)
+    tap_node(node)
+    try:
+        raw, root = tree()
+        assert matching_nodes(root, "현재 연결 상태"), "connection overview not visible"
+        _, root = seek_label(root, "다음 조치", size)
+        save_check(out, case + "-recovery", raw)
+        assert not matching_nodes(root, "시험 A 시작"), "developer trial expanded by default"
+        node, _ = seek_label(root, "진단 보고서 만들기", size)
+        tap_node(node)
+        _, root = tree()
+        _, root = seek_label(root, "진단 보고서 미리보기", size)
+        raw, _ = tree()
+        save_check(out, case + "-recovery-export", raw)
+        node, _ = seek_label(root, "진단 보고서 접기", size, direction=-1)
+        tap_node(node)
+        _, root = tree()
+        assert not matching_nodes(root, "진단 보고서 미리보기"), "report options did not collapse"
+        node, _ = seek_label(root, "연결 비교 시험 열기", size, steps=22)
+        tap_node(node)
+        _, root = tree()
+        _, root = seek_label(root, "시험 A 시작", size)
+        raw, _ = tree()
+        save_check(out, case + "-recovery-trial", raw)
+        return {"normal_recovery": True, "report_disclosure": True, "trial_disclosure": True}
+    finally:
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.8)
+
+def selected_label(root, token):
+    parents = {child: parent for parent in root.iter() for child in parent}
+    for node in matching_nodes(root, token):
+        current = node
+        while current is not None:
+            if current.get("selected") == "true" or current.get("checked") == "true":
+                return True
+            current = parents.get(current)
+    return False
+
+def check_settings_tasks(root, size, out, case):
+    gear = [n for n in root.iter("node") if n.get("package") == PACKAGE
+            and n.get("content-desc") == "설정"]
+    assert gear, "global settings not found"
+    tap_node(gear[0])
+    _, root = tree()
+    node, _ = seek_label(root, "모델 선택", size)
+    tap_node(node)
+    try:
+        _, root = tree()
+        _, root = seek_label(root, "현재 선택한 모델", size)
+        node, _ = seek_label(root, "API 모델", size)
+        tap_node(node)
+        _, root = tree()
+        node, _ = seek_label(root, "GPT 연결 설정", size)
+        tap_node(node)
+        raw, root = tree()
+        assert matching_nodes(root, "개인 API Key"), "GPT credential editor not reached"
+        save_check(out, case + "-model-api-editor", raw)
+        node, _ = seek_label(root, "취소", size)
+        tap_node(node)
+        raw, root = tree()
+        _, root = seek_label(root, "기존 연결 방식", size, direction=-1)
+        save_check(out, case + "-model-unchanged", tree()[0])
+    finally:
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.8)
+    _, root = tree()
+    node, _ = seek_label(root, "내장 음성 모델 · 언어 · 기억 및 요약", size)
+    tap_node(node)
+    try:
+        _, root = tree()
+        node, root = seek_label(root, "일본어", size)
+        tap_node(node)
+        _, root = tree()
+        assert selected_label(root, "일본어"), "answer language draft selection not observed"
+        node, _ = seek_exact_action(root, "음성 모델", size, direction=-1)
+        tap_node(node)
+        raw, root = tree()
+        save_check(out, case + "-voice-category-after-tap", raw)
+        assert selected_label(root, "음성 모델"), "ASR category did not become selected"
+        _, root = seek_label(root, "안경 음성 인식 모델", size)
+        save_check(out, case + "-voice-asr-category", tree()[0])
+        node, _ = seek_exact_action(root, "언어·재생", size, direction=-1)
+        tap_node(node)
+        raw, root = tree()
+        save_check(out, case + "-voice-language-after-tap", raw)
+        assert selected_label(root, "언어·재생"), "language category did not become selected"
+        _, root = seek_label(root, "일본어", size)
+        assert selected_label(root, "일본어"), "voice draft lost on category change"
+        save_check(out, case + "-voice-draft-preserved", tree()[0])
+        # Restore the test draft without invoking persistent save.
+        node, _ = seek_label(root, "기본 한국어로 복원", size)
+        tap_node(node)
+        return {"model_browse_without_change": True, "credential_editor_cancelled": True,
+                "voice_category_switch": True, "voice_draft_preserved": True}
+    except (AssertionError, RuntimeError, subprocess.SubprocessError):
+        raw, _ = tree()
+        save_check(out, case + "-voice-failure-before-back", raw)
+        raise
+    finally:
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.8)
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.8)
+
 def launch(appearance, size, density, scale):
     adb("shell", "am", "force-stop", PACKAGE)
     adb("shell", "wm", "size", size)
@@ -268,6 +394,7 @@ def main():
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--task-first", action="store_true", help="check task-first memory and navigation UX")
     p.add_argument("--ai-edit", action="store_true", help="verify focused input and draft retention without sending")
+    p.add_argument("--settings-ux", action="store_true", help="exercise recovery, model browsing and voice category changes")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
@@ -352,6 +479,20 @@ def main():
                         print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                         raw, _ = tree()
                         save_check(a.out, case + "-" + check + "-failure", raw)
+                if a.settings_ux and index == 4 and case == "dark-393dp":
+                    for check, action in (("recovery-disclosure", check_recovery),
+                                          ("model-voice-settings", check_settings_tasks)):
+                        try:
+                            _, root = tree()
+                            result = action(root, size, a.out, case)
+                            checks.append({"case": case, "check": check, "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                            raw, _ = tree()
+                            save_check(a.out, case + "-" + check + "-failure", raw)
     finally:
         (a.out / "manifest.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
         (a.out / "interaction-checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
@@ -362,7 +503,7 @@ def main():
         except (OSError, subprocess.SubprocessError):
             pass
     assert len(evidence) == 15, f"captured only {len(evidence)} screens"
-    expected_checks = (11 if a.task_first else 6) + (3 if a.ai_edit else 0)
+    expected_checks = (11 if a.task_first else 6) + (3 if a.ai_edit else 0) + (2 if a.settings_ux else 0)
     assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 

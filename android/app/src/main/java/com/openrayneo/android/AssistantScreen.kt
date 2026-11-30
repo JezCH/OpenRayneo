@@ -248,7 +248,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
                 }
                 Row(
-                    verticalAlignment = Alignment.Bottom,
+                    verticalAlignment = if (constrained && keyboardVisible) Alignment.CenterVertically else Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TextField(
@@ -256,7 +256,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         { if (mobile) model.phoneDraft = it else model.computerDraft = it },
                         Modifier.weight(1f),
                         placeholder = { Text(if (mobile) (if (executeTask) "실행할 업무를 입력하세요…" else "AI에게 질문하세요…") else "컴퓨터에 맡길 작업…") },
-                        maxLines = if (keyboardVisible) 3 else 5,
+                        maxLines = if (constrained && keyboardVisible) 2 else if (keyboardVisible) 3 else 5,
                         shape = OpticalControlShape,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
