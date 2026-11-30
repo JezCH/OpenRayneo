@@ -1258,6 +1258,7 @@ internal class BridgeService : Service() {
     private var wakeRequest: String? = null
     private var wakeGeneration = 0L
     private var nativeChatRequest: String? = null
+    private var nativeSubmittedWake: String? = null
     private var nativeChatGeneration = 0L
     private val nativeChatHistory = mutableListOf<Pair<String, String>>()
     private fun cancelNativeChat(clearHistory: Boolean = false) {
@@ -1429,7 +1430,7 @@ internal class BridgeService : Service() {
                     firstLiveFinalMs = (SystemClock.elapsedRealtime() - captureStartedAt).coerceAtLeast(0L)
                     notifyUI()
                 }
-                if (source == ConversationSource.NATIVE) segment.roundId?.let { voiceTransport.asr(segment.text, it) }
+                // Native final ASR is emitted once by submitVoiceRequest, not once per segment.
                 val handled = source != ConversationSource.NATIVE && handleAmbientWake(segment, source)
                 // Do not overwrite an explicit wake prompt or answer with an ordinary transcript.
                 if (!handled && !ambientWakeBusy() && source == ConversationSource.REALTIME && conversationOwnsDisplay) {
@@ -2574,6 +2575,25 @@ internal class BridgeService : Service() {
     private fun submitVoiceRequest(request: VoiceRequest): Boolean? {
         // Backfill is retained by the record controller, not a new authorization to execute work.
         if (request.backfill) { request.retainInAgentContext = false; return true }
+        if (request.source == ConversationSource.NATIVE) {
+            val wake = request.wakeId
+            val active = conversations.state
+            val current = wake != null && wake == voiceTransport.wakeId && voiceTransport.nativeActive &&
+                voiceTransport.source == ConversationSource.NATIVE && active.running && !active.stopping &&
+                active.source == ConversationSource.NATIVE && request.recordId != null &&
+                active.activeRecord?.id == request.recordId && !destroyed && foreground &&
+                state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+                ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L
+            if (!current || nativeSubmittedWake == wake || request.text.isBlank()) {
+                request.retainInAgentContext = false
+                diagnosticEvent("ai-routing", "native-turn skipped current=$current duplicate=${wake != null && nativeSubmittedWake == wake}")
+                return true
+            }
+            // One final question/tool dispatch per native wake. A new genuine wake
+            // has a new ID and can supersede the old request; late ASR segments cannot.
+            nativeSubmittedWake = wake
+            voiceTransport.asr(request.text, checkNotNull(wake))
+        }
         if (request.source != ConversationSource.NATIVE &&
             (ambientWakeBusy() || request.segmentIds.any { it in ambientWakeSegments })) {
             // The explicit question is not a later passive-hint context or a second Agent request.
@@ -2870,9 +2890,10 @@ internal class BridgeService : Service() {
                     kind = "hint", input = input, hintLifetimeMs = MobileAgent.CHAT_TIMEOUT_MS, automaticContext = auto,
                     toolPermission = { token == nativeChatGeneration && current() &&
                         ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L }) { result ->
-                    if (token != nativeChatGeneration) return@submit
+                    if (token != nativeChatGeneration) { diagnosticEvent("ai-routing", "native callback superseded"); return@submit }
                     nativeChatRequest = null
-                    if (!current()) return@submit
+                    if (!current()) { diagnosticEvent("ai-routing", "native callback no longer current"); notifyUI(); return@submit }
+                    diagnosticEvent("ai-routing", "native callback current success=${result.isSuccess}")
                     val reply = result.getOrNull()?.trim()?.takeIf { it.isNotBlank() && it != "[PASS]" }
                     if (reply == null) {
                         respond(result.exceptionOrNull()?.message?.take(180) ?: "AI 요청 실패 또는 만료")
@@ -2899,9 +2920,10 @@ internal class BridgeService : Service() {
                 KoreanLanguage.withAnswerPolicy(NativeExplicitVoicePolicy.prompt(routeTools) + limit +
                     (if (auto != null) "\n" + OrdinaryContextPolicy.INSTRUCTION else ""), cfg.optString("answerLanguage")),
                 kind = "hint", input = input, hintLifetimeMs = ProactiveHintPolicy.MAX_AGE_MS, automaticContext = auto) { result ->
-                if (token != nativeChatGeneration) return@submit
+                if (token != nativeChatGeneration) { diagnosticEvent("ai-routing", "native callback superseded"); return@submit }
                 nativeChatRequest = null
-                if (!current()) return@submit
+                if (!current()) { diagnosticEvent("ai-routing", "native callback no longer current"); notifyUI(); return@submit }
+                diagnosticEvent("ai-routing", "native callback current success=${result.isSuccess}")
                 val raw = result.getOrNull()?.trim()?.takeIf { it.isNotBlank() && it != "[PASS]" }
                 if (raw == null) { respond("AI 응답 실패 또는 만료"); return@submit }
                 val decision = NativeExplicitVoicePolicy.decode(raw, routeTools)
@@ -3054,7 +3076,10 @@ internal class BridgeService : Service() {
         if (route == VoiceOutputPolicy.Route.NONE) return
         if (!passiveHint && !input.optBoolean("nativeChat")) conversations.rememberReply(question, answer)
         when (route) {
-            VoiceOutputPolicy.Route.NATIVE -> voiceTransport.reply(answer, question, checkNotNull(wake), navigationHandoff)
+            VoiceOutputPolicy.Route.NATIVE -> {
+                val accepted = voiceTransport.reply(answer, question, checkNotNull(wake), navigationHandoff)
+                diagnosticEvent("ai-routing", "native reply accepted=$accepted peerHudUnknown=true")
+            }
             VoiceOutputPolicy.Route.REALTIME -> {
                 val ref = AnswerRef(AnswerSource.MOBILE_AGENT, input.getLong("realtimeRequest"))
                 dispatch(GlassesEvent.AnswerRequested(ref))
