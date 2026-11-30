@@ -80,6 +80,7 @@ internal data class CompanionState(
     val mediaTranslation: LocalMediaTranslationState = LocalMediaTranslationState(),
     val translationActive: Boolean = false,
     val captionActive: Boolean = false,
+    val automaticKoreanCaptions: Boolean = false,
     val captionStatus: String = "실시간 자막 꺼짐",
     val translationStatus: String = "실시간 번역 꺼짐",
     val offlineReady: Boolean = false,
@@ -102,7 +103,8 @@ internal data class CompanionState(
     val realtimeCaptionActive get() = translationActive && !wakeActive
     val realtimeCaptionLabel get() = "실시간 자막 · " + when {
         glasses.session?.nativePaused == true -> "일시정지"
-        mediaCaption.busy -> if (mediaCaption.options.scope == MediaCaptionScope.YOUTUBE) "YouTube" else "휴대폰 재생음"
+        mediaCaption.busy -> "휴대폰 재생음"
+        automaticKoreanCaptions -> "주변 대화 한국어 자동 번역"
         captionActive -> "주변 대화 원문"
         else -> "주변 대화 번역"
     }
@@ -676,6 +678,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 hostVisibilityStatus = s.hostVisibilityStatus,
                 recordingVisibilityStatus = s.recordingVisibilityStatus,
                 capabilityStatus = s.capabilityStatus,
+                automaticKoreanCaptions = s.translator.automaticKoreanCaptions,
                 captionActive = s.translator.active && s.translator.captionOnly && !s.translator.wakeActive && !s.mediaCaptionState.busy,
                 captionStatus = if (s.mediaCaptionState.busy) "미디어 자막 사용 중" else if (s.translator.captionOnly) s.translator.status else "실시간 자막 꺼짐",
                 translationStatus = if (s.translator.captionOnly) "실시간 번역 꺼짐" else s.translator.status,
