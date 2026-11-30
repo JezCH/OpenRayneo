@@ -221,7 +221,7 @@ private fun SettingsValue(title: String, draft: String, reported: String) {
     Text(title, style = MaterialTheme.typography.titleSmall)
     Text(draft, style = MaterialTheme.typography.titleLarge,
         color = if (draft != reported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-    Note("기기 보고값 · $reported" + if (draft != reported) " · 변경 미적용" else "")
+    Note("기기 보고값 · $reported" + if (draft != reported) " · 편집값과 다름" else "")
 }
 
 @Composable
@@ -230,7 +230,7 @@ private fun SettingsToggle(title: String, value: Boolean, enabled: Boolean, repo
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             if (reported != null) Note("기기 보고값 · " + (if (reported) "켜짐" else "꺼짐") +
-                if (value != reported) " · 변경 미적용" else "")
+                if (value != reported) " · 편집값과 다름" else "")
         }
         Switch(value, update, enabled = enabled)
     }
@@ -250,6 +250,6 @@ private fun SettingsChoice(title: String, value: Int, choices: List<Pair<Int, St
                 choices.forEach { (id, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { update(id); expanded = false }) }
             }
         }
-        Note("기기 보고값 · ${label(reported)}" + if (value != reported) " · 변경 미적용" else "")
+        Note("기기 보고값 · ${label(reported)}" + if (value != reported) " · 편집값과 다름" else "")
     }
 }
