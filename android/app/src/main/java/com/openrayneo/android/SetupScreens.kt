@@ -498,15 +498,23 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
             Text("최근 연결 종료 및 복구", style = MaterialTheme.typography.titleMedium)
             OfficialAppConnectionControls()
             if (s.available) {
-                Note("장애 재현 전 실제 연결 조건, 재현 직후 안경에 나타난 결과를 눌러 기록하세요. 버튼은 연결을 변경하지 않습니다.")
+                val activeTrial = model.service().activeLinkTrial
+                Note("진행 중인 시험: " + when (activeTrial) { "official-only" -> "A 공식 앱만"; "own-only" -> "B 자체 앱만"; "coexistence-observed" -> "C 두 앱 연결 관찰"; else -> "없음" })
+                Note("연결 조건을 먼저 선택한 뒤 연결을 시작하세요. 조건별 초기 통신과 최근 실패가 별도로 보존됩니다. 순정 기능 실행 직전에 시험 항목, 직후 실제 안경 결과를 기록하고 시험을 종료하세요. 버튼은 연결을 변경하지 않습니다.")
                 listOf(
-                    "official-only" to "공식 앱만 연결한 상태 기록",
-                    "own-only" to "자체 앱만 연결한 상태 기록",
-                    "coexistence-observed" to "두 앱 연결 상태 관찰 기록",
-                    "official-app-required-on-hud" to "안경에 공식 앱 연결 안내가 나타남",
-                    "native-feature-worked-on-hud" to "안경 순정 기능이 실제 작동함"
+                    "official-only" to "시험 A 시작: 공식 앱만",
+                    "own-only" to "시험 B 시작: 자체 앱만",
+                    "coexistence-observed" to "시험 C 시작: 두 앱 연결 관찰",
+                    "test-caption" to "시험 항목: 순정 자막",
+                    "test-hint" to "시험 항목: 순정 AI 힌트",
+                    "test-wake" to "시험 항목: 기본 음성 호출",
+                    "test-nav" to "시험 항목: 순정 내비",
+                    "official-app-required-on-hud" to "결과: 공식 앱 연결 안내가 나타남",
+                    "native-feature-worked-on-hud" to "결과: 실제 순정 기능 작동",
+                    "native-feature-no-result" to "결과: 무응답 또는 기능 미작동",
+                    "trial-end" to "현재 시험 종료"
                 ).forEach { (key, label) ->
-                    TextButton(onClick = {
+                    TextButton(enabled = activeTrial != null || key in setOf("official-only", "own-only", "coexistence-observed"), onClick = {
                         model.attempt { model.service().markLinkDiagnostic(key); model.notice = "실기 관찰 기록 완료" }
                     }) { Text(label) }
                 }
@@ -527,11 +535,9 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
             TextButton(onClick = {
                 context.getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("연결 진단", if (s.available)
-                        listOf(health, model.service().connection.linkEvidence, model.service().capabilityStatus,
-                            model.service().peerCapabilityStatus, model.service().nativeMenuDiagnostics,
-                            model.service().hostVisibilityStatus, model.service().nativeWakeStatus).joinToString("\n") else health))
+                        model.service().linkDiagnosticReport() else model.diagnosticReport(false, false)))
                 model.notice = "연결 진단 복사됨"
-            }) { Text("연결 진단만 복사") }
+            }) { Text("A/B 연결 진단 전체 복사") }
         }
         ContentCard {
             Text("알림 읽기", style = MaterialTheme.typography.titleMedium)
