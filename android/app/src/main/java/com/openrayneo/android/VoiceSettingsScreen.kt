@@ -22,11 +22,11 @@ import org.json.JSONObject
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, openPersonalization: () -> Unit) {
+internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
     val voiceKeys = listOf("asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     var error by remember { mutableStateOf<String?>(null) }
-    var category by rememberSaveable { mutableIntStateOf(1) }
+    var category by rememberSaveable { mutableIntStateOf(initialCategory) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
     var showExamples by rememberSaveable { mutableStateOf(false) }
     var showCalibration by rememberSaveable { mutableStateOf(false) }
@@ -34,7 +34,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, openPerson
     val jumpScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().imePadding()) {
       Column(Modifier.weight(1f).verticalScroll(scroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Note("항목을 선택해 편집하세요. 분류를 바꿔도 편집값은 유지되며 아래 저장 버튼으로 적용합니다. 즉시 적용되는 항목은 별도 표시합니다.")
+        Note("분류를 바꿔도 편집값은 유지됩니다. 아래 저장 버튼으로 적용하세요.")
         OpticalPanel {
             SectionLabel("설정 분류")
             FlowRow(
