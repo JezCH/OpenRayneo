@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,6 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -26,13 +31,23 @@ internal fun PersonalizationScreen() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun LocalClockScreen(model: AppModel) {
     val s = model.state
     val connected = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
     var minutes by rememberSaveable { mutableStateOf("5") }
     var seconds by rememberSaveable { mutableStateOf("0") }
+    val minuteField = remember { BringIntoViewRequester() }
+    val secondField = remember { BringIntoViewRequester() }
+    var focusedField by remember { mutableIntStateOf(0) }
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(focusedField, imeBottom) {
+        if (imeBottom > 0) when (focusedField) {
+            1 -> minuteField.bringIntoView()
+            2 -> secondField.bringIntoView()
+        }
+    }
     val duration = minutes.toLongOrNull()?.takeIf { it in 0..1440 }?.let { m ->
         seconds.toLongOrNull()?.takeIf { it in 0..59 }?.let { sec -> (m * 60 + sec) * 1000 }
     }?.takeIf { it in 1000..LocalClockPolicy.MAX_TIMER_MS }
@@ -74,12 +89,16 @@ internal fun LocalClockScreen(model: AppModel) {
             }
             OpticalQuickPair(first = { modifier ->
                 OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) },
-                    modifier, label = { Text("분") }, singleLine = true,
+                    modifier.bringIntoViewRequester(minuteField).onFocusChanged {
+                        if (it.isFocused) focusedField = 1 else if (focusedField == 1) focusedField = 0
+                    }, label = { Text("분") }, singleLine = true,
                     isError = minutes.toLongOrNull()?.let { it !in 0..1440 } ?: minutes.isNotEmpty(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             }, second = { modifier ->
                 OutlinedTextField(seconds, { seconds = it.filter(Char::isDigit).take(2) },
-                    modifier, label = { Text("초") }, singleLine = true,
+                    modifier.bringIntoViewRequester(secondField).onFocusChanged {
+                        if (it.isFocused) focusedField = 2 else if (focusedField == 2) focusedField = 0
+                    }, label = { Text("초") }, singleLine = true,
                     isError = seconds.toLongOrNull()?.let { it !in 0..59 } ?: seconds.isNotEmpty(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             })
