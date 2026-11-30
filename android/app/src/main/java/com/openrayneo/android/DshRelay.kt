@@ -130,6 +130,25 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         }
                     }
                     if (accepted) {
+                        result.exceptionOrNull()?.let { error ->
+                            // Fixed categories only: never copy a server body, URL,
+                            // credentials, or conversation content into diagnostics.
+                            val message = error.message.orEmpty()
+                            val status = Regex("HTTP ([1-5][0-9]{2})").find(message)?.groupValues?.get(1)
+                            val category = when {
+                                status != null -> "http-$status"
+                                error is java.net.SocketTimeoutException -> "timeout"
+                                error is java.io.IOException -> "transport"
+                                message.contains("구독 사용량 한도") -> "subscription-limit"
+                                message.contains("구독 추론") -> "subscription-unavailable"
+                                message.contains("만료") || message.contains("취소") -> "expired-or-cancelled"
+                                message.contains("도보 목적지") -> "navigation-validation"
+                                message.contains("도구") -> "tool-contract-or-execution"
+                                message.contains("미완료") || message.contains("빈 AI") -> "incomplete-response"
+                                else -> "other"
+                            }
+                            runCatching { diagnostic("createdAt=${request.createdAt} direct-failure=$category class=${error.javaClass.simpleName}") }
+                        }
                         complete(result.map { it.text })
                         // Match the relay path: delivered means the completion callback
                         // returned, not that a physical HUD displayed the answer.
