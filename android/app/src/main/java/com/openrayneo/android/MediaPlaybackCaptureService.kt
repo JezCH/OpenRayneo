@@ -86,7 +86,8 @@ internal class MediaPlaybackCaptureService : Service() {
                 token.registerCallback(revoked, main)
                 val capture = AudioPlaybackCaptureConfiguration.Builder(token)
                     .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                if (scope == MediaCaptionScope.YOUTUBE) capture.addMatchingUid(youtubeUid(this@MediaPlaybackCaptureService))
+                if (scope == MediaCaptionScope.YOUTUBE) capture.addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .addMatchingUid(youtubeUid(this@MediaPlaybackCaptureService))
                 else capture.addMatchingUsage(AudioAttributes.USAGE_GAME).excludeUid(Process.myUid())
                 val config = capture.build()
                 worker = Thread({ readAudio(owner, session, config) }, "openrayneo-media-pcm").also { it.start() }

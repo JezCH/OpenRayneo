@@ -101,7 +101,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
             if (active) {
                 Text(s.realtimeCaptionLabel, style = MaterialTheme.typography.titleMedium)
-                Note(if (capture.busy) capture.detail else s.translationStatus)
+                Note(if (capture.busy) capture.detail else if (s.captionActive) s.captionStatus else s.translationStatus)
                 Note(s.glasses.displayDescription + " · 실제 안경 표시 별도 확인")
                 if (!capture.busy) Note("음성 수신: " + s.glasses.audio.detail)
                 if (capture.busy) {
@@ -109,6 +109,8 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         " · " + labels.first { it.first == capture.options.language }.second +
                         if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
                     Note("재생음: " + if (capture.heardNonzero) "감지됨" else "재생음 대기")
+                    if (!capture.heardNonzero && capture.samples >= 80_000) Note("오디오가 무음입니다. YouTube를 실제로 재생 중인지, 캡처 승인에서 해당 앱을 선택했는지 확인하세요.")
+                    Note(s.mediaAsrStatus)
                     Note("확정 인식: ${s.mediaFinalCount}문장 · 번역: ${mt.completed}문장")
                     TextButton(onClick = { details = !details }) { Text(if (details) "상세 진단 접기" else "상세 진단") }
                     if (details) {
@@ -140,15 +142,16 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     RadioButton(output == key, { output = key }, enabled = editable); Text(label)
                 }
             }
+            if (!ambient) Note("시스템 화면 공유 창은 내부 재생음 승인입니다. YouTube 또는 화면 전체를 선택하세요. 화면 영상은 수집하지 않습니다.")
             if (!ambient && !translated) {
                 SectionLabel("원문 언어")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     labels.forEach { (code, label) -> FilterChip(language == code, { language = code }, label = { Text(label) }, enabled = editable) }
                 }
-                Note("언어에 맞는 내장 ASR을 사용합니다. 일본어·중국어 번역은 영어를 경유합니다. 한국어는 번역 없이 표시합니다.")
+                Note("언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다.")
             } else if (!ambient || output == "korean") {
                 Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
-                if (!ambient) Note("Android 화면 공유 창은 내부 재생음 수집 승인입니다. 화면 영상은 수집하지 않습니다.")
+
             } else if (translated) {
                 SectionLabel("번역 엔진")
                 listOf("bundled" to "앱 내장 · 오프라인", "external" to "외부 로컬 서버 (고급)", "cloud" to "기존 AI 번역 (고급)").forEach { (key, label) ->

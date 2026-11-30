@@ -52,6 +52,8 @@ internal class LiveTranslator(
     val mediaTranslation = MediaLocalTranslation(context, main, changed)
     private var conversationTranslationId: String? = null
     private var autoKoreanSession: String? = null
+    val automaticKoreanCaptions get() = active && autoKoreanSession != null
+    private var autoKoreanPartial = false
     private var mediaTranslate = false
     private var mediaLanguage = "en"
     private var mediaFinalSource = ""
@@ -176,6 +178,7 @@ internal class LiveTranslator(
         stop()
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
         autoKoreanSession = if (autoKorean) mediaId ?: java.util.UUID.randomUUID().toString() else null
+        autoKoreanPartial = false
         mediaTranslate = translateMedia && !autoKorean
         mediaLanguage = mediaSourceLanguage
         mediaFinalSource = ""; mediaFinalTarget = ""; mediaRenderedSequence = 0
@@ -233,6 +236,7 @@ internal class LiveTranslator(
         offline.cancel()
         autoKoreanSession?.let(mediaTranslation::end)
         autoKoreanSession = null
+        autoKoreanPartial = false
         if (oldMedia != null) mediaTranslation.end(oldMedia)
         conversationTranslationId?.let(mediaTranslation::end)
         conversationTranslationId = null
@@ -291,8 +295,20 @@ internal class LiveTranslator(
                     { message -> main.post { asrEnded(token, epoch, message) } },
                     { main.post { asrEnded(token, epoch, null) } },
                     { text -> main.post { if (epoch == roundEpoch) interim(token, text) } })
-                if (next is LocalASR && autoKoreanSession != null) next.detectedSentence = { text, lang ->
-                    main.post { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
+                if (next is LocalASR && autoKoreanSession != null) {
+                    next.detectedSentence = { text, lang ->
+                        main.post { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
+                    }
+                    next.detectedInterim = { text, lang ->
+                        main.post {
+                            if (epoch == roundEpoch && token == generation && active && autoKoreanSession != null && lang == "ko") {
+                                diagnosticPartialSeen = true
+                                autoKoreanPartial = true
+                                heard()
+                                show("한국어 자막", clip(text, TARGET_LIMIT), false)
+                            }
+                        }; Unit
+                    }
                 }
                 asr = next
                 next
@@ -382,9 +398,11 @@ internal class LiveTranslator(
         if (autoId != null) {
             if (text.isBlank()) return
             diagnosticFinalSeen = true
+            autoKoreanPartial = false
             val sequence = ++latestFinal
             val language = detectedLanguage.orEmpty()
             if (language == "ko" || (language.isBlank() && isKorean(text))) {
+                mediaRenderedSequence = sequence
                 show("한국어 자막", clip(text, TARGET_LIMIT), true)
                 changed()
                 return
@@ -395,10 +413,12 @@ internal class LiveTranslator(
                 return
             }
             val accepted = mediaTranslation.submitAuto(autoId, language, text) { result ->
-                if (token != generation || !active || autoKoreanSession != autoId || sequence != latestFinal) return@submitAuto
+                if (token != generation || !active || autoKoreanSession != autoId || sequence <= mediaRenderedSequence || autoKoreanPartial) return@submitAuto
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() }
-                if (translated != null) show("한국어 자막", clip(translated, TARGET_LIMIT), true)
-                else status = "한국어 번역 실패 · 내장 모델 확인"
+                if (translated != null) {
+                    mediaRenderedSequence = sequence
+                    show("한국어 자막", clip(translated, TARGET_LIMIT), true)
+                } else status = "한국어 번역 실패 · 내장 모델 확인"
                 changed()
             }
             if (!accepted) { status = "한국어 번역 준비 실패 · 내장 모델 확인"; changed() }

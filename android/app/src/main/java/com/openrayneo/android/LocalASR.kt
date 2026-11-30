@@ -355,6 +355,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private val task = UUID.randomUUID().toString()
     // Set before start(); other ASR consumers retain their existing callback contract.
     var detectedSentence: ((String, String) -> Unit)? = null
+    var detectedInterim: ((String, String) -> Unit)? = null
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -448,7 +449,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             // Captions are best effort: skip while audio is waiting, so finals never fall behind.
             if (liveSize - liveDecodedAt >= INTERIM_STEP && queued.get() < INTERIM_STEP) {
                 liveDecodedAt = liveSize
-                decode(live.copyOfRange(maxOf(0, liveSize - MAX_INTERIM), liveSize))?.let { (text, _) -> interim?.invoke(text) }
+                decode(live.copyOfRange(maxOf(0, liveSize - MAX_INTERIM), liveSize))?.let { (text, lang) ->
+                    val callback = detectedInterim
+                    if (callback != null) callback(text, lang) else interim?.invoke(text)
+                }
             }
         } else liveSize = 0
         recent.addLast(chunk); while (recent.size > LEAD_WINDOWS) recent.removeFirst()
