@@ -162,6 +162,26 @@ def seek_label(root, token, size, direction=1, steps=14):
         _, root = tree()
     raise RuntimeError(f"action not reachable: {token}")
 
+def seek_exact_action(root, token, size, direction=1, steps=20):
+    # Do not tap prose that happens to contain a category label.
+    # Resolve the actual clickable ancestor and require meaningful visible bounds.
+    width, _ = map(int, size.split("x"))
+    for _ in range(steps):
+        parents = {child: parent for parent in root.iter() for child in parent}
+        for node in matching_nodes(root, token):
+            if token not in (node.get("text"), node.get("content-desc")):
+                continue
+            current = node
+            while current is not None and current.get("clickable") != "true":
+                current = parents.get(current)
+            if current is not None and current.get("enabled") == "true":
+                x1, y1, x2, y2 = bounds(current)
+                if x2 - x1 >= width * .08 and y2 - y1 >= width * .06:
+                    return current, root
+        scroll_content(root, size, direction)
+        _, root = tree()
+    raise RuntimeError(f"exact clickable action not reachable: {token}")
+
 def check_ai_edit(root, size, scale, out, case):
     # Require a usable visible field, not just a clipped accessibility node.
     width, height = map(int, size.split("x"))
@@ -328,14 +348,18 @@ def check_settings_tasks(root, size, out, case):
         tap_node(node)
         _, root = tree()
         assert selected_label(root, "일본어"), "answer language draft selection not observed"
-        node, _ = seek_label(root, "음성 모델", size, direction=-1)
+        node, _ = seek_exact_action(root, "음성 모델", size, direction=-1)
         tap_node(node)
         raw, root = tree()
+        save_check(out, case + "-voice-category-after-tap", raw)
+        assert selected_label(root, "음성 모델"), "ASR category did not become selected"
         _, root = seek_label(root, "안경 음성 인식 모델", size)
         save_check(out, case + "-voice-asr-category", tree()[0])
-        node, _ = seek_label(root, "언어·재생", size, direction=-1)
+        node, _ = seek_exact_action(root, "언어·재생", size, direction=-1)
         tap_node(node)
-        _, root = tree()
+        raw, root = tree()
+        save_check(out, case + "-voice-language-after-tap", raw)
+        assert selected_label(root, "언어·재생"), "language category did not become selected"
         _, root = seek_label(root, "일본어", size)
         assert selected_label(root, "일본어"), "voice draft lost on category change"
         save_check(out, case + "-voice-draft-preserved", tree()[0])
@@ -344,6 +368,10 @@ def check_settings_tasks(root, size, out, case):
         tap_node(node)
         return {"model_browse_without_change": True, "credential_editor_cancelled": True,
                 "voice_category_switch": True, "voice_draft_preserved": True}
+    except (AssertionError, RuntimeError, subprocess.SubprocessError):
+        raw, _ = tree()
+        save_check(out, case + "-voice-failure-before-back", raw)
+        raise
     finally:
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
