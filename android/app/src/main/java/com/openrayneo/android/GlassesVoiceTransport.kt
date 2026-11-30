@@ -154,7 +154,7 @@ internal class GlassesVoiceTransport(
         }
     }
     fun asr(text: String, expectedWake: String) {
-        if (text.isBlank() || !nativeActive || wakeId != expectedWake || navigationExit.owns(expectedWake)) return
+        if (text.isBlank() || !nativeActive || wakeId != expectedWake || navigationExit.owns(expectedWake) || finalSent == expectedWake) return
         interrupt(text)
         finalSent = expectedWake
         send(0x0d, 4, JSONObject().put("rc", 1))
@@ -186,7 +186,8 @@ internal class GlassesVoiceTransport(
     }
     fun reply(text: String, query: String, expectedWake: String,
               navigationHandoff: (() -> Boolean)? = null): Boolean {
-        if (!nativeActive || wakeId != expectedWake || navigationExit.owns(expectedWake)) return false
+        if (!nativeActive || wakeId != expectedWake || navigationExit.owns(expectedWake) ||
+            lastReply == expectedWake.replace("-", "").lowercase()) return false
         if (navigationHandoff != null) {
             navigationExit.arm(expectedWake)
             navigationExitAllowed = navigationHandoff

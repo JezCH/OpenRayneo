@@ -1258,6 +1258,7 @@ internal class BridgeService : Service() {
     private var wakeRequest: String? = null
     private var wakeGeneration = 0L
     private var nativeChatRequest: String? = null
+    private var nativeSubmittedWake: String? = null
     private var nativeChatGeneration = 0L
     private val nativeChatHistory = mutableListOf<Pair<String, String>>()
     private fun cancelNativeChat(clearHistory: Boolean = false) {
@@ -1388,6 +1389,7 @@ internal class BridgeService : Service() {
                     receiveNativeNavigation(frame, source)
                     return@runCatching
                 }
+                if (frame.protocol == 0x0d && ProtocolCodec.message(frame.payload).type == 1) clearEarlyNativeMenu("new assistant wake")
                 if (receiveEarlyAssistant(frame, source)) return@runCatching
                 teleprompter.observe(frame)
                 requests.receive(frame, source)
@@ -1417,7 +1419,12 @@ internal class BridgeService : Service() {
         }, { name, args, allowed, completion -> requests.withPermission(allowed) { executeTool(name, args, completion) } }, { agent.harness }, ::recordAPI)
         requests.observe = { protocol, type, body ->
             when (protocol) {
-                15 -> deviceSettings.observe(type, body)
+                15 -> {
+                    deviceSettings.observe(type, body)
+                    // Fresh current-link mic permission may arrive after a real
+                    // glasses-originated menu start. Never substitute a cached flag.
+                    if (earlyNativeMenu != null) main.post { deliverEarlyNativeMenu() }
+                }
                 22 -> content.observe(type, body)
                 14 -> if (state.link.phase == LinkPhase.FULL && !state.disconnecting) deviceSettings.observeRecorder(type, body)
             }
@@ -1429,7 +1436,7 @@ internal class BridgeService : Service() {
                     firstLiveFinalMs = (SystemClock.elapsedRealtime() - captureStartedAt).coerceAtLeast(0L)
                     notifyUI()
                 }
-                if (source == ConversationSource.NATIVE) segment.roundId?.let { voiceTransport.asr(segment.text, it) }
+                // Native final ASR is emitted once by submitVoiceRequest, not once per segment.
                 val handled = source != ConversationSource.NATIVE && handleAmbientWake(segment, source)
                 // Do not overwrite an explicit wake prompt or answer with an ordinary transcript.
                 if (!handled && !ambientWakeBusy() && source == ConversationSource.REALTIME && conversationOwnsDisplay) {
@@ -1597,6 +1604,9 @@ internal class BridgeService : Service() {
                 if (previous.link.phase != state.link.phase) diagnosticEvent("link-phase", "from=${previous.link.phase.name} to=${state.link.phase.name} recovery=${state.link.reconnectWaiting}")
                 if (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING) {
                     initialAssistantWake = null
+                    clearEarlyNativeMenu("new connection")
+                    nativeSubtitleRequests.clear()
+                    nativeHintRequests.clear()
                     nativeMenuEvidence.clear()
                     resetNativeNavigationProbe()
                     // Authenticated BLE can report settings before FULL. Never
@@ -1609,12 +1619,14 @@ internal class BridgeService : Service() {
                     state.link.phase !in setOf(LinkPhase.CONNECTING, LinkPhase.FULL, LinkPhase.BLE_ONLY)) {
                     // A failed attempt must not retain its partial readback or wake.
                     initialAssistantWake = null
+                    clearEarlyNativeMenu("connection failed")
                     requests.disconnected()
                     deviceSettings.disconnected()
                 }
                 if (voiceAlwaysOnStart.pending && (state.intent != DisplayIntent.Idle || state.session != null)) cancelVoiceAlwaysOnStart()
                 if (previous.link.phase == LinkPhase.FULL && state.link.phase != LinkPhase.FULL) {
                     initialAssistantWake = null
+                    clearEarlyNativeMenu("link lost")
                     pendingNativeHint = null
                     nativeMenuEvidence.clear()
                     resetNativeNavigationProbe()
@@ -1651,8 +1663,12 @@ internal class BridgeService : Service() {
                     requests.disconnected(); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
                 }
                 if (previous.link.phase != LinkPhase.FULL && state.link.phase == LinkPhase.FULL) {
-                    nativeSubtitleRequests.clear()
-                    nativeHintRequests.clear()
+                    // Clear once on the new connection, not after an authenticated
+                    // early start/exit pair has already populated the SID sets.
+                    if (previous.link.phase != LinkPhase.CONNECTING) {
+                        nativeSubtitleRequests.clear()
+                        nativeHintRequests.clear()
+                    }
                     nativeWakeStatus = "현재 연결에서 아직 안경 깨우기 이벤트 없음"
                     capabilityStatus = "현재 연결의 SPP 협상 요청 미수신"
                     syncHostVisibility()
@@ -1673,8 +1689,12 @@ internal class BridgeService : Service() {
                         negotiateNativeNavigation()
                     } }.onFailure { onLog("연결 초기화 시작 실패") }
                     deliverInitialAssistantWake()
+                    main.post { deliverEarlyNativeMenu() }
                 }
-                if (currentEvent is GlassesEvent.ExternalPage) navigationVoiceHandoff = null
+                if (currentEvent is GlassesEvent.ExternalPage) {
+                    navigationVoiceHandoff = null
+                    clearEarlyNativeMenu("external page")
+                }
                 if (currentEvent is GlassesEvent.ExternalPage && prompterLaunchPending) cancelPrompterLaunch()
                 if (currentEvent is GlassesEvent.ExternalPage && conversations.state.running && !conversations.state.stopping) {
                     // A firmware-owned prompter was actually observed. Stop our capture,
@@ -1894,7 +1914,7 @@ internal class BridgeService : Service() {
         NaverVoiceCommand.Control.STATUS -> if (nativeStartProbe != null || nativeRouteWaiting) nativeStartTestStatus
             else if (navigation.enabled) "알림 HUD · " + navigation.status
             else if (voiceNavigationLookup != null || voiceNavigation != null) "목적지 또는 신규 안내 확인 중"
-            else "안경 길 안내가 실행 중이지 않습니다."
+            else nativeNavigationVoiceStatus() + " 현재 안내는 실행 중이지 않습니다."
         NaverVoiceCommand.Control.STOP_MAP_UNSUPPORTED ->
             "네이버지도 안내 종료는 공개 연결 기능에서 지원되지 않습니다. 안경 안내만 종료하려면 안경 길 안내 종료라고 말하세요."
     }
@@ -2574,6 +2594,25 @@ internal class BridgeService : Service() {
     private fun submitVoiceRequest(request: VoiceRequest): Boolean? {
         // Backfill is retained by the record controller, not a new authorization to execute work.
         if (request.backfill) { request.retainInAgentContext = false; return true }
+        if (request.source == ConversationSource.NATIVE) {
+            val wake = request.wakeId
+            val active = conversations.state
+            val current = wake != null && wake == voiceTransport.wakeId && voiceTransport.nativeActive &&
+                voiceTransport.source == ConversationSource.NATIVE && active.running && !active.stopping &&
+                active.source == ConversationSource.NATIVE && request.recordId != null &&
+                active.activeRecord?.id == request.recordId && !destroyed && foreground &&
+                state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+                ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L
+            if (!current || nativeSubmittedWake == wake || request.text.isBlank()) {
+                request.retainInAgentContext = false
+                diagnosticEvent("ai-routing", "native-turn skipped current=$current duplicate=${wake != null && nativeSubmittedWake == wake}")
+                return true
+            }
+            // One final question/tool dispatch per native wake. A new genuine wake
+            // has a new ID and can supersede the old request; late ASR segments cannot.
+            nativeSubmittedWake = wake
+            voiceTransport.asr(request.text, checkNotNull(wake))
+        }
         if (request.source != ConversationSource.NATIVE &&
             (ambientWakeBusy() || request.segmentIds.any { it in ambientWakeSegments })) {
             // The explicit question is not a later passive-hint context or a second Agent request.
@@ -2865,14 +2904,15 @@ internal class BridgeService : Service() {
         if (directTools) {
             try {
                 nativeChatRequest = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(
-                    "현재 명시적 요청에만 답하거나 필요한 앱 기능을 실행하세요. 이전 대화는 참고일 뿐입니다." +
+                    "현재 명시적 요청에만 답하거나 필요한 앱 기능을 실행하세요. 이전 대화는 참고일 뿐입니다. 현재 안경 내비의 연결, 오류 원인, 실행 가능 여부를 묻는다면 navigation_status로 실제 상태를 조회하고 그 결과에 근거해 답하세요. 설정 누락을 펌웨어 고장으로 단정하지 마세요." +
                         limit + (if (auto != null) "\n" + OrdinaryContextPolicy.INSTRUCTION else ""), cfg.optString("answerLanguage")),
                     kind = "hint", input = input, hintLifetimeMs = MobileAgent.CHAT_TIMEOUT_MS, automaticContext = auto,
                     toolPermission = { token == nativeChatGeneration && current() &&
                         ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L }) { result ->
-                    if (token != nativeChatGeneration) return@submit
+                    if (token != nativeChatGeneration) { diagnosticEvent("ai-routing", "native callback superseded"); return@submit }
                     nativeChatRequest = null
-                    if (!current()) return@submit
+                    if (!current()) { diagnosticEvent("ai-routing", "native callback no longer current"); notifyUI(); return@submit }
+                    diagnosticEvent("ai-routing", "native callback current success=${result.isSuccess}")
                     val reply = result.getOrNull()?.trim()?.takeIf { it.isNotBlank() && it != "[PASS]" }
                     if (reply == null) {
                         respond(result.exceptionOrNull()?.message?.take(180) ?: "AI 요청 실패 또는 만료")
@@ -2899,9 +2939,10 @@ internal class BridgeService : Service() {
                 KoreanLanguage.withAnswerPolicy(NativeExplicitVoicePolicy.prompt(routeTools) + limit +
                     (if (auto != null) "\n" + OrdinaryContextPolicy.INSTRUCTION else ""), cfg.optString("answerLanguage")),
                 kind = "hint", input = input, hintLifetimeMs = ProactiveHintPolicy.MAX_AGE_MS, automaticContext = auto) { result ->
-                if (token != nativeChatGeneration) return@submit
+                if (token != nativeChatGeneration) { diagnosticEvent("ai-routing", "native callback superseded"); return@submit }
                 nativeChatRequest = null
-                if (!current()) return@submit
+                if (!current()) { diagnosticEvent("ai-routing", "native callback no longer current"); notifyUI(); return@submit }
+                diagnosticEvent("ai-routing", "native callback current success=${result.isSuccess}")
                 val raw = result.getOrNull()?.trim()?.takeIf { it.isNotBlank() && it != "[PASS]" }
                 if (raw == null) { respond("AI 응답 실패 또는 만료"); return@submit }
                 val decision = NativeExplicitVoicePolicy.decode(raw, routeTools)
@@ -3054,7 +3095,10 @@ internal class BridgeService : Service() {
         if (route == VoiceOutputPolicy.Route.NONE) return
         if (!passiveHint && !input.optBoolean("nativeChat")) conversations.rememberReply(question, answer)
         when (route) {
-            VoiceOutputPolicy.Route.NATIVE -> voiceTransport.reply(answer, question, checkNotNull(wake), navigationHandoff)
+            VoiceOutputPolicy.Route.NATIVE -> {
+                val accepted = voiceTransport.reply(answer, question, checkNotNull(wake), navigationHandoff)
+                diagnosticEvent("ai-routing", "native reply accepted=$accepted peerHudUnknown=true")
+            }
             VoiceOutputPolicy.Route.REALTIME -> {
                 val ref = AnswerRef(AnswerSource.MOBILE_AGENT, input.getLong("realtimeRequest"))
                 dispatch(GlassesEvent.AnswerRequested(ref))
@@ -3103,17 +3147,86 @@ internal class BridgeService : Service() {
 
     fun startCaption() = startRealtimeCaption(RealtimeCaptionRequest.AmbientOriginal)
 
+    // Hold only a parsed, explicit current-link start while transport or the
+    // first microphone readback is pending. No pre-auth frames, audio, replay
+    // across generations, implicit permission, or automatic session restart.
+    private data class EarlyNativeMenu(val frame: ProtocolCodec.Frame, val source: String, val sid: String, val at: Long)
+    private var earlyNativeMenu: EarlyNativeMenu? = null
+    private fun clearEarlyNativeMenu(reason: String) {
+        val pending = earlyNativeMenu ?: return
+        earlyNativeMenu = null
+        diagnosticEvent("native-gate", "protocol=${pending.frame.protocol} pending-start cleared=$reason")
+    }
+    private fun deliverEarlyNativeMenu() {
+        val pending = earlyNativeMenu ?: return
+        if (destroyed || !foreground || state.disconnecting ||
+            state.link.phase !in setOf(LinkPhase.CONNECTING, LinkPhase.FULL) ||
+            SystemClock.elapsedRealtime() - pending.at >= 1_500L) {
+            clearEarlyNativeMenu("expired or link changed"); return
+        }
+        if (state.link.phase != LinkPhase.FULL) return
+        val mic = deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")
+        if (mic == null) return
+        earlyNativeMenu = null
+        if (!mic) {
+            noteNativeMenu(pending.frame.protocol, "시작 보류 · 안경 마이크 꺼짐")
+            return
+        }
+        // Re-enter the normal admission path; all recorder/display/model and
+        // capture ownership checks still apply.
+        diagnosticEvent("native-gate", "protocol=${pending.frame.protocol} pending-start dispatch")
+        handleNativeMenuFrame(pending.frame, pending.source)
+    }
+    private fun deferEarlyNativeMenu(frame: ProtocolCodec.Frame, source: String, sid: String): Boolean {
+        if (destroyed || !foreground || state.disconnecting ||
+            state.link.phase !in setOf(LinkPhase.CONNECTING, LinkPhase.FULL)) return false
+        val mic = deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")
+        if (mic == false || (state.link.phase == LinkPhase.FULL && mic == true)) return false
+        if (state.link.phase == LinkPhase.CONNECTING && source != "BLE") return false
+        if (state.intent != DisplayIntent.Idle || state.session != null || voiceTransport.nativeActive ||
+            conversations.state.running || conversations.state.stopping || translator.active || mediaCaptionState.busy ||
+            prompterReserved || deviceSettings.state.initialization.recorder.occupied) return false
+        val prior = earlyNativeMenu
+        if (prior != null && prior.frame.protocol == frame.protocol && prior.sid == sid) return true // Do not extend the lifetime on retransmission.
+        clearEarlyNativeMenu("new menu request")
+        initialAssistantWake = null
+        val pending = EarlyNativeMenu(frame, source, sid, SystemClock.elapsedRealtime())
+        earlyNativeMenu = pending
+        noteNativeMenu(frame.protocol, "시작 요청 수신 · 현재 연결/마이크 확인 대기")
+        main.postDelayed({
+            if (earlyNativeMenu === pending) {
+                clearEarlyNativeMenu("expired")
+                noteNativeMenu(frame.protocol, "시작 보류 · 초기 연결/마이크 확인 시간 초과")
+            }
+        }, 1_500L)
+        return true
+    }
+
     /** A native menu request is a bounded foreground feature session, never an automatic reconnect recording. */
     private fun handleNativeMenuFrame(frame: ProtocolCodec.Frame, source: String): Boolean {
         if (frame.protocol !in setOf(0x13, 0x17) || frame.acknowledgement) return false
         val message = ProtocolCodec.message(frame.payload)
+        // A device exit before the deferred request is admitted invalidates
+        // that SID. Use the same terminal reasons as GlassesDisplay.
+        if (message.type == 3) {
+            val pending = earlyNativeMenu
+            val body = runCatching { JSONObject(message.json ?: "") }.getOrNull()
+            if (pending != null && pending.frame.protocol == frame.protocol && body != null && body.optString("sid") == pending.sid &&
+                body.optInt("reason_code", -1) in setOf(1, 2, 3, 4, 5, 6, 7, 10, 11, 14)) {
+                val cancelled = if (frame.protocol == 0x13) nativeSubtitleRequests else nativeHintRequests
+                cancelled.add(pending.sid)
+                if (cancelled.size > 64) cancelled.remove(cancelled.first())
+                clearEarlyNativeMenu("peer ended")
+                return true
+            }
+        }
         // A native hint can be cancelled while the worker prepares ASR.
-        // The documented hint-exit reason is 2; require the same pending SID.
+        // Match the active display's terminal reasons and exact pending SID.
         if (frame.protocol == 0x17 && message.type == 3) {
             val pending = pendingNativeHint
             if (pending != null) {
                 val body = runCatching { JSONObject(message.json ?: return false) }.getOrNull()
-                if (body != null && body.optString("sid") == pending.sid && body.optInt("reason_code", -1) == 2) {
+                if (body != null && body.optString("sid") == pending.sid && body.optInt("reason_code", -1) in setOf(1, 2, 3, 4, 5, 6, 7, 10, 11, 14)) {
                     pendingNativeHint = null
                     // Ignore a retransmitted start from the already cancelled device session.
                     nativeHintRequests.add(pending.sid)
@@ -3140,6 +3253,8 @@ internal class BridgeService : Service() {
             noteNativeMenu(0x13, "동일 세션 요청 · 재시작 방지")
             return true
         }
+        if (deferEarlyNativeMenu(frame, source, request.sid)) return true
+        clearEarlyNativeMenu("new subtitle start")
         var starting = false
         var stage = "link"
         runCatching {
@@ -3192,6 +3307,8 @@ internal class BridgeService : Service() {
             noteNativeMenu(0x17, "동일 세션 요청 · 재시작 방지")
             return true
         }
+        if (deferEarlyNativeMenu(frame, source, request.sid)) return true
+        clearEarlyNativeMenu("new hint start")
         var starting = false
         var stage = "link"
         runCatching {

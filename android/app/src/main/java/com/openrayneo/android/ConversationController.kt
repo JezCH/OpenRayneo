@@ -85,6 +85,23 @@ internal class ConversationController(private val context: Context, private val 
     private var roundId: String? = null
     private val pendingSentences = mutableListOf<SpeechSegment>()
     private val pendingAgent = mutableListOf<SpeechSegment>()
+    // A sentence final is not necessarily a native assistant turn final. Keep
+    // a bounded quiet window for adjacent finals and changing partials.
+    private var nativeBatchWake: String? = null
+    private var nativeBatchStart = 0L
+    private var nativeBatchChange = 0L
+    private var nativeBatchSize = 0
+    private var nativeBatchTimer: Runnable? = null
+    private var nativePartialPending = false
+    private var nativePartialAt = 0L
+    private var nativeFinalHoldUntil = 0L
+    private fun resetNativeRecognition() {
+        resetNativeBatch(); nativePartialPending = false; nativePartialAt = 0L; nativeFinalHoldUntil = 0L
+    }
+    private fun resetNativeBatch() {
+        nativeBatchTimer?.let(worker::removeCallbacks); nativeBatchTimer = null
+        nativeBatchWake = null; nativeBatchStart = 0L; nativeBatchChange = 0L; nativeBatchSize = 0
+    }
     @Volatile private var agentContextGeneration = 0
     private var previous = emptyList<String>()
     private var previousReply = ""
@@ -175,7 +192,7 @@ internal class ConversationController(private val context: Context, private val 
             liveBackfill = false; replaying = false; replayFailed = false; tail?.close(); tail = null; cancelASR()
             resourcePauseReason = if (mode == ConversationMode.ENROLL) null else resourceConstraint(liveTranscriptOnly = only)
             deferredProcessing = mode != ConversationMode.ENROLL && (!SpeechRounds.ready(context, cfg) || resourcePauseReason != null)
-            pendingSentences.clear(); pendingAgent.clear(); dispatching = false; manualSpeakers.clear(); laneStarts.clear(); inputThrough.clear()
+            pendingSentences.clear(); pendingAgent.clear(); resetNativeRecognition(); dispatching = false; manualSpeakers.clear(); laneStarts.clear(); inputThrough.clear()
             resamplers = List(2) { ConversationAudio() }; enrollmentTarget = target
             record = ConversationRecord(mode = mode, source = source, audioAnchors = listOf(AudioAnchor(0, System.currentTimeMillis())),
                 channelPolicy = "pending_actual_channels", audioPending = mode != ConversationMode.ENROLL && !only,
@@ -271,6 +288,20 @@ internal class ConversationController(private val context: Context, private val 
         round = SpeechRounds.create(context, config, { text, begin, end, _, words -> worker.post {
             if (token == generation && epoch == asrEpoch && state.running) {
                 val base = baseFrame * 1000 / 16000
+                if (state.source == ConversationSource.NATIVE && wake != null && wake == roundId) {
+                    nativePartialPending = false
+                    // Streaming recognizers also finalize at a maximum length
+                    // (15s zipformer/nemotron, 12s SenseVoice). A forced cut
+                    // can occur while the wearer is still speaking. Allow
+                    // the next interim/final to arrive rather than executing it.
+                    val cap = when (SpeechRounds.engine(config)) {
+                        "local" -> 11_500L
+                        "stream", "nemotron" -> 14_500L
+                        else -> Long.MAX_VALUE
+                    }
+                    nativeFinalHoldUntil = if (end - begin >= cap)
+                        android.os.SystemClock.elapsedRealtime() + 2_000L else 0L
+                }
                 val id = "${record!!.id}:c$channel:${base + begin}:${base + end}"
                 pendingSentences.removeAll { it.id == id }
                 pendingSentences += SpeechSegment(id, base + begin, base + end, text, roundId = wake, sourceChannel = channel,
@@ -296,7 +327,15 @@ internal class ConversationController(private val context: Context, private val 
             }
         } }, if (state.source != ConversationSource.NATIVE || wake == null) null else { text -> worker.post {
             // Live partial for the native assistant page; the final sentence still goes through drainSentences.
-            if (token == generation && epoch == asrEpoch && state.running) partial?.invoke(text, wake)
+            if (token == generation && epoch == asrEpoch && state.running) {
+                if (wake == roundId && text.isNotBlank()) {
+                    nativePartialPending = true
+                    nativePartialAt = android.os.SystemClock.elapsedRealtime()
+                    if (nativeBatchWake == wake) nativeBatchChange = nativePartialAt
+                    drainAgent()
+                }
+                partial?.invoke(text, wake)
+            }
         } })
         rounds[round] = info; activeASR[channel] = round; round.start()
     }
@@ -316,6 +355,10 @@ internal class ConversationController(private val context: Context, private val 
             record = record?.let { it.copy(audioAnchors = it.audioAnchors.filter { a -> a.offsetMS != base / 16 } + AudioAnchor(base / 16, receivedAt)) }; saveRecord()
             if (liveBackfill) return@post
             engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
+            if (state.source == ConversationSource.NATIVE) {
+                resetNativeRecognition()
+                pendingAgent.removeAll { it.roundId != wakeId }
+            }
             lanes().forEach { laneStarts[it] = base }
         } }
     }
@@ -385,6 +428,39 @@ internal class ConversationController(private val context: Context, private val 
     }
     private fun drainAgent() {
         if (dispatching || pendingAgent.isEmpty() || !state.running) return
+        if (state.source == ConversationSource.NATIVE) {
+            // Never combine old wake segments with a new command or include backfill.
+            pendingAgent.removeAll { it.roundId != roundId || it.processingMode == "backfill" }
+            val wake = roundId
+            if (wake == null || pendingAgent.isEmpty() || closing) { resetNativeBatch(); return }
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (nativeBatchWake != wake) {
+                resetNativeBatch(); nativeBatchWake = wake; nativeBatchStart = now; nativeBatchChange = now
+            }
+            if (nativeBatchSize != pendingAgent.size) { nativeBatchSize = pendingAgent.size; nativeBatchChange = now }
+            // Never execute an earlier sentence while a subsequent interim
+            // result is unresolved. Fail closed instead of dispatching a
+            // truncated command if recognition stalls or exceeds the limit.
+            if (nativePartialPending && (now - nativePartialAt >= 8_000L || now - nativeBatchStart >= 60_000L)) {
+                pendingAgent.clear(); resetNativeRecognition()
+                pauseLive("음성 질문의 마지막 문장 인식이 완료되지 않았습니다. 다시 질문해 주세요")
+                return
+            }
+            val readyAt = if (nativePartialPending) minOf(nativePartialAt + 8_000L, nativeBatchStart + 60_000L)
+                else maxOf(nativeBatchChange + 650L, nativeFinalHoldUntil)
+            val delay = readyAt - now
+            if (delay > 0L) {
+                nativeBatchTimer?.let(worker::removeCallbacks)
+                val token = generation; val contextToken = agentContextGeneration
+                nativeBatchTimer = Runnable {
+                    nativeBatchTimer = null
+                    if (token == generation && contextToken == agentContextGeneration && roundId == wake) drainAgent()
+                }.also { worker.postDelayed(it, delay) }
+                return
+            }
+            resetNativeBatch()
+            pendingAgent.sortWith(compareBy({ it.beginMS }, { it.sourceChannel }))
+        }
         if (state.source == ConversationSource.ALWAYS_ON && !liveBackfill && !replaying && rounds.isNotEmpty()) return
         val input = pendingAgent.toList(); val token = generation; val source = state.source; val contextGeneration = agentContextGeneration
         val payload = modePolicy.input(source, input, repository.people, previous, previousReply).put("recordId", record?.id).put("recordRevision", record?.revision)
@@ -450,7 +526,7 @@ internal class ConversationController(private val context: Context, private val 
     private fun resumeLive() { try { beginBackfill(true) } catch (error: Exception) { pauseLive(error.message ?: "복구 초기화 실패") } }
     fun resetAgentConversation() {
         agentContextGeneration++
-        worker.post { previous = emptyList(); previousReply = ""; pendingAgent.clear(); dispatching = false }
+        worker.post { previous = emptyList(); previousReply = ""; pendingAgent.clear(); resetNativeRecognition(); dispatching = false }
     }
     fun rememberReply(question: String, reply: String) {
         val contextGeneration = agentContextGeneration
@@ -509,7 +585,7 @@ internal class ConversationController(private val context: Context, private val 
             main.post { if (contextGeneration == agentContextGeneration) request(voice) }
         }
         transcriptStopReady = false
-        replaying = false; pendingSentences.clear(); pendingAgent.clear(); dispatching = false; engines.values.forEach { it.reset() }; manualSpeakers.clear(); closing = false
+        replaying = false; pendingSentences.clear(); pendingAgent.clear(); resetNativeRecognition(); dispatching = false; engines.values.forEach { it.reset() }; manualSpeakers.clear(); closing = false
         publish(state.copy(running = false, stopping = false, reprocessing = false, liveTranscriptOnly = false, segments = finished?.segments.orEmpty(), activeRecord = null, records = repository.records, status = finalMessage))
         if (finished != null && finished.mode != ConversationMode.ENROLL && !finished.processingPending && finished.segments.isNotEmpty()) { enqueueSummary(finished.id, "record_end"); scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON) }
         val continuation = stopAfter; stopAfter = null; main.post { if (continuation != null) continuation() else stopped() }
