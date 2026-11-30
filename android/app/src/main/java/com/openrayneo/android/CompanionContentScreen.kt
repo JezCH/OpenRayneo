@@ -45,6 +45,9 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
     val connected = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val editable = connected && !state.busy
     var page by rememberSaveable { mutableIntStateOf(0) }
+    var todoEditor by rememberSaveable { mutableStateOf(drafts.todo.dirty || drafts.todo.unresolved || drafts.todo.id != null) }
+    var scheduleEditor by rememberSaveable { mutableStateOf(drafts.schedule.dirty || drafts.schedule.unresolved || drafts.schedule.id != null) }
+    var showCompleted by rememberSaveable { mutableStateOf(false) }
     val draft = if (page == 2) drafts.schedule else drafts.todo
     val title = draft.title
     val start = draft.start
@@ -58,6 +61,9 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
         if (targetPage == 2) drafts.schedule = value else drafts.todo = value
     }
     fun currentDraft(targetPage: Int) = if (targetPage == 2) drafts.schedule else drafts.todo
+    fun showEditor(visible: Boolean) {
+        if (page == 2) scheduleEditor = visible else if (page == 1) todoEditor = visible
+    }
     var replaceDraft by remember { mutableStateOf<ContentEditDraft?>(null) }
     var deleteReview by remember { mutableStateOf<ContentDeleteReview?>(null) }
     LaunchedEffect(device) { deleteReview = null; replaceDraft = null }
@@ -72,7 +78,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
     var editRequest by remember { mutableIntStateOf(0) }
     fun chooseDraft(next: ContentEditDraft) {
         if (draft.dirty || draft.unresolved) replaceDraft = next
-        else { setDraft(next); editRequest++ }
+        else { setDraft(next); showEditor(true); editRequest++ }
     }
     fun reviewDelete(row: JSONObject) {
         if (editable && device != null) deleteReview = ContentDeleteReview(page, row.getLong("eventID"), row.optString("title"), row.toString(), device)
@@ -82,7 +88,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             title = { Text("저장하지 않은 편집 내용") },
             text = { Text(if (draft.unresolved) "이전 요청의 결과가 아직 확인되지 않았습니다. 먼저 기기 목록을 읽어 중복 여부를 확인하세요. 현재 입력을 닫아도 이미 전송한 요청은 취소되지 않습니다."
                 else "현재 입력을 버리고 다른 항목을 편집할까요? 저장된 안경 콘텐츠는 삭제하지 않습니다.") },
-            confirmButton = { TextButton(enabled = !state.busy, onClick = { setDraft(next); replaceDraft = null; editRequest++ }) { Text("편집 종료") } },
+            confirmButton = { TextButton(enabled = !state.busy, onClick = { setDraft(next); replaceDraft = null; showEditor(true); editRequest++ }) { Text("편집 종료") } },
             dismissButton = { TextButton(onClick = { replaceDraft = null }) { Text("계속 편집") } })
     }
     deleteReview?.let { review ->
@@ -158,8 +164,8 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             }
         }
     }
-    LaunchedEffect(page, editId, editRequest) {
-        if (editRequest > 0 && page in 1..2) {
+    LaunchedEffect(editRequest) {
+        if (editRequest > 0 && page in 1..2 && (if (page == 2) scheduleEditor else todoEditor)) {
             withFrameNanos {}
             editor.bringIntoView()
         }
@@ -176,7 +182,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             listOf("레이아웃", "할 일", "일정", "날씨").forEachIndexed { i, name ->
                 val pending = (i == 1 && drafts.todo.unresolved) || (i == 2 && drafts.schedule.unresolved)
                 val dirty = (i == 1 && drafts.todo.dirty) || (i == 2 && drafts.schedule.dirty)
-                FilterChip(page == i, { page = i; replaceDraft = null; deleteReview = null }, label = { Text(name + if (pending) " · 확인 대기" else if (dirty) " · 편집 중" else "") })
+                FilterChip(page == i, { page = i; replaceDraft = null; deleteReview = null }, label = { Text(name + if (pending) " · 확인 대기" else if (dirty) " · 편집 중" else "") }, modifier = Modifier.heightIn(min = 48.dp))
             }
         }
         when (page) {
@@ -184,8 +190,15 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             1 -> {
                 SectionLabel("할 일 목록 · ${state.todos.size}개")
                 ToolOutlinedButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("새 할 일 작성") }
+                if (draft.dirty || draft.unresolved || editId != null) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (draft.unresolved) "이전 요청 확인으로 이동" else "편집 중인 할 일로 이동")
+                }
                 if (state.todos.isEmpty()) Note("표시할 할 일이 없습니다. 연결 후 콘텐츠를 읽거나 새 할 일을 추가하세요.")
-                state.todos.forEach { row ->
+                val completedCount = state.todos.count { it.optInt("status") == 1 && it.optString("syncState") != "outcome_unknown" }
+                if (completedCount > 0) FilterChip(showCompleted, { showCompleted = !showCompleted }, label = { Text("완료 항목 ${completedCount}개 포함") })
+                val visibleTodos = state.todos.filter { showCompleted || it.optInt("status") != 1 || it.optString("syncState") == "outcome_unknown" }
+                if (visibleTodos.isEmpty() && state.todos.isNotEmpty()) Note("미완료 할 일이 없습니다.")
+                visibleTodos.forEach { row ->
                     OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                         Text(row.optString("title"), style = MaterialTheme.typography.titleMedium)
                         Note(if (row.optString("syncState") == "outcome_unknown") "변경 결과 확인 대기" else if (row.optInt("status") == 1) "완료됨" else "미완료")
@@ -201,7 +214,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                         }
                     } }
                 }
-                OpticalPanel {
+                if (todoEditor || draft.unresolved) OpticalPanel {
                         SectionLabel(if (editId == null) "새 할 일" else "할 일 편집")
                         if (editId != null && draft.device != device) Note("이 편집은 다른 연결의 항목입니다. 원래 안경을 연결하거나 새 항목을 작성하세요.")
                         if (draft.unresolved) Note("이전 요청 결과 미확인. 같은 요청 확인을 재시도하면 기기 목록에서 기존 항목을 확인합니다. 새 항목을 만들기 전 중복 여부를 확인하세요.")
@@ -210,12 +223,16 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 ToolButton(onClick = { model.attempt { submitDraft() } }, enabled = editReady && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
                     Text(if (draft.unresolved) "같은 요청 확인 재시도" else if (editId == null) "안경에 추가" else "할 일 저장")
                 }
-                if (editId != null || draft.dirty || draft.unresolved) TextButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy) { Text("편집 종료") }
+                TextButton(onClick = { showEditor(false) }, enabled = !state.busy && !draft.unresolved) { Text("편집 접기 · 입력 유지") }
+                if (editId != null || draft.dirty || draft.unresolved) TextButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy) { Text("새 할 일로 전환") }
                 }
             }
             2 -> {
                 SectionLabel("일정 목록 · ${state.schedules.size}개")
                 ToolOutlinedButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("새 일정 작성") }
+                if (draft.dirty || draft.unresolved || editId != null) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (draft.unresolved) "이전 요청 확인으로 이동" else "편집 중인 일정으로 이동")
+                }
                 if (state.schedules.isEmpty()) Note("표시할 일정이 없습니다. 연결 후 콘텐츠를 읽거나 새 일정을 추가하세요.")
                 state.schedules.forEach { row ->
                     OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
@@ -233,7 +250,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                         }
                     } }
                 }
-                OpticalPanel {
+                if (scheduleEditor || draft.unresolved) OpticalPanel {
                         SectionLabel(if (editId == null) "새 일정" else "일정 편집")
                         if (editId != null && draft.device != device) Note("이 편집은 다른 연결의 항목입니다. 원래 안경을 연결하거나 새 항목을 작성하세요.")
                         if (draft.unresolved) Note("이전 요청 결과 미확인. 같은 요청 확인을 재시도하면 기기 목록에서 기존 항목을 확인합니다. 새 항목을 만들기 전 중복 여부를 확인하세요.")
@@ -248,7 +265,8 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 ToolButton(onClick = { model.attempt { submitDraft() } }, enabled = editReady && title.isNotBlank() && validSchedule, modifier = Modifier.fillMaxWidth()) {
                     Text(if (draft.unresolved) "같은 요청 확인 재시도" else if (editId == null) "안경에 추가" else "일정 저장")
                 }
-                if (editId != null || draft.dirty || draft.unresolved) TextButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy) { Text("편집 종료") }
+                TextButton(onClick = { showEditor(false) }, enabled = !state.busy && !draft.unresolved) { Text("편집 접기 · 입력 유지") }
+                if (editId != null || draft.dirty || draft.unresolved) TextButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy) { Text("새 일정으로 전환") }
                 }
             }
             3 -> {
