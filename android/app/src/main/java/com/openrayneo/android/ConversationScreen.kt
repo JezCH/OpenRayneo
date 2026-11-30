@@ -168,7 +168,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                             else -> "현재 연결된 화면·음성·AI 또는 기록 이전 작업을 종료하세요."
                         })
                         if (!linked) TextButton(onClick = { open("display-controls") }) { Text("안경 연결 관리") }
-                        else if (!state.modelReady) TextButton(onClick = { open("voice-settings") }) { Text("음성 상태 확인") }
+                        else if (!state.modelReady) TextButton(onClick = { open("voice-asr") }) { Text("음성 상태 확인") }
                     }
                 } else {
                     Text(if (state.reprocessing) "저장된 원본 재전사 중 · 새 녹음 아님" else recording(s).label + " · " + state.mode.title + " · 오디오 ${state.decodedSeconds.toInt()}초 수신")
