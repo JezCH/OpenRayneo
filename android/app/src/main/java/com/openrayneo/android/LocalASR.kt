@@ -353,6 +353,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private val failed: (String) -> Unit, private val completed: () -> Unit,
     private val interim: ((String) -> Unit)? = null) : SpeechRound {
     private val task = UUID.randomUUID().toString()
+    // Set before start(); other ASR consumers retain their existing callback contract.
+    var detectedSentence: ((String, String) -> Unit)? = null
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -465,9 +467,11 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         while (!detector.empty()) {
             val segment = detector.front(); detector.pop()
             liveSize = 0; liveDecodedAt = 0
-            val (text, _) = decode(segment.samples) ?: continue
+            val (text, lang) = decode(segment.samples) ?: continue
             val begin = segment.start.toLong() * 1000 / 16000
-            sentence(text, begin, begin + segment.samples.size * 1000L / 16000, "$task:${index++}", emptyList())
+            val callback = detectedSentence
+            if (callback != null) callback(text, lang)
+            else sentence(text, begin, begin + segment.samples.size * 1000L / 16000, "$task:${index++}", emptyList())
         }
     }
 

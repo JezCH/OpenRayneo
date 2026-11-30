@@ -51,6 +51,7 @@ internal class LiveTranslator(
     val offline = OfflineTranslation(main, changed)
     val mediaTranslation = MediaLocalTranslation(context, main, changed)
     private var conversationTranslationId: String? = null
+    private var autoKoreanSession: String? = null
     private var mediaTranslate = false
     private var mediaLanguage = "en"
     private var mediaFinalSource = ""
@@ -152,26 +153,30 @@ internal class LiveTranslator(
 
     /** Reuse the installed ASR; never change the user's everyday ASR settings or fall back to cloud. */
     fun mediaCaptionConfig(language: String): JSONObject {
-        require(language in setOf("en", "ja", "zh", "ko"))
+        require(language in setOf("auto", "en", "ja", "zh", "ko"))
         val engine = when {
             language == "ko" && LocalModels.zipformer.installed(context) -> "stream"
             language in setOf("ko", "en") && LocalModels.nemotron.installed(context) -> "nemotron"
             else -> "local" // SenseVoice supports English, Japanese, Chinese and Korean.
         }
-        val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", language)
+        val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (language == "auto") "" else language)
         require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
         return speech
     }
     fun startMediaCaption(id: String, options: MediaCaptionOptions) = startSpeech(mediaCaptionConfig(options.language), true, false, id,
-        MediaTranslationRoute.required(options.language, options.translateToKorean), options.language)
+        MediaTranslationRoute.required(options.language, options.translateToKorean), options.language,
+        autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean)
+
+    fun startAmbientKorean() = startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO), true, false, autoKorean = true)
 
     private fun startSpeech(speech: JSONObject, captions: Boolean, local: Boolean, mediaId: String? = null,
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",
                             wakeOptions: KoreanWakeOptions? = null, wakeCallback: ((String) -> Unit)? = null,
-                            keywordWake: Boolean = false, bundledBilingual: Boolean = false) {
+                            keywordWake: Boolean = false, bundledBilingual: Boolean = false, autoKorean: Boolean = false) {
         stop()
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
-        mediaTranslate = translateMedia
+        autoKoreanSession = if (autoKorean) mediaId ?: java.util.UUID.randomUUID().toString() else null
+        mediaTranslate = translateMedia && !autoKorean
         mediaLanguage = mediaSourceLanguage
         mediaFinalSource = ""; mediaFinalTarget = ""; mediaRenderedSequence = 0
         if (mediaId != null) mediaFinalCount = 0
@@ -186,6 +191,7 @@ internal class LiveTranslator(
             resampler = ConversationAudio()
         }
         history.clear(); latestFinal = 0; sourceLine = ""; targetLine = ""; sourceFinal = false; failures = 0
+        autoKoreanSession?.let { mediaTranslation.begin(it, MediaTranslationRoute.AUTO) }
         if (mediaTranslate) mediaTranslation.begin(checkNotNull(mediaId), mediaLanguage)
         conversationTranslationId?.let { mediaTranslation.begin(it, MediaTranslationRoute.BILINGUAL) }
         if (wakeOptions != null) {
@@ -225,6 +231,8 @@ internal class LiveTranslator(
         restartTask?.let(main::removeCallbacks); restartTask = null
         call?.cancel()
         offline.cancel()
+        autoKoreanSession?.let(mediaTranslation::end)
+        autoKoreanSession = null
         if (oldMedia != null) mediaTranslation.end(oldMedia)
         conversationTranslationId?.let(mediaTranslation::end)
         conversationTranslationId = null
@@ -283,6 +291,9 @@ internal class LiveTranslator(
                     { message -> main.post { asrEnded(token, epoch, message) } },
                     { main.post { asrEnded(token, epoch, null) } },
                     { text -> main.post { if (epoch == roundEpoch) interim(token, text) } })
+                if (next is LocalASR && autoKoreanSession != null) next.detectedSentence = { text, lang ->
+                    main.post { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
+                }
                 asr = next
                 next
             }
@@ -321,6 +332,7 @@ internal class LiveTranslator(
 
     private fun listening() = when {
         wakeActive -> "한국어 호출 대기"
+        autoKoreanSession != null -> if (mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR) "내장 번역 오류 · 한국어 원문 인식 유지" else "언어 자동 감지 · 한국어 자막"
         mediaTranslate && mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR -> "내장 번역 오류 · 원문 표시"
         mediaTranslate -> "휴대폰 재생음 · 내장 한국어 번역"
         mediaSessionId != null -> "휴대폰 재생음 · 로컬 원문 자막"
@@ -351,7 +363,7 @@ internal class LiveTranslator(
     }
 
     private fun interim(token: Int, text: String) {
-        if (token != generation || !active || wakeActive || rejectSpeech(text)) return
+        if (token != generation || !active || wakeActive || autoKoreanSession != null || rejectSpeech(text)) return
         diagnosticPartialSeen = true
         heard()
         sourceFinal = false
@@ -361,10 +373,37 @@ internal class LiveTranslator(
         render()
     }
 
-    private fun finished(token: Int, text: String) {
+    private fun finished(token: Int, text: String, detectedLanguage: String? = null) {
         if (token != generation || !active) return
         if (mediaSessionId != null && text.isNotBlank()) { mediaFinalCount++; changed() }
         if (keywordWakeOptions == null) heard()
+        // Automatic captions use the actual SenseVoice language tag, not the legacy ko/en filter.
+        val autoId = autoKoreanSession
+        if (autoId != null) {
+            if (text.isBlank()) return
+            diagnosticFinalSeen = true
+            val sequence = ++latestFinal
+            val language = detectedLanguage.orEmpty()
+            if (language == "ko" || (language.isBlank() && isKorean(text))) {
+                show("한국어 자막", clip(text, TARGET_LIMIT), true)
+                changed()
+                return
+            }
+            if (language !in setOf("en", "ja", "zh")) {
+                status = "지원하지 않는 원문 언어 · 한국어/영어/일본어/중국어 지원"
+                changed()
+                return
+            }
+            val accepted = mediaTranslation.submitAuto(autoId, language, text) { result ->
+                if (token != generation || !active || autoKoreanSession != autoId || sequence != latestFinal) return@submitAuto
+                val translated = result.getOrNull()?.takeIf { it.isNotBlank() }
+                if (translated != null) show("한국어 자막", clip(translated, TARGET_LIMIT), true)
+                else status = "한국어 번역 실패 · 내장 모델 확인"
+                changed()
+            }
+            if (!accepted) { status = "한국어 번역 준비 실패 · 내장 모델 확인"; changed() }
+            return
+        }
         // Preserve the ko/en noise filter except for explicit CJK captions.
         if (rejectSpeech(text)) return
         diagnosticFinalSeen = true

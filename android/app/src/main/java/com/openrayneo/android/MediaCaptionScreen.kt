@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 /** One explicit input/output request; media still needs Android capture consent. */
 internal sealed interface RealtimeCaptionRequest {
     data object AmbientOriginal : RealtimeCaptionRequest
+    data object AmbientKorean : RealtimeCaptionRequest
     data class AmbientTranslation(val local: Boolean = false, val bundled: Boolean = true) : RealtimeCaptionRequest
     data class Media(val options: MediaCaptionOptions) : RealtimeCaptionRequest
 }
@@ -27,9 +28,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     val mt = s.mediaTranslation
     val context = LocalContext.current
     var input by rememberSaveable { mutableStateOf("ambient") }
-    var output by rememberSaveable { mutableStateOf("original") }
+    var output by rememberSaveable { mutableStateOf("korean") }
     var engine by rememberSaveable { mutableStateOf("bundled") }
-    var language by rememberSaveable { mutableStateOf("en") }
+    var language by rememberSaveable { mutableStateOf("auto") }
     var details by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
     var pending by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
@@ -37,16 +38,18 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     var translationModel by remember { mutableStateOf(model.config.optString("offlineTranslationModel")) }
     var localKey by remember { mutableStateOf(model.config.optString("offlineTranslationKey")) }
     val ambient = input == "ambient"
-    val translated = output == "translated"
+    val translated = output != "original"
     val active = s.realtimeCaptionActive
     val editable = !active && !mt.preparing && !s.offlinePreparing && pending == null && confirm == null
     val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
     val request = if (ambient) {
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
+        else if (output == "korean") RealtimeCaptionRequest.AmbientKorean
         else RealtimeCaptionRequest.AmbientTranslation(local = engine == "external", bundled = engine == "bundled")
-    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(if (input == "youtube") MediaCaptionScope.YOUTUBE else MediaCaptionScope.ALL_MEDIA, language, translated))
+    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(if (input == "youtube") MediaCaptionScope.YOUTUBE else MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated))
     fun preparation(item: RealtimeCaptionRequest): String? = when (item) {
         RealtimeCaptionRequest.AmbientOriginal -> null
+        RealtimeCaptionRequest.AmbientKorean -> MediaTranslationRoute.AUTO
         is RealtimeCaptionRequest.AmbientTranslation -> MediaTranslationRoute.BILINGUAL.takeIf { item.bundled }
         is RealtimeCaptionRequest.Media -> item.options.language.takeIf { MediaTranslationRoute.required(it, item.options.translateToKorean) }
     }
@@ -90,7 +93,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             else model.notice = "번역 준비 완료 · 실시간 자막에서 다시 시작하세요."
         }
     }
-    val labels = listOf("en" to "영어", "ja" to "일본어", "zh" to "중국어", "ko" to "한국어")
+    val labels = listOf("auto" to "자동 감지", "en" to "영어", "ja" to "일본어", "zh" to "중국어", "ko" to "한국어")
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { OpticalPanel {
             Text("실시간 자막", style = MaterialTheme.typography.headlineSmall)
@@ -128,21 +131,24 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             SectionLabel("음성 입력")
             listOf("ambient" to "안경 마이크 · 주변 대화", "youtube" to "YouTube 재생음", "media" to "휴대폰 미디어·게임 재생음").forEach { (key, label) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(input == key, { input = key }, enabled = editable); Text(label)
+                    RadioButton(input == key, { input = key; if (key != "ambient" && output == "translated") output = "korean" }, enabled = editable); Text(label)
                 }
             }
             SectionLabel("자막 출력")
-            listOf("original" to "원문 자막", "translated" to if (ambient) "한영 양방향 번역" else "한국어 번역").forEach { (key, label) ->
+            (listOf("korean" to "한국어 자막 · 자동 번역", "original" to "원문 자막") + if (ambient) listOf("translated" to "한영 양방향 번역") else emptyList()).forEach { (key, label) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(output == key, { output = key }, enabled = editable); Text(label)
                 }
             }
-            if (!ambient) {
+            if (!ambient && !translated) {
                 SectionLabel("원문 언어")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     labels.forEach { (code, label) -> FilterChip(language == code, { language = code }, label = { Text(label) }, enabled = editable) }
                 }
                 Note("언어에 맞는 내장 ASR을 사용합니다. 일본어·중국어 번역은 영어를 경유합니다. 한국어는 번역 없이 표시합니다.")
+            } else if (!ambient || output == "korean") {
+                Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
+                if (!ambient) Note("Android 화면 공유 창은 내부 재생음 수집 승인입니다. 화면 영상은 수집하지 않습니다.")
             } else if (translated) {
                 SectionLabel("번역 엔진")
                 listOf("bundled" to "앱 내장 · 오프라인", "external" to "외부 로컬 서버 (고급)", "cloud" to "기존 AI 번역 (고급)").forEach { (key, label) ->
@@ -180,7 +186,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 }
             }
             problem?.let { Note("시작 조건: " + it) }
-            ToolButton(onClick = { confirm = request }, enabled = editable && linked && problem == null,
+            ToolButton(onClick = { if (request is RealtimeCaptionRequest.Media) prepareAndBegin(request) else confirm = request }, enabled = editable && linked && problem == null,
                 modifier = Modifier.fillMaxWidth()) { Text(if (mt.preparing) "자막 준비 중…" else "실시간 자막 시작") }
         } }
         item { GlassesOutputPreview(s.glasses) }
@@ -188,7 +194,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             Text("이용 조건", style = MaterialTheme.typography.titleMedium)
             Note("내장 자막과 번역은 음성·전사를 저장하거나 외부로 전송하지 않습니다. 주변 참여자의 동의와 장소 보안 규칙을 확인하세요.")
             Note("재생음은 Android 시스템 캡처 승인 후에만 수집합니다. 통화·보호 콘텐츠·캡처 제한 앱은 지원하지 않을 수 있고, 연결 해제나 승인 취소 후에는 새 승인이 필요합니다.")
-            Note("내장 번역: Mozilla Translations / Bergamot 및 공개 Android 구현 기반, 모델 MPL-2.0. 오류 시 원문을 표시합니다.")
+            Note("내장 번역: Mozilla Translations / Bergamot 및 공개 Android 구현 기반, 모델 MPL-2.0. 자동 한국어 모드의 번역 오류는 상태에 표시합니다.")
         } }
     }
     confirm?.let { item ->
@@ -196,6 +202,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             title = { Text("실시간 자막을 시작할까요?") },
             text = { Text(when (item) {
                 is RealtimeCaptionRequest.Media -> "Android 승인 후 휴대폰 재생음을 수집합니다. 보호 콘텐츠는 캡처하지 못할 수 있습니다."
+                RealtimeCaptionRequest.AmbientKorean -> "안경 마이크와 내장 자동 언어 감지·한국어 번역을 사용합니다. 참여자의 동의와 보안 규칙을 확인하세요."
                 is RealtimeCaptionRequest.AmbientTranslation -> if (item.bundled) "안경 마이크와 내장 번역을 사용합니다. 참여자의 동의와 보안 규칙을 확인하세요."
                     else if (item.local) "안경 마이크와 휴대폰 로컬 모델 서버를 사용합니다. 서버의 외부 전송 여부와 참여자 동의를 확인하세요."
                     else "발화가 설정된 외부 음성·AI 서비스로 전달되고 비용이 발생할 수 있습니다. 참여자 동의와 이용량을 확인하세요."

@@ -3113,7 +3113,7 @@ internal class BridgeService : Service() {
     fun pausePrompt() { stopConversation(); dispatch(GlassesEvent.PauseDisplay) }
     fun checkRealtimeCaption(request: RealtimeCaptionRequest, requirePrepared: Boolean = true) {
         when (request) {
-            RealtimeCaptionRequest.AmbientOriginal -> {
+            RealtimeCaptionRequest.AmbientOriginal, RealtimeCaptionRequest.AmbientKorean -> {
                 check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
                 requirePrompterFree(); requireCaptureFree()
                 check(!migration.state.busy && !reconnectCapture.pending && wakeRequest == null &&
@@ -3122,7 +3122,10 @@ internal class BridgeService : Service() {
                     !speechOutput.speaking && !translator.mediaTranslation.state.preparing) {
                     "현재 기록·화면·AI 작업을 먼저 종료하세요"
                 }
-                translator.captionConfig(settings.read())
+                if (request == RealtimeCaptionRequest.AmbientKorean) {
+                    translator.mediaCaptionConfig(MediaTranslationRoute.AUTO)
+                    if (requirePrepared) check(translator.mediaTranslation.state.readyFor(MediaTranslationRoute.AUTO)) { "내장 한국어 번역 모델을 먼저 준비하세요" }
+                } else translator.captionConfig(settings.read())
             }
             is RealtimeCaptionRequest.AmbientTranslation -> checkTranslation(request.local, request.bundled, requirePrepared)
             is RealtimeCaptionRequest.Media -> checkMediaCaption(request.options, requirePrepared)
@@ -3133,6 +3136,7 @@ internal class BridgeService : Service() {
         checkRealtimeCaption(request)
         when (request) {
             RealtimeCaptionRequest.AmbientOriginal -> startCaptionMode(false, false)
+            RealtimeCaptionRequest.AmbientKorean -> startCaptionMode(false, false, autoKorean = true)
             is RealtimeCaptionRequest.AmbientTranslation -> startTranslation(request.local, request.bundled)
             is RealtimeCaptionRequest.Media -> startMediaCaption(request.options, checkNotNull(resultCode), checkNotNull(consent))
         }
@@ -3400,7 +3404,7 @@ internal class BridgeService : Service() {
             // The verified bilingual native contract is ko/en. Other translated media
             // display the translated line in classic mode; the phone retains both lines.
             val subtitle = if (translated && options.language == "en") NativeSubtitleStart.phone(language, "ko-KR")
-                else NativeSubtitleStart.phone(if (translated) "ko-KR" else language)
+                else NativeSubtitleStart.phone(if (translated) "ko-KR" else if (options.language == "auto") "auto" else language)
             dispatch(GlassesEvent.StartNativeSubtitle(subtitle, media = true))
             check(mediaCaptionState.id == id && mediaCaptionState.phase == MediaCapturePhase.STARTING && state.mediaCaptionMode) {
                 "안경 자막 화면을 시작하지 못했습니다"
@@ -3481,7 +3485,7 @@ internal class BridgeService : Service() {
     }
 
     fun startKoreanWake(allowAI: Boolean, keyword: Boolean = false) = startCaptionMode(true, allowAI, keyword)
-    private fun startCaptionMode(wake: Boolean, allowAI: Boolean, keyword: Boolean = false) {
+    private fun startCaptionMode(wake: Boolean, allowAI: Boolean, keyword: Boolean = false, autoKorean: Boolean = false) {
         requireNativeRecorderFree()
         check(foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
         check(state.intent == DisplayIntent.Idle && state.session == null && !state.navigation.enabled &&
@@ -3490,7 +3494,7 @@ internal class BridgeService : Service() {
             !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy && !prompterReserved &&
             !agent.running && !codex.running) { "진행 중인 기록·화면·AI 작업을 먼저 종료하세요" }
         val config = settings.read()
-        translator.captionConfig(config)
+        if (autoKorean) translator.mediaCaptionConfig(MediaTranslationRoute.AUTO) else translator.captionConfig(config)
         if (wake && allowAI) check(aiConfigured()) { "먼저 모델 선택에서 AI 연결을 설정하세요" }
         cancelKoreanWake()
         cancelVoiceAlwaysOnStart()
@@ -3500,10 +3504,10 @@ internal class BridgeService : Service() {
             val options = KoreanWakeOptions.from(config.optString("wakePhrases"), config.optString("wakeSeconds"), config.optString("wakeFollowSeconds"))
             wakeResult = "호출 대기 · ${options.listenSeconds}초 · " + options.phrases.joinToString(" / ")
             translator.startWake(config, keyword) { question -> handleKoreanWake(question, allowAI) }
-        } else translator.start(config, captions = true)
+        } else if (autoKorean) translator.startAmbientKorean() else translator.start(config, captions = true)
         if (wake) dispatch(GlassesEvent.StartCaption)
         else {
-            dispatch(GlassesEvent.StartNativeSubtitle(NativeSubtitleStart.phone(NativeSpeechLanguage.source(config))))
+            dispatch(GlassesEvent.StartNativeSubtitle(NativeSubtitleStart.phone(if (autoKorean) "ko-KR" else NativeSpeechLanguage.source(config))))
             if (state.session?.nativeSubtitle?.phoneOriginated != true) {
                 translator.stop(); error("실시간 자막 화면을 시작하지 못했습니다")
             }
