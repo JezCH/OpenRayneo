@@ -500,6 +500,12 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
             }
             Note("통신·기기 응답·실제 안경 표시와 음성 수신은 별개입니다.")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (activeTrial != null) {
+                Note("실기 비교 시험 진행 중")
+                TextButton(onClick = { model.attempt { model.service().markLinkDiagnostic("trial-end"); model.notice = "실기 관찰 기록 완료" } }) {
+                    Text("현재 비교 시험 종료")
+                }
+            }
             Text("다음 조치", style = MaterialTheme.typography.titleMedium)
             when {
                 !model.bluetoothAllowed -> {
@@ -530,10 +536,53 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
         // Keep export drafts, launcher and confirmation composed across disclosure.
         DiagnosticExportPanel(model, visible = showExport)
         ContentCard {
+            Text("알림 읽기", style = MaterialTheme.typography.titleMedium)
+            Note(if (model.notificationAllowed) "시스템 권한 허용됨" else "시스템 권한 미허용")
+            Note(s.notificationReadStatus)
+            Note("현재 길 안내 후보: ${s.navigationEntries.size}개")
+            if (s.notificationSnapshotAt > 0)
+                Note(
+                    "최근 스냅샷 동기화: " +
+                        java.text
+                            .SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                            .format(java.util.Date(s.notificationSnapshotAt))
+                )
+            if (!model.notificationAllowed) ToolButton(onClick = actions.notificationAccess,
+                modifier = Modifier.fillMaxWidth()) { Text("알림 접근 허용") }
+            else ToolOutlinedButton(
+                onClick = {
+                    model.attempt {
+                        NavigationNotifications.requestConnection(model.getApplication())
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("알림 읽기 복구") }
+        }
+        ContentCard {
+            Text("기능 확인 및 복구", style = MaterialTheme.typography.titleMedium)
+            Note("시험 명령을 보내도 실제 안경 출력은 직접 확인해야 합니다.")
+            ToolOutlinedButton(
+                onClick = { model.attempt { model.service().connection.sendTestNotification() } },
+                enabled = s.available && ready && !s.glasses.disconnecting,
+            ) {
+                Text("테스트 알림 보내기")
+            }
+            ToolOutlinedButton(
+                onClick = { model.attempt { model.service().retryAudio() } },
+                enabled =
+                    s.available && !s.glasses.disconnecting && s.glasses.session?.phase in
+                        setOf(PagePhase.LAYOUT, PagePhase.SETTLING, PagePhase.READY),
+            ) {
+                Text("오디오 디코딩 재시작 (페이지 유지)")
+            }
+        }
+        ContentCard {
             Text("실기 연결 비교 시험", style = MaterialTheme.typography.titleMedium)
             Note(if (activeTrial == null) "공식 앱/자체 앱 조건을 비교할 때만 사용합니다." else "진행 중인 실기 시험 있음")
             ToolOutlinedButton(onClick = { showTrials = !showTrials },
-                modifier = Modifier.fillMaxWidth()) { Text(if (showTrials) "연결 비교 시험 접기" else "연결 비교 시험 열기") }
+                enabled = activeTrial == null, modifier = Modifier.fillMaxWidth()) {
+                Text(if (activeTrial != null) "시험 진행 중 · 아래에서 종료" else if (showTrials) "연결 비교 시험 접기" else "연결 비교 시험 열기")
+            }
             if (s.available && (showTrials || activeTrial != null)) {
                 Note("진행 중인 시험: " + when (activeTrial) { "official-only" -> "A 공식 앱만"; "own-only" -> "B 자체 앱만"; "coexistence-observed" -> "C 두 앱 연결 관찰"; else -> "없음" })
                 Note("연결 조건을 먼저 선택한 뒤 연결을 시작하세요. 조건별 초기 통신과 최근 실패가 별도로 보존됩니다. 순정 기능 실행 직전에 시험 항목, 직후 실제 안경 결과를 기록하고 시험을 종료하세요. 버튼은 연결을 변경하지 않습니다.")
@@ -581,48 +630,6 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                 }
             }
             Note("최근 연결 종료와 복구 기록입니다. 이전 서비스 종료 기록 누락은 앱 업데이트, 재부팅, 강제 종료 등으로 정상 종료 기록이 남지 않았음을 뜻합니다. 음성·대화·기기 주소는 저장하지 않습니다.")
-            }
-        }
-        ContentCard {
-            Text("알림 읽기", style = MaterialTheme.typography.titleMedium)
-            Note(if (model.notificationAllowed) "시스템 권한 허용됨" else "시스템 권한 미허용")
-            Note(s.notificationReadStatus)
-            Note("현재 길 안내 후보: ${s.navigationEntries.size}개")
-            if (s.notificationSnapshotAt > 0)
-                Note(
-                    "최근 스냅샷 동기화: " +
-                        java.text
-                            .SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
-                            .format(java.util.Date(s.notificationSnapshotAt))
-                )
-            if (!model.notificationAllowed) ToolButton(onClick = actions.notificationAccess,
-                modifier = Modifier.fillMaxWidth()) { Text("알림 접근 허용") }
-            else ToolOutlinedButton(
-                onClick = {
-                    model.attempt {
-                        NavigationNotifications.requestConnection(model.getApplication())
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("알림 읽기 복구") }
-        }
-        ContentCard {
-            Text(model.deviceName, style = MaterialTheme.typography.titleLarge)
-            Text("기능 시험 및 복구", style = MaterialTheme.typography.titleMedium)
-            Note("시험 명령을 보내도 실제 안경 출력은 직접 확인해야 합니다.")
-            ToolOutlinedButton(
-                onClick = { model.attempt { model.service().connection.sendTestNotification() } },
-                enabled = s.available && ready && !s.glasses.disconnecting,
-            ) {
-                Text("테스트 알림 보내기")
-            }
-            ToolOutlinedButton(
-                onClick = { model.attempt { model.service().retryAudio() } },
-                enabled =
-                    s.available && !s.glasses.disconnecting && s.glasses.session?.phase in
-                        setOf(PagePhase.LAYOUT, PagePhase.SETTLING, PagePhase.READY),
-            ) {
-                Text("오디오 디코딩 재시작 (페이지 유지)")
             }
         }
         if (showTechnical) ContentCard {
