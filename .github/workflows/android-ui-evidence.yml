@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   capture:
-    if: github.head_ref == 'wearable/ui-optical-frame' || github.head_ref == 'wearable/optical-v4-task-first' || github.head_ref == 'wearable/optical-v4-ai-workspace' || github.head_ref == 'wearable/optical-v4-settings-ux'
+    if: github.head_ref == 'wearable/ui-optical-frame' || github.head_ref == 'wearable/optical-v4-task-first' || github.head_ref == 'wearable/optical-v4-ai-workspace' || github.head_ref == 'wearable/optical-v4-settings-ux' || github.head_ref == 'wearable/optical-v4-integrated-tools'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -111,6 +111,7 @@ jobs:
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-task-first" ]; then args+=(--task-first); fi
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-ai-workspace" ]; then args+=(--task-first --ai-edit); fi
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-settings-ux" ]; then args+=(--task-first --ai-edit --settings-ux); fi
+          if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-integrated-tools" ]; then args+=(--task-first --ai-edit --settings-ux --daily-tools); fi
           python3 scripts/capture-android-ui.py --apk android/app/build/outputs/apk/debug/app-debug.apk --out "$RUNNER_TEMP/optical-ui" "${args[@]}"
       - name: Upload native UI evidence
         if: always()
