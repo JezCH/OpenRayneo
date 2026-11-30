@@ -131,7 +131,7 @@ internal object GlassesCoordinator {
                 if (state.link.phase != LinkPhase.FULL || state.disconnecting || state.session != null ||
                     state.intent != DisplayIntent.Idle || state.navigation.enabled) return GlassesTransition(state, emptyList())
                 setIntent(DisplayIntent.Translation)
-                state = state.copy(captionMode = event.request.captions, mediaCaptionMode = false, translation = TranslationView())
+                state = state.copy(captionMode = event.request.captions, mediaCaptionMode = event.media, translation = TranslationView())
                 nativeSubtitle = event.request
             }
             GlassesEvent.StartCaption -> {
@@ -190,12 +190,13 @@ internal object GlassesCoordinator {
                                 audio = AudioState(detail = "안경에서 일시정지 · 음성 수신 중지"))
                             effects += GlassesEffect.StopAudio
                         }
-                        is PageSignal.NativeResumed -> if (session.nativePaused && session.receivesGlassesAudio &&
+                        is PageSignal.NativeResumed -> if (session.nativePaused &&
                             (session.nativeSubtitle != null || session.nativeHint != null)) {
                             state = state.copy(session = session.copy(nativePaused = false,
                                 phase = if (session.writtenContent == session.content) PagePhase.READY else PagePhase.SETTLING),
-                                audio = AudioState(AudioPhase.WAITING_PACKET, "안경에서 재개 · 실제 오디오 대기"))
-                            effects += GlassesEffect.StartAudio(session.id, signal.channels)
+                                audio = if (session.receivesGlassesAudio) AudioState(AudioPhase.WAITING_PACKET, "안경에서 재개 · 실제 오디오 대기")
+                                    else AudioState(detail = "휴대폰 내부 재생음만 사용"))
+                            if (session.receivesGlassesAudio) effects += GlassesEffect.StartAudio(session.id, signal.channels)
                         }
                         is PageSignal.AudioAwaitingPeer -> if (session.receivesGlassesAudio) {
                             state = state.copy(audio = AudioState(AudioPhase.WAITING_PACKET, "안경 시작 응답 전송됨 · 실제 오디오 대기"))
