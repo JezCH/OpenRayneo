@@ -162,6 +162,41 @@ def seek_label(root, token, size, direction=1, steps=14):
         _, root = tree()
     raise RuntimeError(f"action not reachable: {token}")
 
+def check_ai_edit(root, size, scale, out, case):
+    # Require a usable visible field, not just a clipped accessibility node.
+    width, height = map(int, size.split("x"))
+    for step in range(18):
+        node = editable_node(root)
+        if node is not None:
+            x1, y1, x2, y2 = bounds(node)
+            if x2 - x1 >= width * .25 and y2 - y1 >= width * .09:
+                break
+        scroll_content(root, size, 1 if step < 12 else -1)
+        _, root = tree()
+    else:
+        raise RuntimeError("AI draft field is not visibly usable")
+    tap_node(node)
+    adb("shell", "input", "text", "OpticalUXDraft")
+    time.sleep(.7)
+    raw, root = tree()
+    assert any("OpticalUXDraft" in n.get("text", "") and n.get("focused") == "true"
+               for n in root.iter("node") if n.get("class", "").endswith("EditText")), "draft typing/focus not observed"
+    save_check(out, case + "-ai-draft-focused", raw)
+    # No send, model request, credential, or real user data.
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(.7)
+    raw, root = tree()
+    for step in range(18):
+        if matching_nodes(root, "OpticalUXDraft"):
+            break
+        scroll_content(root, size, 1 if step < 12 else -1)
+        raw, root = tree()
+    else:
+        raise RuntimeError("draft disappeared after leaving keyboard")
+    save_check(out, case + "-ai-draft-preserved", raw)
+    # Force-stop between test environments, as before.
+    return {"visible_field": True, "focused_and_typed": True, "draft_preserved_after_ime": True}
+
 def check_memory(root, size, scale, out, case):
     # The disconnected, empty debug library must not open recording setup by default.
     assert not matching_nodes(root, "일상 기록 시작"), "recording setup shown on library entry"
@@ -232,6 +267,7 @@ def main():
     p.add_argument("--apk", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--task-first", action="store_true", help="check task-first memory and navigation UX")
+    p.add_argument("--ai-edit", action="store_true", help="verify focused input and draft retention without sending")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
@@ -292,7 +328,18 @@ def main():
                         checks.append(failure)
                         failures.append(failure)
                         print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
-                elif a.task_first and (index == 2 or index == 3 and scale == 1.0):
+                if a.ai_edit and index == 1:
+                    try:
+                        _, root = tree()
+                        result = check_ai_edit(root, size, scale, a.out, case)
+                        checks.append({"case": case, "check": "ai-edit", "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": "ai-edit", "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        raw, _ = tree()
+                        save_check(a.out, case + "-ai-edit-failure", raw)
+                if a.task_first and (index == 2 or index == 3 and scale == 1.0):
                     check = "memory-library" if index == 2 else "navigation-task"
                     try:
                         result = (check_memory(root, size, scale, a.out, case) if index == 2
@@ -315,7 +362,7 @@ def main():
         except (OSError, subprocess.SubprocessError):
             pass
     assert len(evidence) == 15, f"captured only {len(evidence)} screens"
-    expected_checks = 11 if a.task_first else 6
+    expected_checks = (11 if a.task_first else 6) + (3 if a.ai_edit else 0)
     assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 

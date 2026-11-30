@@ -832,8 +832,7 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
     var providerExpanded by rememberSaveable { mutableStateOf(false) }
     ContentCard {
         Text("카카오맵 순정 도보 내비", style = MaterialTheme.typography.titleMedium)
-        Note("카카오 공식 도보 API에서 받은 실제 경로와 휴대폰 GPS를 순정 안경 지도·안내 엔진으로 보냅니다. 배경지도 없이 실제 경로선을 표시합니다. API 요청 시 현재 위치와 목적지가 카카오에 전송됩니다.")
-        Note("카카오를 선택하면 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않습니다. 카카오 실패 시 다른 공급자로 자동 전환하지 않습니다.")
+        Note("실제 도보 경로와 GPS로 안경에 경로선을 표시합니다. 배경지도 없음.")
         Note(when {
             saved == null -> "설정을 읽지 못했습니다. 기존 값은 변경하지 않습니다."
             saved?.configured == true -> "카카오 공급자 설정됨 · 실제 경로 요청 결과는 별도"
@@ -844,6 +843,7 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
             Text(if (providerExpanded) "카카오 API 설정 접기" else "카카오 API 설정")
         }
         if (providerExpanded || model.kakaoProviderCheckBusy || (saved != null && !unchanged)) {
+        Note("카카오를 선택하면 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("카카오맵 선택", modifier = Modifier.weight(1f))
             Switch(enabled, { enabled = it }, enabled = saved != null && idle)
@@ -871,9 +871,10 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
         TextButton(onClick = actions.locationPermission) { Text("정확한 위치 권한 허용") }
         OutlinedTextField(destination, { destination = it }, label = { Text("목적지 이름 또는 위도, 경도") },
             singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = idle)
+        Note("경로 요청 시 현재 위치와 목적지를 카카오에 전송합니다.")
         ToolButton(onClick = { model.attempt { model.service().startKakaoNativeNavigation(destination) } },
             enabled = idle && unchanged && saved?.configured == true && destination.isNotBlank(),
-            modifier = Modifier.fillMaxWidth()) { Text("카카오 실제 도보 경로로 순정 내비 시작") }
+            modifier = Modifier.fillMaxWidth()) { Text("카카오 도보 안내 시작") }
         if (s.kakaoCandidates.isNotEmpty()) {
             Text("목적지 후보", style = MaterialTheme.typography.titleMedium)
             Note("실제 검색 결과입니다. 안경에서 '2번 목적지 선택'처럼 말하거나 아래에서 선택하세요. 2분 후 만료됩니다.")
