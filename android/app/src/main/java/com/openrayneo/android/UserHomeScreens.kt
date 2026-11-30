@@ -16,6 +16,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 
+private data class HomeActivityAction(
+    val title: String,
+    val action: String,
+    val enabled: Boolean = true,
+    val run: () -> Unit,
+)
+
 @Composable
 internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String) -> Unit, connect: () -> Unit) {
     val s = model.state
@@ -36,8 +43,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         s.mediaCaption.busy -> "미디어 자막 · " + s.mediaCaption.detail
         s.captionActive && s.glasses.session?.nativePaused == true -> "주변 자막 일시정지"
         s.translationActive && s.glasses.session?.nativePaused == true -> "실시간 번역 일시정지"
-        s.captionActive -> "실시간 자막 중"
-        s.translationActive -> "실시간 번역 중"
+        s.captionActive -> "실시간 자막 세션"
+        s.translationActive -> "실시간 번역 세션"
         s.teleprompter.active != null -> "프롬프터 사용 중"
         s.teleprompter.busy -> "프롬프터 준비 중"
         s.glasses.navigation.enabled -> "길 안내 중"
@@ -50,6 +57,35 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         otherMode -> "안경 화면 사용 중"
         else -> "대기 중"
     }
+    // Preserve the existing primary-action order while retaining other active sessions.
+    // These entries describe sessions/control availability, not verified HUD output.
+    val activityActions = buildList<HomeActivityAction> {
+        if (c.running || c.stopping || s.alwaysOnResumePending)
+            add(HomeActivityAction(recording(s).label, if (c.stopping) "마무리 중…" else if (c.reprocessing) "재전사 중지" else "기록 중지", !c.stopping) { model.attempt { model.service().stopConversation() } })
+        if (s.wakeActive || s.wakePending)
+            add(HomeActivityAction(if (s.wakePending) "한국어 호출 응답 대기" else "한국어 호출 대기", "한국어 호출 중지") { model.attempt { model.service().cancelKoreanWake() } })
+        if (s.mediaCaption.busy)
+            add(HomeActivityAction("미디어 자막 · " + s.mediaCaption.detail, "미디어 자막 종료", s.mediaCaption.phase != MediaCapturePhase.STOPPING) { model.attempt { model.service().stopMediaCaption() } })
+        if (s.captionActive)
+            add(HomeActivityAction(if (s.glasses.session?.nativePaused == true) "주변 자막 일시정지" else "주변 자막 세션", "자막 종료") { model.attempt { model.service().stopCaption() } })
+        if (s.translationActive && !s.mediaCaption.busy)
+            add(HomeActivityAction(if (s.glasses.session?.nativePaused == true) "통역 일시정지" else "번역 세션", "번역 종료") { model.attempt { model.service().stopTranslation() } })
+        if (s.teleprompter.active != null || s.teleprompter.busy)
+            add(HomeActivityAction(if (s.teleprompter.active != null) "프롬프터 사용 중" else "프롬프터 준비 중", "프롬프터 제어") { open("teleprompter") })
+        if (s.glasses.navigation.enabled)
+            add(HomeActivityAction("길 안내 세션", "길 안내 제어") { open("navigation") })
+        if (s.phoneRunning || s.computerRunning)
+            add(HomeActivityAction("AI 응답 대기", "AI 작업 확인") { navigate(1) })
+        if (s.migration.busy)
+            add(HomeActivityAction("기록 이전 중", "기록 이전 확인") { open("record-migration") })
+        if (s.mediaTranslation.preparing || s.offlinePreparing)
+            add(HomeActivityAction("번역 엔진 준비 중", "번역 준비 상태") { open(if (s.mediaTranslation.language == MediaTranslationRoute.BILINGUAL || s.offlinePreparing) "translation" else "media-captions") })
+        if (s.speechPlaying)
+            add(HomeActivityAction("음성 재생 중", "음성 재생 중지") { model.attempt { model.service().speechOutput.stop() } })
+        if (s.nativeWakeAvailable)
+            add(HomeActivityAction("안경 기본 호출 처리 중", "호출 상태 확인") { open("korean-wake") })
+    }
+    val primaryAction = activityActions.firstOrNull()
     LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             OpticalHeroPanel {
@@ -62,31 +98,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 })
                 if (!c.modelReady) Note("기록 엔진 초기화 대기")
                 if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
-                if (c.running || c.stopping || s.alwaysOnResumePending) {
-                    ToolButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !c.stopping,
-                        modifier = Modifier.fillMaxWidth()) { Text(if (c.stopping) "마무리 중…" else if (c.reprocessing) "재전사 중지" else "기록 중지") }
-                } else if (s.wakeActive || s.wakePending) {
-                    ToolButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }, modifier = Modifier.fillMaxWidth()) { Text("한국어 호출 중지") }
-                } else if (s.mediaCaption.busy) {
-                    ToolButton(onClick = { model.attempt { model.service().stopMediaCaption() } }, enabled = s.mediaCaption.phase != MediaCapturePhase.STOPPING, modifier = Modifier.fillMaxWidth()) { Text("미디어 자막 종료") }
-                } else if (s.captionActive) {
-                    ToolButton(onClick = { model.attempt { model.service().stopCaption() } }, modifier = Modifier.fillMaxWidth()) { Text("자막 종료") }
-                } else if (s.translationActive) {
-                    ToolButton(onClick = { model.attempt { model.service().stopTranslation() } }, modifier = Modifier.fillMaxWidth()) { Text("번역 종료") }
-                } else if (s.teleprompter.active != null || s.teleprompter.busy) {
-                    ToolButton(onClick = { open("teleprompter") }, modifier = Modifier.fillMaxWidth()) { Text("프롬프터 제어") }
-                } else if (s.glasses.navigation.enabled) {
-                    ToolButton(onClick = { open("navigation") }, modifier = Modifier.fillMaxWidth()) { Text("길 안내 제어") }
-                } else if (s.phoneRunning || s.computerRunning) {
-                    ToolButton(onClick = { navigate(1) }, modifier = Modifier.fillMaxWidth()) { Text("AI 작업 확인") }
-                } else if (s.migration.busy) {
-                    ToolButton(onClick = { open("record-migration") }, modifier = Modifier.fillMaxWidth()) { Text("기록 이전 확인") }
-                } else if (s.mediaTranslation.preparing || s.offlinePreparing) {
-                    ToolButton(onClick = { open(if (s.mediaTranslation.language == MediaTranslationRoute.BILINGUAL || s.offlinePreparing) "translation" else "media-captions") }, modifier = Modifier.fillMaxWidth()) { Text("번역 준비 상태") }
-                } else if (s.speechPlaying) {
-                    ToolButton(onClick = { model.attempt { model.service().speechOutput.stop() } }, modifier = Modifier.fillMaxWidth()) { Text("음성 재생 중지") }
-                } else if (s.nativeWakeAvailable) {
-                    ToolButton(onClick = { open("korean-wake") }, modifier = Modifier.fillMaxWidth()) { Text("호출 상태 확인") }
+                if (primaryAction != null) {
+                    ToolButton(onClick = primaryAction.run, enabled = primaryAction.enabled && s.available,
+                        modifier = Modifier.fillMaxWidth()) { Text(primaryAction.action) }
                 } else {
                     ToolButton(onClick = {
                         if (!linked) connect()
@@ -128,10 +142,19 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item {
             OpticalQuickPair(first = { tileModifier ->
-                OpticalQuickTile("영상 자막", "휴대폰 소리 번역", Icons.Outlined.Translate, tileModifier) { open("media-captions") }
+                OpticalQuickTile("영상 자막", "휴대폰 소리 번역", Icons.Outlined.GraphicEq, tileModifier) { open("media-captions") }
             }, second = { tileModifier ->
                 OpticalQuickTile("한영 통역", "안경 음성 번역", Icons.Outlined.Translate, tileModifier) { open("translation") }
             })
+        }
+        if (s.available && activityActions.size > 1) item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel("함께 사용 중")
+                activityActions.drop(1).forEach { entry ->
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    OpticalActivityActionRow(entry.title, entry.action, entry.enabled, entry.run)
+                }
+            }
         }
         item {
             OpticalPanel {
@@ -256,7 +279,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
         item { OpticalWorkspaceHeading("기능 라이브러리", "안경과 휴대폰의 도구", 3) }
         item {
             ToolDestinationGroup("자막 및 번역", listOf(
-                ToolDestination("유튜브·영상 자막", "휴대폰 영상 소리 → 원문 또는 한국어 자막", Icons.Outlined.Translate, status = when {
+                ToolDestination("유튜브·영상 자막", "휴대폰 영상 소리 → 원문 또는 한국어 자막", Icons.Outlined.GraphicEq, status = when {
                     !visible -> null
                     s.mediaCaption.busy -> s.mediaCaption.detail
                     s.mediaTranslation.preparing && !translationPreparing -> "번역 준비 중"
