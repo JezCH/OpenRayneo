@@ -4,6 +4,7 @@ package com.openrayneo.android
 
 import android.content.Intent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
@@ -46,15 +48,16 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             OpticalPanel {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                    value = enabled, role = Role.Switch, onValueChange = {
+                        PhoneNotificationForwarding.setEnabled(context, it)
+                        enabled = it
+                    }), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("휴대폰 알림 전달", style = MaterialTheme.typography.titleMedium)
                         Note(if (enabled) "사용 허용 · ${allowed.size}개 앱" else "전달 중지 · 앱 선택 유지")
                     }
-                    Switch(checked = enabled, onCheckedChange = {
-                        PhoneNotificationForwarding.setEnabled(context, it)
-                        enabled = it
-                    })
+                    Switch(checked = enabled, onCheckedChange = null)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("현재 전달 조건", style = MaterialTheme.typography.titleSmall)
@@ -78,15 +81,16 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
         item {
             SectionLabel("개인정보 및 잠금 화면")
             OpticalPanel {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                    value = lockedMetadata, role = Role.Switch, onValueChange = {
+                        PhoneNotificationForwarding.setLockedMetadata(context, it)
+                        lockedMetadata = it
+                    }), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("휴대폰 잠금 중 앱 이름 알림")
                         Note("화면이 꺼져도 앱 이름만 표시. 본문은 표시하지 않습니다.")
                     }
-                    Switch(checked = lockedMetadata, onCheckedChange = {
-                        PhoneNotificationForwarding.setLockedMetadata(context, it)
-                        lockedMetadata = it
-                    })
+                    Switch(checked = lockedMetadata, onCheckedChange = null)
                 }
                 Note("기본은 앱 이름만 표시합니다. 인증·비밀번호 감지는 완전하지 않으므로 민감한 앱의 본문 허용은 끄세요.")
                 TextButton(onClick = { privacyDetails = !privacyDetails }) {
@@ -115,7 +119,12 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
         }
         items(choices, key = { it.first }) { (pkg, name) ->
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                    value = pkg in allowed, role = Role.Switch, onValueChange = { selected ->
+                        allowed = if (selected) allowed + pkg else allowed - pkg
+                        PhoneNotificationForwarding.setAllowed(context, allowed)
+                        previews = PhoneNotificationForwarding.previews(context)
+                    }), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(name, style = MaterialTheme.typography.titleSmall)
                         if (name in duplicateNames || search.contains('.') || privacyDetails) Note(pkg)
@@ -125,18 +134,16 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
                             else -> "앱 이름만 표시"
                         })
                     }
-                    Switch(checked = pkg in allowed, onCheckedChange = { selected ->
-                        allowed = if (selected) allowed + pkg else allowed - pkg
-                        PhoneNotificationForwarding.setAllowed(context, allowed)
-                        previews = PhoneNotificationForwarding.previews(context)
-                    })
+                    Switch(checked = pkg in allowed, onCheckedChange = null)
                 }
-                if (pkg in allowed) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = pkg in previews, onCheckedChange = {
+                if (pkg in allowed) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                    value = pkg in previews, role = Role.Checkbox, onValueChange = {
                         PhoneNotificationForwarding.setPreview(context, pkg, it)
                         previews = PhoneNotificationForwarding.previews(context)
-                    })
-                    Text("잠금 해제 시 본문 미리보기 허용", Modifier.weight(1f))
+                    }), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = pkg in previews, onCheckedChange = null)
+                    Spacer(Modifier.width(12.dp))
+                    Text("$name · 잠금 해제 시 본문 미리보기 허용", Modifier.weight(1f))
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }

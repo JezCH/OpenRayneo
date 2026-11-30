@@ -448,6 +448,146 @@ def check_settings_tasks(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
 
+def action(root, token, size, direction=1):
+    node, _ = seek_exact_action(root, token, size, direction=direction)
+    tap_node(node)
+    return tree()[1]
+
+def open_tool(root, size, name):
+    enter_tab("도구")
+    _, root = tree()
+    # Previous navigation search may be retained. Clear it, not the app data.
+    for _ in range(18):
+        nodes = matching_nodes(root, "검색어 지우기")
+        if nodes:
+            tap_node(nodes[0])
+            _, root = tree()
+            break
+        if matching_nodes(root, "도구 찾기"):
+            break
+        scroll_content(root, size, -1)
+        _, root = tree()
+    node, _ = seek_label(root, name, size)
+    tap_node(node)
+    return tree()[1]
+
+def type_field(root, size, label, value):
+    # Match the visible editable field itself or its labeled child, not a heading.
+    for _ in range(20):
+        for node in root.iter("node"):
+            if (node.get("class", "").endswith("EditText") and node.get("enabled") == "true"
+                and any(label in n.get("text", "") or label in n.get("content-desc", "") for n in node.iter())):
+                x1, y1, x2, y2 = bounds(node)
+                if x2 > x1 and y2-y1 >= int(size.split("x")[0])*.07:
+                    tap_node(node)
+                    adb("shell", "input", "text", value)
+                    time.sleep(.6)
+                    _, focused = tree()
+                    assert any(value in n.get("text", "") and n.get("focused") == "true" for n in focused.iter("node") if n.get("class", "").endswith("EditText")), "field input not observed: " + label
+                    adb("shell", "input", "keyevent", "4")
+                    time.sleep(.7)
+                    return tree()[1]
+        scroll_content(root, size)
+        _, root = tree()
+    raise RuntimeError("editable field not reachable: " + label)
+
+def back_to_root(out, case, check):
+    # Save the real final screen before leaving, including on failure.
+    raw, _ = tree()
+    save_check(out, case + "-" + check + "-last", raw)
+    for _ in range(3):
+        _, root = tree()
+        if all(any(n.get("text") == t or n.get("content-desc") == t for n in root.iter("node")) for t in TABS):
+            return
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+    raise RuntimeError("failed to return to root tabs")
+
+def check_prompter(root, size, out, case):
+    root = open_tool(root, size, "프롬프터")
+    try:
+        _, root = seek_label(root, "저장된 원고", size)
+        assert not matching_nodes(root, "본문"), "editor unexpectedly visible in library"
+        root = action(root, "새 원고 작성", size)
+        root = type_field(root, size, "원고 제목", "OpticalScript")
+        root = type_field(root, size, "본문", "OpticalBody")
+        root = action(root, "재생 방식 선택", size)
+        _, root = seek_label(root, "OpticalBody", size)
+        save_check(out, case + "-prompter-play-prep", tree()[0])
+        root = action(root, "원고함", size, direction=-1)
+        _, root = seek_label(root, "미저장 원고", size)
+        root = action(root, "편집 중인 원고로 이동", size)
+        _, root = seek_label(root, "OpticalScript", size)
+        _, root = seek_label(root, "OpticalBody", size)
+        return {"script_draft_retained": True, "play_preparation": True}
+    finally:
+        back_to_root(out, case, "prompter")
+
+def check_notifications(root, size, out, case):
+    enter_tab("기기")
+    _, root = tree()
+    node, _ = seek_label(root, "휴대폰 알림", size)
+    tap_node(node)
+    try:
+        _, root = tree()
+        _, root = seek_label(root, "알림 전달 사용 안 함", size)
+        root = action(root, "전달 조건 및 개인정보 안내", size)
+        _, root = seek_label(root, "외부 AI 전송", size)
+        root = action(root, "전달 조건 및 개인정보 안내 접기", size, direction=-1)
+        node, root = seek_label(root, "본문 허용 0", size)
+        # Distinguish the filter chip from the earlier status count.
+        if node.get("text") != "본문 허용 0":
+            node, root = seek_exact_action(root, "본문 허용 0", size)
+        tap_node(node)
+        _, root = tree()
+        _, root = seek_label(root, "본문 미리보기를 허용한 앱이 없습니다.", size)
+        save_check(out, case + "-notification-preview-audit", tree()[0])
+        root = action(root, "전체 앱 보기", size)
+        return {"default_delivery_off": True, "privacy_disclosure": True, "preview_filter_empty": True}
+    finally:
+        back_to_root(out, case, "notifications")
+
+def check_content_tasks(root, size, out, case):
+    root = open_tool(root, size, "할 일 · 일정 · 날씨")
+    try:
+        root = action(root, "할 일", size)
+        _, root = seek_label(root, "할 일 목록", size)
+        assert not matching_nodes(root, "할 일 제목"), "editor unexpectedly visible in list"
+        root = action(root, "새 할 일 작성", size)
+        root = type_field(root, size, "할 일 제목", "OpticalTodo")
+        root = action(root, "편집 접기 · 입력 유지", size)
+        root = action(root, "편집 중인 할 일로 이동", size, direction=-1)
+        _, root = seek_label(root, "OpticalTodo", size)
+        save_check(out, case + "-content-todo-draft", tree()[0])
+        root = action(root, "일정", size, direction=-1)
+        root = action(root, "새 일정 작성", size)
+        root = type_field(root, size, "일정 제목", "OpticalEvent")
+        root = action(root, "편집 접기 · 입력 유지", size)
+        root = action(root, "편집 중인 일정으로 이동", size, direction=-1)
+        _, root = seek_label(root, "OpticalEvent", size)
+        save_check(out, case + "-content-schedule-draft", tree()[0])
+        return {"todo_draft_retained": True, "schedule_draft_retained": True}
+    finally:
+        back_to_root(out, case, "content")
+
+def check_wake_tasks(root, size, out, case):
+    root = open_tool(root, size, "한국어 호출")
+    try:
+        assert not matching_nodes(root, "호출 대기 시작"), "one-shot unexpectedly expanded"
+        root = action(root, "1회 호출 준비", size)
+        _, root = seek_label(root, "호출 대기 시작", size)
+        assert not any(n.get("enabled") == "true" and n.get("clickable") == "true" for n in matching_nodes(root, "호출 대기 시작")), "disconnected start enabled"
+        root = action(root, "1회 호출 설정 접기", size, direction=-1)
+        root = action(root, "기록 호출 준비", size)
+        _, root = seek_label(root, "기록 중 호출어 감지 및 AI 질문 허용", size)
+        root = action(root, "기록 호출 설정 접기", size, direction=-1)
+        root = action(root, "기본 호출이 안 될 때 · 연결 진단", size, direction=-1)
+        _, root = seek_label(root, "안경 기본 호출 · 연결 진단", size)
+        save_check(out, case + "-wake-diagnostics", tree()[0])
+        return {"one_shot_disclosure": True, "recording_disclosure": True, "diagnostic_jump": True, "no_start": True}
+    finally:
+        back_to_root(out, case, "wake")
+
 def launch(appearance, size, density, scale):
     adb("shell", "am", "force-stop", PACKAGE)
     adb("shell", "wm", "size", size)
@@ -465,6 +605,7 @@ def main():
     p.add_argument("--task-first", action="store_true", help="check task-first memory and navigation UX")
     p.add_argument("--ai-edit", action="store_true", help="verify focused input and draft retention without sending")
     p.add_argument("--settings-ux", action="store_true", help="exercise recovery, model browsing and voice category changes")
+    p.add_argument("--daily-tools", action="store_true", help="exercise integrated daily tool workflows without device commands")
     p.add_argument("--clock-ux", action="store_true", help="check actual timer preparation and disconnected guard")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -578,6 +719,20 @@ def main():
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                             raw, _ = tree()
                             save_check(a.out, case + "-" + check + "-failure", raw)
+                if a.daily_tools and index == 4 and case == "dark-393dp":
+                    for check, run in (("prompter-workspace", check_prompter), ("notification-audit", check_notifications),
+                                       ("content-drafts", check_content_tasks), ("wake-disclosure", check_wake_tasks)):
+                        try:
+                            _, root = tree()
+                            result = run(root, size, a.out, case)
+                            checks.append({"case": case, "check": check, "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                            raw, _ = tree()
+                            save_check(a.out, case + "-" + check + "-failure", raw)
     finally:
         (a.out / "manifest.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
         (a.out / "interaction-checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
@@ -588,7 +743,7 @@ def main():
         except (OSError, subprocess.SubprocessError):
             pass
     assert len(evidence) == 15, f"captured only {len(evidence)} screens"
-    expected_checks = (11 if a.task_first else 6) + (3 if a.ai_edit else 0) + (2 if a.settings_ux else 0)
+    expected_checks = (11 if a.task_first else 6) + (3 if a.ai_edit else 0) + (2 if a.settings_ux else 0) + (4 if a.daily_tools else 0)
     expected_checks += 2 if a.clock_ux else 0
     assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
