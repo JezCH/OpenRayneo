@@ -157,17 +157,19 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             }) { Text("편집 내용 버리기") } },
             dismissButton = { TextButton(onClick = { replacement = null }) { Text("계속 편집") } })
     }
-    LaunchedEffect(workspace) { scroll.scrollTo(0) }
     val scriptReady = title.isNotBlank() && text.isNotBlank()
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // Only the view selection is saveable. After process death the in-memory draft is gone.
+    LaunchedEffect(workspace, scriptReady) {
+        if (workspace == "play" && !scriptReady) workspace = "library"
+    }
+    LaunchedEffect(workspace) { scroll.scrollTo(0) }
+    Column(Modifier.fillMaxSize().imePadding()) {
+      Column(Modifier.weight(1f).verticalScroll(scroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalPanel {
         Text(if (state.active != null) "현재 재생" else "프롬프터", style = MaterialTheme.typography.titleMedium)
         Text(deviceConnectionStatus(model.state).label, style = MaterialTheme.typography.labelLarge)
         if (state.notice.isNotBlank()) Note(state.notice)
-        if (state.active != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { model.attempt { model.service().teleprompter.control(if (state.paused) "resume" else "pause") {} } }, enabled = !state.busy) { Text(if (state.paused) "계속" else "일시정지") }
-            TextButton(onClick = { model.attempt { model.service().teleprompter.control("stop") {} } }, enabled = !state.busy) { Text("프롬프터 중지") }
-        }
+        if (state.active != null) Note(if (state.paused) "일시정지 상태 · 안경 표시 별도 확인" else "재생 세션 진행 중 · 안경 표시 별도 확인")
         if (state.smartFollow) {
             Note(state.followStatus)
             if (state.followTotal > 0) {
@@ -222,9 +224,11 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         }
         TextButton(onClick = { workspace = "edit" }) { Text("원고 수정") }
         SectionLabel("재생 방식")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(smartFollow, { smartFollow = it }, enabled = !state.busy && state.active == null)
-            Text("Smart Follow · 음성 따라 읽기 (실험적)")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!smartFollow, { smartFollow = false }, enabled = !state.busy && state.active == null,
+                label = { Text("고정 속도") }, modifier = Modifier.heightIn(min = 48.dp))
+            FilterChip(smartFollow, { smartFollow = true }, enabled = !state.busy && state.active == null,
+                label = { Text("음성 따라 읽기 · 실험") }, modifier = Modifier.heightIn(min = 48.dp))
         }
         if (smartFollow) {
             Note("설치된 기기 내장 ASR을 선택해야 합니다. 원고와 음성은 외부 AI로 보내지 않으며 음성 기록을 저장하지 않습니다. 다른 화면과 녹음 기능을 먼저 종료하세요. 읽은 내용에 맞춰 원고 위치를 전송합니다. 실패 또는 오디오 중단 시 멈추며 일시정지 후 재개할 수 있습니다. 한국어 전사 정확도와 안경 줄바꿈은 실기기 확인이 필요합니다.")
@@ -239,5 +243,21 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             enabled = title.isNotBlank() && text.isNotBlank() && !state.busy && !state.smartFollow && (!smartFollow || state.active == null) && linked, modifier = Modifier.fillMaxWidth()) { Text(if (smartFollow) "저장 후 음성 따라 읽기" else "저장 후 안경에서 재생") }
         if (!linked) Note("안경 통신 연결 후 재생할 수 있습니다. 원고 저장은 별개입니다.")
         }
+      }
+      if (state.active != null) {
+          HorizontalDivider()
+          Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+              Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  OpticalQuickPair(first = { modifier ->
+                      ToolOutlinedButton(onClick = { model.attempt { model.service().teleprompter.control(if (state.paused) "resume" else "pause") {} } },
+                          enabled = !state.busy, modifier = modifier) { Text(if (state.paused) "계속" else "일시정지") }
+                  }, second = { modifier ->
+                      ToolButton(onClick = { model.attempt { model.service().teleprompter.control("stop") {} } },
+                          enabled = !state.busy, modifier = modifier) { Text("프롬프터 중지") }
+                  })
+              }
+          }
+      }
     }
 }
