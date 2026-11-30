@@ -14,8 +14,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Handler
 
-/** A previously authenticated pair waits silently for a connectable advertisement.
- * No periodic connection attempts while the glasses are absent, no retry-count cutoff.
+/** A previously authenticated pair gets one bounded direct reconnect after losing a live link,
+ * then waits silently for a connectable advertisement. No periodic direct attempts while absent.
  * Explicit disconnect, scan or service stop cancels the in-memory recovery permission.
  */
 @SuppressLint("MissingPermission")
@@ -41,6 +41,9 @@ internal class ConnectionSupervisor(
     private var watchScheduled = false
     private var watching = false
     private var connectedAt = 0L
+    // Armed only by loss of a previously FULL link, not an initial restore,
+    // absent-device scan, or subsequent connection failure. Consumed once.
+    private var fastReconnectPending = false
     private val remembered = AppSettings(context, "last_authenticated_glasses")
     private var restoreAttempted = false
     private val history = ConnectionHealth(context)
@@ -59,6 +62,7 @@ internal class ConnectionSupervisor(
             }
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
                 BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
+                    fastReconnectPending = false
                     main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
                     // Android may turn the adapter off without delivering the final GATT/socket callback.
                     // Invalidate both transports here; onState retains a previously authenticated target.
@@ -123,7 +127,7 @@ internal class ConnectionSupervisor(
         catch (failure: Exception) { transport.abortConnection(failure.message ?: "초기 연결 실패") }
     }
     fun cancelRetries() {
-        target = null; waiting = false; automatic = false; failures = 0
+        target = null; waiting = false; automatic = false; failures = 0; fastReconnectPending = false
         main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
     }
     fun disconnect() { cancelRetries(); transport.disconnect() }
@@ -151,12 +155,28 @@ internal class ConnectionSupervisor(
         history.event("자동 복구 실패", reason)
         report(reason)
         failures = (failures + 1).coerceAtMost(cooldowns.lastIndex)
-        scheduleWatch(cooldowns[failures], reason)
+        scheduleWatch(if (fastReconnectPending) 1_000L else cooldowns[failures], reason)
     }
     private fun startWatch() {
         val expected = target ?: return
         if (closed || !waiting || automatic || !adapterEnabled()) return
+        if (fastReconnectPending) {
+            fastReconnectPending = false
+            val bonded = runCatching {
+                val adapter = context.getSystemService(BluetoothManager::class.java).adapter
+                adapter.getRemoteDevice(checkNotNull(expected.classicAddress)).bondState == BluetoothDevice.BOND_BONDED
+            }.getOrDefault(false)
+            if (bonded) {
+                transport.stopPresenceWatch()
+                watching = false; waiting = false; automatic = true
+                linkEvidenceEvent("link-lifecycle", "event=bounded-direct-reconnect after=live-link-loss")
+                runCatching { transport.connect(expected, automatic = true) }
+                    .onFailure { transport.abortConnection(it.message ?: "직접 재연결 실패") }
+                return
+            }
+        }
         watching = true
+        linkEvidenceEvent("link-lifecycle", "event=presence-watch-start")
         runCatching {
             transport.watchPresence(expected, { device ->
                 if (!closed && waiting && target === expected && !automatic) {
@@ -179,7 +199,7 @@ internal class ConnectionSupervisor(
         val wasReady = state.phase == LinkPhase.FULL
         if (ready) {
             val recovered = automatic
-            waiting = false; automatic = false; failures = 0; main.removeCallbacks(retry)
+            waiting = false; automatic = false; failures = 0; fastReconnectPending = false; main.removeCallbacks(retry)
             watchScheduled = false; watching = false
             if (!bleOnly && !wasReady) {
                 connectedAt = android.os.SystemClock.elapsedRealtime()
@@ -195,14 +215,14 @@ internal class ConnectionSupervisor(
         // cleanup and capture policy, with normal fallback on failure.
         if (busy && wasReady && target?.classicAddress != null) {
             history.event("연결 끊김", text, ((android.os.SystemClock.elapsedRealtime() - connectedAt).coerceAtLeast(0L) / 1000), active = false)
-            automatic = true; failures = 0
+            automatic = true; failures = 0; fastReconnectPending = adapterEnabled()
             publish(LinkState(LinkPhase.CONNECTING, text, text, reconnectWaiting = true))
             return
         }
         if (!busy && target?.classicAddress != null && (wasReady || automatic)) {
             if (wasReady) {
                 history.event("연결 끊김", text, ((android.os.SystemClock.elapsedRealtime() - connectedAt).coerceAtLeast(0L) / 1000), active = false)
-                failures = 0; scheduleWatch(1_000, text)
+                failures = 0; fastReconnectPending = adapterEnabled(); scheduleWatch(1_000, text)
             }
             else retryWatch(text)
             return
