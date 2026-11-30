@@ -64,10 +64,18 @@ internal object SpeechRounds {
     fun create(context: Context, config: JSONObject,
                sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
                failed: (String) -> Unit, completed: () -> Unit, interim: ((String) -> Unit)? = null): SpeechRound =
+        create(context, config, sentence, failed, completed, interim, null)
+
+    /** Native assistant only: recognition sentence boundaries are not voice turn boundaries.
+     * Activity is reported from actual denoised audio, not inferred from changes in text. */
+    fun create(context: Context, config: JSONObject,
+               sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
+               failed: (String) -> Unit, completed: () -> Unit, interim: ((String) -> Unit)?,
+               nativeActivity: ((Boolean) -> Unit)?): SpeechRound =
         when (engine(config)) {
-            "local" -> LocalASR(context, config, sentence, failed, completed, interim)
-            "stream" -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim)
-            "nemotron" -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim)
+            "local" -> LocalASR(context, config, sentence, failed, completed, interim, nativeActivity)
+            "stream" -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, nativeActivity)
+            "nemotron" -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity)
             else -> ConversationASR(config, sentence, failed, completed, interim)
         }
 }
@@ -351,7 +359,8 @@ internal object LocalModels {
 internal class LocalASR(private val context: Context, config: JSONObject,
     private val sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
     private val failed: (String) -> Unit, private val completed: () -> Unit,
-    private val interim: ((String) -> Unit)? = null) : SpeechRound {
+    private val interim: ((String) -> Unit)? = null,
+    private val nativeActivity: ((Boolean) -> Unit)? = null) : SpeechRound {
     private val task = UUID.randomUUID().toString()
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     private val executor = LocalModels.executor
@@ -369,6 +378,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var live = FloatArray(MAX_LIVE)
     private var liveSize = 0
     private var liveDecodedAt = 0
+    private var nativeSpeaking = false
 
     override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
@@ -432,6 +442,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             if (windowSize == WINDOW) {
                 val chunk = window.copyOf()
                 detector.acceptWaveform(chunk); windowSize = 0
+                if (nativeActivity != null) {
+                    val speaking = detector.isSpeechDetected()
+                    if (speaking != nativeSpeaking) { nativeSpeaking = speaking; nativeActivity.invoke(speaking) }
+                }
                 if (interim != null) track(detector, chunk)
                 drain(detector)
             }
@@ -510,7 +524,8 @@ internal class StreamASR(private val context: Context, private val source: Local
     private val language: String?,
     private val sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
     private val failed: (String) -> Unit, private val completed: () -> Unit,
-    private val interim: ((String) -> Unit)? = null) : SpeechRound {
+    private val interim: ((String) -> Unit)? = null,
+    private val nativeActivity: ((Boolean) -> Unit)? = null) : SpeechRound {
     private val task = UUID.randomUUID().toString()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -522,6 +537,10 @@ internal class StreamASR(private val context: Context, private val source: Local
     private var denoiser: OnlineSpeechDenoiser? = null
     private var fed = 0L
     private var sentenceStart = 0L
+    private var nativeVad: Vad? = null
+    private val nativeWindow = FloatArray(512)
+    private var nativeWindowSize = 0
+    private var nativeSpeaking = false
     private var partial = ""
     private var index = 0
 
@@ -565,16 +584,38 @@ internal class StreamASR(private val context: Context, private val source: Local
         if (stream != null) return
         val model = recognizer ?: source.acquire(context).also { recognizer = it }
         if (denoiser == null) denoiser = LocalModels.denoiser(context)
+        if (nativeActivity != null && nativeVad == null) nativeVad = Vad(context.assets, VadModelConfig(
+            sileroVadModelConfig = SileroVadModelConfig("voice-models/silero-vad.onnx", minSilenceDuration = 0.5f, maxSpeechDuration = 60f),
+            sampleRate = 16000, numThreads = 1))
         stream = model.createStream().also(::configure)
     }
     private fun release() {
         stream?.release(); stream = null
+        nativeVad?.release(); nativeVad = null
         denoiser?.release(); denoiser = null
         if (recognizer != null) { recognizer = null; source.releaseUser() }
     }
 
+    private fun observeNativeActivity(samples: FloatArray) {
+        val detector = nativeVad ?: return
+        var first = 0
+        while (first < samples.size) {
+            val count = minOf(nativeWindow.size - nativeWindowSize, samples.size - first)
+            samples.copyInto(nativeWindow, nativeWindowSize, first, first + count)
+            nativeWindowSize += count; first += count
+            if (nativeWindowSize == nativeWindow.size) {
+                detector.acceptWaveform(nativeWindow); nativeWindowSize = 0
+                val speaking = detector.isSpeechDetected()
+                if (speaking != nativeSpeaking) { nativeSpeaking = speaking; nativeActivity?.invoke(speaking) }
+                // This detector is only an activity gate. Do not retain its audio segments.
+                while (!detector.empty()) detector.pop()
+            }
+        }
+    }
+
     private fun accept(samples: FloatArray) {
         if (samples.isEmpty()) return
+        observeNativeActivity(samples)
         val current = checkNotNull(stream); val model = checkNotNull(recognizer)
         current.acceptWaveform(samples, 16000); fed += samples.size
         while (model.isReady(current)) model.decode(current)
