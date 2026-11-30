@@ -4,6 +4,8 @@ package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,7 +22,7 @@ import org.json.JSONObject
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
+internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
     val voiceKeys = listOf("asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     var error by remember { mutableStateOf<String?>(null) }
@@ -54,8 +56,11 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
         SectionLabel("휴대폰 음성 질문 언어")
         val phoneLanguage = KoreanLanguage.phoneInput(drafts["phoneSpeechLanguage"].orEmpty())
         KoreanLanguage.phoneInputOptions.forEach { (code, label) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(phoneLanguage == code, { drafts["phoneSpeechLanguage"] = code })
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                selected = phoneLanguage == code, role = Role.RadioButton, onClick = { drafts["phoneSpeechLanguage"] = code }),
+                verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(phoneLanguage == code, onClick = null)
+                Spacer(Modifier.width(12.dp))
                 Text(label)
             }
         }
@@ -63,8 +68,11 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
         SectionLabel("AI 기본 답변 언어")
         val answerLanguage = KoreanLanguage.answerLanguage(drafts["answerLanguage"].orEmpty())
         KoreanLanguage.answerOptions.forEach { (code, label) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(answerLanguage == code, { drafts["answerLanguage"] = code })
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                selected = answerLanguage == code, role = Role.RadioButton, onClick = { drafts["answerLanguage"] = code }),
+                verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(answerLanguage == code, onClick = null)
+                Spacer(Modifier.width(12.dp))
                 Text(label)
             }
         }
@@ -75,7 +83,13 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
         val output = drafts["ttsOutput"].orEmpty().let { if (it == "media") "media" else "headphones" }
         Text("음성 재생 출력 경로")
         listOf("headphones" to "이어폰 경로 확인 후 재생 (기본)", "media" to "휴대폰 미디어 출력 허용").forEach { (code, label) ->
-            Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(output == code, { drafts["ttsOutput"] = code }); Text(label) }
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                selected = output == code, role = Role.RadioButton, onClick = { drafts["ttsOutput"] = code }),
+                verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(output == code, onClick = null)
+                Spacer(Modifier.width(12.dp))
+                Text(label, modifier = Modifier.weight(1f))
+            }
         }
         Note("이어폰 기본 모드는 미디어 경로를 확인하고 변경 시 재생을 중지합니다. Bluetooth 스피커도 이어폰과 같은 A2DP 유형일 수 있고 경로 전환 순간의 소리를 완전히 차단한다고 보장할 수 없습니다. 무음이 필수인 장소에서는 HUD만 사용하세요.")
         val rate = drafts["ttsRate"]?.toFloatOrNull()?.takeIf { it.isFinite() && it in 0.75f..1.5f } ?: 1f
@@ -265,8 +279,10 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
             AutomaticMemoryPolicy.limits.forEach { n -> FilterChip(drafts["memorySuggestionLimit"] == n.toString(), { drafts["memorySuggestionLimit"] = n.toString() }, label = { Text("${n}개") }) }
         }
         TextButton(onClick = { drafts["memorySuggestOnSend"] = "true"; drafts["memorySuggestionDays"] = "30"; drafts["memorySuggestionLimit"] = "3" }) { Text("기억 추천 기본값 복원") }
-        AboutYouSection()
-        OrdinaryContextButton()
+        ToolOutlinedButton(onClick = openPersonalization, modifier = Modifier.fillMaxWidth()) {
+            Text("나에 대해 · 개인화 정보 관리")
+        }
+        Note("개인화 정보와 자동 참조는 별도 화면에서 저장합니다. 이 화면의 음성·기억 편집값은 그대로 유지됩니다.")
         }
         if (category == 5) {
         SectionLabel("기록 요약 모델")
