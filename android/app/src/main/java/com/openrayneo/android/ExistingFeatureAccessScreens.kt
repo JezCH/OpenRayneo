@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -24,20 +31,31 @@ internal fun PersonalizationScreen() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun LocalClockScreen(model: AppModel) {
     val s = model.state
     val connected = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
     var minutes by rememberSaveable { mutableStateOf("5") }
     var seconds by rememberSaveable { mutableStateOf("0") }
+    val minuteField = remember { BringIntoViewRequester() }
+    val secondField = remember { BringIntoViewRequester() }
+    var focusedField by remember { mutableIntStateOf(0) }
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(focusedField, imeBottom) {
+        if (imeBottom > 0) when (focusedField) {
+            1 -> minuteField.bringIntoView()
+            2 -> secondField.bringIntoView()
+        }
+    }
     val duration = minutes.toLongOrNull()?.takeIf { it in 0..1440 }?.let { m ->
         seconds.toLongOrNull()?.takeIf { it in 0..59 }?.let { sec -> (m * 60 + sec) * 1000 }
     }?.takeIf { it in 1000..LocalClockPolicy.MAX_TIMER_MS }
     var readout by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var result by remember { mutableStateOf("") }
+    var timerResult by remember { mutableStateOf("") }
+    var watchResult by remember { mutableStateOf("") }
     LaunchedEffect(connected) {
-        if (!connected) { readout = null; result = ""; return@LaunchedEffect }
+        if (!connected) { readout = null; timerResult = ""; watchResult = ""; return@LaunchedEffect }
         while (true) {
             readout = runCatching { model.service().clockReadout() }.getOrNull()
             delay(1000)
@@ -45,36 +63,70 @@ internal fun LocalClockScreen(model: AppModel) {
     }
     fun command(kind: LocalClockPolicy.Kind, ms: Long? = null) {
         model.attempt {
-            result = model.service().controlLocalClock(LocalClockPolicy.Command(kind, ms))
+            val result = model.service().controlLocalClock(LocalClockPolicy.Command(kind, ms))
+            when (kind) {
+                LocalClockPolicy.Kind.TIMER_START, LocalClockPolicy.Kind.TIMER_CANCEL, LocalClockPolicy.Kind.TIMER_READ -> timerResult = result
+                LocalClockPolicy.Kind.WATCH_START, LocalClockPolicy.Kind.WATCH_STOP, LocalClockPolicy.Kind.WATCH_RESET, LocalClockPolicy.Kind.WATCH_READ -> watchResult = result
+            }
             readout = model.service().clockReadout()
         }
     }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
-        Note("기존 음성 명령과 같은 휴대폰 타이머·스톱워치를 사용합니다. 별도 AI 요청이나 녹음은 없습니다.")
-        if (!connected) Note("안경을 완전히 연결한 뒤 사용할 수 있습니다.")
+        if (!connected) Note("안경을 완전히 연결하면 시작할 수 있습니다. 시간은 미리 설정할 수 있습니다.")
+        Note("휴대폰에서 실행되며 AI 요청이나 녹음은 없습니다.")
         OpticalPanel {
             Text("타이머", style = MaterialTheme.typography.titleMedium)
             Text(readout?.first ?: "상태 확인 대기", style = MaterialTheme.typography.headlineSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) }, Modifier.weight(1f), label = { Text("분") }, singleLine = true)
-                OutlinedTextField(seconds, { seconds = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f), label = { Text("초") }, singleLine = true)
+            SectionLabel("시간 설정")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(1, 3, 5, 10, 25).forEach { preset ->
+                    FilterChip(selected = minutes.toIntOrNull() == preset && seconds.toIntOrNull() == 0,
+                        onClick = { minutes = preset.toString(); seconds = "0" },
+                        label = { Text("${preset}분") }, modifier = Modifier.heightIn(min = 48.dp))
+                }
             }
-            if (duration == null) Note("1초부터 24시간까지 지정하세요.")
-            ToolButton(onClick = { command(LocalClockPolicy.Kind.TIMER_START, duration) }, enabled = connected && duration != null, modifier = Modifier.fillMaxWidth()) { Text("타이머 시작") }
-            ToolOutlinedButton(onClick = { command(LocalClockPolicy.Kind.TIMER_CANCEL) }, enabled = connected, modifier = Modifier.fillMaxWidth()) { Text("타이머 취소") }
+            OpticalQuickPair(first = { modifier ->
+                OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) },
+                    modifier.bringIntoViewRequester(minuteField).onFocusChanged {
+                        if (it.isFocused) focusedField = 1 else if (focusedField == 1) focusedField = 0
+                    }, label = { Text("분") }, singleLine = true,
+                    isError = minutes.toLongOrNull()?.let { it !in 0..1440 } ?: minutes.isNotEmpty(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            }, second = { modifier ->
+                OutlinedTextField(seconds, { seconds = it.filter(Char::isDigit).take(2) },
+                    modifier.bringIntoViewRequester(secondField).onFocusChanged {
+                        if (it.isFocused) focusedField = 2 else if (focusedField == 2) focusedField = 0
+                    }, label = { Text("초") }, singleLine = true,
+                    isError = seconds.toLongOrNull()?.let { it !in 0..59 } ?: seconds.isNotEmpty(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            })
+            if (duration == null) Note("분 0~1440, 초 0~59 · 총 1초~24시간으로 입력하세요.")
+            else Note("설정할 시간: ${minutes.toIntOrNull() ?: 0}분 ${seconds.toIntOrNull() ?: 0}초")
+            OpticalQuickPair(first = { modifier ->
+                ToolButton(onClick = { command(LocalClockPolicy.Kind.TIMER_START, duration) },
+                    enabled = connected && duration != null, modifier = modifier) { Text("타이머 시작") }
+            }, second = { modifier ->
+                ToolOutlinedButton(onClick = { command(LocalClockPolicy.Kind.TIMER_CANCEL) },
+                    enabled = connected, modifier = modifier) { Text("타이머 취소") }
+            })
+            if (timerResult.isNotBlank()) Note(timerResult)
         }
         OpticalPanel {
             Text("스톱워치", style = MaterialTheme.typography.titleMedium)
             Text(readout?.second ?: "상태 확인 대기", style = MaterialTheme.typography.headlineSmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(onClick = { command(LocalClockPolicy.Kind.WATCH_START) }, enabled = connected) { Text("시작") }
-                TextButton(onClick = { command(LocalClockPolicy.Kind.WATCH_STOP) }, enabled = connected) { Text("정지") }
-                TextButton(onClick = { command(LocalClockPolicy.Kind.WATCH_RESET) }, enabled = connected) { Text("초기화") }
-            }
+            OpticalQuickPair(first = { modifier ->
+                ToolButton(onClick = { command(LocalClockPolicy.Kind.WATCH_START) },
+                    enabled = connected, modifier = modifier) { Text("스톱워치 시작") }
+            }, second = { modifier ->
+                ToolOutlinedButton(onClick = { command(LocalClockPolicy.Kind.WATCH_STOP) },
+                    enabled = connected, modifier = modifier) { Text("스톱워치 정지") }
+            })
+            TextButton(onClick = { command(LocalClockPolicy.Kind.WATCH_RESET) }, enabled = connected,
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("스톱워치 초기화") }
+            if (watchResult.isNotBlank()) Note(watchResult)
         }
-        if (result.isNotBlank()) Note(result)
         Note("타이머 완료 알림은 기존 휴대폰/안경 알림 설정을 따릅니다. 서비스 종료·수동 연결 해제·기기 변경 시 초기화됩니다. 절전 중 알림이 늦어질 수 있으므로 중요 안전 알람으로 사용하지 마세요.")
     }
 }
