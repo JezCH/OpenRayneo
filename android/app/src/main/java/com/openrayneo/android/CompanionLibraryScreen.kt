@@ -6,8 +6,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -136,29 +134,36 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
     var search by rememberSaveable { mutableStateOf("") }
     val linked = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val documents = state.documents.filter { it.getString("title").contains(search, ignoreCase = true) }
-    val editor = remember { BringIntoViewRequester() }
-    var editRequest by remember { mutableIntStateOf(0) }
+    var workspace by rememberSaveable { mutableStateOf(if (dirty) "edit" else if (saved != null) "play" else "library") }
+    var fullPreview by rememberSaveable { mutableStateOf(false) }
+    val scroll = rememberScrollState()
+    fun openDocument(id: String?, name: String, body: String) {
+        draft.reset(id, name, body)
+        fullPreview = false
+        workspace = if (id == null) "edit" else "play"
+    }
     fun choose(id: String? = null, name: String = "", body: String = "") {
-        if (dirty) replacement = Triple(id, name, body)
-        else { draft.reset(id, name, body); editRequest++ }
+        if (id != null && id == selected) {
+            workspace = if (dirty) "edit" else "play"
+        } else if (dirty) replacement = Triple(id, name, body)
+        else openDocument(id, name, body)
     }
     replacement?.let { next ->
         AlertDialog(onDismissRequest = { replacement = null },
             title = { Text("저장하지 않은 원고가 있습니다") },
             text = { Text("현재 편집 내용을 버리고 다른 원고를 열까요? 저장된 원고는 삭제하지 않습니다.") },
             confirmButton = { TextButton(onClick = {
-                draft.reset(next.first, next.second, next.third); replacement = null; editRequest++
+                openDocument(next.first, next.second, next.third); replacement = null
             }) { Text("편집 내용 버리기") } },
             dismissButton = { TextButton(onClick = { replacement = null }) { Text("계속 편집") } })
     }
-    LaunchedEffect(editRequest) {
-        if (editRequest > 0) { withFrameNanos {}; editor.bringIntoView() }
-    }
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LaunchedEffect(workspace) { scroll.scrollTo(0) }
+    val scriptReady = title.isNotBlank() && text.isNotBlank()
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalPanel {
-        Text("현재 프롬프터 상태", style = MaterialTheme.typography.titleLarge)
+        Text(if (state.active != null) "현재 재생" else "프롬프터", style = MaterialTheme.typography.titleMedium)
         Text(deviceConnectionStatus(model.state).label, style = MaterialTheme.typography.labelLarge)
-        Note(state.notice)
+        if (state.notice.isNotBlank()) Note(state.notice)
         if (state.active != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { model.attempt { model.service().teleprompter.control(if (state.paused) "resume" else "pause") {} } }, enabled = !state.busy) { Text(if (state.paused) "계속" else "일시정지") }
             TextButton(onClick = { model.attempt { model.service().teleprompter.control("stop") {} } }, enabled = !state.busy) { Text("프롬프터 중지") }
@@ -172,11 +177,17 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(workspace == "library", { workspace = "library" }, label = { Text("원고함") }, modifier = Modifier.heightIn(min = 48.dp))
+            FilterChip(workspace == "edit", { workspace = "edit" }, label = { Text("편집") }, modifier = Modifier.heightIn(min = 48.dp))
+            FilterChip(workspace == "play", { workspace = "play" }, label = { Text("재생 준비") }, enabled = scriptReady, modifier = Modifier.heightIn(min = 48.dp))
+        }
+        if (workspace == "library") {
         SectionLabel("저장된 원고")
         if (dirty) OpticalPanel {
             Text("미저장 원고", style = MaterialTheme.typography.titleMedium)
             Note("화면 이동이나 화면 회전 후에도 편집 내용은 유지됩니다. 앱 종료 후에는 복구되지 않으니 원고를 저장하세요.")
-            TextButton(onClick = { editRequest++ }) { Text("편집 중인 원고로 이동") }
+            ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = Modifier.fillMaxWidth()) { Text("편집 중인 원고로 이동") }
         }
         ToolOutlinedButton(onClick = { choose() }, modifier = Modifier.fillMaxWidth()) { Text("새 원고 작성") }
         OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), label = { Text("원고 제목 검색") }, singleLine = true)
@@ -191,11 +202,25 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
                 }
             }
         }
+        }
+        if (workspace == "edit") {
         SectionLabel(if (saved == null) "새 원고 작성" else "선택한 원고 편집")
-        if (!dirty && saved != null) Note("저장된 원고와 일치합니다.")
-        Note("원고는 휴대폰에 저장되며 공식 클라우드를 사용하지 않습니다. 전송 시 현재 표시와 음성 수신을 중지한 뒤 안경으로 전송합니다.")
-        OutlinedTextField(title, { draft.title = it }, Modifier.fillMaxWidth().bringIntoViewRequester(editor), label = { Text("원고 제목") })
+        Note(if (dirty) "저장하지 않은 편집 내용 · 앱 종료 전 저장하세요." else if (saved != null) "저장된 원고와 일치합니다." else "원고는 휴대폰에 저장됩니다.")
+        OutlinedTextField(title, { draft.title = it }, Modifier.fillMaxWidth(), label = { Text("원고 제목") }, singleLine = true)
         OutlinedTextField(text, { draft.text = it }, Modifier.fillMaxWidth(), label = { Text("본문") }, minLines = 6, maxLines = 16)
+        ToolButton(onClick = { model.attempt { draft.saved(model.service().teleprompter.save(title.trim(), text, draft.documentId())); model.notice = "원고가 휴대폰에 저장됨" } },
+            enabled = scriptReady && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("원고 저장") }
+        ToolOutlinedButton(onClick = { workspace = "play" }, enabled = scriptReady, modifier = Modifier.fillMaxWidth()) { Text("재생 방식 선택") }
+        }
+        if (workspace == "play") {
+        SectionLabel("재생할 원고")
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Note(if (dirty) "미저장 원고 · 재생 요청 시 저장" else "저장된 원고")
+        Text(if (fullPreview) text else text.take(220), style = MaterialTheme.typography.bodyMedium)
+        if (text.length > 220) TextButton(onClick = { fullPreview = !fullPreview }) {
+            Text(if (fullPreview) "원고 미리보기 접기" else "전체 원고 미리보기")
+        }
+        TextButton(onClick = { workspace = "edit" }) { Text("원고 수정") }
         SectionLabel("재생 방식")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(smartFollow, { smartFollow = it }, enabled = !state.busy && state.active == null)
@@ -207,11 +232,12 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             Text("스크롤 속도 $speed")
             Slider(speed.toFloat(), { speed = it.toInt() }, valueRange = 1f..10f, steps = 8)
         }
-        ToolOutlinedButton(onClick = { model.attempt { draft.saved(model.service().teleprompter.save(title.trim(), text, draft.documentId())); model.notice = "원고가 휴대폰에 저장됨" } }, enabled = title.isNotBlank() && text.isNotBlank() && !state.busy) { Text("원고 저장") }
+        Note("전송 시 현재 표시와 음성 수신을 중지한 뒤 안경으로 전송합니다. 원고는 공식 클라우드를 사용하지 않습니다.")
         ToolButton(onClick = { model.attempt { model.service().startTeleprompter(title.trim(), text, speed, draft.documentId(), smartFollow) { result ->
             result.onFailure { model.notice = it.message ?: "프롬프터 시작 실패" }
         } } },
             enabled = title.isNotBlank() && text.isNotBlank() && !state.busy && !state.smartFollow && (!smartFollow || state.active == null) && linked, modifier = Modifier.fillMaxWidth()) { Text(if (smartFollow) "저장 후 음성 따라 읽기" else "저장 후 안경에서 재생") }
         if (!linked) Note("안경 통신 연결 후 재생할 수 있습니다. 원고 저장은 별개입니다.")
+        }
     }
 }
