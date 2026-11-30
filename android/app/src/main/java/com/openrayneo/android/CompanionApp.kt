@@ -9,6 +9,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.BluetoothSearching
@@ -28,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.collect
 
@@ -526,6 +529,7 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun NavigationScreen(
     model: AppModel,
@@ -546,11 +550,39 @@ private fun NavigationScreen(
             delay(1_000)
         }
     }
-    LazyColumn(
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item {
+    val scope = rememberCoroutineScope()
+    val naverSection = remember { BringIntoViewRequester() }
+    val kakaoSection = remember { BringIntoViewRequester() }
+    val courseSection = remember { BringIntoViewRequester() }
+    var setupExpanded by rememberSaveable { mutableStateOf(false) }
+    var diagnosticsExpanded by rememberSaveable { mutableStateOf(false) }
+    // Route forms stay composed while scrolling. Leaving the screen retains the
+    // original GPS preview cleanup; scrolling to another section does not.
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        OpticalPanel {
+            Text("길 안내", style = MaterialTheme.typography.headlineSmall)
+            Note("원하는 안내 방식을 선택하세요. 설정과 시험은 아래에서 별도로 관리합니다.")
+            if (nav.enabled || s.navigationSwitchPending) {
+                Note("네이버 안내 · " + s.navigationStatus)
+                if (nav.enabled) ToolOutlinedButton(onClick = { model.attempt { model.service().stopNavigation() } },
+                    modifier = Modifier.fillMaxWidth()) { Text("안경 안내 중지") }
+            }
+            if (s.nativeStartTestPending) {
+                Note(s.nativeStartTestStatus.ifBlank { "순정 내비 요청 처리 중" })
+                ToolButton(onClick = { model.attempt { model.service().cancelNativeStartTest() } },
+                    modifier = Modifier.fillMaxWidth()) { Text("순정 내비·시험 종료") }
+            }
+            if (model.offlineTracking) ToolOutlinedButton(onClick = { model.stopOfflineTracking() },
+                modifier = Modifier.fillMaxWidth()) { Text("휴대폰 위치 갱신 종료") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ToolOutlinedButton(onClick = { scope.launch { naverSection.bringIntoView() } }) { Text("네이버지도 안내") }
+                ToolOutlinedButton(onClick = { scope.launch { kakaoSection.bringIntoView() } }) { Text("카카오 도보") }
+                ToolOutlinedButton(onClick = { scope.launch { courseSection.bringIntoView() } }) { Text("GPX · 오프라인 경로") }
+            }
+        }
+        Column(Modifier.bringIntoViewRequester(naverSection), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionLabel("네이버지도 안내")
             OpticalPanel {
                 Text("네이버지도 실시간 안내", style = MaterialTheme.typography.titleMedium)
                 if (instruction != null) {
@@ -570,8 +602,6 @@ private fun NavigationScreen(
                 }
                 Note("네이버지도에서 확인된 방향과 거리만 안경으로 보냅니다. 순정 지도 화면과는 별도 기능입니다.")
             }
-        }
-        item {
             ContentCard {
                 Text(
                     if (nav.enabled) "네이버지도 안내 연동" else "네이버지도 연결",
@@ -645,10 +675,7 @@ private fun NavigationScreen(
 
                 }
             }
-        }
-        item { SectionLabel("안경 화면") }
-        item { GlassesOutputPreview(s.glasses) }
-        if (candidates.size > 1 || nav.enabled && candidates.any { it.key != nav.key } && instruction == null) item {
+        if (candidates.size > 1 || nav.enabled && candidates.any { it.key != nav.key } && instruction == null) {
             OutlinedCard(onClick = sources) {
                 ListItem(
                     headlineContent = { Text("네이버지도 안내 선택") },
@@ -664,7 +691,42 @@ private fun NavigationScreen(
                 )
             }
         }
-        item {
+        }
+        Column(Modifier.bringIntoViewRequester(kakaoSection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("카카오 도보 안내")
+            KakaoNativeRoutingSettings(model, actions)
+        }
+        Column(Modifier.bringIntoViewRequester(courseSection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("저장 경로 및 오프라인 계산")
+            NaverWalkingCourseSettings(model)
+        }
+        SectionLabel("안경 화면")
+        GlassesOutputPreview(s.glasses)
+        ToolOutlinedButton(onClick = { setupExpanded = !setupExpanded }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (setupExpanded) "길 안내 설정 접기" else "길 안내 설정 · 집/회사·경로 공급자")
+        }
+        if (setupExpanded || s.nativePresetPending) {
+            Note("저장하지 않은 편집값은 설정을 접거나 화면을 나가면 사라질 수 있습니다.")
+            NativeNavigationPresetSettings(model)
+            OfflineNativeRoutingSettings(model)
+            NaverPlaceLookupSettings(model)
+            ContentCard {
+                Text("안경으로 지도 자동 실행 (선택)", style = MaterialTheme.typography.titleMedium)
+                val address = runCatching { model.service().authenticatedNavigationDevice }.getOrNull()
+                val associated = NaverCompanionAccess.allowed(model.getApplication(), address)
+                Note(if (associated) "현재 연결된 안경의 시스템 부속 기기 등록 확인됨" else "현재 안경의 자동 실행 등록 없음")
+                Note("한 번 시스템 등록을 승인하면 안경의 명시적 길찾기 요청으로 네이버지도 백그라운드 실행을 시도합니다. 잠금 화면을 해제하거나 우회하지 않습니다. 등록은 기존 블루투스 연결과 별개입니다.")
+                ToolButton(onClick = actions.registerNaverCompanion, enabled = address != null && !associated,
+                    modifier = Modifier.fillMaxWidth()) { Text("현재 안경 시스템 등록 및 사용") }
+                ToolOutlinedButton(onClick = actions.revokeNaverCompanion,
+                    modifier = Modifier.fillMaxWidth()) { Text("자동 실행 사용 중지 및 등록 해제") }
+                Note("실제 안내는 네이버지도에서 확인된 신규 알림만 안경에 표시합니다. 실행이 제한된 경우 휴대폰 알림을 사용합니다.")
+            }
+        }
+        ToolOutlinedButton(onClick = { diagnosticsExpanded = !diagnosticsExpanded }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (diagnosticsExpanded) "고급 진단 접기" else "고급 진단 · 연결 확인 및 시작 시험")
+        }
+        if (diagnosticsExpanded) {
             ContentCard {
                 Text("네이버지도 수신 상태", style = MaterialTheme.typography.titleMedium)
                 Note("알림 분류·방향/거리만 확인하며, 해석할 수 없는 알림의 원문은 저장하지 않습니다.")
@@ -687,22 +749,6 @@ private fun NavigationScreen(
                 }
                 ToolOutlinedButton(onClick = { model.attempt { NavigationNotifications.refresh(model.getApplication(), foreground = true) } }, enabled = model.notificationAllowed) { Text("현재 알림 다시 확인") }
             }
-        }
-        item {
-            ContentCard {
-                Text("안경으로 지도 자동 실행 (선택)", style = MaterialTheme.typography.titleMedium)
-                val address = runCatching { model.service().authenticatedNavigationDevice }.getOrNull()
-                val associated = NaverCompanionAccess.allowed(model.getApplication(), address)
-                Note(if (associated) "현재 연결된 안경의 시스템 부속 기기 등록 확인됨" else "현재 안경의 자동 실행 등록 없음")
-                Note("한 번 시스템 등록을 승인하면 안경의 명시적 길찾기 요청으로 네이버지도 백그라운드 실행을 시도합니다. 잠금 화면을 해제하거나 우회하지 않습니다. 등록은 기존 블루투스 연결과 별개입니다.")
-                ToolButton(onClick = actions.registerNaverCompanion, enabled = address != null && !associated,
-                    modifier = Modifier.fillMaxWidth()) { Text("현재 안경 시스템 등록 및 사용") }
-                ToolOutlinedButton(onClick = actions.revokeNaverCompanion,
-                    modifier = Modifier.fillMaxWidth()) { Text("자동 실행 사용 중지 및 등록 해제") }
-                Note("실제 안내는 네이버지도에서 확인된 신규 알림만 안경에 표시합니다. 실행이 제한된 경우 휴대폰 알림을 사용합니다.")
-            }
-        }
-        item {
             ContentCard {
                 Text("순정 내비 연결 상태 · 먼저 확인", style = MaterialTheme.typography.titleMedium)
                 Note("안경의 업데이트 경고가 실제 펌웨어 업데이트 필요를 뜻하지 않을 수 있습니다. 아래 지원 등록, 기기 회신, 위치 상태를 확인하세요.")
@@ -712,14 +758,7 @@ private fun NavigationScreen(
                     modifier = Modifier.fillMaxWidth()) { Text("지원 등록 및 기능 조회 다시 확인") }
                 TextButton(onClick = actions.locationPermission) { Text("정확한 위치 권한 허용") }
             }
-        }
-        item { KakaoNativeRoutingSettings(model, actions) }
-        item { NativeNavigationStartTest(model) }
-        item { NativeNavigationPresetSettings(model) }
-        item { OfflineNativeRoutingSettings(model) }
-        item { NaverWalkingCourseSettings(model) }
-        item { NaverPlaceLookupSettings(model) }
-        item {
+            NativeNavigationStartTest(model)
             Note("네이버지도의 시스템 길 안내 알림에서 명확한 방향·거리가 확인될 때만 안경에 표시합니다. 실제 알림 형식은 아직 실기기 검증 전이며, 안내가 없거나 오래되면 휴대폰 네이버지도를 확인하세요.")
             ToolOutlinedButton(
                 onClick = {
@@ -777,11 +816,21 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
     val s = model.state
     val idle = s.available && !s.nativeStartTestPending && !model.kakaoProviderCheckBusy
     val unchanged = saved?.let { it.enabled == enabled && it.key == key.trim() } == true
+    var providerExpanded by rememberSaveable { mutableStateOf(false) }
     ContentCard {
         Text("카카오맵 순정 도보 내비", style = MaterialTheme.typography.titleMedium)
         Note("카카오 공식 도보 API에서 받은 실제 경로와 휴대폰 GPS를 순정 안경 지도·안내 엔진으로 보냅니다. 배경지도 없이 실제 경로선을 표시합니다. API 요청 시 현재 위치와 목적지가 카카오에 전송됩니다.")
         Note("카카오를 선택하면 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않습니다. 카카오 실패 시 다른 공급자로 자동 전환하지 않습니다.")
-        if (saved == null) Note("설정을 읽지 못했습니다. 기존 값은 변경하지 않습니다.")
+        Note(when {
+            saved == null -> "설정을 읽지 못했습니다. 기존 값은 변경하지 않습니다."
+            saved?.configured == true -> "카카오 공급자 설정됨 · 실제 경로 요청 결과는 별도"
+            else -> "먼저 카카오 API 설정이 필요합니다."
+        })
+        ToolOutlinedButton(onClick = { providerExpanded = !providerExpanded },
+            modifier = Modifier.fillMaxWidth()) {
+            Text(if (providerExpanded) "카카오 API 설정 접기" else "카카오 API 설정")
+        }
+        if (providerExpanded || saved?.configured != true || model.kakaoProviderCheckBusy || !unchanged) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("카카오맵 선택", modifier = Modifier.weight(1f))
             Switch(enabled, { enabled = it }, enabled = saved != null && idle)
@@ -805,6 +854,7 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
             modifier = Modifier.fillMaxWidth()) { Text("카카오 API 독립 검증") }
         if (model.kakaoProviderCheckBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         Note(model.kakaoProviderCheckStatus)
+        }
         TextButton(onClick = actions.locationPermission) { Text("정확한 위치 권한 허용") }
         OutlinedTextField(destination, { destination = it }, label = { Text("목적지 이름 또는 위도, 경도") },
             singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = idle)
