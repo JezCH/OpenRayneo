@@ -1,16 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun RecordMigrationScreen(model: AppModel) {
     val state = model.state.migration
@@ -18,26 +28,62 @@ internal fun RecordMigrationScreen(model: AppModel) {
     var token by remember { mutableStateOf("") }
     var includeAudio by remember { mutableStateOf(true) }
     var confirm by remember { mutableStateOf(false) }
+    var showInstructions by remember { mutableStateOf(false) }
+    val portField = remember { BringIntoViewRequester() }
+    val tokenField = remember { BringIntoViewRequester() }
+    var focusedField by remember { mutableIntStateOf(0) }
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(focusedField, imeBottom) {
+        if (imeBottom > 0 && focusedField != 0) {
+            withFrameNanos { }
+            when (focusedField) {
+                1 -> portField.bringIntoView()
+                2 -> tokenField.bringIntoView()
+            }
+        }
+    }
     val autoSummary = SummaryDispatchPolicy.autoEnabled(model.config.optString("memoryAutoSummary"))
     val validPort = port.toIntOrNull()?.takeIf { it in 1024..65535 }
     val credential = token.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("Authorization: Bearer ", true) }
-        ?.substringAfter("Bearer ", "")?.trim() ?: token.trim()
-    val ready = validPort != null && credential.length in 16..256 && credential.all { it.code in 33..126 }
+        ?.drop("Authorization: Bearer ".length)?.trim() ?: token.trim()
+    val validCredential = credential.length in 16..256 && credential.all { it.code in 33..126 }
+    val ready = validPort != null && validCredential
     val available = model.state.available
     val targetSync = model.state.recordSync.enabled
     val sourcePanel: @Composable () -> Unit = {
         OpticalPanel {
             Text("1. 원본 앱 연결", style = MaterialTheme.typography.titleLarge)
             Note("기존 앱을 삭제하거나 초기화하지 마세요. 같은 휴대폰에 서로 다른 패키지로 설치된 OpenRayneo 사이에서만 사용할 수 있습니다.")
-            Note("기존 앱에서 녹음과 편집을 종료하고, 설정 → DSH Go 및 외부 Agent → 기록 동기화를 켠 후 전용 토큰을 복사하세요. 신뢰할 수 있는 네트워크에서만 진행하고 이전 후 기존 동기화를 끄세요.")
-            Note("새 앱의 기록 동기화는 꺼져 있어야 합니다. 이전은 휴대폰 내부 주소 127.0.0.1로만 연결합니다.")
+            Note("기존 앱의 녹음·편집을 종료하고 기록 동기화를 켠 뒤 전용 토큰을 복사하세요.")
+            Note("신뢰할 수 있는 네트워크에서만 진행하고, 이전 후 기존 앱의 동기화를 끄세요. 새 앱은 내부 주소 127.0.0.1로만 연결합니다.")
+            ToolOutlinedButton(onClick = { showInstructions = !showInstructions }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showInstructions) "원본 앱 연결 방법 접기" else "원본 앱 연결 방법")
+            }
+            if (showInstructions) {
+                Note("기존 OpenRayneo에서 설정 → DSH Go 및 외부 Agent → 기록 동기화를 여세요. 포트와 전용 토큰 또는 복사한 연결 정보를 아래에 입력하세요.")
+            }
             if (!available) Note("서비스 상태 확인 대기")
+            if (targetSync) Note("이전하려면 새 앱의 기록 동기화를 먼저 꺼야 합니다.")
             if (targetSync) ToolOutlinedButton(onClick = { model.attempt { model.service().recordSync.stop() } }) { Text("새 앱 동기화 끄기") }
-            OutlinedTextField(port, { port = it.filter(Char::isDigit).take(5) }, Modifier.fillMaxWidth(),
-                enabled = !state.busy, label = { Text("기존 앱 동기화 포트") }, singleLine = true)
-            OutlinedTextField(token, { token = it.take(1024) }, Modifier.fillMaxWidth(), enabled = !state.busy,
+            OutlinedTextField(port, { port = it.filter(Char::isDigit).take(5) },
+                Modifier.fillMaxWidth().bringIntoViewRequester(portField).onFocusChanged {
+                    if (it.isFocused) focusedField = 1 else if (focusedField == 1) focusedField = 0
+                },
+                enabled = !state.busy, label = { Text("기존 앱 동기화 포트") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                isError = port.isNotEmpty() && validPort == null,
+                supportingText = { Text("1024~65535 사이의 원본 앱 포트") })
+            OutlinedTextField(token, { token = it.take(1024) },
+                Modifier.fillMaxWidth().bringIntoViewRequester(tokenField).onFocusChanged {
+                    if (it.isFocused) focusedField = 2 else if (focusedField == 2) focusedField = 0
+                }, enabled = !state.busy,
                 label = { Text("기록 동기화 전용 토큰 또는 복사한 정보") },
-                visualTransformation = PasswordVisualTransformation())
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                visualTransformation = PasswordVisualTransformation(),
+                isError = token.isNotBlank() && !validCredential,
+                supportingText = { Text(if (token.isNotBlank() && !validCredential)
+                    "전용 토큰을 다시 복사하세요. 공백 없는 ASCII 문자 16~256자가 필요합니다."
+                    else "기존 앱에서 복사한 전용 토큰을 붙여넣으세요.") })
             Note("토큰은 이번 이전 과정에만 사용하며 설정이나 파일에 저장하지 않습니다.")
             ToolButton(onClick = {
                 val p = validPort ?: return@ToolButton
@@ -62,9 +108,11 @@ internal fun RecordMigrationScreen(model: AppModel) {
             if (state.busy) {
                 ToolOutlinedButton(onClick = { model.attempt { model.service().migration.cancel() } }, modifier = Modifier.fillMaxWidth()) { Text("이전 중지") }
             } else if (state.prepared) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(includeAudio, { includeAudio = it })
-                    Text("원본 음성도 함께 가져오기")
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .toggleable(value = includeAudio, role = Role.Checkbox, onValueChange = { includeAudio = it }),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(includeAudio, onCheckedChange = null)
+                    Text("원본 음성도 함께 가져오기", Modifier.weight(1f))
                 }
                 Note("끄면 전사·기억·요약만 이전합니다. 동일 ID의 기록과 인물은 덮어쓰지 않습니다. 미완료 기록은 제외합니다.")
                 if (autoSummary) {
@@ -83,7 +131,7 @@ internal fun RecordMigrationScreen(model: AppModel) {
         // Key retention otherwise keeps the previous setup item visible after reordering.
         listState.scrollToItem(0)
     }
-    LazyColumn(state = listState, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(modifier = Modifier.fillMaxSize().imePadding(), state = listState, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (showResultFirst) {
             item(key = "migration-results") { resultsPanel() }
             item(key = "migration-source") { sourcePanel() }
