@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.launch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -51,7 +53,13 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
     var showOptions by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showKeyword by rememberSaveable { mutableStateOf(false) }
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    // The five ordinary sections remain in fixed order; diagnostics follows them.
+    // Opening a distant section must also navigate to it.
+    Column(Modifier.fillMaxSize().imePadding()) {
+      LazyColumn(state = listState, modifier = Modifier.weight(1f),
+          contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { OpticalPanel {
             Text("현재 호출 상태", style = MaterialTheme.typography.titleMedium)
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
@@ -65,23 +73,14 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                 else -> "호출 대기 세션 없음"
             })
             Note("기본 호출 이벤트: " + if (s.available && linked && s.nativeWakeObserved) "현재 연결에서 수신 확인" else "미확인")
-            if (s.wakeActive || s.wakePending) {
-                ToolButton(onClick = { model.attempt { model.service().cancelKoreanWake() } },
-                    modifier = Modifier.fillMaxWidth()) { Text("호출 중지") }
-            }
-            if (s.alwaysOnResumePending || capturing) {
-                ToolButton(onClick = { model.attempt { model.service().stopConversation() } },
-                    enabled = !s.conversation.stopping, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (s.alwaysOnResumePending) "자동 재개 취소 및 기록 중지" else "기록 및 호출 중지")
-                }
-            }
-            if (continuous && capturing) TextButton(onClick = { model.attempt { model.service().resetAmbientWake() } }) {
-                Text("AI 질문 취소·대화 맥락 초기화")
-            }
+            if (continuous && capturing) Note("최근 기록 중 호출: " + s.ambientWakeStatus)
             Note("안경 기본 호출과 앱 독립 한국어 호출은 별개입니다.")
             if (!linked) Note("안경 연결이 필요합니다.")
             if (!speechReady) ToolOutlinedButton(onClick = voiceSettings, modifier = Modifier.fillMaxWidth()) { Text("음성 인식 설정") }
-            if (dirty) ToolOutlinedButton(onClick = { showOptions = true }, modifier = Modifier.fillMaxWidth()) { Text("미저장 호출 설정 확인") }
+            if (dirty) ToolOutlinedButton(onClick = {
+                showOptions = true
+                scope.launch { withFrameNanos {}; listState.animateScrollToItem(4) }
+            }, modifier = Modifier.fillMaxWidth()) { Text("미저장 호출 설정 확인") }
             if (busy && !s.wakeActive && !s.wakePending && !capturing && !s.alwaysOnResumePending)
                 Note("다른 화면 또는 음성 작업이 진행 중입니다.")
         } }
@@ -93,9 +92,10 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
             ToolOutlinedButton(onClick = deviceSettings, modifier = Modifier.fillMaxWidth()) { Text("안경 마이크·기본 호출 설정") }
             if (!model.config.optBoolean("nativeAutoAnswer")) ToolOutlinedButton(onClick = { confirmNative = true },
                 enabled = model.recommendedEditable, modifier = Modifier.fillMaxWidth()) { Text("앱 기본 호출 자동 응답 켜기") }
-            TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
-                Text(if (showDiagnostics) "연결 진단 접기" else "기본 호출이 안 될 때 · 연결 진단")
-            }
+            TextButton(onClick = {
+                showDiagnostics = true
+                scope.launch { withFrameNanos {}; listState.animateScrollToItem(5) }
+            }) { Text("기본 호출이 안 될 때 · 연결 진단") }
         } }
         item { ContentCard {
             Text("독립 한국어 호출 · 1회", style = MaterialTheme.typography.titleMedium)
@@ -241,9 +241,32 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
             Note(s.captureTimingStatus)
             Note("휴대폰의 실제 수신·디코딩·전사 시각입니다. 첫 발화까지의 대기와 무음·펌웨어 묶음 전송을 포함하며 물리적 발화→PCM 지연은 아닙니다. 디코더를 다시 시작하면 해당 디코더 측정은 초기화됩니다. 원문이나 음성은 진단에 추가 저장하지 않습니다.")
             Note("AI 연결: " + model.aiStatus)
-            TextButton(onClick = { showDiagnostics = false }) { Text("연결 진단 접기") }
+            TextButton(onClick = {
+                showDiagnostics = false
+                scope.launch { listState.animateScrollToItem(1) }
+            }) { Text("연결 진단 접기") }
         } }
         item { GlassesOutputPreview(s.glasses) }
+      }
+      if (s.wakeActive || s.wakePending || s.alwaysOnResumePending || capturing) {
+          HorizontalDivider()
+          Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+              Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  if (s.wakeActive || s.wakePending) ToolButton(
+                      onClick = { model.attempt { model.service().cancelKoreanWake() } },
+                      modifier = Modifier.fillMaxWidth()) { Text("호출 중지") }
+                  if (s.alwaysOnResumePending || capturing) ToolButton(
+                      onClick = { model.attempt { model.service().stopConversation() } },
+                      enabled = !s.conversation.stopping, modifier = Modifier.fillMaxWidth()) {
+                      Text(if (s.alwaysOnResumePending) "자동 재개 취소 및 기록 중지" else "기록 및 호출 중지")
+                  }
+                  if (continuous && capturing) TextButton(onClick = { model.attempt { model.service().resetAmbientWake() } }) {
+                      Text("AI 질문 취소·대화 맥락 초기화")
+                  }
+              }
+          }
+      }
     }
     if (confirmStandalone) AlertDialog(
         onDismissRequest = { confirmStandalone = false },
