@@ -147,7 +147,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "local-clock" -> LocalClockScreen(model)
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions)
-                "voice-settings" -> VoiceSettingsScreen(model, actions)
+                "voice-settings" -> VoiceSettingsScreen(model, actions) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model)
                 "content" -> CompanionContentScreen(model, contentDrafts)
