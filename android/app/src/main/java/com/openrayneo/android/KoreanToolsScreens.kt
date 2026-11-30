@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -43,9 +44,16 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
     val fast = model.config.optBoolean("fastRealtimeHints")
     val speechReady = SpeechRounds.ready(model.getApplication<android.app.Application>(), model.config)
     val continuous = model.config.optBoolean("ambientWakeEnabled")
+    val capturing = s.conversation.running && (s.conversation.source == ConversationSource.ALWAYS_ON ||
+        (s.conversation.source == ConversationSource.REALTIME && fast))
+    var showOneShot by rememberSaveable { mutableStateOf(false) }
+    var showContinuous by rememberSaveable { mutableStateOf(false) }
+    var showOptions by rememberSaveable { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var showKeyword by rememberSaveable { mutableStateOf(false) }
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { OpticalPanel {
-            Text("현재 호출 상태", style = MaterialTheme.typography.titleLarge)
+            Text("현재 호출 상태", style = MaterialTheme.typography.titleMedium)
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
             Note(when {
                 !s.available -> "서비스 상태 미확인"
@@ -57,10 +65,45 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                 else -> "호출 대기 세션 없음"
             })
             Note("기본 호출 이벤트: " + if (s.available && linked && s.nativeWakeObserved) "현재 연결에서 수신 확인" else "미확인")
-            Note("안경 기본 호출과 앱 독립 한국어 호출은 별개입니다. 연결 시험 및 설정 동기화는 아래 진단 영역에 있습니다.")
+            if (s.wakeActive || s.wakePending) {
+                ToolButton(onClick = { model.attempt { model.service().cancelKoreanWake() } },
+                    modifier = Modifier.fillMaxWidth()) { Text("호출 중지") }
+            }
+            if (s.alwaysOnResumePending || capturing) {
+                ToolButton(onClick = { model.attempt { model.service().stopConversation() } },
+                    enabled = !s.conversation.stopping, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (s.alwaysOnResumePending) "자동 재개 취소 및 기록 중지" else "기록 및 호출 중지")
+                }
+            }
+            if (continuous && capturing) TextButton(onClick = { model.attempt { model.service().resetAmbientWake() } }) {
+                Text("AI 질문 취소·대화 맥락 초기화")
+            }
+            Note("안경 기본 호출과 앱 독립 한국어 호출은 별개입니다.")
+            if (!linked) Note("안경 연결이 필요합니다.")
+            if (!speechReady) ToolOutlinedButton(onClick = voiceSettings, modifier = Modifier.fillMaxWidth()) { Text("음성 인식 설정") }
+            if (dirty) ToolOutlinedButton(onClick = { showOptions = true }, modifier = Modifier.fillMaxWidth()) { Text("미저장 호출 설정 확인") }
+            if (busy && !s.wakeActive && !s.wakePending && !capturing && !s.alwaysOnResumePending)
+                Note("다른 화면 또는 음성 작업이 진행 중입니다.")
         } }
         item { ContentCard {
-            Text("한국어 호출 (1회 시험)", style = MaterialTheme.typography.headlineSmall)
+            Text("안경 기본 호출", style = MaterialTheme.typography.titleMedium)
+            Note(if (model.config.optBoolean("nativeAutoAnswer")) "자동 응답 허용 · 실제 호출 이벤트와 응답은 별도 확인"
+                else "앱 자동 응답 꺼짐")
+            Note("최근 기본 호출: " + s.nativeWakeStatus)
+            ToolOutlinedButton(onClick = deviceSettings, modifier = Modifier.fillMaxWidth()) { Text("안경 마이크·기본 호출 설정") }
+            if (!model.config.optBoolean("nativeAutoAnswer")) ToolOutlinedButton(onClick = { confirmNative = true },
+                enabled = model.recommendedEditable, modifier = Modifier.fillMaxWidth()) { Text("앱 기본 호출 자동 응답 켜기") }
+            TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+                Text(if (showDiagnostics) "연결 진단 접기" else "기본 호출이 안 될 때 · 연결 진단")
+            }
+        } }
+        item { ContentCard {
+            Text("독립 한국어 호출 · 1회", style = MaterialTheme.typography.titleMedium)
+            Note("안경 마이크의 로컬 인식으로 호출어를 확인합니다. 한 명령 후 종료.")
+            ToolOutlinedButton(onClick = { showOneShot = !showOneShot }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showOneShot) "1회 호출 설정 접기" else "1회 호출 준비")
+            }
+            if (showOneShot || s.wakeActive || s.wakePending) {
             Note(if (s.wakeActive) "호출 대기 중" else if (s.wakePending) "질문 응답 대기 중" else s.wakeResult)
             Note("안경 마이크와 로컬 한국어 음성 인식을 사용합니다. 안경의 내장 깨우기 모델은 바꾸지 않습니다. 한 명령 처리 후 종료합니다.")
             if (s.wakeActive) Note(s.captionStatus)
@@ -68,6 +111,10 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
             Note("예: " + options.phrases.first() + ", 지금 몇 시야")
 
             if (!s.wakeActive && !s.wakePending) {
+                TextButton(onClick = { showKeyword = !showKeyword }) {
+                    Text(if (showKeyword) "경량 감지 설정 접기" else "경량 감지 모델 · 실험")
+                }
+                if (showKeyword || keyword) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(keyword, { keyword = it })
                     Text("경량 호출 모델로 먼저 감지 (시험)")
@@ -79,6 +126,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                     }
                     kws.message?.let { Note(it) }
                 }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(allowAI, { allowAI = it })
                     Text("인식된 질문을 연결된 AI로 보내기 허용 (작업 도구 없음)")
@@ -89,10 +137,16 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                 if (dirty) Note("아래 호출어 설정에서 변경 내용을 먼저 저장하세요.")
                 if (busy) Note("진행 중인 다른 작업을 먼저 종료하세요.")
                 ToolButton(onClick = { confirm = true }, enabled = linked && localReady && !busy && !dirty && (!keyword || keywordReady), modifier = Modifier.fillMaxWidth()) { Text("호출 대기 시작") }
-            } else ToolButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }, modifier = Modifier.fillMaxWidth()) { Text("호출 중지") }
+            }
+            }
         } }
         item { ContentCard {
-            Text("종일 및 실시간 한국어 호출", style = MaterialTheme.typography.headlineSmall)
+            Text("기록 중 한국어 호출", style = MaterialTheme.typography.titleMedium)
+            Note(if (continuous) "기록 중 호출 허용" else "기록 중 호출 꺼짐")
+            ToolOutlinedButton(onClick = { showContinuous = !showContinuous }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showContinuous) "기록 호출 설정 접기" else "기록 호출 준비")
+            }
+            if (showContinuous || capturing || s.alwaysOnResumePending) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(continuous, { enabled -> if (enabled) confirmAmbient = true else model.saveConfig(mapOf("ambientWakeEnabled" to "false")) }, enabled = model.recommendedEditable)
                 Text("기록 중 호출어 감지 및 AI 질문 허용")
@@ -105,19 +159,22 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                 Note("같은 기록·식별된 화자(또는 실시간 본인 채널)의 최근 질문/답변 최대 3개를 2분 동안 다음 명시 호출에 함께 보냅니다. 화자 미확인 시 맥락을 보내지 않습니다. 작업 도구 없음. 호출을 다시 말해야 합니다.")
             }
             Note("종일 기록은 안경의 오디오 전송 및 전사 지연에 의존합니다. 빠른 실시간 힌트는 화면을 유지하는 듀얼 마이크 경로를 사용합니다. 두 경로 모두 전사가 끝난 후 호출을 검사하며 별도 120초 제한은 없습니다. 화자 인증 및 작업 도구는 지원하지 않습니다.")
-            val capturing = s.conversation.running && (s.conversation.source == ConversationSource.ALWAYS_ON || (s.conversation.source == ConversationSource.REALTIME && fast))
             Note(if (continuous && capturing) "최근 호출 상태: " + s.ambientWakeStatus else "종일 또는 빠른 실시간 기록을 시작해야 호출을 감지합니다.")
-            if (continuous && capturing) TextButton(onClick = { model.attempt { model.service().resetAmbientWake() } }) { Text("AI 질문 취소·대화 맥락 초기화") }
             if (s.alwaysOnResumePending) {
                 Note("같은 안경의 자동 재연결 및 이전 기록 저장을 기다리는 중입니다.")
-                ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }) { Text("자동 재개 취소 및 기록 중지") }
             } else if (!s.conversation.running) {
                 ToolButton(onClick = { resumeAfterLink = false; startContinuous = ConversationSource.ALWAYS_ON }, enabled = continuous && linked && speechReady && s.conversation.modelReady && !busy && !dirty) { Text("종일 기록 및 호출 시작") }
                 ToolOutlinedButton(onClick = { startContinuous = ConversationSource.REALTIME }, enabled = continuous && linked && speechReady && s.conversation.modelReady && !busy && !dirty) { Text("빠른 실시간 호출 시작") }
-            } else if (capturing) ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !s.conversation.stopping) { Text("기록 및 호출 중지") }
+            }
+            }
         } }
         item { ContentCard {
             Text("호출어 및 대기 설정", style = MaterialTheme.typography.titleMedium)
+            Note(options.label + " · " + options.listenSeconds + "초 대기")
+            ToolOutlinedButton(onClick = { showOptions = !showOptions }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showOptions) "호출어 설정 접기" else "호출어 설정 변경")
+            }
+            if (showOptions || dirty) {
             OutlinedTextField(phrases, { phrases = it.take(80) }, Modifier.fillMaxWidth(), enabled = editable,
                 label = { Text("나만의 호출어") }, singleLine = true, isError = parsed.isFailure,
                 supportingText = { Text(parsed.exceptionOrNull()?.message ?: "한글 2~12자, 최대 3개 · 쉼표로 구분") })
@@ -143,8 +200,9 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                 }, enabled = editable && parsed.isSuccess && dirty) { Text("설정 저장") }
                 TextButton(onClick = { phrases = KoreanWakeOptions.DEFAULT_PHRASES; listen = 120; followup = 12 }, enabled = editable) { Text("기본값 복원") }
             }
+            }
         } }
-        item { ContentCard {
+        if (showDiagnostics) item { ContentCard {
             Text("안경 기본 호출 · 연결 진단", style = MaterialTheme.typography.titleMedium)
             val firmware = s.deviceSettings.settings.optJSONObject("voiceAssistantConfig")
             val mic = s.deviceSettings.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")
@@ -163,7 +221,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
             Note("펌웨어 호출: " + flag(firmware?.deviceFlag("voiceWakeup")) + " · " + when (firmware?.deviceInt("wakeupWord")) { 1 -> "샤오레이 샤오레이"; 2 -> "Hey RayNeo"; else -> "호출어 미확인" })
             Note("앱 자동 응답: " + flag(model.config.optBoolean("nativeAutoAnswer")))
             Note("최근 기본 호출: " + s.nativeWakeStatus)
-            Note("기본 호출은 실제 펌웨어 이벤트가 필요합니다. 공식 앱을 종료하고 안경 AI 상태를 읽은 뒤 테스트하세요. 이벤트가 없으면 아래 독립 한국어 호출을 사용해 마이크·HUD를 별도로 확인하세요.")
+            Note("기본 호출은 실제 펌웨어 이벤트가 필요합니다. 공식 앱을 종료하고 안경 AI 상태를 읽은 뒤 테스트하세요. 이벤트가 없으면 독립 한국어 호출로 마이크·HUD를 별도로 확인하세요.")
             OfficialAppConnectionControls()
             ToolButton(onClick = { standaloneBle = false; confirmStandalone = true },
                 enabled = linked && s.deviceSettings.loaded && !s.deviceSettings.busy && model.recommendedEditable) {
@@ -183,9 +241,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
             Note(s.captureTimingStatus)
             Note("휴대폰의 실제 수신·디코딩·전사 시각입니다. 첫 발화까지의 대기와 무음·펌웨어 묶음 전송을 포함하며 물리적 발화→PCM 지연은 아닙니다. 디코더를 다시 시작하면 해당 디코더 측정은 초기화됩니다. 원문이나 음성은 진단에 추가 저장하지 않습니다.")
             Note("AI 연결: " + model.aiStatus)
-            ToolOutlinedButton(onClick = deviceSettings) { Text("안경 마이크·기본 호출 설정") }
-            if (!model.config.optBoolean("nativeAutoAnswer")) ToolOutlinedButton(onClick = { confirmNative = true }, enabled = model.recommendedEditable) { Text("앱 기본 호출 자동 응답 켜기") }
-            if (!speechReady) ToolOutlinedButton(onClick = voiceSettings) { Text("음성 인식 설정") }
+            TextButton(onClick = { showDiagnostics = false }) { Text("연결 진단 접기") }
         } }
         item { GlassesOutputPreview(s.glasses) }
     }
