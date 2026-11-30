@@ -2,6 +2,7 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -127,9 +129,12 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                     kws.message?.let { Note(it) }
                 }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(allowAI, { allowAI = it })
-                    Text("인식된 질문을 연결된 AI로 보내기 허용 (작업 도구 없음)")
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                    value = allowAI, role = Role.Checkbox, onValueChange = { allowAI = it }),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(allowAI, onCheckedChange = null)
+                    Spacer(Modifier.width(12.dp))
+                    Text("인식된 질문을 연결된 AI로 보내기 허용 (작업 도구 없음)", Modifier.weight(1f))
                 }
                 Note("기본은 로컬 명령만 실행합니다. AI를 허용하면 호출 후 인식한 한 문장이 설정된 AI로 전송될 수 있으며 이용량이나 비용이 발생할 수 있습니다. 화자 인증은 하지 않습니다.")
                 if (!linked) Note("먼저 안경을 연결하세요.")
@@ -142,14 +147,18 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
         } }
         item { ContentCard {
             Text("기록 중 한국어 호출", style = MaterialTheme.typography.titleMedium)
-            Note(if (continuous) "기록 중 호출 허용" else "기록 중 호출 꺼짐")
+            Note(if (continuous) "기록 중 호출 허용 · 실제 기록 세션 별도" else "기록 중 호출 꺼짐")
             ToolOutlinedButton(onClick = { showContinuous = !showContinuous }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (showContinuous) "기록 호출 설정 접기" else "기록 호출 준비")
             }
             if (showContinuous || capturing || s.alwaysOnResumePending) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(continuous, { enabled -> if (enabled) confirmAmbient = true else model.saveConfig(mapOf("ambientWakeEnabled" to "false")) }, enabled = model.recommendedEditable)
-                Text("기록 중 호출어 감지 및 AI 질문 허용")
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                value = continuous, enabled = model.recommendedEditable, role = Role.Checkbox,
+                onValueChange = { enabled -> if (enabled) confirmAmbient = true else model.saveConfig(mapOf("ambientWakeEnabled" to "false")) }),
+                verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(continuous, onCheckedChange = null, enabled = model.recommendedEditable)
+                Spacer(Modifier.width(12.dp))
+                Text("기록 중 호출어 감지 및 AI 질문 허용", Modifier.weight(1f))
             }
             if (continuous) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
