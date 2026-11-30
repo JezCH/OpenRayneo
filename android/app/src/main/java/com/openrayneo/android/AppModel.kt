@@ -18,6 +18,7 @@ internal data class SelectedContact(val name: String, val uri: String)
 
 internal data class CompanionState(
     val available: Boolean = false,
+    val activeLinkTrial: String? = null,
     val foregroundService: Boolean = false,
     val timerRunning: Boolean = false,
     val stopwatchRunning: Boolean = false,
@@ -594,6 +595,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         state =
             CompanionState(
                 available = true,
+                activeLinkTrial = s.activeLinkTrial,
                 foregroundService = s.foregroundRunning,
                 timerRunning = s.timerRunning,
                 stopwatchRunning = s.stopwatchRunning,

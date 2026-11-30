@@ -467,7 +467,8 @@ internal class RayneoConnection(private val context: Context, private val listen
                             if (frame.protocol == 0x0f && initialLauncherWait != null) observeInitialLauncher(frame)
                             if (connection === gatt) listener.onFrame(frame, "BLE")
                         } else if (frame.protocol in setOf(0x0d, 0x0f, 0x13, 0x17, 0x20)) {
-                            evidence("link-ingress", "event=preauth-drop source=BLE protocol=${frame.protocol} bytes=${frame.payload.size}")
+                            val type = runCatching { ProtocolCodec.message(frame.payload).type }.getOrNull()
+                            evidence("link-ingress", "event=preauth-drop source=BLE protocol=${frame.protocol} type=$type bytes=${frame.payload.size}")
                         }
                     }
                 }

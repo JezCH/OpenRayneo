@@ -45,7 +45,11 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         }
     }
     fun begin(condition: String, at: Long, context: String) {
+        if (activeCondition == condition) return
         end(at)
+        // Keep one most recent trial per condition; repeated taps cannot evict
+        // the other comparison baseline.
+        trials.removeAll { it.condition == condition }
         trials.add(Trial(condition, at, context))
         while (trials.size > 3) trials.removeAt(0)
     }
@@ -60,7 +64,13 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         if (snapshot && trial.last[category] == value) return false
         if (snapshot) trial.last[category] = value
         if (trial.rows.size >= 180) {
-            val remove = (60 until trial.rows.size).firstOrNull { " | link-user-observation | " !in trial.rows[it] } ?: 60
+            val candidates = 60 until trial.rows.size
+            val remove = candidates.firstOrNull { rowPriority(trial.rows[it]) == 0 }
+                ?: candidates.firstOrNull { rowPriority(trial.rows[it]) == 1 }
+                ?: candidates.firstOrNull { rowPriority(trial.rows[it]) == 2 }
+                ?: 60
+            val incoming = "$at | $category | $value"
+            if (rowPriority(incoming) < rowPriority(trial.rows[remove])) { trial.omitted++; return true }
             trial.rows.removeAt(remove); trial.omitted++
         }
         trial.rows.add("$at | $category | $value")
@@ -125,12 +135,27 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         if (start >= 0) summaries.add("feature=${marker(trial.rows[start])} result=missing")
         return "[Observed boundaries, not root-cause verdicts]\n" + summaries.takeLast(20).joinToString("\n").ifEmpty { "No completed feature observation." }
     }
+    // Prefer actual user observations, transport failures, feature entry,
+    // gate decisions and result boundaries over repeating state/voice writes.
+    private fun rowPriority(row: String): Int {
+        val category = row.substringAfter(" | ").substringBefore(" | ")
+        return when {
+            category == "link-user-observation" -> 3
+            category in setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase", "native-gate", "hint-result", "voice-delivery") ||
+                category == "link-spp" && ("event=failure" in row || "event=connect-success" in row) ||
+                category == "link-decoder" && "event=issue" in row ||
+                category.startsWith("wire-0x") && " type=1 " in row -> 2
+            category.startsWith("native-menu-") || category == "caption-latency" ||
+                category == "navigation-reply" || category == "wire-parse" -> 1
+            else -> 0
+        }
+    }
     fun clear() { trials.clear() }
     companion object {
         fun relevant(category: String): Boolean = category.startsWith("link-") ||
             category.startsWith("native-menu-") || category.startsWith("wire-") ||
             category in setOf("service", "firmware", "connection", "host-capability", "display-wire",
-                "voice-wire", "request-wire", "native-gate", "audio", "caption", "display",
+                "voice-wire", "request-wire", "native-gate", "audio", "caption", "caption-latency", "hint-result", "voice-delivery", "display",
                 "navigation-reply", "navigation-schema", "navigation-wire", "navigation", "navigation-setup")
     }
 }

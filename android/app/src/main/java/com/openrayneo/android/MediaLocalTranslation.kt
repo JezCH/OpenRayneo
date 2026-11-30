@@ -24,10 +24,10 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     private data class Job(val id: String, val steps: List<String>, val text: String, val callback: (Result<String>) -> Unit)
     var state = LocalMediaTranslationState(); private set
 
-    fun prepare(language: String) {
+    fun prepare(language: String, finished: (() -> Unit)? = null) {
         check(!closed && activeSession == null && !state.preparing) { "현재 번역 또는 모델 준비를 먼저 종료하세요" }
         require(MediaTranslationRoute.steps(language).isNotEmpty()) { "한국어 원문에는 번역 모델이 필요하지 않습니다" }
-        if (state.readyFor(language)) return
+        if (state.readyFor(language)) { finished?.invoke(); return }
         val ticket = ++preparationId
         cancelPrepare = false
         publish(LocalMediaTranslationState(LocalMediaTranslationPhase.VERIFYING, language, "설치된 번역 모델 확인 중"))
@@ -68,6 +68,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
                     }, { error ->
                         publish(state.copy(phase = LocalMediaTranslationPhase.ERROR, detail = preparationError(error)))
                     })
+                    finished?.invoke()
                 }
             }
         }

@@ -51,6 +51,15 @@ internal class LiveTranslator(
     val offline = OfflineTranslation(main, changed)
     val mediaTranslation = MediaLocalTranslation(context, main, changed)
     private var conversationTranslationId: String? = null
+    private var nativeBilingual = false
+    private var nativePendingFinal: Pair<Long, String>? = null
+    private var nativePreparationOwned = false
+    private var diagnosticStartedAt = 0L
+    var diagnosticFirstPartialMs = -1L; private set
+    var diagnosticFirstFinalMs = -1L; private set
+    var diagnosticFirstTranslationMs = -1L; private set
+    val diagnosticEngine get() = if (active) SpeechRounds.engine(config) else "none"
+    val diagnosticTranslation get() = if (nativeBilingual) mediaTranslation.state.phase.name else "none"
     private var mediaTranslate = false
     private var mediaLanguage = "en"
     private var mediaFinalSource = ""
@@ -121,11 +130,44 @@ internal class LiveTranslator(
     /** On-glasses captions use installed ASR. Translation uses the selected model. */
     fun startNativeSubtitle(settings: JSONObject, request: NativeSubtitleStart) {
         if (!request.captions) {
-            // Use the already prepared built-in bilingual engine where possible;
-            // otherwise preserve the previously configured online model route.
-            val bundled = mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL) &&
-                SpeechRounds.ready(context, offlineSpeech(settings))
-            start(settings, bundled = bundled)
+            // Native dual captions stay on device, even when a cloud ASR or
+            // Korean-only stream is selected for other features. Do not upload
+            // transcripts or silently change the user's everyday ASR settings.
+            val speech = JSONObject().put("asrLanguage", "ko,en").put("asrEngine", when {
+                SpeechRounds.engine(settings) == "nemotron" && LocalModels.nemotron.installed(context) -> "nemotron"
+                LocalModels.senseVoice.installed(context) -> "local"
+                LocalModels.nemotron.installed(context) -> "nemotron"
+                else -> "local"
+            })
+            require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
+            val ready = mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL)
+            startSpeech(speech, captions = false, local = false, bundledBilingual = ready, nativeDual = true)
+            if (!ready) {
+                // Prepare signed bundled models on their worker while original
+                // captions already run. Keep only the newest pending final.
+                val token = generation
+                nativePreparationOwned = true
+                try {
+                    mediaTranslation.prepare(MediaTranslationRoute.BILINGUAL) {
+                        if (token == generation && active && nativeBilingual) {
+                            nativePreparationOwned = false
+                            if (mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL)) {
+                                val id = java.util.UUID.randomUUID().toString()
+                                conversationTranslationId = id
+                                mediaTranslation.begin(id, MediaTranslationRoute.BILINGUAL)
+                                nativePendingFinal?.let { (sequence, text) -> submitNativeTranslation(token, sequence, text) }
+                            } else {
+                                nativePendingFinal = null
+                                targetLine = ""; status = listening(); render(); changed()
+                            }
+                        }
+                    }
+                } catch (error: Exception) {
+                    nativePreparationOwned = false
+                    status = "내장 한영 번역 준비 실패 · 원문 표시"
+                    changed()
+                }
+            }
             return
         }
         val language = request.languageHint?.takeUnless { it == "auto" }
@@ -168,8 +210,12 @@ internal class LiveTranslator(
     private fun startSpeech(speech: JSONObject, captions: Boolean, local: Boolean, mediaId: String? = null,
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",
                             wakeOptions: KoreanWakeOptions? = null, wakeCallback: ((String) -> Unit)? = null,
-                            keywordWake: Boolean = false, bundledBilingual: Boolean = false) {
+                            keywordWake: Boolean = false, bundledBilingual: Boolean = false,
+                            nativeDual: Boolean = false) {
         stop()
+        nativeBilingual = nativeDual
+        diagnosticStartedAt = android.os.SystemClock.elapsedRealtime()
+        diagnosticFirstPartialMs = -1; diagnosticFirstFinalMs = -1; diagnosticFirstTranslationMs = -1
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
         mediaTranslate = translateMedia
         mediaLanguage = mediaSourceLanguage
@@ -228,6 +274,8 @@ internal class LiveTranslator(
         if (oldMedia != null) mediaTranslation.end(oldMedia)
         conversationTranslationId?.let(mediaTranslation::end)
         conversationTranslationId = null
+        if (nativePreparationOwned) mediaTranslation.cancelPreparation()
+        nativePreparationOwned = false; nativeBilingual = false; nativePendingFinal = null
         mediaTranslate = false; mediaFinalSource = ""; mediaFinalTarget = ""; mediaRenderedSequence = 0
         wakeWindow = null; wakeAction = null; keywordWakeOptions = null
         history.clear(); sourceLine = ""; targetLine = ""
@@ -325,6 +373,8 @@ internal class LiveTranslator(
         mediaTranslate -> "휴대폰 재생음 · 내장 한국어 번역"
         mediaSessionId != null -> "휴대폰 재생음 · 로컬 원문 자막"
         captionOnly -> "듣는 중 · 로컬 자막"
+        nativeBilingual && conversationTranslationId == null -> if (mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR)
+            "내장 한영 번역 오류 · 원문 표시" else "듣는 중 · 한영 번역 모델 준비"
         conversationTranslationId != null -> if (mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR) "내장 통역 오류 · 원문 표시" else "듣는 중 · 내장 한영 통역"
         offlineMode -> "듣는 중 · 오프라인 한영 번역"
         else -> LISTENING
@@ -353,6 +403,7 @@ internal class LiveTranslator(
     private fun interim(token: Int, text: String) {
         if (token != generation || !active || wakeActive || rejectSpeech(text)) return
         diagnosticPartialSeen = true
+        if (diagnosticFirstPartialMs < 0) diagnosticFirstPartialMs = android.os.SystemClock.elapsedRealtime() - diagnosticStartedAt
         heard()
         sourceFinal = false
         sourceLine = text
@@ -368,6 +419,7 @@ internal class LiveTranslator(
         // Preserve the ko/en noise filter except for explicit CJK captions.
         if (rejectSpeech(text)) return
         diagnosticFinalSeen = true
+        if (diagnosticFirstFinalMs < 0) diagnosticFirstFinalMs = android.os.SystemClock.elapsedRealtime() - diagnosticStartedAt
         wakeWindow?.let { window ->
             val question = window.accept(text, android.os.SystemClock.elapsedRealtime())
             if (question != null) {
@@ -404,6 +456,10 @@ internal class LiveTranslator(
         val to = if (from == "Korean") "English" else "Korean"
         sourceLine = text; targetLine = "…"
         render()
+        if (nativeBilingual) {
+            submitNativeTranslation(token, sequence, text)
+            return
+        }
         val localId = conversationTranslationId
         if (localId != null) {
             val accepted = mediaTranslation.submitBilingual(localId, isKorean(text), text) { result ->
@@ -444,6 +500,28 @@ internal class LiveTranslator(
                 })
             }
         }
+    }
+
+    private fun submitNativeTranslation(token: Int, sequence: Long, text: String) {
+        if (token != generation || !active || !nativeBilingual || sequence != latestFinal) return
+        val id = conversationTranslationId
+        if (id == null) {
+            if (mediaTranslation.state.preparing || nativePreparationOwned) nativePendingFinal = sequence to text
+            else { targetLine = ""; status = "내장 한영 번역 준비 실패 · 원문 표시"; render(); changed() }
+            return
+        }
+        nativePendingFinal = null
+        val accepted = mediaTranslation.submitBilingual(id, isKorean(text), text) { result ->
+            if (token != generation || !active || conversationTranslationId != id || sequence != latestFinal) return@submitBilingual
+            // The two lines always belong to the same completed utterance.
+            sourceLine = text; sourceFinal = true
+            targetLine = result.getOrNull()?.takeIf { it.isNotBlank() }?.let { clip(it, TARGET_LIMIT) }.orEmpty()
+            if (targetLine.isNotBlank() && diagnosticFirstTranslationMs < 0)
+                diagnosticFirstTranslationMs = android.os.SystemClock.elapsedRealtime() - diagnosticStartedAt
+            status = if (targetLine.isBlank()) "내장 한영 번역 실패 · 원문 표시" else listening()
+            render(); changed()
+        }
+        if (!accepted) { targetLine = ""; status = "내장 한영 번역 대기 실패 · 원문 표시"; render(); changed() }
     }
 
     private fun translate(token: Int, settings: JSONObject, text: String, from: String, to: String, context: List<Pair<String, String>>): String {

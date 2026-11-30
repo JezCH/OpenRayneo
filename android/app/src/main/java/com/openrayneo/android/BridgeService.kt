@@ -37,12 +37,16 @@ internal class BridgeService : Service() {
     fun diagnosticUiFailure(error: Exception) = diagnosticFailure("UI", error)
     // User observations are labels, not verified device state. No free-text payload.
     fun markLinkDiagnostic(observation: String) {
-        val conditions = setOf("official-only", "own-only", "coexistence-observed")
+        val conditions = setOf("official-only", "own-only", "coexistence-observed", "reset-own-only")
         val observations = setOf("test-caption", "test-hint", "test-wake", "test-nav", "official-app-required-on-hud",
             "native-feature-worked-on-hud", "native-feature-no-result", "trial-end")
         if (observation !in conditions && observation !in observations) return
         check(::diagnosticTrace.isInitialized && initialized && !destroyed) { "연결 진단 준비 중입니다" }
-        if (observation in conditions) diagnosticTrace.beginLinkTrial(observation, diagnosticScope())
+        if (observation in conditions) {
+            if (diagnosticTrace.activeLinkTrial == observation) return
+            check(diagnosticTrace.activeLinkTrial == null) { "현재 시험을 먼저 종료하세요" }
+            diagnosticTrace.beginLinkTrial(observation, diagnosticScope())
+        }
         else check(diagnosticTrace.activeLinkTrial != null) { "시험 A/B/C 중 하나를 먼저 시작하세요" }
         diagnosticEvent("link-user-observation", "event=$observation userReported=true mono=${SystemClock.elapsedRealtime()} phase=${state.link.phase.name}")
         connection.recordDiagnosticEnvironment()
@@ -300,7 +304,7 @@ internal class BridgeService : Service() {
             },
             "휴대폰 지원 등록: " + if (configured) {
                 if (nativeHostCapabilitySent && !nativeHostCapabilityPending) "전송 성공 · 안경 적용 미확인" else "등록 전송 대기"
-            } else "미등록 · 경로 공급자 준비 필요",
+            } else "미등록 · 경로 공급자 준비 필요 (안경의 펌웨어 업데이트 안내가 이 조건에서 나타날 수 있음)",
             "안경 기능 회신: " + nativeNavCapabilityStatus,
             "정확한 위치 권한: " + if (precise) "허용" else "필요",
             "위치 서비스: " + if (locationService) "실행 중" else "앱 화면에서 시작 필요",
@@ -3051,10 +3055,14 @@ internal class BridgeService : Service() {
                 input.optLong("displayRevision", -1) == state.revision && sameRecord &&
                 active.source == ConversationSource.REALTIME && conversationOwnsDisplay && state.ownership == DisplayOwnership.APP,
             alwaysOnCurrent = sameRecord && active.source == ConversationSource.ALWAYS_ON)
+        diagnosticEvent("voice-delivery", "route=${route.name} nonempty=${answer.isNotBlank()} nativeWakeCurrent=${wake != null && wake == voiceTransport.wakeId && voiceTransport.nativeActive}")
         if (route == VoiceOutputPolicy.Route.NONE) return
         if (!passiveHint && !input.optBoolean("nativeChat")) conversations.rememberReply(question, answer)
         when (route) {
-            VoiceOutputPolicy.Route.NATIVE -> voiceTransport.reply(answer, question, checkNotNull(wake), navigationHandoff)
+            VoiceOutputPolicy.Route.NATIVE -> {
+                val accepted = voiceTransport.reply(answer, question, checkNotNull(wake), navigationHandoff)
+                diagnosticEvent("voice-delivery", "route=NATIVE accepted=$accepted peerDisplayUnknown=true")
+            }
             VoiceOutputPolicy.Route.REALTIME -> {
                 val ref = AnswerRef(AnswerSource.MOBILE_AGENT, input.getLong("realtimeRequest"))
                 dispatch(GlassesEvent.AnswerRequested(ref))
@@ -3129,7 +3137,7 @@ internal class BridgeService : Service() {
             check(state.session?.nativeSubtitle?.sid == request.sid && translator.active) { "안경 자막 세션 시작 실패" }
             nativeSubtitleRequests.add(request.sid)
             if (nativeSubtitleRequests.size > 64) nativeSubtitleRequests.remove(nativeSubtitleRequests.first())
-            noteNativeMenu(0x13, "세션 시작 · 요청 언어 ${request.source} → 적용 ${negotiated.source} · 안경 표시 확인 필요")
+            noteNativeMenu(0x13, "세션 시작 · ${request.mode}→${negotiated.mode} · 요청 언어 ${request.source} → 적용 ${negotiated.source}/${negotiated.target} · 안경 표시 확인 필요")
         }.onFailure { error ->
             diagnosticFailure("native-caption-start", error)
             diagnosticEvent("native-gate", "protocol=0x13 blockedAt=$stage phase=${state.link.phase.name} foreground=$foreground mic=${deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")}")
@@ -4095,6 +4103,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} coreRead=${nativeNavCoreReadbackFinished} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
             diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} media=${mediaCaptionState.phase} mediaPCM=${mediaCaptionState.samples > 0} mediaFinal=${translator.mediaFinalCount > 0}", true)
+            diagnosticEvent("caption-latency", "engine=${translator.diagnosticEngine} translation=${translator.diagnosticTranslation} firstPartialMs=${translator.diagnosticFirstPartialMs} firstFinalMs=${translator.diagnosticFirstFinalMs} firstTranslationMs=${translator.diagnosticFirstTranslationMs} basis=session-start", true)
             diagnosticEvent("ai", "phoneRunning=${agent.running} computerRunning=${codex.running} voicePending=$voiceAiPending hintPending=${pendingNativeHint != null} stream=${realtimeStreamId != null} preview=${realtimePreviewRequest != 0L} answerPresent=${state.answer != null}", true)
         }
     }

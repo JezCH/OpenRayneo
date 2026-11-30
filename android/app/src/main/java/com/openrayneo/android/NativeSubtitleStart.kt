@@ -49,11 +49,19 @@ internal data class NativeSubtitleStart(
     val captions get() = mode == "classic"
     val languageHint get() = language(source)
 
-    /** Classic caption settings are negotiated with the actual phone ASR,
-     * not the glass's old default locale. Bilingual requests retain their
-     * explicitly selected pair; firmware label rendering needs device proof. */
-    fun withPhoneLanguage(config: JSONObject): NativeSubtitleStart =
-        if (captions) copy(source = NativeSpeechLanguage.source(config), target = "") else this
+    /** Use the phone's Korean/English preference for native dual captions;
+     * retain explicit bilingual pairs and CJK classic requests.
+     * Actual firmware rendering remains a hardware acceptance test. */
+    fun withPhoneLanguage(config: JSONObject): NativeSubtitleStart {
+        if (!captions) return this
+        // For Korean/English native captions use the existing stock bilingual
+        // page contract. Explicit Chinese/Japanese caption requests stay classic.
+        val phone = NativeSpeechLanguage.source(config)
+        if (language(source) in setOf("zh", "ja")) return copy(target = "")
+        if (language(phone) in setOf("zh", "ja")) return copy(source = phone, target = "")
+        val primary = if (phone == "en-US") "en-US" else "ko-KR"
+        return copy(mode = "bilingual", source = primary, target = if (primary == "ko-KR") "en-US" else "ko-KR")
+    }
 
     fun reply() = JSONObject().put("sid", sid).put("code", 1).put("final_settings",
         JSONObject().put("mode", mode).put("source_language", source).put("target_language", target)
