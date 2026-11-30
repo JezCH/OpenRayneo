@@ -30,17 +30,18 @@ internal fun RecommendedSettingsCard(model: AppModel) {
 private fun FeatureStateRow(title: String, status: FeatureStatusPolicy.Status, action: String, onAction: () -> Unit,
                             checked: Boolean? = null, enabled: Boolean = true, change: ((Boolean) -> Unit)? = null) {
     val phase = status.phase
-    val color = when (phase) {
-        FeatureStatusPolicy.Phase.ERROR -> MaterialTheme.colorScheme.error
-        FeatureStatusPolicy.Phase.BLOCKED, FeatureStatusPolicy.Phase.SETUP -> MaterialTheme.colorScheme.tertiary
-        FeatureStatusPolicy.Phase.ACTIVE -> OpticalActiveInk()
-        FeatureStatusPolicy.Phase.READY -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val tone = when (phase) {
+        FeatureStatusPolicy.Phase.ERROR -> OpticalStatusTone.ERROR
+        FeatureStatusPolicy.Phase.BLOCKED, FeatureStatusPolicy.Phase.SETUP -> OpticalStatusTone.ACTION
+        FeatureStatusPolicy.Phase.ACTIVE -> OpticalStatusTone.ACTIVE
+        FeatureStatusPolicy.Phase.READY -> OpticalStatusTone.READY
+        else -> OpticalStatusTone.NEUTRAL
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(phase.label + " · " + status.detail, color = color, style = MaterialTheme.typography.bodySmall)
+            OpticalStateLine(phase.label, tone)
+            Note(status.detail)
             TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 0.dp)) { Text(action) }
         }
         if (checked != null && change != null) Switch(checked, change, enabled = enabled)
