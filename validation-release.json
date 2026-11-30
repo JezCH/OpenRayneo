@@ -1,71 +1,71 @@
 {
-  "tag_name": "validation-v1541",
+  "tag_name": "validation-v1547",
   "draft": false,
   "prerelease": true,
-  "body": "## What's Changed\n* Optical V4: concurrent Home controls and semantic status surfaces by @JezCH in https://github.com/JezCH/OpenRayneo/pull/145\n* Optical V4: explore saved memories by linked people and source by @JezCH in https://github.com/JezCH/OpenRayneo/pull/146\n* Optical V4: device settings readback and media caption workflow by @JezCH in https://github.com/JezCH/OpenRayneo/pull/147\n* Optical V4 UX: task-first memory, tool discovery and navigation by @JezCH in https://github.com/JezCH/OpenRayneo/pull/148\n* Optical V4 UX: visible AI input, draft recovery and concise navigation by @JezCH in https://github.com/JezCH/OpenRayneo/pull/149\n* Optical V4 UX: actionable device recovery and compact memory discovery by @JezCH in https://github.com/JezCH/OpenRayneo/pull/150\n* Optical V4 UX: task-based voice and model settings with integrated recovery checks by @JezCH in https://github.com/JezCH/OpenRayneo/pull/152\n* Optical V4 UX: teleprompter workflow, notification privacy audit and content browsing by @JezCH in https://github.com/JezCH/OpenRayneo/pull/153\n* Optical V4 UX: context-specific entry into existing settings and content workspaces by @JezCH in https://github.com/JezCH/OpenRayneo/pull/155\n* Fail closed on TTS output setup and interruption by @JezCH in https://github.com/JezCH/OpenRayneo/pull/156\n* Optical V4 UX: accessible privacy and voice controls, integrated daily task evidence by @JezCH in https://github.com/JezCH/OpenRayneo/pull/154\n* Optical V4 UX: safer record migration preparation and keyboard handling by @JezCH in https://github.com/JezCH/OpenRayneo/pull/158\n* Optical V4 UX: faster timer setup and immediate clock feedback by @JezCH in https://github.com/JezCH/OpenRayneo/pull/157\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v1502...validation-v1541",
+  "body": "## What's Changed\n* One-tap update: disconnect glasses then install by @JezCH in https://github.com/JezCH/OpenRayneo/pull/159\n* Unify realtime captions and translation on the native subtitle path by @JezCH in https://github.com/JezCH/OpenRayneo/pull/160\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v1541...validation-v1547",
   "assets": [
     {
-      "name": "delta-1489-to-1541.orp",
+      "name": "delta-1492-to-1547.orp",
       "state": "uploaded",
-      "size": 46607314,
-      "digest": "sha256:f151b68c371c76ce441cff3d62e80eae40dd2e9b868a8ce5a552f6781a0f6b86",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1541/delta-1489-to-1541.orp"
+      "size": 46558162,
+      "digest": "sha256:12bbe8bbc094421b307522b6ab1b03fedbddea053900b4c2b5180762dd4ca5e1",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1547/delta-1492-to-1547.orp"
     },
     {
-      "name": "delta-1492-to-1541.orp",
+      "name": "delta-1502-to-1547.orp",
       "state": "uploaded",
-      "size": 46607314,
-      "digest": "sha256:226f9242e9e67836545baff3b97f5c00caea74aee9470a3e14dccadfad280070",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1541/delta-1492-to-1541.orp"
+      "size": 46558162,
+      "digest": "sha256:bd7600d446d6dd68c6f2d9200db97440dfcd336a957d84db705dd4400a3b9328",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1547/delta-1502-to-1547.orp"
     },
     {
-      "name": "delta-1502-to-1541.orp",
+      "name": "delta-1541-to-1547.orp",
       "state": "uploaded",
-      "size": 46607314,
-      "digest": "sha256:f213704e0267c8999949642a09d34362efbdc6529ffbe97fef1160c35a755bbc",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1541/delta-1502-to-1541.orp"
+      "size": 43745036,
+      "digest": "sha256:8bb6fd282f2813c87c11a8ae92b9c417d3a9b8544fe722b416641cd845bd51cb",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1547/delta-1541-to-1547.orp"
     },
     {
       "name": "mozilla-native-8eada038-r2.sources.tar.gz",
       "state": "uploaded",
       "size": 22653302,
       "digest": "sha256:befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1541/mozilla-native-8eada038-r2.sources.tar.gz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1547/mozilla-native-8eada038-r2.sources.tar.gz"
     },
     {
       "name": "openrayneo-badging.txt",
       "state": "uploaded",
       "size": 7253,
-      "digest": "sha256:d699ec0c5983b04b7d6ffb378b9058d1eed522d0f8de49176adf83f26134a79d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1541/openrayneo-badging.txt"
+      "digest": "sha256:662551cfd4f0f9a06ce7ea77acf3993fdb04078c8183f03c9e5a3cacfe2d4de3",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1547/openrayneo-badging.txt"
     },
     {
       "name": "openrayneo-certs.txt",
       "state": "uploaded",
       "size": 961,
       "digest": "sha256:502d49893d48652ce89b20428533ad5def8c99036be5624f65cef70b8562178d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1541/openrayneo-certs.txt"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1547/openrayneo-certs.txt"
     },
     {
       "name": "openrayneo-dsh-0.1.12.tgz",
       "state": "uploaded",
       "size": 19625,
       "digest": "sha256:a30b3983af0c16db2efa55f392fa983393464e4b8f97271cf5ef779d08effcec",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1541/openrayneo-dsh-0.1.12.tgz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1547/openrayneo-dsh-0.1.12.tgz"
     },
     {
       "name": "OpenRayneo-validation.apk",
       "state": "uploaded",
-      "size": 1340516816,
-      "digest": "sha256:fc24fabf8107a921e52ac07a2cff6fd92cfba2f9af1b05029d622489d2d429d1",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1541/OpenRayneo-validation.apk"
+      "size": 1340467664,
+      "digest": "sha256:a2d8d0d350f6add680c56b2e8ec7fea0f45e5d19fbf4ab49ce767b43f5207ec5",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1547/OpenRayneo-validation.apk"
     },
     {
       "name": "update-manifest.json",
       "state": "uploaded",
       "size": 1642,
-      "digest": "sha256:5e2b7c2c94075574bd8f6b32a667ed86bf17a17c94ccef275c6432960010deb2",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1541/update-manifest.json"
+      "digest": "sha256:ad1ede089985f0cd1ef2029270a6cb49ceb10eb2b6a294affa93614ba575667d",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1547/update-manifest.json"
     }
   ]
 }
