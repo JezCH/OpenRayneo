@@ -73,12 +73,12 @@ internal fun LocalClockScreen(model: AppModel) {
                 }
             }
             OpticalQuickPair(first = { modifier ->
-                OutlinedTextField(minutes, { minutes = it.filter { ch -> ch in '0'..'9' }.take(4) },
+                OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) },
                     modifier, label = { Text("분") }, singleLine = true,
                     isError = minutes.toLongOrNull()?.let { it !in 0..1440 } ?: minutes.isNotEmpty(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             }, second = { modifier ->
-                OutlinedTextField(seconds, { seconds = it.filter { ch -> ch in '0'..'9' }.take(2) },
+                OutlinedTextField(seconds, { seconds = it.filter(Char::isDigit).take(2) },
                     modifier, label = { Text("초") }, singleLine = true,
                     isError = seconds.toLongOrNull()?.let { it !in 0..59 } ?: seconds.isNotEmpty(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
