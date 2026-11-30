@@ -50,7 +50,7 @@ internal class MediaPlaybackCaptureService : Service() {
 
     private val main = Handler(Looper.getMainLooper())
     private var id: String? = null
-    private var scope = MediaCaptionScope.YOUTUBE
+    private var scope = MediaCaptionScope.ALL_MEDIA
     private var resultCode = Activity.RESULT_CANCELED
     private var consent: Intent? = null
     private var projection: MediaProjection? = null
@@ -88,7 +88,7 @@ internal class MediaPlaybackCaptureService : Service() {
                     .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 if (scope == MediaCaptionScope.YOUTUBE) capture.addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                     .addMatchingUid(youtubeUid(this@MediaPlaybackCaptureService))
-                else capture.addMatchingUsage(AudioAttributes.USAGE_GAME).excludeUid(Process.myUid())
+                else capture.addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_UNKNOWN).excludeUid(Process.myUid())
                 val config = capture.build()
                 worker = Thread({ readAudio(owner, session, config) }, "openrayneo-media-pcm").also { it.start() }
             } catch (failure: Exception) { finish(failure.message ?: "미디어 캡처 시작 실패") }

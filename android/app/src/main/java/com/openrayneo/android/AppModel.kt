@@ -103,7 +103,7 @@ internal data class CompanionState(
     val realtimeCaptionActive get() = translationActive && !wakeActive
     val realtimeCaptionLabel get() = "실시간 자막 · " + when {
         glasses.session?.nativePaused == true -> "일시정지"
-        mediaCaption.busy -> if (mediaCaption.options.scope == MediaCaptionScope.YOUTUBE) "YouTube" else "휴대폰 재생음"
+        mediaCaption.busy -> "휴대폰 재생음"
         automaticKoreanCaptions -> "주변 대화 한국어 자동 번역"
         captionActive -> "주변 대화 원문"
         else -> "주변 대화 번역"

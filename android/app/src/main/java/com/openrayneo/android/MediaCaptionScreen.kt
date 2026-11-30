@@ -2,6 +2,10 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,6 +31,20 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     val capture = s.mediaCaption
     val mt = s.mediaTranslation
     val context = LocalContext.current
+    // Ordinary RECORD_AUDIO permission is configured independently; granting it must not start projection.
+    var audioGranted by remember { mutableStateOf(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        audioGranted = granted
+        model.notice = if (granted) "오디오 권한 허용 완료 · 자막은 아직 시작하지 않았습니다." else "오디오 권한 미허용 · 주변 대화 자막은 계속 사용할 수 있습니다."
+    }
+    DisposableEffect(context) {
+        val lifecycle = (context as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) audioGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
     var input by rememberSaveable { mutableStateOf("ambient") }
     var output by rememberSaveable { mutableStateOf("korean") }
     var engine by rememberSaveable { mutableStateOf("bundled") }
@@ -38,6 +56,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     var translationModel by remember { mutableStateOf(model.config.optString("offlineTranslationModel")) }
     var localKey by remember { mutableStateOf(model.config.optString("offlineTranslationKey")) }
     val ambient = input == "ambient"
+    val inputKey = if (ambient) "ambient" else "media" // restore older YouTube selection as unified media
     val translated = output != "original"
     val active = s.realtimeCaptionActive
     val editable = !active && !mt.preparing && !s.offlinePreparing && pending == null && confirm == null
@@ -46,7 +65,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
         else if (output == "korean") RealtimeCaptionRequest.AmbientKorean
         else RealtimeCaptionRequest.AmbientTranslation(local = engine == "external", bundled = engine == "bundled")
-    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(if (input == "youtube") MediaCaptionScope.YOUTUBE else MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated))
+    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated))
     fun preparation(item: RealtimeCaptionRequest): String? = when (item) {
         RealtimeCaptionRequest.AmbientOriginal -> null
         RealtimeCaptionRequest.AmbientKorean -> MediaTranslationRoute.AUTO
@@ -58,6 +77,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         translationModel.trim() == model.config.optString("offlineTranslationModel") &&
         localKey.trim() == model.config.optString("offlineTranslationKey")
     val problem = if (active || mt.preparing) null else if (!linked) "먼저 안경을 완전히 연결하세요"
+        else if (request is RealtimeCaptionRequest.Media && !audioGranted) "먼저 오디오 권한을 별도로 허용하세요"
         else if (request is RealtimeCaptionRequest.AmbientTranslation && request.local && !prepared) "저장된 로컬 번역 모델 연결을 먼저 확인하세요"
         else runCatching { model.service().checkRealtimeCaption(request, requirePrepared = false) }
             .exceptionOrNull()?.let { it.message ?: "자막 시작 조건 확인 실패" }
@@ -105,11 +125,11 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 Note(s.glasses.displayDescription + " · 실제 안경 표시 별도 확인")
                 if (!capture.busy) Note("음성 수신: " + s.glasses.audio.detail)
                 if (capture.busy) {
-                    Note((if (capture.options.scope == MediaCaptionScope.YOUTUBE) "YouTube" else "전체 허용 미디어") +
+                    Note("휴대폰 재생음" +
                         " · " + labels.first { it.first == capture.options.language }.second +
                         if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
                     Note("재생음: " + if (capture.heardNonzero) "감지됨" else "재생음 대기")
-                    if (!capture.heardNonzero && capture.samples >= 80_000) Note("오디오가 무음입니다. YouTube를 실제로 재생 중인지, 캡처 승인에서 해당 앱을 선택했는지 확인하세요.")
+                    if (!capture.heardNonzero && capture.samples >= 80_000) Note("오디오가 무음입니다. 실제 재생 여부, 재생 앱의 캡처 제한 및 시스템 승인 범위를 확인하세요.")
                     Note(s.mediaAsrStatus)
                     Note("확정 인식: ${s.mediaFinalCount}문장 · 번역: ${mt.completed}문장")
                     TextButton(onClick = { details = !details }) { Text(if (details) "상세 진단 접기" else "상세 진단") }
@@ -131,9 +151,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         } }
         if (!active) item { ContentCard {
             SectionLabel("음성 입력")
-            listOf("ambient" to "안경 마이크 · 주변 대화", "youtube" to "YouTube 재생음", "media" to "휴대폰 미디어·게임 재생음").forEach { (key, label) ->
+            listOf("ambient" to "주변 대화 · 안경 마이크", "media" to "휴대폰 재생음 · 영상·게임·음악").forEach { (key, label) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(input == key, { input = key; if (key != "ambient" && output == "translated") output = "korean" }, enabled = editable); Text(label)
+                    RadioButton(inputKey == key, { input = key; if (key != "ambient" && output == "translated") output = "korean" }, enabled = editable); Text(label)
                 }
             }
             SectionLabel("자막 출력")
@@ -142,7 +162,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     RadioButton(output == key, { output = key }, enabled = editable); Text(label)
                 }
             }
-            if (!ambient) Note("시스템 화면 공유 창은 내부 재생음 승인입니다. YouTube 또는 화면 전체를 선택하세요. 화면 영상은 수집하지 않습니다.")
+            if (!ambient) {
+                Note("오디오 권한: " + if (audioGranted) "허용됨" else "미허용")
+                if (!audioGranted) ToolOutlinedButton(onClick = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }, enabled = editable) { Text("오디오 권한 허용") }
+                Note("오디오 권한을 허용해도 자막이나 화면 공유는 시작되지 않습니다. 재생음 시작 시에만 Android 시스템 승인이 필요합니다. 화면 영상은 수집하지 않습니다.")
+                Note("화면 공유로 다른 앱 사용에 문제가 생기면 미디어 자막을 종료하세요. 화면 공유 없는 내부 재생음 경로는 아직 지원하지 않습니다.")
+            }
             if (!ambient && !translated) {
                 SectionLabel("원문 언어")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
