@@ -453,16 +453,16 @@ internal fun ConnectionReleaseControls(model: AppModel) {
     val link = s.glasses.link
     val releasing = s.glasses.disconnecting || link.phase == LinkPhase.CLOSING
     val canRelease = link.reconnectWaiting || link.phase in setOf(LinkPhase.FULL, LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT)
-    Note("두 앱은 함께 설치할 수 있지만 안경의 동시 제어는 검증되지 않았습니다. 전환할 때는 현재 앱의 안경 연결과 자동 재연결을 먼저 종료하세요.")
-    if (releasing) Note("검증 앱 연결 해제 중 · 완료 후 공식 앱을 여세요.")
+    if (releasing) Note("안경 연결 해제 중 · 완료 후 공식 앱을 여세요.")
     else if (canRelease) {
         ToolOutlinedButton(onClick = { model.attempt { model.service().disconnect() } }, enabled = s.available) {
             Text(if (link.reconnectWaiting) "자동 재연결 중지 · 연결 반환" else "연결 해제 · 공식 앱 사용")
         }
-        Note("실행하면 검증 앱의 안경 연결과 기록 자동 복구가 종료됩니다. 페어링, 계정, 저장된 기록은 유지됩니다.")
+        Note("자체 앱 연결과 기록 자동 복구를 종료합니다. 페어링·계정·저장 기록은 유지됩니다.")
     } else if (s.available && link.phase == LinkPhase.DISCONNECTED) {
         Note("검증 앱은 안경 연결 및 자동 재연결 대기 상태가 아닙니다. 공식 앱에서 연결할 수 있습니다. 검증 앱으로 돌아올 때는 공식 앱의 안경 연결을 먼저 끊으세요.")
     } else Note("연결 상태 확인 중")
+    Note("두 앱의 동시 제어는 검증되지 않았습니다. 앱 전환 시 연결과 자동 재연결을 먼저 종료하세요.")
 }
 
 @Composable
@@ -504,7 +504,16 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                 if (linked) Note("통신 및 기기 응답 확인은 실제 안경 표시·음성 수신 성공과 별개입니다.")
                 ToolButton(onClick = { if (managing) open("display-controls") else connect() },
                     modifier = Modifier.fillMaxWidth()) { Text(if (managing) "연결 관리" else "안경 연결") }
-                if (s.available) s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
+                if (!linked || s.glasses.link.lastFailure != null) {
+                    TextButton(onClick = { open("diagnostics") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("연결 문제 해결")
+                    }
+                }
+                if (s.available) s.glasses.link.lastFailure?.let { Note("최근 연결 문제: $it") }
+                if (managing) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    ConnectionReleaseControls(model)
+                }
             }
         }
         item {
@@ -521,7 +530,7 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                 ToolDestination("한글 표시 검사", "내장 폰트 · 글리프 확인", Icons.Outlined.Visibility) { open("korean-glyphs") },
             ))
         }
-        item { ContentCard {
+        if (!managing) item { ContentCard {
             Text("다른 앱과 연결 전환", style = MaterialTheme.typography.titleMedium)
             ConnectionReleaseControls(model)
         } }

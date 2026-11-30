@@ -479,14 +479,19 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
     val s = model.state
     var bleOnly by rememberSaveable { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
+    var showTechnical by rememberSaveable { mutableStateOf(false) }
+    var showExport by rememberSaveable { mutableStateOf(false) }
+    var showTrials by rememberSaveable { mutableStateOf(false) }
     val ready = s.glasses.link.phase in setOf(LinkPhase.FULL, LinkPhase.BLE_ONLY)
+    val busyLink = s.glasses.disconnecting || s.glasses.link.reconnectWaiting ||
+        s.glasses.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
+    val activeTrial = if (s.available) runCatching { model.service().activeLinkTrial }.getOrNull() else null
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        DiagnosticExportPanel(model)
         OpticalPanel {
-            Text("현재 연결 상태", style = MaterialTheme.typography.titleLarge)
+            Text("현재 연결 상태", style = MaterialTheme.typography.titleMedium)
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.titleMedium)
             Note(if (s.available) "통신: " + s.glasses.link.detail else "서비스 상태 미확인")
             if (s.available) {
@@ -495,10 +500,90 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
             }
             Note("통신·기기 응답·실제 안경 표시와 음성 수신은 별개입니다.")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("최근 연결 종료 및 복구", style = MaterialTheme.typography.titleMedium)
+            if (activeTrial != null) {
+                Note("실기 비교 시험 진행 중")
+                TextButton(onClick = { model.attempt { model.service().markLinkDiagnostic("trial-end"); model.notice = "실기 관찰 기록 완료" } }) {
+                    Text("현재 비교 시험 종료")
+                }
+            }
+            Text("다음 조치", style = MaterialTheme.typography.titleMedium)
+            when {
+                !model.bluetoothAllowed -> {
+                    Note("안경 검색에 필요한 근처 기기 권한을 허용하세요.")
+                    ToolButton(onClick = actions.scan, modifier = Modifier.fillMaxWidth()) { Text("근처 기기 허용 후 스캔") }
+                    TextButton(onClick = actions.appSettings) { Text("앱 권한 설정 열기") }
+                }
+                !s.available -> Note("연결 서비스 준비 중입니다. 준비되면 안경을 검색할 수 있습니다.")
+                busyLink -> Note("연결 또는 해제 진행 중입니다. 아래 연결 반환에서 중지할 수 있습니다.")
+                s.glasses.link.phase == LinkPhase.BLE_ONLY -> Note("일부 통신만 연결되었습니다. 연결을 반환하고 일반 안경 연결로 다시 시도하세요.")
+                ready -> Note("통신이 연결되었습니다. 표시나 음성 문제가 있으면 아래 기능 확인에서 시험하세요.")
+                else -> {
+                    Note("안경을 깨운 뒤 가까이에 두고 검색하세요. 다른 앱이 안경을 사용 중이면 연결 상태를 먼저 확인하세요.")
+                    ToolButton(onClick = actions.scan, modifier = Modifier.fillMaxWidth()) { Text("안경 다시 찾기") }
+                    s.devices.forEach { device ->
+                        ToolOutlinedButton(onClick = { model.connect(device, false) },
+                            modifier = Modifier.fillMaxWidth()) { Text("${device.name} 연결") }
+                    }
+                }
+            }
+            if (s.available) s.glasses.link.lastFailure?.let { Note("최근 연결 문제: $it") }
+            ConnectionReleaseControls(model)
             OfficialAppConnectionControls()
-            if (s.available) {
-                val activeTrial = model.service().activeLinkTrial
+        }
+        ToolOutlinedButton(onClick = { showExport = !showExport }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (showExport) "진단 보고서 접기" else "진단 보고서 만들기 · 복사/저장")
+        }
+        // Keep export drafts, launcher and confirmation composed across disclosure.
+        DiagnosticExportPanel(model, visible = showExport)
+        ContentCard {
+            Text("알림 읽기", style = MaterialTheme.typography.titleMedium)
+            Note(if (model.notificationAllowed) "시스템 권한 허용됨" else "시스템 권한 미허용")
+            Note(s.notificationReadStatus)
+            Note("현재 길 안내 후보: ${s.navigationEntries.size}개")
+            if (s.notificationSnapshotAt > 0)
+                Note(
+                    "최근 스냅샷 동기화: " +
+                        java.text
+                            .SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                            .format(java.util.Date(s.notificationSnapshotAt))
+                )
+            if (!model.notificationAllowed) ToolButton(onClick = actions.notificationAccess,
+                modifier = Modifier.fillMaxWidth()) { Text("알림 접근 허용") }
+            else ToolOutlinedButton(
+                onClick = {
+                    model.attempt {
+                        NavigationNotifications.requestConnection(model.getApplication())
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("알림 읽기 복구") }
+        }
+        ContentCard {
+            Text("기능 확인 및 복구", style = MaterialTheme.typography.titleMedium)
+            Note("시험 명령을 보내도 실제 안경 출력은 직접 확인해야 합니다.")
+            ToolOutlinedButton(
+                onClick = { model.attempt { model.service().connection.sendTestNotification() } },
+                enabled = s.available && ready && !s.glasses.disconnecting,
+            ) {
+                Text("테스트 알림 보내기")
+            }
+            ToolOutlinedButton(
+                onClick = { model.attempt { model.service().retryAudio() } },
+                enabled =
+                    s.available && !s.glasses.disconnecting && s.glasses.session?.phase in
+                        setOf(PagePhase.LAYOUT, PagePhase.SETTLING, PagePhase.READY),
+            ) {
+                Text("오디오 디코딩 재시작 (페이지 유지)")
+            }
+        }
+        ContentCard {
+            Text("실기 연결 비교 시험", style = MaterialTheme.typography.titleMedium)
+            Note(if (activeTrial == null) "공식 앱/자체 앱 조건을 비교할 때만 사용합니다." else "진행 중인 실기 시험 있음")
+            ToolOutlinedButton(onClick = { showTrials = !showTrials },
+                enabled = activeTrial == null, modifier = Modifier.fillMaxWidth()) {
+                Text(if (activeTrial != null) "시험 진행 중 · 아래에서 종료" else if (showTrials) "연결 비교 시험 접기" else "연결 비교 시험 열기")
+            }
+            if (s.available && (showTrials || activeTrial != null)) {
                 Note("진행 중인 시험: " + when (activeTrial) { "official-only" -> "A 공식 앱만"; "own-only" -> "B 자체 앱만"; "coexistence-observed" -> "C 두 앱 연결 관찰"; else -> "없음" })
                 Note("연결 조건을 먼저 선택한 뒤 연결을 시작하세요. 조건별 초기 통신과 최근 실패가 별도로 보존됩니다. 순정 기능 실행 직전에 시험 항목, 직후 실제 안경 결과를 기록하고 시험을 종료하세요. 버튼은 연결을 변경하지 않습니다.")
                 listOf(
@@ -519,6 +604,19 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                     }) { Text(label) }
                 }
             }
+            if (showTrials || activeTrial != null) TextButton(onClick = {
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("연결 진단", if (s.available)
+                        model.service().linkDiagnosticReport() else model.diagnosticReport(false, false)))
+                model.notice = "연결 진단 복사됨"
+            }) { Text("A/B 연결 진단 전체 복사") }
+        }
+        ContentCard {
+            Text("통신 세부 정보", style = MaterialTheme.typography.titleMedium)
+            ToolOutlinedButton(onClick = { showTechnical = !showTechnical }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showTechnical) "통신 세부 정보 접기" else "통신 세부 정보 및 고급 진단 보기")
+            }
+            if (showTechnical) {
             val health = if (s.available) runCatching { model.service().connectionHealth }.getOrDefault("진단 준비 중") else "진단 준비 중"
             Note(health)
             if (s.available) {
@@ -532,67 +630,19 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                 }
             }
             Note("최근 연결 종료와 복구 기록입니다. 이전 서비스 종료 기록 누락은 앱 업데이트, 재부팅, 강제 종료 등으로 정상 종료 기록이 남지 않았음을 뜻합니다. 음성·대화·기기 주소는 저장하지 않습니다.")
-            TextButton(onClick = {
-                context.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("연결 진단", if (s.available)
-                        model.service().linkDiagnosticReport() else model.diagnosticReport(false, false)))
-                model.notice = "연결 진단 복사됨"
-            }) { Text("A/B 연결 진단 전체 복사") }
-        }
-        ContentCard {
-            Text("알림 읽기", style = MaterialTheme.typography.titleMedium)
-            Note(if (model.notificationAllowed) "시스템 권한 허용됨" else "시스템 권한 미허용")
-            Note(s.notificationReadStatus)
-            Note("현재 길 안내 후보: ${s.navigationEntries.size}개")
-            if (s.notificationSnapshotAt > 0)
-                Note(
-                    "최근 스냅샷 동기화: " +
-                        java.text
-                            .SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
-                            .format(java.util.Date(s.notificationSnapshotAt))
-                )
-            ToolOutlinedButton(
-                onClick = {
-                    model.attempt {
-                        NavigationNotifications.requestConnection(model.getApplication())
-                    }
-                },
-                enabled = model.notificationAllowed,
-            ) {
-                Text("알림 읽기 복구")
             }
         }
-        ContentCard {
-            Text(model.deviceName, style = MaterialTheme.typography.titleLarge)
-            Text("기능 시험 및 복구", style = MaterialTheme.typography.titleMedium)
-            Note("시험 명령을 보내도 실제 안경 출력은 직접 확인해야 합니다.")
-            ToolOutlinedButton(
-                onClick = { model.attempt { model.service().connection.sendTestNotification() } },
-                enabled = s.available && ready && !s.glasses.disconnecting,
-            ) {
-                Text("테스트 알림 보내기")
-            }
-            ToolOutlinedButton(
-                onClick = { model.attempt { model.service().retryAudio() } },
-                enabled =
-                    s.available && !s.glasses.disconnecting && s.glasses.session?.phase in
-                        setOf(PagePhase.LAYOUT, PagePhase.SETTLING, PagePhase.READY),
-            ) {
-                Text("오디오 디코딩 재시작 (페이지 유지)")
-            }
-            ConnectionReleaseControls(model)
-        }
-        ContentCard {
+        if (showTechnical) ContentCard {
             Text("고급 연결 진단", style = MaterialTheme.typography.titleMedium)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(bleOnly, { bleOnly = it }, enabled = !ready)
+                Switch(bleOnly, { bleOnly = it }, enabled = !ready && !busyLink)
                 Text("BLE 진단 전용", Modifier.padding(start = 12.dp))
             }
             Note("연결 문제 해결 전용입니다. 내비게이션과 어시스턴트 표시는 완전한 연결이 필요합니다.")
             if (bleOnly) {
-                ToolOutlinedButton(onClick = actions.scan, enabled = !ready) { Text("기기 스캔") }
+                ToolOutlinedButton(onClick = actions.scan, enabled = !ready && !busyLink) { Text("기기 스캔") }
                 s.devices.forEach { device ->
-                    TextButton(onClick = { model.connect(device, true) }, enabled = !ready) {
+                    TextButton(onClick = { model.connect(device, true) }, enabled = s.available && model.bluetoothAllowed && !ready && !busyLink) {
                         Text("진단 연결 ${device.name}")
                     }
                 }
@@ -627,7 +677,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
 // User explicitly previews the exact export. No automatic transfer, storage
 // permission, microphone recording, extra endpoint or new AI history retention.
 @Composable
-private fun DiagnosticExportPanel(model: AppModel) {
+private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
     val context = LocalContext.current
     var includeDetails by remember { mutableStateOf(false) }
     var includeAi by remember { mutableStateOf(false) }
@@ -644,7 +694,7 @@ private fun DiagnosticExportPanel(model: AppModel) {
             model.notice = "진단 파일 저장 완료 · ChatGPT에 첨부할 수 있습니다"
         }
     }
-    ContentCard {
+    if (visible) ContentCard {
         Text("전체 기능 진단 내보내기", style = MaterialTheme.typography.titleMedium)
         Note("문제를 재현한 뒤 보고서를 만들면 연결·순정 내비·라이프로그·실시간 자막·실시간 답변의 단계와 최근 최대 400개 진단 이력이 포함됩니다. 기본 보고서는 음성 원문, 위치, 인증 정보 없이 생성됩니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {

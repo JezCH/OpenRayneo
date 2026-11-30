@@ -105,7 +105,6 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         dismissButton = { TextButton(onClick = { pendingStart = null }) { Text("취소") } })
     LazyColumn(state = recordListState, modifier = Modifier.imePadding(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item(key = "memory-workspace") {
-            OpticalWorkspaceHeading("기억", "저장된 기록 ${state.records.size}개", 2)
             val status = recording(s)
             if (liveRecording) {
                 OpticalPanel {
@@ -130,8 +129,12 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         Text(if (recordingExpanded) "현재 기록 접기" else "현재 대화 및 상세 보기")
                     }
                 }
-            } else ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
-                modifier = Modifier.fillMaxWidth()) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }
+            } else OpticalQuickPair(first = { modifier ->
+                Text("저장된 기록 ${state.records.size}개", modifier = modifier, style = MaterialTheme.typography.titleMedium)
+            }, second = { modifier ->
+                ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
+                    modifier = modifier) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }
+            })
         }
         if (recordingExpanded) item(key = "recording-workspace") {
             OpticalPanel {
@@ -190,7 +193,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             items(state.segments.takeLast(12), key = { it.id }) { segment -> SpeechRow(segment, state.people, state.activeRecord) { liveSpeaker = segment } }
         }
         item(key = "record-search") {
-            SectionLabel("저장된 기록")
+            if (liveRecording) SectionLabel("저장된 기록 ${state.records.size}개")
             OutlinedTextField(
                 query, { query = it }, Modifier.fillMaxWidth(),
                 label = { Text("원문, 인물, 기억 검색") },
@@ -215,6 +218,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     }
                 }
                 if (personFilterId != null) TextButton(onClick = { personFilterId = null }) { Text("인물 선택 해제") }
+                TextButton(onClick = { open("voice-profiles") }) { Text("인물 관리") }
             }
             if (selectedPerson != null) Note("선택한 인물과 실제 화자 연결이 있는 기록만 표시합니다. 발화에 이름이 언급된 기록은 별도 원문 검색으로 찾으세요.")
             else if (personFilterId != null) Note("선택한 인물 정보가 현재 없습니다. 인물 선택을 해제하거나 다시 선택하세요.")
@@ -241,6 +245,12 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         if (searchQuery.isNotBlank()) {
                             Note("검색 일치 내용")
                             Text(RecordSearchPolicy.excerpt(row, peopleById, searchQuery), style = MaterialTheme.typography.bodyMedium)
+                        } else if (selectedPersonId != null) {
+                            val linkedSpeech = row.segments.firstOrNull { (it.personId ?: row.speakerPeople[it.speaker]) == selectedPersonId }
+                            if (linkedSpeech != null) {
+                                Note("선택한 인물의 연결된 원문")
+                                Text(linkedSpeech.text.take(160), style = MaterialTheme.typography.bodyMedium)
+                            } else MemoryRecordExcerpt(row)
                         } else MemoryRecordExcerpt(row)
                         if (row.summaryStale) Note("이전 요약 · 새로 고침 대기")
                     }
