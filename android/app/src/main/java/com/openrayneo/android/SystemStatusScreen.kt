@@ -141,17 +141,15 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         addRow("업무", "PC 작업", active(s.computerRunning), "PC 작업 처리", "ai")
         val pending = s.approvals.size + s.agentReviews.size
         addRow("업무", "작업 승인", if(pending > 0) status(Phase.WAITING,"${pending}건 대기") else off, "명시적 확인 필요", "ai", needsAction = pending > 0)
-        val surroundingTranslation = s.translationActive && !s.captionActive && !s.mediaCaption.busy && !s.wakeActive && !s.wakePending
-        val nativePaused = s.glasses.session?.nativePaused == true
-        addRow("번역·도구", "주변 통역", if (surroundingTranslation && nativePaused) status(Phase.WAITING, "일시정지") else active(surroundingTranslation), "통역 세션 · HUD 실표시는 별도", "translation")
-        addRow("번역·도구", "주변 자막", if (s.captionActive && nativePaused) status(Phase.WAITING, "일시정지") else active(s.captionActive), "안경 음성 자막 세션", "captions")
-        addRow("번역·도구", "영상 자막", when(s.mediaCaption.phase) {
-            MediaCapturePhase.IDLE -> off
-            MediaCapturePhase.STARTING -> status(Phase.BUSY,"준비 중")
-            MediaCapturePhase.CAPTURING -> status(Phase.ACTIVE,"수집 중")
-            MediaCapturePhase.STOPPING -> status(Phase.BUSY,"종료 중")
-            MediaCapturePhase.ERROR -> status(Phase.ERROR,"오류")
-        }, "휴대폰 재생음 · 안경 마이크와 별도", "media-captions")
+        addRow("번역·도구", "실시간 자막", when {
+            s.realtimeCaptionActive && s.glasses.session?.nativePaused == true -> status(Phase.WAITING,"일시정지")
+            s.mediaCaption.phase == MediaCapturePhase.STARTING -> status(Phase.BUSY,"준비 중")
+            s.mediaCaption.phase == MediaCapturePhase.STOPPING -> status(Phase.BUSY,"종료 중")
+            s.realtimeCaptionActive -> status(Phase.ACTIVE,"작동 중")
+            s.mediaTranslation.preparing || s.offlinePreparing -> status(Phase.BUSY,"준비 중")
+            s.mediaCaption.phase == MediaCapturePhase.ERROR -> status(Phase.ERROR,"최근 오류")
+            else -> off
+        }, if (s.realtimeCaptionActive) s.realtimeCaptionLabel else "안경 마이크·YouTube·재생음 / 원문·번역", "captions")
         val selectedNav = s.navigationEntries.firstOrNull { it.key == s.glasses.navigation.key }
         addRow("번역·도구", "길 안내", when {
             s.navigationSwitchPending -> status(Phase.BUSY, "기록 종료·전환 대기")
@@ -180,7 +178,7 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         }, "phone-notifications", s.appNotificationsEnabled, s.appNotificationsEnabled && !s.focusMode && linked && (!model.notificationAllowed || s.notificationReadPhase == NotificationReadPhase.FAILED))
         addRow("자동 기능", "백그라운드 서비스", active(s.foregroundService), "Android 지속 알림 서비스", "device")
         addRow("자동 기능", "기록 동기화", allowed(s.recordSync.enabled,true), "연결 서버 활성 여부 · 전송 성공 별도", "agent-api", s.recordSync.enabled)
-        addRow("유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", if(s.mediaTranslation.language == MediaTranslationRoute.BILINGUAL || s.offlinePreparing) "translation" else "media-captions")
+        addRow("유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", "captions")
         addRow("유지관리", "기록 이전", if(!s.available) unknown else if(s.migration.busy) status(Phase.BUSY,"이전 중") else off, "기존 앱 기록 가져오기", "record-migration")
         if(AppUpdate.supported) addRow("유지관리", "앱 업데이트", when {
             AppUpdateInstall.sessionId != null -> status(Phase.BUSY,"설치 준비")
@@ -207,13 +205,9 @@ private fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
     val capture = when {
         phoneInput != null -> phoneInput
         !s.available -> "기록 미확인"
-        s.mediaCaption.busy -> "영상 자막"
+        s.realtimeCaptionActive -> s.realtimeCaptionLabel
         s.wakeActive || s.wakePending -> "호출 대기"
         s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending -> rec.label
-        s.captionActive && s.glasses.session?.nativePaused == true -> "주변 자막 일시정지"
-        s.translationActive && s.glasses.session?.nativePaused == true -> "통역 일시정지"
-        s.captionActive -> "주변 자막"
-        s.translationActive -> "통역 세션"
         s.audioLevels.active -> "음성 수신 세션"
         else -> "기록 꺼짐"
     }
@@ -305,10 +299,8 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
                 val s = model.state
                 if(s.conversation.running || s.alwaysOnResumePending)
                     ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !s.conversation.stopping) { Text(if(s.conversation.reprocessing) "재전사 중지" else "기록 중지") }
-                if(s.mediaCaption.busy) ToolOutlinedButton(onClick = { model.attempt { model.service().stopMediaCaption() } }, enabled = s.mediaCaption.phase != MediaCapturePhase.STOPPING) { Text("영상 자막 종료") }
+                if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.mediaCaption.phase != MediaCapturePhase.STOPPING) { Text("실시간 자막 종료") }
                 if(s.wakeActive || s.wakePending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("호출 중지") }
-                if(s.captionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopCaption() } }) { Text("주변 자막 종료") }
-                if(s.translationActive && !s.mediaCaption.busy) ToolOutlinedButton(onClick = { model.attempt { model.service().stopTranslation() } }) { Text("통역 종료") }
                 if(s.speechPlaying) ToolOutlinedButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 출력 중지") }
             }
         }

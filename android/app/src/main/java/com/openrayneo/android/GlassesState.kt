@@ -75,7 +75,7 @@ internal data class GlassesState(
         session.mode == PageMode.NAVIGATION -> "내비게이션 세션 준비됨"
         intent == DisplayIntent.BlankPrompt -> "화면을 지웠고 음성 수신은 유지됨"
         intent is DisplayIntent.Answer -> "답변 세션 준비됨"
-        intent == DisplayIntent.Translation -> if (mediaCaptionMode) "미디어 자막 표시 준비됨" else if (captionMode) "실시간 자막 세션 준비됨" else "실시간 번역 세션 준비됨"
+        intent == DisplayIntent.Translation -> if (mediaCaptionMode) "실시간 자막 · 재생음 표시 준비됨" else if (captionMode) "실시간 자막 · 원문 표시 준비됨" else "실시간 자막 · 번역 표시 준비됨"
         else -> "실시간 힌트 세션 준비됨"
     }
 }
