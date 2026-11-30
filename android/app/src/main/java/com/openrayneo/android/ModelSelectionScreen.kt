@@ -6,10 +6,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ModelSelectionScreen(model: AppModel) {
     val config = model.config
@@ -23,6 +25,16 @@ internal fun ModelSelectionScreen(model: AppModel) {
     var pending by remember { mutableStateOf<AiModelSelection.Profile?>(null) }
     var legacy by remember { mutableStateOf(false) }
     var revoke by remember { mutableStateOf(false) }
+    // Browsing a connection category must not select a different model.
+    var category by rememberSaveable {
+        mutableStateOf(when (selected) {
+            AiModelSelection.CHATGPT_PLAN -> "subscription"
+            AiModelSelection.LEGACY, AiModelSelection.RAYNEO -> "compatibility"
+            else -> "api"
+        })
+    }
+    var showScope by rememberSaveable { mutableStateOf(false) }
+    var showAccountModels by rememberSaveable { mutableStateOf(false) }
     fun edit(id: String) {
         val profile = profiles.firstOrNull { it.id == id }
         label = profile?.label ?: if (id == AiModelSelection.GPT) "GPT" else ""
@@ -39,13 +51,31 @@ internal fun ModelSelectionScreen(model: AppModel) {
             Text(selectedAiStatus(model).label, style = MaterialTheme.typography.titleSmall)
             AiModelSelection.direct(config)?.let { Note("선택 모델: " + it.model) }
             Note(model.aiStatus)
-            Note("안경·휴대폰 질문, AI 힌트, 기록 요약, 온라인 번역 및 후속 조치 분석에 같은 선택을 적용합니다. 내장 음성 인식·오프라인 번역은 그대로 유지합니다. 다른 모델로 자동 대체하지 않습니다.")
+            Note(if (model.aiLegacy) "기존 DSH Go·요약 연결 · PC Codex 호환"
+                else "질문·요약·온라인 번역·앱 도구에 적용")
+            TextButton(onClick = { showScope = !showScope }) {
+                Text(if (showScope) "모델 적용 범위 접기" else "모델 적용 범위 보기")
+            }
+            if (showScope) {
+                Note("안경·휴대폰 질문, AI 힌트, 기록 요약, 온라인 번역 및 후속 조치 분석에 같은 선택을 적용합니다. 내장 음성 인식·오프라인 번역은 그대로 유지합니다. 다른 모델로 자동 대체하지 않습니다.")
+                Note("직접 연결 모델은 명시적 대화의 앱 도구를 지원합니다. 쓰기·민감 정보 조회는 기존 승인 절차를 따릅니다. PC Codex는 기존 연결 방식에서만 사용할 수 있습니다.")
+            }
             if (!model.aiSwitchAllowed) Note("진행 중인 기록·번역·AI 작업을 마치면 모델을 변경할 수 있습니다.")
         }
-        SectionLabel("구독 및 API 연결")
+        SectionLabel("연결 방식")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("subscription" to "ChatGPT 구독", "api" to "API 모델", "compatibility" to "기존·제조사").forEach { (id, title) ->
+                FilterChip(selected = category == id, onClick = { category = id }, label = { Text(title) },
+                    modifier = Modifier.heightIn(min = 48.dp))
+            }
+        }
         val info = model.subscriptionInfo
         val plan = profiles.firstOrNull { it.id == AiModelSelection.CHATGPT_PLAN }
-        ContentCard {
+        if (model.subscriptionBusy && category != "subscription") {
+            Note("ChatGPT 인증 변경 진행 중")
+            if (model.subscriptionSigningIn) ToolOutlinedButton(onClick = { model.cancelSubscription() }) { Text("로그인 대기 취소") }
+        }
+        if (category == "subscription") ContentCard {
             Text("ChatGPT 구독 (별도 API Key 없음)", style = MaterialTheme.typography.titleMedium)
             if (selected == AiModelSelection.CHATGPT_PLAN) StatusPill("현재 선택한 연결 방식")
             Note("공식 ChatGPT 구독 추론 프리뷰입니다. 일반 채팅방·기억과 별개이며 공유 사용량 한도가 적용될 수 있습니다. 자동 유료 API 전환은 하지 않습니다.")
@@ -56,6 +86,11 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 if (info.connected) {
                     Note("인증 저장됨 · 실제 모델 응답 확인 별도")
                     info.email?.let { Note("계정: " + it) }
+                    if (plan != null) Note("저장된 모델: " + plan.model)
+                    ToolOutlinedButton(onClick = { showAccountModels = !showAccountModels }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (showAccountModels) "모델 목록 접기" else "계정 모델 선택 · ${info.models.size}개")
+                    }
+                    if (showAccountModels || info.models.isEmpty() || plan == null) {
                     ToolOutlinedButton(onClick = { model.refreshSubscriptionModels() }, enabled = model.aiSwitchAllowed) { Text("계정 모델 목록 갱신") }
                     info.models.forEach { option ->
                         val chosen = selected == AiModelSelection.CHATGPT_PLAN && plan?.model == option.id
@@ -65,6 +100,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         }, enabled = model.aiSwitchAllowed && !chosen) { Text(option.name + if (chosen) " · 선택됨" else "") }
                     }
                     if (info.models.isEmpty()) Note("사용 가능한 모델 목록이 없습니다. 계정 권한을 확인하세요.")
+                    }
                     ToolOutlinedButton(onClick = { revoke = true }, enabled = model.aiSwitchAllowed) { Text("구독 연결 해제") }
                 } else {
                     ToolButton(onClick = { model.connectSubscription() }, enabled = model.aiSwitchAllowed) { Text("Continue with ChatGPT") }
@@ -72,6 +108,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 }
             }
         }
+        if (category == "api") {
         val gpt = profiles.firstOrNull { it.id == AiModelSelection.GPT }
         ContentCard {
             Text("GPT API (별도 요금)", style = MaterialTheme.typography.titleMedium)
@@ -84,14 +121,9 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 modifier = Modifier.fillMaxWidth()) {
                 Text(if (gpt?.configured != true) "GPT 연결 설정" else if (selected == AiModelSelection.GPT) "선택됨" else "GPT 선택")
             }
-            if (gpt != null) TextButton(onClick = { edit(gpt.id) }, enabled = model.aiSwitchAllowed) { Text("GPT 연결 설정") }
+            if (gpt?.configured == true) TextButton(onClick = { edit(gpt.id) }, enabled = model.aiSwitchAllowed) { Text("GPT 연결 수정") }
         }
-        SectionLabel("제조사 및 기타 모델")
-        ContentCard {
-            Text("RayNeo AI", style = MaterialTheme.typography.titleMedium)
-            StatusPill("선택 불가 · 독립 연결 검증 필요")
-            Note("제조사 순정 AI · 공식 서비스 인증 및 독립 앱 연결 검증 필요. 준비 전에는 선택할 수 없으며 다른 모델로 대체하지 않습니다.")
-        }
+        SectionLabel("추가 API 모델")
         profiles.filter { it.id != AiModelSelection.GPT && it.id != AiModelSelection.CHATGPT_PLAN }.forEach { profile ->
             ContentCard {
                 Text(profile.label, style = MaterialTheme.typography.titleMedium)
@@ -99,10 +131,12 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 ToolButton(onClick = { pending = profile }, enabled = model.aiSwitchAllowed && profile.configured && selected != profile.id, modifier = Modifier.fillMaxWidth()) {
                     Text(if (selected == profile.id) "선택됨" else "이 모델 선택")
                 }
-                TextButton(onClick = { edit(profile.id) }, enabled = model.aiSwitchAllowed) { Text("연결 설정") }
+                TextButton(onClick = { edit(profile.id) }, enabled = model.aiSwitchAllowed) { Text("연결 수정") }
             }
         }
         ToolOutlinedButton(onClick = { edit("custom-" + java.util.UUID.randomUUID()) }, enabled = model.aiSwitchAllowed && profiles.size < 32) { Text("다른 AI 모델 추가") }
+        }
+        if (category == "compatibility") {
         SectionLabel("기존 연결 호환")
         ContentCard {
             Text("기존 연결 방식", style = MaterialTheme.typography.titleMedium)
@@ -110,7 +144,12 @@ internal fun ModelSelectionScreen(model: AppModel) {
             Note("기존 DSH Go·요약 설정 호환 모드입니다. 통합 모델 선택이 아니며 기존 사용자의 설정 보존을 위한 옵션입니다.")
             ToolOutlinedButton(onClick = { legacy = true }, enabled = model.aiSwitchAllowed && selected != AiModelSelection.LEGACY) { Text(if (selected == AiModelSelection.LEGACY) "선택됨" else "기존 방식 선택") }
         }
-        Note("직접 연결 모델은 질문·요약·온라인 번역과 명시적 대화의 앱 도구를 지원합니다. 쓰기·민감 정보 조회는 기존 승인 절차를 따릅니다. PC Codex는 기존 연결 방식에서만 사용할 수 있습니다.")
+        ContentCard {
+            Text("RayNeo AI", style = MaterialTheme.typography.titleMedium)
+            StatusPill("선택 불가 · 독립 연결 검증 필요")
+            Note("제조사 순정 AI · 공식 서비스 인증 및 독립 앱 연결 검증 필요. 준비 전에는 선택할 수 없으며 다른 모델로 대체하지 않습니다.")
+        }
+        }
     }
     editId?.let { id ->
         val candidate = AiModelSelection.Profile(id, label.trim(), url.trim(), name.trim(), key.trim())
