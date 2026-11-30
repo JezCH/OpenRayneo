@@ -38,8 +38,27 @@ internal fun MediaCaptionScreen(model: AppModel, start: (MediaCaptionOptions) ->
     val labels = listOf("en" to "영어", "ja" to "일본어", "zh" to "중국어", "ko" to "한국어")
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { OpticalPanel {
-            Text(if (capture.busy) "현재 자막 세션" else "재생음 자막 시작", style = MaterialTheme.typography.headlineSmall)
-            Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
+            Text(if (capture.busy) "현재 자막 세션" else "재생음 자막", style = MaterialTheme.typography.headlineSmall)
+            val sessionLabel = when {
+                !s.available -> "서비스 상태 미확인"
+                capture.phase == MediaCapturePhase.ERROR -> "최근 세션 오류"
+                capture.phase == MediaCapturePhase.STARTING -> "수집 준비 중"
+                capture.phase == MediaCapturePhase.CAPTURING -> "재생음 수집 세션"
+                capture.phase == MediaCapturePhase.STOPPING -> "종료 중"
+                mt.preparing -> "번역 모델 준비 중"
+                pendingStart != null -> "시작 요청 처리 중"
+                problem != null -> "시작 조건 확인 필요"
+                else -> "설정 및 시작 가능"
+            }
+            Text(sessionLabel, style = MaterialTheme.typography.titleMedium,
+                color = when {
+                    !s.available -> MaterialTheme.colorScheme.onSurfaceVariant
+                    capture.phase == MediaCapturePhase.ERROR -> MaterialTheme.colorScheme.error
+                    capture.phase == MediaCapturePhase.CAPTURING && capture.heardNonzero -> OpticalActiveInk()
+                    problem != null -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.onSurface
+                })
+            Note("안경 · " + deviceConnectionStatus(s).label)
             Note(capture.detail)
             if (capture.busy) {
                 ToolButton(onClick = { model.attempt { model.service().stopMediaCaption() } },
@@ -59,11 +78,11 @@ internal fun MediaCaptionScreen(model: AppModel, start: (MediaCaptionOptions) ->
                     " · " + labels.first { it.first == capture.options.language }.second +
                     (if (translating) " → 한국어" else " 원문"))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text("현재 진행 상태", style = MaterialTheme.typography.titleMedium)
-                Note("1. 영상 소리: " + if (capture.heardNonzero) "수신됨" else "재생음 대기 · 영상을 재생하세요")
-                Note("2. 음성 인식: " + if (s.mediaFinalCount > 0L) "완료 ${s.mediaFinalCount}문장" else "문장 인식 대기")
-                if (translating) Note("3. 한국어 번역: " + if (mt.completed > 0) "완료 ${mt.completed}문장" else "번역 대기")
-                Note("안경 화면: " + s.glasses.displayDescription + " · 실제 표시를 확인하세요")
+                Text("수신 및 결과", style = MaterialTheme.typography.titleMedium)
+                MediaEvidenceRow("영상 소리", if (capture.heardNonzero) "재생음 감지됨" else "재생음 대기 · 영상을 재생하세요", capture.heardNonzero)
+                MediaEvidenceRow("음성 인식", if (s.mediaFinalCount > 0L) "확정 ${s.mediaFinalCount}문장" else "문장 인식 대기", s.mediaFinalCount > 0L)
+                if (translating) MediaEvidenceRow("한국어 번역", if (mt.completed > 0) "완료 ${mt.completed}문장" else "번역 대기", mt.completed > 0)
+                MediaEvidenceRow("안경 화면", s.glasses.displayDescription + " · 실제 표시 미확인", false)
                 TextButton(onClick = { details = !details }) { Text(if (details) "상세 진단 접기" else "상세 진단 보기 (소리·인식·번역)") }
                 if (details) {
                 Note("PCM 수집: " + (capture.samples / 16000) + "초 · ASR 미수용: " + capture.dropped + "샘플")
@@ -79,18 +98,17 @@ internal fun MediaCaptionScreen(model: AppModel, start: (MediaCaptionOptions) ->
                 if (capture.heardNonzero && s.mediaFinalCount == 0L) Note("소리는 들어오고 있지만 아직 확정 문장이 없습니다. 원문 언어와 설치된 음성 모델을 확인하세요.")
 
             } else {
-                Text(when {
-                    mt.preparing -> "번역 모델 준비 중"
-                    pendingStart != null -> "자막 시작 요청 처리 중"
-                    problem != null -> "시작 전 확인 필요"
-                    needsTranslation && !mt.readyFor(language) -> "시작 가능 · 번역 모델 준비 필요"
-                    else -> "시작 조건 확인됨"
-                }, style = MaterialTheme.typography.titleMedium)
+                if (needsTranslation && !mt.readyFor(language) && !mt.preparing) Note("시작 시 번역 모델 준비 필요")
                 if (problem != null) Note(problem)
                 if (mt.preparing) {
                     ToolOutlinedButton(onClick = { pendingStart = null; model.attempt { model.service().cancelMediaTranslationPreparation() } },
                         enabled = mt.phase != LocalMediaTranslationPhase.CANCELLING, modifier = Modifier.fillMaxWidth()) { Text("시작 취소") }
                 }
+            }
+        } }
+        if (!capture.busy) item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionLabel("자막 설정")
                 Text("1. 어떤 영상 소리를 들을까요?", style = MaterialTheme.typography.titleMedium)
                 listOf(MediaCaptionScope.YOUTUBE to "YouTube만", MediaCaptionScope.ALL_MEDIA to "캡처가 허용된 미디어·게임").forEach { (value, label) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -141,7 +159,7 @@ internal fun MediaCaptionScreen(model: AppModel, start: (MediaCaptionOptions) ->
                 }, enabled = problem == null && s.available && !mt.preparing && pendingStart == null,
                     modifier = Modifier.fillMaxWidth()) { Text(if (mt.preparing) "자막 시작 준비 중…" else "시스템 승인 후 자막 시작") }
             }
-        } }
+        }
         item { GlassesOutputPreview(s.glasses) }
         item { ContentCard {
             Text("이용 조건 및 개인정보", style = MaterialTheme.typography.titleMedium)
@@ -149,5 +167,16 @@ internal fun MediaCaptionScreen(model: AppModel, start: (MediaCaptionOptions) ->
             Note("Android 오디오 및 화면 공유 승인창은 재생음 수집 권한을 얻기 위해 필요합니다. 안경 마이크 패킷은 앱에서 사용하지 않지만 펌웨어 자체 마이크 상태는 아직 실기기 확인이 필요합니다.")
             Note("앱의 재생음 캡처 제한, 통화, 보호 콘텐츠는 지원되지 않을 수 있습니다. 화면 잠금·시스템 승인 취소·안경 연결 해제 시 종료되며 새 시작에는 다시 승인이 필요합니다.")
         } }
+    }
+}
+
+/** Each stage is based only on the existing phone-side observations. */
+@Composable
+private fun MediaEvidenceRow(title: String, detail: String, observed: Boolean) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text(detail, style = MaterialTheme.typography.bodyMedium,
+            color = if (observed) OpticalActiveInk() else MaterialTheme.colorScheme.onSurfaceVariant)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
