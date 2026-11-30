@@ -157,6 +157,11 @@ internal class MainActivity : ComponentActivity() {
         check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             "실시간 자막에서 오디오 권한을 먼저 별도로 허용하세요."
         }
+        if (options.backend == MediaCaptionBackend.SHIZUKU) {
+            check(ShizukuPlayback.status() == ShizukuPlayback.Status.READY) { ShizukuPlayback.status().detail }
+            model.service().startRealtimeCaption(RealtimeCaptionRequest.Media(options))
+            return@attempt
+        }
         pendingMediaCaption = options
         try { launchMediaConsent() }
         catch (failure: Exception) { pendingMediaCaption = null; throw failure }

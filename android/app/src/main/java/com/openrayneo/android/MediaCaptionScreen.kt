@@ -45,6 +45,14 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
+    var backend by rememberSaveable { mutableStateOf(MediaCaptionBackend.SHIZUKU.name) }
+    var shellStatus by remember { mutableStateOf(ShizukuPlayback.status()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            shellStatus = ShizukuPlayback.status()
+            kotlinx.coroutines.delay(1000)
+        }
+    }
     var input by rememberSaveable { mutableStateOf("ambient") }
     var output by rememberSaveable { mutableStateOf("korean") }
     var engine by rememberSaveable { mutableStateOf("bundled") }
@@ -65,7 +73,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
         else if (output == "korean") RealtimeCaptionRequest.AmbientKorean
         else RealtimeCaptionRequest.AmbientTranslation(local = engine == "external", bundled = engine == "bundled")
-    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated))
+    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated, MediaCaptionBackend.valueOf(backend)))
     fun preparation(item: RealtimeCaptionRequest): String? = when (item) {
         RealtimeCaptionRequest.AmbientOriginal -> null
         RealtimeCaptionRequest.AmbientKorean -> MediaTranslationRoute.AUTO
@@ -78,6 +86,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         localKey.trim() == model.config.optString("offlineTranslationKey")
     val problem = if (active || mt.preparing) null else if (!linked) "먼저 안경을 완전히 연결하세요"
         else if (request is RealtimeCaptionRequest.Media && !audioGranted) "먼저 오디오 권한을 별도로 허용하세요"
+        else if (request is RealtimeCaptionRequest.Media && request.options.backend == MediaCaptionBackend.SHIZUKU && shellStatus != ShizukuPlayback.Status.READY) "화면 공유 없는 재생음 권한을 먼저 준비하세요"
         else if (request is RealtimeCaptionRequest.AmbientTranslation && request.local && !prepared) "저장된 로컬 번역 모델 연결을 먼저 확인하세요"
         else runCatching { model.service().checkRealtimeCaption(request, requirePrepared = false) }
             .exceptionOrNull()?.let { it.message ?: "자막 시작 조건 확인 실패" }
@@ -165,8 +174,19 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             if (!ambient) {
                 Note("오디오 권한: " + if (audioGranted) "허용됨" else "미허용")
                 if (!audioGranted) ToolOutlinedButton(onClick = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }, enabled = editable) { Text("오디오 권한 허용") }
-                Note("오디오 권한을 허용해도 자막이나 화면 공유는 시작되지 않습니다. 재생음 시작 시에만 Android 시스템 승인이 필요합니다. 화면 영상은 수집하지 않습니다.")
-                Note("화면 공유로 다른 앱 사용에 문제가 생기면 미디어 자막을 종료하세요. 화면 공유 없는 내부 재생음 경로는 아직 지원하지 않습니다.")
+                Note("오디오 권한 허용만으로 자막은 시작되지 않습니다.")
+                SectionLabel("재생음 수집 방식")
+                listOf(MediaCaptionBackend.SHIZUKU to "화면 공유 없음 · Shizuku (실험)", MediaCaptionBackend.PROJECTION to "Android 화면 공유 승인 · 대체 방식").forEach { (mode, label) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(backend == mode.name, { backend = mode.name }, enabled = editable); Text(label)
+                    }
+                }
+                if (backend == MediaCaptionBackend.SHIZUKU.name) {
+                    Note(shellStatus.detail)
+                    if (shellStatus == ShizukuPlayback.Status.PERMISSION) ToolOutlinedButton(onClick = { model.attempt { ShizukuPlayback.requestPermission() } }, enabled = editable) { Text("Shizuku 권한 별도 허용") }
+                    if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku 앱에서 무선 디버깅으로 서비스를 시작하세요. 루팅은 필요하지 않으며 재부팅 후 다시 시작해야 할 수 있습니다.")
+                    Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 원래 이어폰 재생 유지가 목표이며 기기 호환성은 실기 검증 전입니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
+                } else Note("재생음 시작 시 Android 시스템 화면 공유 승인이 필요합니다. 화면 영상은 수집하지 않습니다.")
             }
             if (!ambient && !translated) {
                 SectionLabel("원문 언어")
@@ -221,7 +241,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         item { ContentCard {
             Text("이용 조건", style = MaterialTheme.typography.titleMedium)
             Note("내장 자막과 번역은 음성·전사를 저장하거나 외부로 전송하지 않습니다. 주변 참여자의 동의와 장소 보안 규칙을 확인하세요.")
-            Note("재생음은 Android 시스템 캡처 승인 후에만 수집합니다. 통화·보호 콘텐츠·캡처 제한 앱은 지원하지 않을 수 있고, 연결 해제나 승인 취소 후에는 새 승인이 필요합니다.")
+            Note("재생음은 선택한 방식의 사용자 승인 후에만 수집합니다. 통화·보호 콘텐츠·캡처 제한 앱은 지원하지 않을 수 있고, 연결 해제나 승인 취소 후에는 새 승인이 필요합니다.")
             Note("내장 번역: Mozilla Translations / Bergamot 및 공개 Android 구현 기반, 모델 MPL-2.0. 자동 한국어 모드의 번역 오류는 상태에 표시합니다.")
         } }
     }

@@ -117,6 +117,8 @@ tasks.named("preBuild") { dependsOn(prepareMozillaNative) }
 dependencies {
     implementation(files("libs/sherpa-onnx-2.0.1.aar"))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

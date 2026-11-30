@@ -3138,7 +3138,7 @@ internal class BridgeService : Service() {
             RealtimeCaptionRequest.AmbientOriginal -> startCaptionMode(false, false)
             RealtimeCaptionRequest.AmbientKorean -> startCaptionMode(false, false, autoKorean = true)
             is RealtimeCaptionRequest.AmbientTranslation -> startTranslation(request.local, request.bundled)
-            is RealtimeCaptionRequest.Media -> startMediaCaption(request.options, checkNotNull(resultCode), checkNotNull(consent))
+            is RealtimeCaptionRequest.Media -> startMediaCaption(request.options, resultCode, consent)
         }
     }
 
@@ -3386,11 +3386,16 @@ internal class BridgeService : Service() {
         translator.mediaCaptionConfig(options.language)
         if (requirePrepared && MediaTranslationRoute.required(options.language, options.translateToKorean))
             check(translator.mediaTranslation.state.readyFor(options.language)) { "내장 한국어 번역 모델을 먼저 준비하세요" }
+        if (options.backend == MediaCaptionBackend.SHIZUKU) {
+            check(options.scope == MediaCaptionScope.ALL_MEDIA) { "통합 미디어 입력을 선택하세요" }
+            check(ShizukuPlayback.status() == ShizukuPlayback.Status.READY) { ShizukuPlayback.status().detail }
+        }
         if (options.scope == MediaCaptionScope.YOUTUBE) MediaPlaybackCaptureService.youtubeUid(this)
     }
 
-    fun startMediaCaption(options: MediaCaptionOptions, resultCode: Int, consent: Intent) {
-        check(resultCode == Activity.RESULT_OK) { "시스템 캡처 승인 필요" }
+    fun startMediaCaption(options: MediaCaptionOptions, resultCode: Int?, consent: Intent?) {
+        if (options.backend == MediaCaptionBackend.PROJECTION) check(resultCode == Activity.RESULT_OK && consent != null) { "시스템 캡처 승인 필요" }
+        else check(resultCode == null && consent == null) { "별도 오디오 경로에는 화면 공유 토큰이 필요하지 않습니다." }
         checkMediaCaption(options)
         val id = java.util.UUID.randomUUID().toString()
         mediaCaptionState = MediaCaptionState(MediaCapturePhase.STARTING, id, options, "미디어 캡처 준비 중")
@@ -3409,7 +3414,7 @@ internal class BridgeService : Service() {
             check(mediaCaptionState.id == id && mediaCaptionState.phase == MediaCapturePhase.STARTING && state.mediaCaptionMode) {
                 "안경 자막 화면을 시작하지 못했습니다"
             }
-            checkNotNull(startForegroundService(MediaPlaybackCaptureService.startIntent(this, id, options.scope, resultCode, consent)))
+            checkNotNull(startForegroundService(MediaPlaybackCaptureService.startIntent(this, id, options, resultCode, consent)))
             mediaCaptureTimeout = Runnable {
                 if (mediaCaptionState.id == id && mediaCaptionState.phase == MediaCapturePhase.STARTING)
                     stopMediaCaption("미디어 캡처 시작 시간이 초과되었습니다.")
@@ -3431,7 +3436,7 @@ internal class BridgeService : Service() {
     fun mediaCaptureStarted(id: String) {
         if (mediaCaptionState.id != id || mediaCaptionState.phase != MediaCapturePhase.STARTING) return
         mediaCaptureTimeout?.let(main::removeCallbacks); mediaCaptureTimeout = null
-        mediaCaptionState = mediaCaptionState.copy(phase = MediaCapturePhase.CAPTURING, detail = "휴대폰 내부 재생음 수집 중")
+        mediaCaptionState = mediaCaptionState.copy(phase = MediaCapturePhase.CAPTURING, detail = if (mediaCaptionState.options.backend == MediaCaptionBackend.SHIZUKU) "화면 공유 없는 재생음 수집 중" else "휴대폰 내부 재생음 수집 중")
         notifyUI()
     }
 
