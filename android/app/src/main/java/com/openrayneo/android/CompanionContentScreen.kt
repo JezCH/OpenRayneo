@@ -42,7 +42,7 @@ private data class ContentDeleteReview(val page: Int, val id: Long, val title: S
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts, initialPage: Int = 0) {
+internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts, initialPage: Int = 0, locationPermission: () -> Unit) {
     val state = model.state.content
     val connected = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val editable = connected && !state.busy
@@ -300,18 +300,26 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 }
             }
             3 -> {
-                ToolButton(onClick = { model.attempt { val content = model.service().content
+                TextButton(onClick = locationPermission) { Text("위치 접근 허용") }
+                ToolButton(onClick = { model.attempt { val service = model.service()
+                    service.enableLocationWhileVisible()
+                    val content = service.content
                     content.run { content.weather(content.currentCity()); content.pushWeather() }
                 } }, enabled = editable) { Text("현재 위치 날씨를 안경에 표시") }
-                Note("휴대폰 위치로 날씨를 가져와 안경에 보냅니다. 자동 업데이트를 켜면 매번 현재 위치를 다시 찾습니다. 다른 도시는 아래에서 검색하세요.")
+                Note("현재 위치 또는 도시를 선택하면 바로 안경에 동기화합니다. 최초 선택 시 자동 갱신이 활성화되며 아래에서 끌 수 있습니다. 위치 권한 없이도 도시 검색은 사용할 수 있습니다.")
                 OutlinedTextField(cityQuery, { cityQuery = it }, Modifier.fillMaxWidth(), label = { Text("도시 검색") })
                 ToolButton(onClick = { model.attempt { model.service().content.run { model.service().content.searchCities(cityQuery) } } }, enabled = !state.busy && cityQuery.isNotBlank()) { Text("도시 찾기") }
-                state.weatherCities.forEach { city -> TextButton(onClick = { model.attempt { model.service().content.run { model.service().content.weather(city) } } }, enabled = editable) {
+                state.weatherCities.forEach { city -> TextButton(onClick = { model.attempt { model.service().content.run { model.service().content.weather(city); model.service().content.pushWeather() } } }, enabled = editable) {
                     Text(listOf(city.optString("name"), city.optString("admin1"), city.optString("country")).filter { it.isNotBlank() }.joinToString(" · "))
                 } }
                 state.weather?.let { card ->
                     Text("${card.getString("location")} · ${card.getInt("temp")}° · ${card.getString("des")}", style = MaterialTheme.typography.titleMedium)
-                    ToolButton(onClick = { model.attempt { model.service().content.run { model.service().content.pushWeather() } } }, enabled = editable) { Text("홈 온도와 날씨 카드 동기화") }
+                    val fetched = card.optLong("fetchedAt", 0)
+                    if (fetched > 0) Text("조회 시각: " + java.time.Instant.ofEpochMilli(fetched).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM/dd HH:mm")), style = MaterialTheme.typography.bodySmall)
+                    ToolButton(onClick = { model.attempt { val service = model.service()
+                        service.enableLocationWhileVisible()
+                        service.content.run { service.content.refreshWeather() }
+                    } }, enabled = editable) { Text("최신 날씨 조회 및 안경 동기화") }
                     Row {
                         Checkbox(state.automaticWeather, { model.attempt { model.service().content.setAutomaticWeather(it) } }, enabled = editable)
                         Text("연결 시 및 30분마다 날씨 업데이트")
