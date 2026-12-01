@@ -433,8 +433,9 @@ internal class LiveTranslator(
         sourceLine = text
         if (mediaTranslate) {
             offerAutoDraft(token, roundEpoch, text, mediaLanguage)
-            // Retain the current utterance draft instead of restoring the previous final on every partial.
-            if (autoDraftShownFor == latestFinal + 1) return
+            // A displayed draft is newer than the last rendered final, even after its final is queued.
+            // Do not restore an older translation or untranslated partial while that final is pending.
+            if (autoDraftShownFor > mediaRenderedSequence && mediaTranslation.state.phase != LocalMediaTranslationPhase.ERROR) return
         }
         // Do not display an earlier final's translation beside a newer partial.
         if (!captionOnly && !mediaTranslate) targetLine = "…"
@@ -458,7 +459,14 @@ internal class LiveTranslator(
         autoDraftLanguage = language
         autoDraftText = current
         val shared = previous.commonPrefixWith(current)
-        val boundary = shared.indexOfLast { it in ".,!?;:，。！？；、" || (language == "en" && it.isWhitespace()) }
+        // Do not cut an agreed prefix at decimal punctuation (3.14, 1,000) or at an
+        // unconfirmed trailing punctuation mark. The following character must also agree.
+        val boundary = shared.indices.lastOrNull { i ->
+            val c = shared[i]
+            if (language == "en" && c.isWhitespace()) true
+            else if (c !in ".,!?;:，。！？；、" || i + 1 >= shared.length) false
+            else !(c in ".,:，" && i > 0 && shared[i - 1].isDigit() && shared[i + 1].isDigit())
+        } ?: -1
         if (boundary < 0) return
         val prefix = shared.take(boundary + 1).trim()
         if (prefix.length < (if (language == "en") 24 else 12) || prefix == autoDraftSubmitted) return
