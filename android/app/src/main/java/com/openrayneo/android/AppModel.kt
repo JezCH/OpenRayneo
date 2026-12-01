@@ -551,6 +551,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
 
     init {
         attempt { ChatGptSubscription.initialize(context); subscriptionInfo = ChatGptSubscription.status() }
+        // Free-model spend and a 429 cooldown must outlive the process (G1-A2).
+        attempt { SelectedModelTransport.initialize(context) }
         attempt {
             config = settings.read()
             resetFormDrafts()

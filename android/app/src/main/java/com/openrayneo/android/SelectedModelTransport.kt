@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import android.content.Context
+import java.io.File
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
@@ -17,7 +19,26 @@ internal object SelectedModelTransport {
     // answer size. It is a budget guard, not a request parameter: unsupported provider
     // parameters would turn a working free route into HTTP 400.
     private const val EXPECTED_ANSWER_TOKENS = 512
-    private val admission = FreeModelAdmission()
+    private const val BUDGET_LEDGER_FILE = "free_budget_ledger.txt"
+
+    /** Bound to the app's private storage once, before the first request. */
+    @Volatile private var admission = FreeModelAdmission()
+    @Volatile private var durable = false
+
+    /**
+     * Gives the free budget a durable home so today's spend and a 429 cooldown survive a restart.
+     * Only the ledger is stored: provider ids, timestamps and token counts, never a key or text.
+     */
+    @Synchronized
+    fun initialize(context: Context) {
+        if (durable) return
+        admission = FreeModelAdmission(store = FileFreeBudgetStore(File(context.filesDir, BUDGET_LEDGER_FILE)))
+        durable = true
+    }
+
+    /** Diagnostics only: what the free budget remembers, including a ledger that failed closed. */
+    fun budget(provider: String): FreeModelAdmission.Snapshot? =
+        runCatching { admission.snapshot(provider) }.getOrNull()
 
     fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request {
         if (profile.id == AiModelSelection.CHATGPT_PLAN) {

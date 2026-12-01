@@ -132,10 +132,12 @@ class FreeModelAdmissionTest {
         val a = admission()
         val managed = a.admit(groq(a), "a".repeat(1_000), 512) as FreeModelAdmission.Outcome.Managed
         a.settle(managed.reservation, null)
+        // The same reservation is settled once (G1-A2 duplicate-settle rule); a second report
+        // would otherwise count the same unknown usage twice.
         a.settle(managed.reservation, FreeModelAdmission.Usage(0, 0))
         val snapshot = a.snapshot("groq")
         assertEquals(managed.reservation.tokens, snapshot.minuteTokens)
-        assertEquals(2, snapshot.unknownUsage)
+        assertEquals(1, snapshot.unknownUsage)
     }
 
     @Test fun paidModelOnAFreeProviderIsRefusedAndFreeModelPasses() {
