@@ -9,22 +9,23 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 /**
- * Durable home of the free-model budget ledger (roadmap G1-A2).
+ * A durable home for one small piece of app state, written whole (roadmap G1-A2, B4).
  *
- * The policy in [FreeModelAdmission] is pure; this is the only place where a free budget leaves
- * memory. A store never decides anything: it hands back the last payload and accepts a whole new
- * one. Corruption and write failures are reported as exceptions so the policy can fail closed
- * instead of silently starting from zero, which would spend a fresh free bucket on every restart.
+ * Two users today: the free-model budget ledger in [FreeModelAdmission] and the task receipts in
+ * [TaskReceiptBook]. A store never decides anything: it hands back the last payload and accepts a
+ * whole new one. Corruption and write failures are reported as exceptions so the policy can fail
+ * closed instead of silently starting from zero - a fresh free bucket, or a task that already ran
+ * looking new.
  */
-internal interface FreeBudgetStore {
-    /** Last stored ledger, or null when nothing was ever stored. Throws when it cannot be read. */
+internal interface DurableTextStore {
+    /** Last stored payload, or null when nothing was ever stored. Throws when it cannot be read. */
     fun read(): String?
 
-    /** Replaces the stored ledger. Throws when the new payload did not land. */
+    /** Replaces the stored payload. Throws when the new payload did not land. */
     fun write(payload: String)
 
     /** The in-memory policy keeps today's shape when no durable home has been chosen yet. */
-    object None : FreeBudgetStore {
+    object None : DurableTextStore {
         override fun read(): String? = null
         override fun write(payload: String) = Unit
     }
@@ -38,7 +39,7 @@ internal interface FreeBudgetStore {
  * ledger. Android's data directory is a single filesystem, so the rename is atomic there; if a
  * platform refuses an atomic move the plain rename is still a single directory operation.
  */
-internal class FileFreeBudgetStore(private val file: File) : FreeBudgetStore {
+internal class FileDurableTextStore(private val file: File) : DurableTextStore {
     override fun read(): String? = if (file.isFile) file.readText(Charsets.UTF_8) else null
 
     override fun write(payload: String) {
