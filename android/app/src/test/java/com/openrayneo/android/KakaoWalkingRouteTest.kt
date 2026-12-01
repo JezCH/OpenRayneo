@@ -5,6 +5,17 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class KakaoWalkingRouteTest {
+    @Test fun officialApiErrorsDistinguishSetupAndQuotaWithoutLeakingBody() {
+        val failure = KakaoWalkingRoute::failureMessage
+        assertTrue(failure(400, """{"code":-10,"msg":"secret"}""").contains("쿼터"))
+        assertTrue(failure(403, """{"code":-3}""").contains("활성화"))
+        assertTrue(failure(403, """{"code":-5}""").contains("권한"))
+        assertTrue(failure(401, null).contains("REST API 키"))
+        assertTrue(failure(400, """{"code":-11}""").contains("한도"))
+        assertTrue(failure(429, "not-json").contains("쿼터"))
+        assertFalse(failure(400, """{"code":-10,"msg":"secret"}""").contains("secret"))
+        assertFalse(failure(400, """{"code":"-10"}""").contains("쿼터"))
+    }
     private val start = NaverWalkingCourse.Point(37.4,127.1)
     private val middle = NaverWalkingCourse.Point(37.4005,127.1)
     private val end = NaverWalkingCourse.Point(37.4005,127.1005)

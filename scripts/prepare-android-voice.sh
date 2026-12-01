@@ -15,7 +15,7 @@ fetch() {
         while :; do
             url="$1"
             if [ "$attempt" -gt 1 ]; then
-                url="$1?openrayneo_retry=$(date +%s)-$-$attempt"
+                url="$1?openrayneo_retry=$(date +%s)-$$-$attempt"
             fi
             printf 'Fetching %s (attempt %s/3)\n' "$(basename "$2")" "$attempt" >&2
             rm -f "$2.part"
