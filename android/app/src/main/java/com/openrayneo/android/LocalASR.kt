@@ -356,6 +356,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     // Set before start(); other ASR consumers retain their existing callback contract.
     var detectedSentence: ((String, String) -> Unit)? = null
     var detectedInterim: ((String, String) -> Unit)? = null
+    private val adaptiveMediaInterim = config.optBoolean("mediaAdaptiveInterim")
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -372,6 +373,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var live = FloatArray(MAX_LIVE)
     private var liveSize = 0
     private var liveDecodedAt = 0
+    private var adaptiveStep = MEDIA_FIRST_STEP
+    private var lastInterim: Pair<String, String>? = null
 
     override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
@@ -435,7 +438,11 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             if (windowSize == WINDOW) {
                 val chunk = window.copyOf()
                 detector.acceptWaveform(chunk); windowSize = 0
-                if (interim != null) track(detector, chunk)
+                // A ready final has priority over an expensive speculative re-decode.
+                if (interim != null) {
+                    if (!adaptiveMediaInterim || detector.empty()) track(detector, chunk)
+                    else remember(chunk)
+                }
                 drain(detector)
             }
         }
@@ -446,15 +453,33 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (detector.isSpeechDetected()) {
             if (liveSize == 0) { recent.forEach(::keep); liveDecodedAt = 0 }
             keep(chunk)
-            // Captions are best effort: skip while audio is waiting, so finals never fall behind.
-            if (liveSize - liveDecodedAt >= INTERIM_STEP && queued.get() < INTERIM_STEP) {
+            // Preserve final recognition. Speculative media partials only run while the audio queue is healthy.
+            val step = if (adaptiveMediaInterim) adaptiveStep else INTERIM_STEP
+            val queueLimit = if (adaptiveMediaInterim) MEDIA_QUEUE_LIMIT else INTERIM_STEP
+            if (liveSize - liveDecodedAt >= step && queued.get() < queueLimit) {
                 liveDecodedAt = liveSize
-                decode(live.copyOfRange(maxOf(0, liveSize - MAX_INTERIM), liveSize))?.let { (text, lang) ->
+                val started = System.nanoTime()
+                val result = decode(live.copyOfRange(maxOf(0, liveSize - MAX_INTERIM), liveSize))
+                if (adaptiveMediaInterim) {
+                    val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+                    // Budget roughly one third of real time for repeated partial inference.
+                    adaptiveStep = (elapsedMs * 48L).coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                }
+                if (result != null && (!adaptiveMediaInterim || result != lastInterim)) {
+                    lastInterim = result
+                    val (text, lang) = result
                     val callback = detectedInterim
                     if (callback != null) callback(text, lang) else interim?.invoke(text)
                 }
             }
-        } else liveSize = 0
+        } else {
+            liveSize = 0
+            lastInterim = null
+        }
+        remember(chunk)
+    }
+
+    private fun remember(chunk: FloatArray) {
         recent.addLast(chunk); while (recent.size > LEAD_WINDOWS) recent.removeFirst()
     }
 
@@ -470,7 +495,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private fun drain(detector: Vad) {
         while (!detector.empty()) {
             val segment = detector.front(); detector.pop()
-            liveSize = 0; liveDecodedAt = 0
+            liveSize = 0; liveDecodedAt = 0; lastInterim = null
             val (text, lang) = decode(segment.samples) ?: continue
             val begin = segment.start.toLong() * 1000 / 16000
             val callback = detectedSentence
@@ -501,6 +526,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         const val WINDOW = 512
         const val LEAD_WINDOWS = 8
         const val INTERIM_STEP = 16000
+        const val MEDIA_FIRST_STEP = 10240 // 640 ms of 16 kHz audio
+        const val MEDIA_QUEUE_LIMIT = 4000 // 250 ms of waiting audio
+        const val MEDIA_MAX_STEP = 48000 // 3 s under sustained inference load
         const val MAX_LIVE = 16000 * 12
         const val MAX_QUEUED = 16000 * 8
         const val MAX_BACKLOG = 16000 * 15
