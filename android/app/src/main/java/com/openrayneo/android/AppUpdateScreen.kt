@@ -164,6 +164,21 @@ internal fun AppUpdateScreen(model: AppModel) {
             Text(BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")", style = MaterialTheme.typography.headlineSmall)
             Note("동일 패키지·서명·높은 버전만 설치합니다. 기존 설정과 기록을 지우지 않습니다.")
         }
+        if (job != null || AppUpdateInstall.sessionId != null) {
+            OpticalPanel {
+                Text("설치 진행 상태", style = MaterialTheme.typography.titleMedium)
+                val staging = AppUpdateInstall.stagingProgress
+                Text(if (AppUpdateInstall.sessionId != null) AppUpdateInstall.status.ifBlank { "Android 설치 요청 확인 중" }
+                    else status.ifBlank { "설치 준비 중" })
+                if (staging != null) {
+                    LinearProgressIndicator(progress = { staging }, modifier = Modifier.fillMaxWidth())
+                    Text("설치 파일 복사 ${(staging * 100).toInt()}%")
+                } else if (job != null) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Note("파일 복사 완료와 Android 설치 완료는 별개입니다. 승인 및 실제 실행 버전을 확인합니다.")
+            }
+        }
         SectionLabel("업데이트 확인")
         Note("자동 확인 대상은 공개 GitHub Releases의 검증 채널입니다. Actions에만 생성된 APK는 자동으로 검색하거나 설치할 수 없습니다.")
         TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JezCH/OpenRayneo/actions/workflows/android-apk.yml"))) }.onFailure { status = "빌드 목록을 열 수 없습니다" } }) { Text("별도 검증 빌드 목록 열기") }
@@ -177,7 +192,7 @@ internal fun AppUpdateScreen(model: AppModel) {
             Text(updates.summary, style = MaterialTheme.typography.titleMedium)
             if (updates.error.isNotBlank()) Text(updates.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             if (status.isNotBlank()) Text(status)
-            if (AppUpdateInstall.status.isNotBlank()) Text(AppUpdateInstall.status)
+            if (job == null && AppUpdateInstall.sessionId == null && AppUpdateInstall.status.isNotBlank()) Text(AppUpdateInstall.status)
         }
         Button(onClick = {
             pendingInstall = null; status = ""
