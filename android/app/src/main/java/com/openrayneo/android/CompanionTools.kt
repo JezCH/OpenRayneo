@@ -38,7 +38,7 @@ internal object CompanionTools {
         put(definition("weather_current", "휴대폰 현재 위치의 현재 날씨, 향후 시간별 및 3일 예보를 바로 가져옴. 사용자가 도시 지정 없이 오늘 날씨나 비 소식을 물으면 우선 호출. 매개변수 불필요, 안경 날씨 설정은 변경하지 않음"))
         put(definition("weather_search_cities", "사용자가 도시를 명시하면 좌표와 실제 도시 ID 조회. 도시 미지정 시 weather_current 우선", listOf("query"), "query" to field("string", "도시 이름")))
         put(definition("weather_get", "선택한 도시의 날씨를 가져오고 안경 날씨 도시도 설정. city는 검색 결과 원본 객체 사용", listOf("city"), "city" to field("object", "검색 결과의 id/name/latitude/longitude")))
-        put(definition("weather_push", "가져온 날씨를 홈 온도와 날씨 카드에 함께 전송"))
+        put(definition("weather_push", "현재 위치 홈 날씨와 저장된 지정 도시 날씨를 각각 새로 조회하고 안경에 동기화. 위치 권한 및 실제 도시 ID를 확인"))
         put(definition("dashboard_read", "안경 홈 모드와 위젯 순서 읽기"))
         put(definition("dashboard_update", "홈 모드와 순서 설정. 제거 요청이 없는 위젯은 유지. 날씨는 먼저 도시 설정", listOf("mode", "widgets"),
             "mode" to field("integer", "0 표준, 1 간결, 2 대각 분할"), "widgets" to field("array", "1 날씨, 2 할 일, 3 일정, 4 주식, 5 메일, 6 세계 시계, 1~5개").put("items", JSONObject().put("type", "integer"))))
