@@ -5,6 +5,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun nativeAnswerRejectsLateMicAndWaitsForPeerCompletion() {
+        val p = NativeAnswerTurnPolicy
+        assertTrue(p.acceptAudio(true, "wake1", null, null, null))
+        assertFalse(p.acceptAudio(true, "wake1", "wake1", null, null))
+        assertFalse(p.acceptAudio(true, "wake1", "wake1", "answer1", null))
+        assertFalse(p.acceptAudio(true, "wake1", null, "answer1", null))
+        assertFalse(p.advance(true, "answer1", null, "old-answer"))
+        assertTrue(p.advance(true, "answer1", null, "answer1"))
+        assertTrue(p.advance(true, "answer1", null, ""))
+        assertFalse(p.advance(true, "answer1", "answer1", "answer1"))
+        assertFalse(p.advance(false, "answer1", null, ""))
+        assertTrue(p.acceptAudio(true, "wake2", null, "answer1", "answer1"))
+        assertFalse(p.acceptAudio(false, "wake2", null, "answer1", "answer1"))
+        assertFalse(p.acceptAudio(true, null, null, null, null))
+    }
     @Test fun nativeRecorderStateIsNotLifeLogOrSocketState() {
         assertEquals(NativeRecorderState.RECORDING, NativeRecorderState.from(1))
         assertEquals(NativeRecorderState.PAUSED, NativeRecorderState.from(2))
