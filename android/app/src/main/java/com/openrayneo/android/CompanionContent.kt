@@ -302,6 +302,7 @@ internal class CompanionContent(private val context: Context, private val reques
         require(city.getDouble("latitude") in -90.0..90.0 && city.getDouble("longitude") in -180.0..180.0)
         val previous = bindings(id)
         val replacement = JSONObject(city.toString()).put("slot", chosen)
+            .put("pendingAdd", slot == null)
         val updated = if (previous.any { it.optString("slot") == chosen })
             previous.map { if (it.optString("slot") == chosen) replacement else it }
         else previous + replacement
@@ -413,15 +414,10 @@ internal class CompanionContent(private val context: Context, private val reques
             current()
             val before = config.getOrThrow()
             val byID = cards.associateBy { it.getString("location_id") }
-            check(byID.size == cards.size) { "중복 도시 ID" }
             val existing = cityIDs(before)
-            check(existing.distinct().size == existing.size) { "기존 도시 ID 중복 · 변경 보류" }
-            val missing = existing.filter { it !in byID }
-            check(missing.isEmpty()) { "안경의 기존 도시 ${missing.size}개를 먼저 연결하세요 (기존 카드 보호)" }
-            val newIDs = byID.keys.filter { it !in existing }
-            // Automatic refresh must not resurrect a city removed on another host.
-            val expected = existing + if (allowCityAddition) newIDs else emptyList()
-            check(expected.isNotEmpty()) { "안경에 등록된 도시 없음 · 수동 전체 동기화로 추가하세요" }
+            val authorized = if (allowCityAddition) bindings(id).filter { it.optBoolean("pendingAdd") }
+                .map { it.getString("slot") }.toSet() else emptySet()
+            val expected = StockWeatherCityPlan.ordered(existing, cards.map { it.getString("location_id") }, authorized)
             val ordered = expected.map { byID.getValue(it) }
             // Retain local forecast data even if the transport rejects it.
             check(local.edit().putString("weatherCards:$id", JSONArray(cards).toString()).commit())
@@ -431,6 +427,18 @@ internal class CompanionContent(private val context: Context, private val reques
             current()
             identityReadBack = runCatching { cityIDs(dashboard()) == expected }.getOrDefault(false)
             current()
+            if (identityReadBack) {
+                val stored = bindings(id)
+                if (stored.any { it.optBoolean("pendingAdd") && it.optString("slot") in expected }) {
+                    val confirmed = stored.map { binding ->
+                        if (binding.optString("slot") in expected)
+                            JSONObject(binding.toString()).apply { remove("pendingAdd") }
+                        else binding
+                    }
+                    check(local.edit().putString("weatherBindings:$id", JSONArray(confirmed).toString()).commit())
+                    state = state.copy(weatherBindings = confirmed)
+                }
+            }
             code
         }
         current()

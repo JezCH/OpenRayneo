@@ -332,7 +332,14 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 } }
                 state.weatherBindings.forEach { binding ->
                     val card = state.weatherCards.firstOrNull { it.optString("location_id") == binding.optString("slot") }
-                    Text("상세: " + binding.optString("name") + (card?.let { " · ${it.optInt("temp")}° · ${it.optString("des")}" } ?: " · 조회 대기"))
+                    val slot = binding.optString("slot")
+                    val registration = when {
+                        slot in existing -> "안경 등록"
+                        binding.optBoolean("pendingAdd") -> "등록 대기"
+                        configured != null -> "기기 미등록"
+                        else -> "기기 등록 미확인"
+                    }
+                    Text("상세: " + binding.optString("name") + (card?.let { " · ${it.optInt("temp")}° · ${it.optString("des")}" } ?: " · 조회 대기") + " · " + registration)
                     val fetched = card?.optLong("fetchedAt", 0) ?: 0L
                     if (fetched > 0) Text("조회 시각: " + java.time.Instant.ofEpochMilli(fetched).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM/dd HH:mm")), style = MaterialTheme.typography.bodySmall)
                 }
@@ -345,7 +352,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                     Text("연결 시 및 30분마다 자동 갱신")
                 }
                 Note(state.weatherStatus)
-                Note("Open-Meteo 제공 · 자동 갱신은 안경에 등록된 도시만 갱신합니다. 새 도시 등록은 검색 결과 선택 또는 전체 동기화로 실행합니다. 기존 도시 목록을 읽지 못하면 상세 카드 변경을 보류합니다.")
+                Note("Open-Meteo 제공 · 자동 갱신은 안경에 등록된 도시만 갱신합니다. 새 도시는 검색 결과에서 직접 선택한 뒤 등록하며, 실패한 등록은 전체 동기화로 다시 시도할 수 있습니다. 기존 도시 목록을 읽지 못하면 상세 카드 변경을 보류합니다.")
             }
         }
     }
