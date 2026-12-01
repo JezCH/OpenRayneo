@@ -196,14 +196,16 @@ internal class LiveTranslator(
     }
     fun startMediaCaption(id: String, options: MediaCaptionOptions) = startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback), true, false, id,
         MediaTranslationRoute.required(options.language, options.translateToKorean), options.language,
-        autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean)
+        autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean,
+        mediaRoute = options.translationRoute)
 
     fun startAmbientKorean() = startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO), true, false, autoKorean = true)
 
     private fun startSpeech(speech: JSONObject, captions: Boolean, local: Boolean, mediaId: String? = null,
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",
                             wakeOptions: KoreanWakeOptions? = null, wakeCallback: ((String) -> Unit)? = null,
-                            keywordWake: Boolean = false, bundledBilingual: Boolean = false, autoKorean: Boolean = false) {
+                            keywordWake: Boolean = false, bundledBilingual: Boolean = false, autoKorean: Boolean = false,
+                            mediaRoute: String? = null) {
         stop()
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
         autoKoreanSession = if (autoKorean) mediaId ?: java.util.UUID.randomUUID().toString() else null
@@ -228,8 +230,8 @@ internal class LiveTranslator(
             resampler = ConversationAudio()
         }
         history.clear(); latestFinal = 0; sourceLine = ""; targetLine = ""; sourceFinal = false; failures = 0
-        autoKoreanSession?.let { mediaTranslation.begin(it, MediaTranslationRoute.AUTO) }
-        if (mediaTranslate) mediaTranslation.begin(checkNotNull(mediaId), mediaLanguage)
+        autoKoreanSession?.let { mediaTranslation.begin(it, mediaRoute ?: MediaTranslationRoute.AUTO) }
+        if (mediaTranslate) mediaTranslation.begin(checkNotNull(mediaId), mediaRoute ?: mediaLanguage)
         conversationTranslationId?.let { mediaTranslation.begin(it, MediaTranslationRoute.BILINGUAL) }
         if (wakeOptions != null) {
             wakeWindow = KoreanWakeWindow(android.os.SystemClock.elapsedRealtime(), wakeOptions)

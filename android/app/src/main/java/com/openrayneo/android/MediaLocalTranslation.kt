@@ -12,9 +12,11 @@ import java.util.concurrent.Executors
  * Model preparation reads the APK's bundled assets, never a network.
  */
 internal class MediaLocalTranslation(context: Context, private val main: Handler, private val changed: () -> Unit) {
-    private val models = MozillaMediaModels(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val models = MozillaMediaModels(appContext)
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "openrayneo-local-mt") }
     private var runtime: MozillaNativeRuntime? = null // worker only
+    private var directRuntime: io.github.ngoroth.offlinetranslator.tencent.TencentNativeRuntime? = null // worker only
     @Volatile private var closed = false
     @Volatile private var cancelPrepare = false
     @Volatile private var activeSession: String? = null
@@ -55,25 +57,39 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
             val cancelled = { closed || cancelPrepare }
             val result = runCatching {
                 releaseRuntime()
-                val config = models.configurations(language, cancelled) { phase, received, total ->
+                val progress: (LocalMediaTranslationPhase, Long, Long) -> Unit = { phase, received, total ->
                     main.post {
                         if (!closed && !cancelPrepare && ticket == preparationId) publish(state.copy(
                             phase = phase, received = received, total = total,
                             detail = "내장 번역 모델 준비 중"))
                     }
                 }
+                val direct = language.startsWith("direct-")
+                val directPath = if (direct) DirectMediaModel.prepare(appContext, cancelled, progress) else null
+                val config = if (direct) emptyMap() else models.configurations(language, cancelled, progress)
                 check(!cancelled()) { "번역 모델 준비 취소" }
                 main.post {
                     if (!closed && !cancelPrepare && ticket == preparationId)
                         publish(state.copy(phase = LocalMediaTranslationPhase.LOADING, detail = "기기 내장 번역 엔진 로딩 중"))
                 }
-                val candidate = MozillaNativeRuntime()
-                try {
-                    candidate.load(config.keys.toTypedArray(), config.values.toTypedArray())
-                    check(!cancelled()) { "번역 모델 준비 취소" }
-                    runtime = candidate
-                } catch (failure: Throwable) {
-                    runCatching { candidate.close() }; throw failure
+                if (directPath != null) {
+                    val candidate = io.github.ngoroth.offlinetranslator.tencent.TencentNativeRuntime()
+                    try {
+                        candidate.load(directPath)
+                        check(!cancelled()) { "번역 모델 준비 취소" }
+                        directRuntime = candidate
+                    } catch (failure: Throwable) {
+                        runCatching { candidate.close() }; throw failure
+                    }
+                } else {
+                    val candidate = MozillaNativeRuntime()
+                    try {
+                        candidate.load(config.keys.toTypedArray(), config.values.toTypedArray())
+                        check(!cancelled()) { "번역 모델 준비 취소" }
+                        runtime = candidate
+                    } catch (failure: Throwable) {
+                        runCatching { candidate.close() }; throw failure
+                    }
                 }
             }
             if (cancelled() || result.isFailure) runCatching { releaseRuntime() }
@@ -117,9 +133,12 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         require(language != MediaTranslationRoute.BILINGUAL)
         return enqueue(id, language, MediaTranslationRoute.steps(language), text, callback)
     }
+    // The prepared route is the lease contract; direct media routes never leak into ambient use.
+    private fun mediaRoute(language: String): String = if (state.language == "direct-$language") state.language else language
     fun submitMedia(id: String, language: String, text: String, callback: (Result<String>) -> Unit): Boolean {
         require(language in setOf("en", "ja", "zh"))
-        return enqueue(id, language, MediaTranslationRoute.steps(language), text, callback, mediaBurst = true)
+        val route = mediaRoute(language)
+        return enqueue(id, route, MediaTranslationRoute.steps(route), text, callback, mediaBurst = true)
     }
     fun submitBilingual(id: String, fromKorean: Boolean, text: String, callback: (Result<String>) -> Unit): Boolean =
         enqueue(id, MediaTranslationRoute.BILINGUAL, listOf(if (fromKorean) "ko-en" else "en-ko"), text, callback)
@@ -128,7 +147,9 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
 
     fun submitAuto(id: String, detected: String, text: String, mediaBurst: Boolean, callback: (Result<String>) -> Unit): Boolean {
         if (detected !in setOf("en", "ja", "zh")) return false
-        return enqueue(id, MediaTranslationRoute.AUTO, MediaTranslationRoute.steps(detected), text, callback, mediaBurst)
+        val route = if (mediaBurst) mediaRoute(MediaTranslationRoute.AUTO) else MediaTranslationRoute.AUTO
+        val steps = if (route.startsWith("direct-")) MediaTranslationRoute.steps(route) else MediaTranslationRoute.steps(detected)
+        return enqueue(id, route, steps, text, callback, mediaBurst)
     }
     /** Best effort only: never queue a draft behind a final or another draft. A final can replace
      * an unstarted draft; an executing native call cannot be preempted safely. */
@@ -136,6 +157,8 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         submitDraft(id, MediaTranslationRoute.AUTO, detected, text, callback)
 
     fun submitDraft(id: String, route: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean {
+        // Heavy autoregressive direct translation prioritizes finals until measured on device.
+        if (state.language.startsWith("direct-")) return false
         if (detected !in setOf("en", "ja", "zh") || (route != MediaTranslationRoute.AUTO && route != detected) ||
             closed || activeSession != id || !state.readyFor(route) || !validInput(text)) return false
         synchronized(lock) {
@@ -195,12 +218,13 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
                 val cached = lastDraft?.takeIf { !job.draft && it.id == job.id && it.steps == job.steps && it.text == job.text }
                 if (!job.draft) lastDraft = null
                 if (cached != null) return@runCatching cached.value
-                val owner = checkNotNull(runtime)
                 var value = job.text
                 for (step in job.steps) {
                     if (closed || activeSession != job.id) throw java.util.concurrent.CancellationException()
                     if (!validInput(value)) throw InvalidTranslationInput()
-                    value = owner.translate(step, value)
+                    value = if (step == "direct-ko") {
+                        checkNotNull(directRuntime).translate("Korean", value)
+                    } else checkNotNull(runtime).translate(step, value)
                 }
                 if (job.draft && value.isNotBlank()) lastDraft = DraftResult(job.id, job.steps, job.text, value)
                 value
@@ -250,9 +274,14 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         worker.shutdown()
     }
     private companion object { const val MEDIA_WAIT_LIMIT_MS = 1500L }
-    private fun releaseRuntime() { val old = runtime; runtime = null; old?.close() }
+    private fun releaseRuntime() {
+        val old = runtime; runtime = null
+        val direct = directRuntime; directRuntime = null
+        try { old?.close() } finally { direct?.close() }
+    }
     private fun publish(value: LocalMediaTranslationState) { state = value; changed() }
     private fun preparationError(error: Throwable): String = when (error) {
+        is io.github.ngoroth.offlinetranslator.tencent.TencentNativeException -> "Hy-MT3 번역 엔진 준비 실패 (" + error.code + ")"
         is io.github.ngoroth.offlinetranslator.mozilla.MozillaNativeException -> "내장 번역 엔진 준비 실패 (${error.code})"
         is OutOfMemoryError -> "번역 모델을 로딩할 메모리가 부족합니다"
         is java.io.IOException -> "내장 번역 모델 읽기 또는 저장 실패 · 설치 APK/저장공간 확인"

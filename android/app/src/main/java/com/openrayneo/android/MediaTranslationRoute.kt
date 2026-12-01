@@ -7,6 +7,7 @@ internal object MediaTranslationRoute {
     fun steps(language: String): List<String> = when (language) {
         BILINGUAL -> listOf("en-ko", "ko-en")
         AUTO -> listOf("en-ko", "ja-en", "zh-en")
+        "direct-auto", "direct-en", "direct-ja", "direct-zh" -> listOf("direct-ko")
         "ko" -> emptyList()
         "en" -> listOf("en-ko")
         "ja" -> listOf("ja-en", "en-ko")

@@ -11,11 +11,14 @@ internal data class MediaCaptionOptions(val scope: MediaCaptionScope = MediaCapt
                                         val backend: MediaCaptionBackend = MediaCaptionBackend.PROJECTION,
                                         val koreanModel: KoreanMediaModel = KoreanMediaModel.DEFAULT,
                                         val twoPass: Boolean = false,
-                                        val enhancePlayback: Boolean = true) {
+                                        val enhancePlayback: Boolean = true,
+                                        val directTranslation: Boolean = false) {
+    val translationRoute get() = if (directTranslation) "direct-$language" else language
     init {
         require(language in setOf("auto", "en", "ja", "zh", "ko"))
         require(koreanModel == KoreanMediaModel.DEFAULT || (language == "ko" && !translateToKorean))
         require(!twoPass || (language == "auto" && translateToKorean))
+        require(!directTranslation || (BuildConfig.DIRECT_MT_ENABLED && translateToKorean && language != "ko"))
     }
 }
 internal enum class MediaCapturePhase { IDLE, STARTING, CAPTURING, STOPPING, ERROR }

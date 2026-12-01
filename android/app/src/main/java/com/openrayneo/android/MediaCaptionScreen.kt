@@ -62,6 +62,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     var koreanModel by rememberSaveable { mutableStateOf(KoreanMediaModel.DEFAULT.name) }
     var twoPass by rememberSaveable { mutableStateOf(false) }
     var enhancePlayback by rememberSaveable { mutableStateOf(true) }
+    var directTranslation by rememberSaveable { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
     var pending by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
@@ -79,12 +80,13 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
         else if (output == "korean") RealtimeCaptionRequest.AmbientKorean
         else RealtimeCaptionRequest.AmbientTranslation(local = engine == "external", bundled = engine == "bundled")
-    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, sourceLanguage, translated && sourceLanguage != "ko", MediaCaptionBackend.valueOf(backend), if (sourceLanguage == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT, translated && sourceLanguage == "auto" && twoPass, enhancePlayback))
+    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, sourceLanguage, translated && sourceLanguage != "ko", MediaCaptionBackend.valueOf(backend), if (sourceLanguage == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT, translated && sourceLanguage == "auto" && twoPass, enhancePlayback,
+        BuildConfig.DIRECT_MT_ENABLED && translated && sourceLanguage != "ko" && directTranslation))
     fun preparation(item: RealtimeCaptionRequest): String? = when (item) {
         RealtimeCaptionRequest.AmbientOriginal -> null
         RealtimeCaptionRequest.AmbientKorean -> MediaTranslationRoute.AUTO
         is RealtimeCaptionRequest.AmbientTranslation -> MediaTranslationRoute.BILINGUAL.takeIf { item.bundled }
-        is RealtimeCaptionRequest.Media -> item.options.language.takeIf { MediaTranslationRoute.required(it, item.options.translateToKorean) }
+        is RealtimeCaptionRequest.Media -> item.options.translationRoute.takeIf { MediaTranslationRoute.required(item.options.language, item.options.translateToKorean) }
     }
     val selectedTrial = when ((request as? RealtimeCaptionRequest.Media)?.options?.koreanModel) {
         KoreanMediaModel.FAST -> LocalModels.zipformer72
@@ -169,6 +171,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
                     if (capture.options.twoPass) Note("고속 2단계 인식 · Nemotron 중간 + SenseVoice 최종")
                     Note(if (capture.options.enhancePlayback) "재생음 전처리: 배경음 감소" else "재생음 전처리: 원본 PCM")
+                    if (capture.options.directTranslation) Note("번역: Hy-MT3 1.8B 직접 한국어 (실험)")
                     Note("재생음: " + if (capture.heardNonzero) "감지됨" else "재생음 대기")
                     if (!capture.heardNonzero && capture.samples >= 80_000) Note("오디오가 무음입니다. 실제 재생 여부, 재생 앱의 캡처 제한 및 시스템 승인 범위를 확인하세요.")
                     Note(s.mediaAsrStatus)
@@ -273,6 +276,14 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     Note("선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 한국어로 고정한 경우 번역 연산 없이 출력합니다.")
                 }
             }
+            if (!ambient && translated && sourceLanguage != "ko" && BuildConfig.DIRECT_MT_ENABLED) {
+                SectionLabel("한국어 번역 모델")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(directTranslation, { directTranslation = it }, enabled = editable)
+                    Text("Hy-MT3 직접 번역 (실험)")
+                }
+                Note("선택하고 시작하면 약 1.35GB 모델을 처음 한 번 다운로드합니다. 외국어를 한국어로 직접 번역하며, 기존보다 느리거나 메모리 사용량이 클 수 있습니다. 기본값은 기존 내장 번역입니다.")
+            }
             if ((ambient && output == "korean") || (!ambient && translated)) {
                 if (ambient || sourceLanguage == "auto") Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
                 if (!ambient && sourceLanguage == "auto") {
@@ -341,7 +352,8 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         AlertDialog(onDismissRequest = { confirm = null },
             title = { Text("실시간 자막을 시작할까요?") },
             text = { Text(when (item) {
-                is RealtimeCaptionRequest.Media -> "Android 승인 후 휴대폰 재생음을 수집합니다. 보호 콘텐츠는 캡처하지 못할 수 있습니다."
+                is RealtimeCaptionRequest.Media -> "Android 승인 후 휴대폰 재생음을 수집합니다. 보호 콘텐츠는 캡처하지 못할 수 있습니다." +
+                    if (item.options.directTranslation) " Hy-MT3 모델이 없으면 약 1.35GB를 내려받습니다. 번역은 기기 내부에서 실행합니다." else ""
                 RealtimeCaptionRequest.AmbientKorean -> "안경 마이크와 내장 자동 언어 감지·한국어 번역을 사용합니다. 참여자의 동의와 보안 규칙을 확인하세요."
                 is RealtimeCaptionRequest.AmbientTranslation -> if (item.bundled) "안경 마이크와 내장 번역을 사용합니다. 참여자의 동의와 보안 규칙을 확인하세요."
                     else if (item.local) "안경 마이크와 휴대폰 로컬 모델 서버를 사용합니다. 서버의 외부 전송 여부와 참여자 동의를 확인하세요."
