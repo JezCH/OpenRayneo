@@ -74,9 +74,14 @@ internal class OfflineNativeRoute(
         fun snapshot(progress: OfflineRouteProgress.Progress, wire: Wire,
                      speedMpsX100: Int? = null): NativePhoneGuidance.Snapshot? {
             val turn = progress.nextTurn
-            // Unknown primary is not equivalent to "no maneuver". Do not
-            // send an unsupported direction or silently use a legacy code.
-            val primary = turn?.nativeManeuver ?: wire.maneuver(turn?.sourceCode) ?: return null
+            // Official APK PP+0x52650 maps "unknown"/"mergeUnspecified" to 0.
+            // A valid BRouter generic U-turn or exit has a real instruction
+            // but no proven equivalent stock icon. Preserve distance/text/map
+            // using that explicit unknown symbol, as with Kakao text-only
+            // maneuvers. Do not invent a left/right U-turn or ramp symbol.
+            val primary = turn?.nativeManeuver ?: wire.maneuver(turn?.sourceCode)
+                ?: if (turn?.sourceCode in setOf(15, 17, 18) && turnLabel(turn?.sourceCode).isNotBlank())
+                    wire.noManeuver else return null
             val following = progress.followingTurn?.nativeManeuver ?: wire.maneuver(progress.followingTurn?.sourceCode) ?: wire.noManeuver
             val roundabout = turn?.sourceCode in 13..14
             val exit = if(roundabout) {
