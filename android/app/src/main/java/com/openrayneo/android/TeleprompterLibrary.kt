@@ -72,7 +72,10 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             }
         } else if (frame.protocol == 0x14) {
             val message = ProtocolCodec.message(frame.payload)
-            if (message.type == 9) { if (state.smartFollow && !state.paused && !state.busy) message.audio?.let(follow::accept); return }
+            if (message.type == 9) {
+                if (ownsDisplayActivity(frame)) message.audio?.let(follow::accept)
+                return
+            }
             val body = message.json?.let(::JSONObject) ?: return
             if (body.optInt("action") == 2) { if (!messages.offer(message.type to body)) { messages.poll(); messages.offer(message.type to body) } }
             if (state.smartFollow && body.optInt("action") == 1 && body.optString("did") == state.active && message.type in setOf(4, 5, 6)) {

@@ -1452,6 +1452,7 @@ internal class BridgeService : Service() {
                 // mistaken for a firmware-owned takeover of an idle HUD.
                 // Still yield on any competing capture/page or unmatched activity.
                 val ownedPrompterActivity = frame.protocol == 0x14 &&
+                    state.link.phase == LinkPhase.FULL && !state.disconnecting &&
                     state.intent == DisplayIntent.Idle && state.session == null && prompterReserved &&
                     audioOwner == null && !conversations.state.running && !conversations.state.stopping &&
                     !voiceTransport.nativeActive && voiceTransport.source == null &&
@@ -1750,6 +1751,8 @@ internal class BridgeService : Service() {
                     clearEarlyNativeMenu("external page")
                 }
                 if (currentEvent is GlassesEvent.ExternalPage && prompterLaunchPending) cancelPrompterLaunch()
+                if (currentEvent is GlassesEvent.ExternalPage && teleprompter.state.smartFollow)
+                    teleprompter.suspendFollow("다른 안경 화면 활동 감지 · 따라 읽기 중지. 원고 상태를 확인하세요")
                 if (currentEvent is GlassesEvent.ExternalPage && conversations.state.running && !conversations.state.stopping) {
                     // A firmware-owned prompter was actually observed. Stop our capture,
                     // but do not seize the external display or automatically restart recording.
