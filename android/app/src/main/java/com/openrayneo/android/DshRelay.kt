@@ -10,7 +10,8 @@ import java.util.UUID
 
 /** Encrypted Agent outbox. Offline queued work survives phone/service restarts. */
 internal class DshRelay(private val main: Handler, private val repository: ConversationRepository,
-    private val restored: (String, String, JSONObject) -> Unit, private val selectedConfig: () -> JSONObject, private val selectedTool: SelectedToolExecutor, private val progress: (String) -> Unit) {
+    private val restored: (String, String, JSONObject) -> Unit, private val selectedConfig: () -> JSONObject, private val selectedTool: SelectedToolExecutor,
+    private val receipts: () -> RelayTaskReceipts = { AgentRelayReceipts.current() }, private val progress: (String) -> Unit) {
     private val directInference = DirectModelInference()
     private data class Request(val id: String, val text: String, val context: String,
         val complete: (Result<String>) -> Unit, val kind: String, val input: JSONObject?,
@@ -31,6 +32,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     init {
         val saved = repository.readAgentOutbox()
         var historicalCancelled = false
+        var claimsSettled = false
         repeat(saved.length()) { index ->
             val row = saved.getJSONObject(index); val input = row.optJSONObject("input")
             val text = row.getString("text")
@@ -41,11 +43,18 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 request.state = "cancelled"; historicalCancelled = true
             }
             requests[request.id] = request
-            if (request.state == "running") scheduleTimeout(request)
+            if (request.state == "running") {
+                // The Agent had taken this task and the phone never heard the answer: it may
+                // already have run, so the outbox stops asserting an outcome instead of failing
+                // it ten minutes after a claim it cannot observe. Never offered again.
+                receipts().settleClaimedBeforeRestart(request.id)
+                request.state = RelayOutboxPolicy.afterRestart(request.state)
+                claimsSettled = true
+            }
             if (request.state == "queued" && request.kind == "task") scheduleUnclaimed(request)
             if (request.state == "completed" && !request.delivered && request.answer != null) deliver(request)
         }
-        synchronized(lock) { expireUnclaimedTasks(); if (historicalCancelled) persist() }
+        synchronized(lock) { expireUnclaimedTasks(); if (historicalCancelled || claimsSettled) persist() }
     }
     private fun persist() {
         val finished = requests.values.filter { it.state !in setOf("queued", "running") }
@@ -82,6 +91,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         }
         require(toolPermission == null || (useDirect && ordinaryChat && input?.has("references") != true &&
             (input?.optString("source").orEmpty() in setOf("", "NATIVE")) && input?.optBoolean("backfill") != true)) { "명시적인 현재 대화만 도구를 사용할 수 있습니다" }
+        // A durable task is the one kind of request that outlives the screen and is handed to an
+        // external Agent, so it gets a receipt before the outbox row exists (B4/D08). The outbox
+        // row is still the authority for this direction: a rejected admission (an unreadable
+        // receipt file) does not stop the Agent from working, it only loses the audit trail.
+        if (!useDirect && kind == "task" && hintLifetimeMs == 0L)
+            receipts().admit(id, kind, text, input)
         val request = Request(id, text, context, complete, kind, input,
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
             automaticContext = automaticContext, direct = useDirect,
@@ -161,7 +176,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     }
     private fun deliver(request: Request) { main.post {
         request.complete(Result.success(request.answer.orEmpty()))
-        synchronized(lock) { request.delivered = true; persist() }
+        synchronized(lock) { request.delivered = true; receipts().noteDelivered(request.id); persist() }
     } }
     // Call only under lock. Transient hints never survive a service restart.
     private fun cancelHint(request: Request) {
@@ -170,8 +185,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         request.automaticContext = null
         main.post { request.complete(Result.failure(IllegalStateException("선제 힌트 만료 또는 대체"))) }
     }
-    // Do not replay a durable task that was never claimed in a reasonable time.
-    // Preserve claimed work and its existing timeout/approval semantics.
+    // Do not replay a durable task that was never claimed in a reasonable time. A task that was
+    // claimed is not replayed either; its claim is followed by the timeout below, which records
+    // an unknown outcome rather than a failure.
     private fun remainingUnclaimed(request: Request): Long {
         val wallAge = System.currentTimeMillis() - request.createdAt
         val elapsedAge = SystemClock.elapsedRealtime() - request.queuedSinceElapsed
@@ -183,6 +199,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         if (expired.isEmpty()) return
         expired.forEach { request ->
             if (request.direct) directInference.cancel(request.id)
+            if (request.hintDeadline == 0L) receipts().ended(request.id, executed = false)
             request.state = "cancelled"; request.automaticContext = null
             main.post { request.complete(Result.failure(IllegalStateException("외부 Agent가 2분 안에 업무를 수신하지 않아 취소했습니다. 다시 요청하세요."))) }
         }
@@ -203,10 +220,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         main.postDelayed({
             val expired = synchronized(lock) {
                 if (requests[request.id] === request && request.state == "running") {
-                    request.state = "failed"; persist(); true
+                    // The Agent took the task and never reported the end. That is not a failure:
+                    // the task may have run, so it becomes an unknown outcome and is not retried.
+                    if (request.hintDeadline == 0L) receipts().ended(request.id, executed = true)
+                    request.state = RelayOutboxPolicy.stoppedState(claimed = true)
+                    persist(); true
                 } else false
             }
-            if (expired) request.complete(Result.failure(IllegalStateException("외부 Agent 처리 시간 초과. DSH에서 이번 작업을 확인하세요")))
+            if (expired) request.complete(Result.failure(IllegalStateException(
+                "외부 Agent 처리 결과를 확인할 수 없습니다 · DSH에서 이번 작업을 확인하세요 · 자동으로 다시 실행하지 않습니다")))
         }, remaining)
     }
     fun next(authorized: () -> Boolean): JSONObject {
@@ -214,7 +236,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val deadline = System.currentTimeMillis() + 20_000
         val selected = synchronized(lock) {
             expireHints()
-            while (authorized() && requests.values.none { it.state == "queued" }) {
+            while (authorized() && requests.values.none { RelayOutboxPolicy.offerable(it.state) }) {
                 val remaining = deadline - System.currentTimeMillis()
                 if (remaining <= 0) return JSONObject().put("request", JSONObject.NULL)
                 lock.wait(minOf(remaining, 1_000))
@@ -224,9 +246,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             if (!AiModelSelection.legacy(selectedConfig())) return JSONObject().put("request", JSONObject.NULL)
             expireHints()
             // Explicit/durable tasks take precedence over suggestions.
-            val request = requests.values.firstOrNull { it.state == "queued" && it.hintDeadline == 0L }
-                ?: requests.values.firstOrNull { it.state == "queued" && it.explicitHint }
-                ?: requests.values.firstOrNull { it.state == "queued" }
+            val request = requests.values.firstOrNull { RelayOutboxPolicy.offerable(it.state) && it.hintDeadline == 0L }
+                ?: requests.values.firstOrNull { RelayOutboxPolicy.offerable(it.state) && it.explicitHint }
+                ?: requests.values.firstOrNull { RelayOutboxPolicy.offerable(it.state) }
                 ?: return JSONObject().put("request", JSONObject.NULL)
             val hintRemaining = if (request.hintDeadline > 0L)
                 ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), request.hintDeadline) else 0L
@@ -234,7 +256,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 cancelHint(request)
                 return JSONObject().put("request", JSONObject.NULL)
             }
-            request.state = "running"; request.claimedAt = System.currentTimeMillis(); persist()
+            request.state = "running"; request.claimedAt = System.currentTimeMillis()
+            if (request.hintDeadline == 0L) receipts().claimed(request.id)
+            persist()
             if (request.hintDeadline == 0L) {
                 scheduleTimeout(request)
                 main.post { progress("로컬 외부 Agent가 수신함. 휴대폰 작업과 승인은 Agent 앱에서 확인하세요") }
@@ -304,7 +328,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             return status(id) // Preview is never stored or a terminal update.
         }
         if (request.state == "completed" && body.optString("state") == "completed") return status(id)
-        check(request.state == "running") { "DSH 요청이 종료되었거나 취소됨" }
+        check(RelayOutboxPolicy.acceptsUpdate(request.state, body.optString("state"))) { "DSH 요청이 종료되었거나 취소됨" }
+        // A heartbeat for a claim that outlived the phone process says the Agent is still at
+        // work; the end is still unknown, so the outbox does not move.
+        if (request.state == RelayOutboxPolicy.UNKNOWN && body.optString("state") == "running") return status(id)
         if (body.has("sessionId")) request.session = body.getString("sessionId")
         if (request.kind == "hint" && request.input?.optString("purpose") == "agent_probe" &&
             body.optString("state") in setOf("completed", "failed")) {
@@ -316,11 +343,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             "running" -> main.post { progress(body.optString("message", "DSH Go 작업 처리 중")) }
             "completed" -> {
                 val answer = body.getString("answer").trim()
-                request.state = "completed"; request.answer = answer; persist()
+                request.state = "completed"; request.answer = answer
+                // An unknown outcome is settled here, by the Agent reporting the end of the
+                // same task, never by another attempt.
+                receipts().completed(request.id)
+                persist()
                 deliver(request)
             }
             "failed" -> {
-                request.state = "failed"; persist()
+                request.state = "failed"; receipts().failed(request.id); persist()
                 main.post { request.complete(Result.failure(IllegalStateException(body.optString("error", "DSH 작업이 완료되지 않았습니다. DSH Go를 열어 확인하세요")))) }
             }
             else -> error("알 수 없는 DSH 작업 상태")
@@ -342,25 +373,30 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             "at=${r.createdAt} kind=${r.kind} state=${r.state}\nQ: ${r.text.take(4000)}\nA: ${r.answer.orEmpty().take(6000)}"
         }
     }
-    fun hasOutstanding(): Boolean = synchronized(lock) { expireHints(); requests.values.any { it.state in setOf("queued", "running") } }
+    fun hasOutstanding(): Boolean = synchronized(lock) { expireHints(); requests.values.any { RelayOutboxPolicy.outstanding(it.state) } }
     fun closeDirect() { directInference.close() }
     fun cancelRequest(id: String) = cancelMatching { it.id == id }
     fun cancelPassiveHints() = cancelMatching { it.kind == "hint" && it.input?.optString("source") == "ALWAYS_ON" && it.input?.has("hintDeadline") == true }
     fun cancelConversation(key: String) = cancelMatching { it.input?.optString("conversationKey") == key }
+    // Call only under lock. A task an Agent already took may have run, so it is stopped as an
+    // unknown outcome instead of being reported as cancelled.
+    private fun stop(request: Request, message: String) {
+        val claimed = request.state == RelayOutboxPolicy.RUNNING
+        if (request.direct) directInference.cancel(request.id)
+        if (request.hintDeadline == 0L && request.kind == "task")
+            receipts().ended(request.id, executed = claimed)
+        request.state = RelayOutboxPolicy.stoppedState(claimed)
+        request.automaticContext = null
+        main.post { request.complete(Result.failure(IllegalStateException(message))) }
+    }
     private fun cancelMatching(matches: (Request) -> Boolean) = synchronized(lock) {
-        requests.values.filter { it.state in setOf("queued", "running") && matches(it) }.forEach { request ->
-            if (request.direct) directInference.cancel(request.id)
-            request.state = "cancelled"; request.automaticContext = null
-            main.post { request.complete(Result.failure(IllegalStateException("DSH 이번 요청이 취소됨. 이미 실행된 작업은 유지됨"))) }
-        }
+        requests.values.filter { it.state in setOf("queued", "running") && matches(it) }
+            .forEach { stop(it, "DSH 이번 요청이 취소됨. 이미 실행된 작업은 유지됨") }
         persist(); lock.notifyAll()
     }
     fun cancel(kind: String? = null) = synchronized(lock) {
-        requests.values.filter { it.state in setOf("queued", "running") && (kind == null || kind == it.kind) }.forEach { request ->
-            if (request.direct) directInference.cancel(request.id)
-            request.state = "cancelled"; request.automaticContext = null
-            main.post { request.complete(Result.failure(IllegalStateException("DSH 작업이 취소됨. 이미 실행된 작업은 유지됨"))) }
-        }
+        requests.values.filter { it.state in setOf("queued", "running") && (kind == null || kind == it.kind) }
+            .forEach { stop(it, "DSH 작업이 취소됨. 이미 실행된 작업은 유지됨") }
         persist(); lock.notifyAll()
     }
 }

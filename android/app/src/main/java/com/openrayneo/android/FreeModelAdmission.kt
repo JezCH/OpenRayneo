@@ -11,9 +11,11 @@ import java.net.URI
  * and provider-reported usage can be settled afterwards. This class is only policy: no
  * network, no credentials, no Android types and no storage. The caller keeps doing the I/O.
  *
- * Only two cases change today's behaviour:
+ * Only three cases change today's behaviour:
  *  - a provider on the free allowlist gets its published free request/token budget reserved
  *    before the request leaves the phone and settled from the reported `usage`;
+ *  - a selected model whose vendor or base model is Chinese is refused on any free provider,
+ *    because a `:free` id alone says nothing about who made the model;
  *  - a newly selected custom endpoint on a blocked supply chain is refused.
  * Legacy connections, the ChatGPT subscription route, phone loopback servers and any other
  * paid or unknown endpoint are [Kind.UNMANAGED] and keep the existing behaviour (GT-02/05).
@@ -88,8 +90,15 @@ internal class FreeModelAdmission(
         if (profileId == AiModelSelection.LEGACY || profileId == AiModelSelection.CHATGPT_PLAN)
             return unmanaged(profileId)
         val host = hostOf(url) ?: return unmanaged(url)
+        val name = model.trim()
         providers[host]?.let { provider ->
-            return if (provider.accepts(model.trim()))
+            // The provider gate alone cannot keep a Chinese model out. OpenRouter serves
+            // `baidu/ernie-5.5-flash-preview:free` from the same free endpoint as NVIDIA and
+            // Google models, so the `:free` suffix admits it, and a provider's own catalog can
+            // add one at any time. The model itself is therefore checked before the provider.
+            if (modelSupplyChainBlocked(name)) return Route(provider.id, Kind.BLOCKED, null,
+                "비중국계 AI 공급망 원칙에 따라 이 모델은 실행하지 않습니다 · 비중국계 모델을 선택하세요")
+            return if (provider.accepts(name))
                 Route(provider.id, Kind.FREE, provider.limit, provider.note)
             else Route(provider.id, Kind.BLOCKED, null,
                 "이 무료 공급자에서는 무료 모델만 실행합니다. 유료 모델은 0원 원칙상 호출하지 않습니다")
@@ -345,6 +354,29 @@ internal class FreeModelAdmission(
     private fun supplyChainBlocked(host: String): Boolean =
         host.contains("deepseek") || BLOCKED_DOMAINS.any { host == it || host.endsWith(".$it") }
 
+    /**
+     * A model whose vendor or base model belongs to the Chinese AI supply chain.
+     *
+     * This is the user's fixed constraint, applied to every free provider rather than to the
+     * OpenRouter host only: a free catalog is not a stable list, and Groq can serve a model from
+     * anywhere. The id's vendor segment is what OpenRouter publishes ("vendor/model[:variant]",
+     * `https://openrouter.ai/api/v1/models`), and OpenRouter prefixes a version alias with `~`
+     * (`~deepseek/deepseek-v4-flash-latest`), so that prefix is dropped first.
+     *
+     * A non-Chinese vendor can still serve a Chinese base model (`tngtech/deepseek-r1t2-chimera`),
+     * so whole dash/dot/colon-separated tokens of the model part are checked too. Whole tokens,
+     * not substrings: `thinkingmachines/inkling-small` contains "ling" and stays allowed.
+     */
+    private fun modelSupplyChainBlocked(model: String): Boolean {
+        val id = model.lowercase().removePrefix("~").trim()
+        if (id.isEmpty()) return false
+        if (id.substringBefore('/').trim() in CHINESE_MODEL_VENDORS) return true
+        val family = id.substringAfter('/', id)
+            .split('/', '-', '.', ':', '_')
+            .filter { it.isNotEmpty() }
+        return family.any { it in CHINESE_MODEL_FAMILIES }
+    }
+
     companion object {
         private const val MINUTE = 60_000L
         private const val DAY = 86_400_000L
@@ -368,7 +400,29 @@ internal class FreeModelAdmission(
             "generativelanguage.googleapis.com" to Provider("gemini", Limit(5, 60_000, 100, 250_000),
                 "Gemini 무료 API 보수 예산 · 모델별 실제 RPM/RPD는 계정에서 확인 필요"),
             "openrouter.ai" to Provider("openrouter", Limit(20, 0, 50, 0),
-                "OpenRouter 무료 모델 20 RPM·50 RPD(무충전) · :free 모델만 허용", { it.endsWith(":free") })
+                "OpenRouter 무료 모델 20 RPM·50 RPD(무충전) · :free 비중국계 모델만 허용", { it.endsWith(":free") })
+        )
+
+        /**
+         * Chinese model vendors, as published on OpenRouter's model list (2026-12-02: baidu,
+         * bytedance, bytedance-seed, deepseek, inclusionai, minimax, moonshotai, qwen, stepfun,
+         * tencent, xiaomi, z-ai, particle-ai) plus the vendor names other catalogs and older ids
+         * use for the same companies.
+         */
+        private val CHINESE_MODEL_VENDORS = setOf(
+            "baidu", "bytedance", "bytedance-seed", "deepseek", "inclusionai", "minimax",
+            "moonshotai", "qwen", "stepfun", "tencent", "xiaomi", "z-ai", "particle-ai",
+            "01-ai", "01ai", "alibaba", "alibabacloud", "antgroup", "baichuan", "damo",
+            "doubao", "ernie", "glm", "hunyuan", "iflytek", "internlm", "kimi",
+            "lingyiwanwu", "meituan", "moonshot", "sensetime", "sensenova", "thudm",
+            "yi", "zhipu", "zhipuai"
+        )
+
+        /** Chinese model families, for a non-Chinese vendor that serves a Chinese base model. */
+        private val CHINESE_MODEL_FAMILIES = setOf(
+            "qwen", "deepseek", "glm", "kimi", "ernie", "doubao", "hunyuan", "minimax",
+            "baichuan", "moonshot", "internlm", "thudm", "zhipu", "zhipuai", "sensechat",
+            "sensenova", "stepfun", "mimo", "particle", "ling", "lingyiwanwu", "yi"
         )
 
         /** Non-Chinese supply chain rule from the user's fixed constraints. */

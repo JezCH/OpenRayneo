@@ -1474,6 +1474,9 @@ internal class BridgeService : Service() {
         // Close whatever the previous process left half-open in the task receipts (B4/D08),
         // before the local Agent endpoint can accept a call.
         runCatching { AgentTaskReceipts.initialize(filesDir) }
+        // Same for the Agent outbox: a task an Agent had taken when the previous process ended
+        // is an unknown outcome, not a failure.
+        runCatching { AgentRelayReceipts.initialize(filesDir) }
         chatContinuity = ChatContinuityStore.open(this)
         speechOutput = KoreanSpeechOutput(this, main, ::notifyUI)
         LocalModels.keepResident(this, settings.read())

@@ -14,9 +14,10 @@ package com.openrayneo.android
  * opaque fingerprint of the arguments and an opaque result reference; the receipt only says
  * whether that exact request was already seen and how far it got.
  *
- * [ToolTaskReceipts] is the only writer today: it admits phone tool calls, moves the execution
- * axis as the call runs and reconciles what a restart left behind. The book itself still knows
- * nothing about tools, arguments or people.
+ * [ToolTaskReceipts] and [RelayTaskReceipts] are the two writers today: the phone's tool runner
+ * moves the execution axis as a call runs, and the Agent outbox records a task it handed over.
+ * Both reconcile what a restart left behind; the book itself still knows nothing about tools,
+ * arguments or people.
  */
 internal class TaskReceiptBook(
     private val store: DurableTextStore = DurableTextStore.None,
