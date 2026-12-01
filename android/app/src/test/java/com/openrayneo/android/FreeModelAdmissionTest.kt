@@ -166,4 +166,96 @@ class FreeModelAdmissionTest {
         assertTrue(korean > ascii * 2)
         assertTrue(a.estimateTokens("") >= 16)
     }
+
+    // §23 found that OpenRouter's `:free` suffix alone admits a Chinese model: the live free
+    // list of 2026-12-02 carries `baidu/ernie-5.5-flash-preview:free` beside NVIDIA and Google.
+    private fun openRouter(a: FreeModelAdmission, model: String) =
+        a.route(custom, "https://openrouter.ai/api/v1", model)
+
+    @Test fun aChineseModelIsRefusedOnOpenRouterEvenWhenItsIdSaysFree() {
+        val a = admission()
+        val blocked = listOf(
+            "baidu/ernie-5.5-flash-preview:free",
+            "qwen/qwen3.5-27b:free",
+            "deepseek/deepseek-v4-flash:free",
+            "z-ai/glm-5.3-flash:free",
+            "moonshotai/kimi-k2.5:free",
+            "minimax/minimax-m3:free",
+            "inclusionai/ling-3.2-air:free",
+            "stepfun/step-5:free",
+            "tencent/hy4-flash:free",
+            "xiaomi/mimo-v2.6-pro:free",
+            "bytedance-seed/seed-2.0-mini:free",
+            "particle-ai/particle-1:free",
+            // Ids other catalogs and older OpenRouter entries used for the same companies.
+            "01-ai/yi-34b:free",
+            "thudm/glm-4-9b:free",
+            "moonshot/kimi-k2:free",
+            "yi/yi-large:free"
+        )
+        for (model in blocked) {
+            val route = openRouter(a, model)
+            assertEquals("$model 은 중국계 모델로 거절되어야 합니다", FreeModelAdmission.Kind.BLOCKED, route.kind)
+            assertEquals("blocked", (a.admit(route, "hi") as FreeModelAdmission.Outcome.Refused).code)
+        }
+        // Nothing was spent: a refused model never reaches the free budget.
+        assertEquals(0, a.snapshot("openrouter").dayRequests)
+    }
+
+    @Test fun theOpenRouterLatestAliasPrefixDoesNotHideTheVendor() {
+        assertEquals(FreeModelAdmission.Kind.BLOCKED,
+            openRouter(admission(), "~deepseek/deepseek-v4-flash-latest:free").kind)
+        assertEquals(FreeModelAdmission.Kind.BLOCKED,
+            openRouter(admission(), "~z-ai/glm-latest:free").kind)
+        assertEquals(FreeModelAdmission.Kind.FREE,
+            openRouter(admission(), "~nvidia/nemotron-3-ultra-550b-a55b:free").kind)
+    }
+
+    @Test fun caseAndSpacingDoNotGetPastTheModelGate() {
+        assertEquals(FreeModelAdmission.Kind.BLOCKED, openRouter(admission(), " Qwen/Qwen3-32B:free ").kind)
+        assertEquals(FreeModelAdmission.Kind.BLOCKED, openRouter(admission(), "DeepSeek/DeepSeek-V3.2:free").kind)
+    }
+
+    @Test fun theModelRuleAppliesToEveryFreeProviderNotOnlyTheOpenRouterHost() {
+        val a = admission()
+        // A free catalog is not a stable list: Groq accepts any model id today.
+        val route = a.route(custom, "https://api.groq.com/openai/v1", "moonshotai/kimi-k2.5")
+        assertEquals(FreeModelAdmission.Kind.BLOCKED, route.kind)
+        assertEquals("blocked", (a.admit(route, "hi") as FreeModelAdmission.Outcome.Refused).code)
+        // A bare model id without a vendor is checked the same way.
+        assertEquals(FreeModelAdmission.Kind.BLOCKED,
+            a.route(custom, "https://api.groq.com/openai/v1", "deepseek-chat").kind)
+    }
+
+    @Test fun aNonChineseVendorServingAChineseBaseModelIsRefused() {
+        // The vendor is TNG Technology, the model is DeepSeek's; the base model decides.
+        assertEquals(FreeModelAdmission.Kind.BLOCKED,
+            openRouter(admission(), "tngtech/deepseek-r1t2-chimera:free").kind)
+    }
+
+    @Test fun aModelWhoseNameMerelyContainsAFamilyWordIsStillAllowed() {
+        // "inkling" contains "ling"; whole-token matching must not turn that into a refusal.
+        assertEquals(FreeModelAdmission.Kind.FREE,
+            openRouter(admission(), "thinkingmachines/inkling-small:free").kind)
+    }
+
+    @Test fun everyNonChineseModelOnTheCurrentFreeListIsStillAdmitted() {
+        val a = admission()
+        // The nine non-Chinese entries of https://openrouter.ai/api/v1/models (2026-12-02).
+        for (model in listOf(
+            "google/gemma-4-26b-a4b-it:free", "google/gemma-4-31b-it:free",
+            "liquid/lfm-3-1.7b:free", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free",
+            "nvidia/nemotron-3.5-super-vl:free", "recursive/flint-v1.0:free", "scaledown/toolcall:free",
+            "meta/llama-3.3-70b:free"
+        )) {
+            assertEquals("$model 은 계속 허용되어야 합니다", FreeModelAdmission.Kind.FREE, openRouter(a, model).kind)
+        }
+    }
+
+    @Test fun theOpenRouterAutomaticFreeRouterIsRefused() {
+        // `openrouter/free` picks a model per request, so the Chinese check cannot be applied to
+        // it beforehand; the fixed-model rule keeps it out.
+        assertEquals(FreeModelAdmission.Kind.BLOCKED, openRouter(admission(), "openrouter/free").kind)
+    }
 }
