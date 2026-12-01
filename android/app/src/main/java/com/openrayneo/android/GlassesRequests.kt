@@ -11,8 +11,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** One device-operation queue for both UI and Agent calls; wire callbacks remain on the main thread. */
-internal class GlassesRequests(private val main: Handler, private val write: (ByteArray, (Result<Unit>) -> Unit) -> Unit,
-    private val writeBle: (ByteArray, (Result<Unit>) -> Unit) -> Unit = write) {
+internal class GlassesRequests(private val main: Handler,
+    private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
+    private val writeBle: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit = write) {
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var generation = 0
     private var operationGeneration = 0
@@ -30,13 +31,21 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
     private class RequestWindow(val generation: Int, val allowed: () -> Boolean) {
         private val deadline = SystemClock.elapsedRealtime() + 6_000L
         @Volatile private var closed = false
-        @Volatile var dispatched = false
+        @Volatile var dispatched = false; private set
         fun valid(currentGeneration: Int): Boolean =
             !closed && generation == currentGeneration && SystemClock.elapsedRealtime() < deadline && allowed()
+        // Claim the actual transport submission, not just the main-thread enqueue.
+        // If the claim wins the race with timeout, a physical write may already
+        // be in flight: never promise that it was cancelled or replay it.
+        @Synchronized fun claimTransport(currentGeneration: Int): Boolean {
+            if (!valid(currentGeneration)) return false
+            dispatched = true
+            return true
+        }
         fun await(latch: CountDownLatch): Boolean = try {
             latch.await((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
         } finally {
-            closed = true
+            synchronized(this) { closed = true }
         }
     }
     private data class Pending(val protocol: Int, val type: Int, val route: String, val id: Long, val generation: Int,
@@ -83,9 +92,8 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
                     return@post
                 }
                 if (wait) pending = operation
-                window.dispatched = true
-                trace(operation, "send", "wait=$wait")
-                sender(frame) { result ->
+                trace(operation, "transport-enqueue", "wait=$wait")
+                sender(frame, { window.claimTransport(generation) }) { result ->
                     trace(operation, "write-result", "success=${result.isSuccess}")
                     if (window.valid(generation) && operation.latch.count > 0L) {
                         if (result.isFailure) { operation.error = result.exceptionOrNull(); operation.latch.countDown() }
@@ -121,8 +129,7 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
                 error = IllegalStateException("요청 만료 또는 연결·권한 변경으로 전송 취소됨"); latch.countDown(); return@post
             }
             try {
-                window.dispatched = true
-                write(frame) { result ->
+                write(frame, { window.claimTransport(generation) }) { result ->
                     if (window.valid(generation) && latch.count > 0L) {
                         error = result.exceptionOrNull(); latch.countDown()
                     }
@@ -145,6 +152,10 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
         if (!current.window.valid(generation) || current.latch.count == 0L) {
             trace(current, "reply-outside-window", "rxRoute=$source replyType=${message.type}")
             if (pending === current) pending = null
+            return
+        }
+        if (!current.window.dispatched) {
+            trace(current, "reply-before-transport", "rxRoute=$source replyType=${message.type}")
             return
         }
         if (current.protocol == frame.protocol) {

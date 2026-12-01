@@ -80,7 +80,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         "BLE 기능 협상=$earlyCapabilityStatus · 초기 BLE 상태 조회=$initialLauncherStatus · 펌웨어 서비스 준비는 별도 검증"
     private var bleOnly = false
     private var blePayloadSize = 20
-    private data class BleWrite(val bytes: ByteArray, val completion: String?, val callback: ((Result<Unit>) -> Unit)? = null)
+    private data class BleWrite(val bytes: ByteArray, val completion: String?, val callback: ((Result<Unit>) -> Unit)? = null,
+                                val beforeWrite: (() -> Boolean)? = null)
     private val bleWrites = ArrayDeque<BleWrite>()
     private var bleWriting = false
     private var bleBusyRetries = 0
@@ -604,19 +605,36 @@ internal class RayneoConnection(private val context: Context, private val listen
         }
     }
 
-    private fun enqueueBleFrame(bytes: ByteArray, completion: String?, callback: ((Result<Unit>) -> Unit)? = null) {
+    private fun enqueueBleFrame(bytes: ByteArray, completion: String?, beforeWrite: (() -> Boolean)? = null,
+                                callback: ((Result<Unit>) -> Unit)? = null) {
+        // A cancellable control frame is always one complete GATT chunk.
+        // Do not abandon a partially transmitted multi-chunk protocol frame.
+        require(beforeWrite == null || bytes.size <= blePayloadSize)
         var offset = 0
         while (offset < bytes.size) {
             val end = minOf(offset + blePayloadSize, bytes.size)
             bleWrites.addLast(BleWrite(bytes.copyOfRange(offset, end), if (end == bytes.size) completion else null,
-                if (end == bytes.size) callback else null))
+                if (end == bytes.size) callback else null, beforeWrite))
             offset = end
         }
         writeNextBleChunk()
     }
 
     private fun writeNextBleChunk() {
-        if (bleWriting || bleRetry != null || bleWrites.isEmpty()) return
+        if (bleWriting || bleRetry != null) return
+        // Check at each submission, including after GATT busy backoff.
+        // Discard only an unsent complete control frame; keep pairing/ACK traffic.
+        while (bleWrites.isNotEmpty()) {
+            val next = bleWrites.first()
+            val guard = next.beforeWrite
+            if (guard == null || runCatching { guard() }.getOrDefault(false)) break
+            bleWrites.removeFirst()
+            bleBusyRetries = 0
+            next.callback?.let { cb ->
+                main.post { cb(Result.failure(IllegalStateException("BLE 제어 요청이 만료되거나 취소되어 전송하지 않음"))) }
+            }
+        }
+        if (bleWrites.isEmpty()) return
         val connection = checkNotNull(gatt)
         val session = generation
         val result = connection.writeCharacteristic(checkNotNull(send), bleWrites.first().bytes,
@@ -883,7 +901,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         }
         val frame = ProtocolCodec.notification(notificationSequence++, payload.toString())
         if (bleOnly) {
-            enqueueBleFrame(frame, "BLE 알림을 전송했습니다. 안경에서 표시를 확인하세요", completion)
+            enqueueBleFrame(frame, "BLE 알림을 전송했습니다. 안경에서 표시를 확인하세요", callback = completion)
             return
         }
         sendFrame(frame) { result ->
@@ -894,24 +912,35 @@ internal class RayneoConnection(private val context: Context, private val listen
 
     /** Explicit control-path test; do not move large audio or other business writes
      * to BLE implicitly. GATT write callback is not a device business response. */
-    fun sendBleControl(frame: ByteArray, completion: (Result<Unit>) -> Unit) {
+    fun sendBleControl(frame: ByteArray, completion: (Result<Unit>) -> Unit) =
+        sendBleControl(frame, { true }, completion)
+
+    fun sendBleControl(frame: ByteArray, beforeWrite: () -> Boolean, completion: (Result<Unit>) -> Unit) {
         check(ready && authenticationHandled && !bleOnly && gatt != null) { "완전한 연결의 인증된 BLE가 필요합니다" }
         check(ProtocolCodec.isBleLauncherControl(frame, blePayloadSize)) { "BLE 진단 허용 명령 또는 단일 프레임 크기를 벗어났습니다" }
         check(bleWrites.size < 32) { "BLE 전송 대기열이 혼잡합니다" }
         try {
-            enqueueBleFrame(frame, "BLE 음성 제어 전송 완료 · 기기 회신 별도", completion)
+            enqueueBleFrame(frame, "BLE 음성 제어 전송 완료 · 기기 회신 별도", beforeWrite, completion)
         } catch (error: Exception) {
             fail("BLE 제어 전송 실패: ${error.message}")
         }
     }
 
-    fun sendFrame(frame: ByteArray, completion: (Result<Unit>) -> Unit) {
+    fun sendFrame(frame: ByteArray, completion: (Result<Unit>) -> Unit) =
+        sendFrame(frame, { true }, completion)
+
+    fun sendFrame(frame: ByteArray, beforeWrite: () -> Boolean, completion: (Result<Unit>) -> Unit) {
         check(ready && !bleOnly) { "이 기능은 완전한 RFCOMM 연결이 필요합니다. BLE-only 모드를 끄세요" }
         val session = generation
         val connection = checkNotNull(socket)
         io.execute {
+            // Cancellation is not an I/O failure: it must not trigger SPP recovery.
+            if (session != generation || socket !== connection ||
+                !runCatching { beforeWrite() }.getOrDefault(false)) {
+                main.post { completion(Result.failure(IllegalStateException("SPP 요청이 만료되거나 연결·권한이 변경되어 전송하지 않음"))) }
+                return@execute
+            }
             try {
-                check(socket === connection) { "연결이 변경됨" }
                 connection.outputStream.write(frame)
                 connection.outputStream.flush()
                 main.post { completion(if (session == generation && socket === connection && ready) Result.success(Unit) else Result.failure(IllegalStateException("연결이 변경됨"))) }
