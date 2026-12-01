@@ -546,7 +546,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 if (mediaTwoPass && streamingPass != null) {
                     val detected = result?.second.orEmpty()
                     // Do not re-label a whole accumulated multilingual stream after a language change.
-                    if (confirmedLanguage.isNotBlank() && detected.isNotBlank() && detected != confirmedLanguage) suppressStreamingPass()
+                    if (confirmedLanguage.isNotBlank() && detected != confirmedLanguage) suppressStreamingPass()
                     confirmedLanguage = if (streamingSuppressed) "" else detected
                     languageCheckedAt = liveSize
                     if (result != null && (streamingSuppressed || confirmedLanguage !in MEDIA_LANGUAGES || streamingText.isBlank())) publishInterim(result)
