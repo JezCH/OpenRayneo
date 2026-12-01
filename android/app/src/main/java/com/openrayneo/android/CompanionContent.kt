@@ -506,8 +506,11 @@ internal class CompanionContent(private val context: Context, private val reques
         val message = "홈: $homeText · 도시: $cityText" +
             (if (cities != null) " · 도시 ID ${if (identityReadBack) "재조회 일치" else "미확인"}" else "") +
             (if (config.isFailure) " · Dashboard 조회 실패" else "") + " · 실제 안경 표시 확인 필요"
+        val noConfiguredCities = cityRequested && cities == null && config.getOrNull()?.let { snapshot ->
+            runCatching { cityIDs(snapshot).isEmpty() }.getOrDefault(false)
+        } == true
         val complete = config.isSuccess && home?.isFailure != true && cities?.isFailure != true &&
-            (!cityRequested || cities != null && identityReadBack)
+            (!cityRequested || noConfiguredCities || cities != null && identityReadBack)
         return JSONObject().put("sent", "weather").put("complete", complete)
             .put("homeResult", home?.getOrNull() ?: JSONObject.NULL)
             .put("cityResult", cities?.getOrNull() ?: JSONObject.NULL)
