@@ -54,6 +54,11 @@ internal class LiveTranslator(
     private var autoKoreanSession: String? = null
     val automaticKoreanCaptions get() = active && autoKoreanSession != null
     private var autoKoreanPartial = false
+    private var autoDraftLanguage = ""
+    private var autoDraftText = ""
+    private var autoDraftSubmitted = ""
+    private var autoDraftAt = 0L
+    private var autoDraftShownFor = 0L
     private var mediaTranslate = false
     private var mediaLanguage = "en"
     private var mediaFinalSource = ""
@@ -179,6 +184,7 @@ internal class LiveTranslator(
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
         autoKoreanSession = if (autoKorean) mediaId ?: java.util.UUID.randomUUID().toString() else null
         autoKoreanPartial = false
+        resetAutoDraft(); autoDraftAt = 0L; autoDraftShownFor = 0L
         mediaTranslate = translateMedia && !autoKorean
         mediaLanguage = mediaSourceLanguage
         mediaFinalSource = ""; mediaFinalTarget = ""; mediaRenderedSequence = 0
@@ -237,6 +243,7 @@ internal class LiveTranslator(
         autoKoreanSession?.let(mediaTranslation::end)
         autoKoreanSession = null
         autoKoreanPartial = false
+        resetAutoDraft(); autoDraftAt = 0L; autoDraftShownFor = 0L
         if (oldMedia != null) mediaTranslation.end(oldMedia)
         conversationTranslationId?.let(mediaTranslation::end)
         conversationTranslationId = null
@@ -301,11 +308,17 @@ internal class LiveTranslator(
                     }
                     next.detectedInterim = { text, lang ->
                         main.post {
-                            if (epoch == roundEpoch && token == generation && active && autoKoreanSession != null && lang == "ko") {
-                                diagnosticPartialSeen = true
-                                autoKoreanPartial = true
-                                heard()
-                                show("한국어 자막", clip(text, TARGET_LIMIT), false)
+                            if (epoch == roundEpoch && token == generation && active && autoKoreanSession != null) {
+                                if (lang == "ko") {
+                                    resetAutoDraft()
+                                    diagnosticPartialSeen = true
+                                    autoKoreanPartial = true
+                                    heard()
+                                    show("한국어 자막", clip(text, TARGET_LIMIT), false)
+                                } else if (mediaSessionId != null) {
+                                    if (lang in setOf("en", "ja", "zh")) offerAutoDraft(token, epoch, text, lang)
+                                    else resetAutoDraft()
+                                }
                             }
                         }; Unit
                     }
@@ -323,6 +336,7 @@ internal class LiveTranslator(
         synchronized(this) {
             if (token != generation || epoch != roundEpoch || !active) return
             roundEpoch++ // Invalidate duplicate terminal and late transcript callbacks before cancel().
+            resetAutoDraft()
             asr?.cancel(); asr = null
         }
         if (keywordWakeOptions != null) {
@@ -389,6 +403,41 @@ internal class LiveTranslator(
         render()
     }
 
+    private fun resetAutoDraft() {
+        autoDraftLanguage = ""; autoDraftText = ""; autoDraftSubmitted = ""
+    }
+
+    /** Use only a prefix agreed by successive hypotheses, never the provisional last word.
+     * CJK drafts require a punctuation boundary to avoid cutting a word/phrase arbitrarily.
+     * SenseVoice uses a rolling window: if the prefix shifts, start agreement again. */
+    private fun offerAutoDraft(token: Int, epoch: Int, text: String, language: String) {
+        val id = autoKoreanSession ?: return
+        val current = text.trim()
+        val previous = autoDraftText.takeIf { autoDraftLanguage == language }.orEmpty()
+        if (autoDraftLanguage != language || !current.startsWith(autoDraftSubmitted)) autoDraftSubmitted = ""
+        autoDraftLanguage = language
+        autoDraftText = current
+        val shared = previous.commonPrefixWith(current)
+        val boundary = shared.indexOfLast { it in ".,!?;:，。！？；、" || (language == "en" && it.isWhitespace()) }
+        if (boundary < 0) return
+        val prefix = shared.take(boundary + 1).trim()
+        if (prefix.length < (if (language == "en") 24 else 12) || prefix == autoDraftSubmitted) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - autoDraftAt < 1200L) return
+        val utterance = latestFinal + 1
+        if (mediaTranslation.submitAutoDraft(id, language, prefix) { result ->
+                if (!active || token != generation || epoch != roundEpoch || autoKoreanSession != id ||
+                    latestFinal + 1 != utterance || autoDraftLanguage != language ||
+                    !autoDraftText.startsWith(prefix) || autoDraftSubmitted != prefix) return@submitAutoDraft
+                val translated = result.getOrNull()?.takeIf { it.isNotBlank() } ?: return@submitAutoDraft
+                autoDraftShownFor = utterance
+                show("한국어 자막 · 임시", clip(translated, TARGET_LIMIT), false)
+            }) {
+            autoDraftSubmitted = prefix
+            autoDraftAt = now
+        }
+    }
+
     private fun finished(token: Int, text: String, detectedLanguage: String? = null) {
         if (token != generation || !active) return
         if (mediaSessionId != null && text.isNotBlank()) { mediaFinalCount++; changed() }
@@ -399,6 +448,7 @@ internal class LiveTranslator(
             if (text.isBlank()) return
             diagnosticFinalSeen = true
             autoKoreanPartial = false
+            resetAutoDraft()
             val sequence = ++latestFinal
             val language = detectedLanguage.orEmpty()
             if (language == "ko" || (language.isBlank() && isKorean(text))) {
@@ -413,7 +463,7 @@ internal class LiveTranslator(
                 return
             }
             val accepted = mediaTranslation.submitAuto(autoId, language, text) { result ->
-                if (token != generation || !active || autoKoreanSession != autoId || sequence <= mediaRenderedSequence || autoKoreanPartial) return@submitAuto
+                if (token != generation || !active || autoKoreanSession != autoId || sequence <= mediaRenderedSequence || autoKoreanPartial || autoDraftShownFor > sequence) return@submitAuto
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() }
                 if (translated != null) {
                     mediaRenderedSequence = sequence

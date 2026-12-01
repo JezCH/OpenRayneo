@@ -7,7 +7,7 @@ import android.os.SystemClock
 import io.github.ngoroth.offlinetranslator.mozilla.MozillaNativeRuntime
 import java.util.concurrent.Executors
 
-/** Main-thread session owner, one native worker. One in-flight and one latest pending final.
+/** Main-thread session owner, one native worker. One in-flight and one latest pending final; speculative drafts are idle-only.
  * Model preparation reads the APK's bundled assets, never a network.
  */
 internal class MediaLocalTranslation(context: Context, private val main: Handler, private val changed: () -> Unit) {
@@ -21,7 +21,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     private val lock = Any()
     private var pending: Job? = null
     private var draining = false
-    private data class Job(val id: String, val steps: List<String>, val text: String, val callback: (Result<String>) -> Unit)
+    private data class Job(val id: String, val steps: List<String>, val text: String, val callback: (Result<String>) -> Unit, val draft: Boolean = false)
     var state = LocalMediaTranslationState(); private set
 
     fun prepare(language: String) {
@@ -103,13 +103,27 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         if (detected !in setOf("en", "ja", "zh")) return false
         return enqueue(id, MediaTranslationRoute.AUTO, MediaTranslationRoute.steps(detected), text, callback)
     }
+    /** Best effort only: never queue a draft behind a final or another draft. A final can replace
+     * an unstarted draft; an executing native call cannot be preempted safely. */
+    fun submitAutoDraft(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean {
+        if (detected !in setOf("en", "ja", "zh") || closed || activeSession != id ||
+            !state.readyFor(MediaTranslationRoute.AUTO) || text.isBlank()) return false
+        synchronized(lock) {
+            if (draining || pending != null) return false
+            pending = Job(id, MediaTranslationRoute.steps(detected), text, callback, draft = true)
+            draining = true
+        }
+        worker.execute(::drain)
+        return true
+    }
+
     private fun enqueue(id: String, language: String, steps: List<String>, text: String, callback: (Result<String>) -> Unit): Boolean {
         if (closed || activeSession != id || !state.readyFor(language) || text.isBlank()) return false
         val job = Job(id, steps, text, callback)
         val skipped: Boolean
         var schedule = false
         synchronized(lock) {
-            skipped = pending != null
+            skipped = pending?.draft == false
             pending = job
             if (!draining) { draining = true; schedule = true }
         }
@@ -148,7 +162,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
                     publish(state.copy(phase = LocalMediaTranslationPhase.ERROR, detail = "내장 번역 오류 · 원문 표시 유지, 모델 다시 준비 필요"))
                 }
                 if (activeSession != job.id || cancelled) return@post
-                if (result.isSuccess) publish(state.copy(completed = state.completed + 1, lastMs = elapsed, detail = if (state.language == MediaTranslationRoute.BILINGUAL) "기기 내장 한영 통역" else "기기 내장 한국어 번역"))
+                if (result.isSuccess && !job.draft) publish(state.copy(completed = state.completed + 1, lastMs = elapsed, detail = if (state.language == MediaTranslationRoute.BILINGUAL) "기기 내장 한영 통역" else "기기 내장 한국어 번역"))
                 job.callback(result)
             }
         }
