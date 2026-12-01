@@ -77,6 +77,40 @@ def prepare(cache, output, abis):
         manifest = json.loads((buildroot / "tools/android/mozilla-native-tools.json").read_text())
         if manifest["mozilla_commit"] != "8eada038fd45bbf6fa58a412b22f80c79887fabc":
             raise RuntimeError("Mozilla source revision mismatch")
+        # The extracted pinned helper fetches CMake/Ninja from GitHub release URLs.
+        # Its one-shot downloader can follow a cached, expired signed redirect.
+        # Keep the upstream cache filename and SHA-256 verification; only refresh
+        # the original download URL after a transport failure.
+        original_download = helper.download
+
+        def download_tool(spec, tool_cache):
+            try:
+                return original_download(spec, tool_cache)
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+                if not spec["url"].startswith("https://github.com/"):
+                    raise
+                print(f"Pinned tool fetch failed: {type(error).__name__}; refreshing release redirect", flush=True)
+            target = tool_cache / "archives" / spec["url"].rsplit("/", 1)[1]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            partial = target.with_suffix(target.suffix + ".partial")
+            for attempt in range(1, 3):
+                url = spec["url"] + "?openrayneo_retry=" + str(time.time_ns())
+                try:
+                    request = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+                    with urllib.request.urlopen(request, timeout=90) as response, partial.open("wb") as output:
+                        shutil.copyfileobj(response, output, 1024 * 1024)
+                    if sha256(partial) != spec["sha256"] or ("bytes" in spec and partial.stat().st_size != spec["bytes"]):
+                        raise RuntimeError("Pinned tool archive integrity mismatch")
+                    partial.replace(target)
+                    return target
+                except (urllib.error.URLError, TimeoutError, ConnectionError):
+                    if attempt == 2:
+                        raise
+                    time.sleep(attempt)
+                finally:
+                    partial.unlink(missing_ok=True)
+
+        helper.download = download_tool
         ndk, cmake_home, ninja_home = [helper.tool(manifest[k], cache, None) for k in ("ndk", "cmake", "ninja")]
         cmake = cmake_home / "bin/cmake"
         ninja = ninja_home / "ninja"
