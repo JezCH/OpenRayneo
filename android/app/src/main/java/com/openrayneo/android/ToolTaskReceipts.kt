@@ -42,7 +42,8 @@ internal class ToolTaskReceipts(
         val name: String,
         val screen: TaskReceiptBook.Screen,
         val createdAt: Long,
-        val updatedAt: Long
+        val updatedAt: Long,
+        val delivery: TaskReceiptBook.Delivery = TaskReceiptBook.Delivery.PENDING
     ) {
         /** Fixed guidance per screen word: never a copied server message. */
         val detail: String get() = when (screen) {
@@ -52,7 +53,8 @@ internal class ToolTaskReceipts(
             TaskReceiptBook.Screen.APPROVAL_REQUIRED -> "승인을 기다리고 있습니다"
             TaskReceiptBook.Screen.FAILED -> "실패했습니다 · 기기 상태를 다시 확인하세요"
             TaskReceiptBook.Screen.NEEDS_INPUT -> "사용자 확인이나 할당량을 기다리고 있습니다"
-            else -> ""
+            // A call can succeed and still never reach the device (a refused notification).
+            else -> if (delivery == TaskReceiptBook.Delivery.FAILED) "기기로 전송되지 않았습니다" else ""
         }
 
         /** The state word the existing HTTP task API has always used, kept for its callers. */
@@ -173,7 +175,8 @@ internal class ToolTaskReceipts(
         name = receipt.contextId.substringAfter(':', receipt.contextId),
         screen = book.screen(receipt),
         createdAt = receipt.createdAt,
-        updatedAt = receipt.updatedAt
+        updatedAt = receipt.updatedAt,
+        delivery = receipt.delivery
     )
 
     companion object {

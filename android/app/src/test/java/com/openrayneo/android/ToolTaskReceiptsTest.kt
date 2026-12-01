@@ -174,6 +174,18 @@ class ToolTaskReceiptsTest {
         assertNull(ToolTaskReceipts.deliveryOf(null))
     }
 
+    @Test fun aRefusedNotificationIsAFailedDeliveryAndSaysSo() {
+        val receipts = runner()
+        receipts.admit("req-notify-00001", ToolTaskReceipts.Channel.EXTERNAL_AGENT, "show_notification",
+            JSONObject().put("title", "t").put("body", "b"), now + 40_000)
+        receipts.started("req-notify-00001")
+        receipts.completed("req-notify-00001", JSONObject().put("queued", false))
+        val row = receipts.row("req-notify-00001")!!
+        assertEquals(TaskReceiptBook.Screen.COMPLETED, row.screen)
+        assertEquals(TaskReceiptBook.Delivery.FAILED, row.delivery)
+        assertEquals("기기로 전송되지 않았습니다", row.detail)
+    }
+
     @Test fun aFailedApprovedCallIsUnknownBecauseItMayHaveReachedTheDevice() {
         val receipts = runner()
         admitted(receipts, approvalMs = 40_000)
@@ -295,5 +307,4 @@ class ToolTaskReceiptsTest {
     }
 
     private fun screenRow(screen: TaskReceiptBook.Screen) = ToolTaskReceipts.Row(
-        id = "task-1", name = "todo_add", screen = screen, createdAt = now, updatedAt = now)
-}
+        id = "task-1", name = "todo_add", screen = screen, createdAt = now, updatedAt = now)}
