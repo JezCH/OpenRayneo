@@ -8,8 +8,29 @@ voice_libs="$repo_dir/android/app/libs"
 mkdir -p "$voice_assets" "$voice_libs"
 fetch() {
     if [ ! -s "$2" ]; then
-        curl -fL --silent --show-error "$1" -o "$2.part"
-        mv "$2.part" "$2"
+        # GitHub release redirects can expire in intermediary caches (HTTP 618).
+        # Retry the same release asset with a fresh request, never promote a
+        # partial file, and leave the existing build validation in place.
+        attempt=1
+        while :; do
+            url="$1"
+            if [ "$attempt" -gt 1 ]; then
+                url="$1?openrayneo_retry=$(date +%s)-$-$attempt"
+            fi
+            printf 'Fetching %s (attempt %s/3)\n' "$(basename "$2")" "$attempt" >&2
+            rm -f "$2.part"
+            if curl -fL --silent --show-error --connect-timeout 30 --max-time 300 "$url" -o "$2.part" && [ -s "$2.part" ]; then
+                mv "$2.part" "$2"
+                break
+            fi
+            rm -f "$2.part"
+            if [ "$attempt" -ge 3 ]; then
+                printf 'Failed to fetch %s from its pinned release URL\n' "$(basename "$2")" >&2
+                return 1
+            fi
+            sleep "$attempt"
+            attempt=$((attempt + 1))
+        done
     fi
 }
 if [ "${OPENRAYNEO_VOICE_MODELS_ONLY:-0}" != 1 ]; then

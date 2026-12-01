@@ -95,8 +95,11 @@ internal class ConversationController(private val context: Context, private val 
     private var nativePartialPending = false
     private var nativePartialAt = 0L
     private var nativeFinalHoldUntil = 0L
+    private val nativeSpeechChannels = mutableSetOf<Int>()
+    private var nativeSpeechChangedAt = 0L
     private fun resetNativeRecognition() {
         resetNativeBatch(); nativePartialPending = false; nativePartialAt = 0L; nativeFinalHoldUntil = 0L
+        nativeSpeechChannels.clear(); nativeSpeechChangedAt = 0L
     }
     private fun resetNativeBatch() {
         nativeBatchTimer?.let(worker::removeCallbacks); nativeBatchTimer = null
@@ -296,7 +299,7 @@ internal class ConversationController(private val context: Context, private val 
                     // the next interim/final to arrive rather than executing it.
                     val cap = when (SpeechRounds.engine(config)) {
                         "local" -> 11_500L
-                        "stream", "nemotron" -> 14_500L
+                        "stream", "stream72", "stream174", "nemotron" -> 14_500L
                         else -> Long.MAX_VALUE
                     }
                     nativeFinalHoldUntil = if (end - begin >= cap)
@@ -335,6 +338,16 @@ internal class ConversationController(private val context: Context, private val 
                     drainAgent()
                 }
                 partial?.invoke(text, wake)
+            }
+        } }, if (state.source != ConversationSource.NATIVE || wake == null) null else { speaking -> worker.post {
+            if (token == generation && epoch == asrEpoch && state.running && wake == roundId &&
+                activeASR[channel] === round) {
+                val changed = if (speaking) nativeSpeechChannels.add(channel) else nativeSpeechChannels.remove(channel)
+                if (changed) {
+                    nativeSpeechChangedAt = android.os.SystemClock.elapsedRealtime()
+                    if (nativeBatchWake == wake) nativeBatchChange = nativeSpeechChangedAt
+                    drainAgent()
+                }
             }
         } })
         rounds[round] = info; activeASR[channel] = round; round.start()
@@ -441,13 +454,15 @@ internal class ConversationController(private val context: Context, private val 
             // Never execute an earlier sentence while a subsequent interim
             // result is unresolved. Fail closed instead of dispatching a
             // truncated command if recognition stalls or exceeds the limit.
-            if (nativePartialPending && (now - nativePartialAt >= 8_000L || now - nativeBatchStart >= 60_000L)) {
+            val decision = NativeSpeechEndpoint.decide(now, nativeBatchStart, nativeBatchChange,
+                nativePartialPending, nativePartialAt, nativeSpeechChannels.isNotEmpty(),
+                nativeSpeechChangedAt, nativeFinalHoldUntil)
+            if (decision.expired) {
                 pendingAgent.clear(); resetNativeRecognition()
                 pauseLive("음성 질문의 마지막 문장 인식이 완료되지 않았습니다. 다시 질문해 주세요")
                 return
             }
-            val readyAt = if (nativePartialPending) minOf(nativePartialAt + 8_000L, nativeBatchStart + 60_000L)
-                else maxOf(nativeBatchChange + 650L, nativeFinalHoldUntil)
+            val readyAt = decision.readyAt
             val delay = readyAt - now
             if (delay > 0L) {
                 nativeBatchTimer?.let(worker::removeCallbacks)
