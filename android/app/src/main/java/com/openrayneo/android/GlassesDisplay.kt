@@ -5,6 +5,32 @@ package com.openrayneo.android
 import org.json.JSONObject
 import java.util.UUID
 
+/** Keep at most the newest unsent final and the newest live hypothesis.
+ * Only native subtitle sessions opt in; other pages still use latest-wins.
+ * No dwell timer or growing backlog: a newer final supersedes the old one. */
+internal class PendingDisplayContent {
+    private var latest: PageContent? = null
+    private var deferredFinal: PageContent? = null
+
+    /** Returns true when a live hypothesis would otherwise erase an unsent final. */
+    fun offer(content: PageContent, retainFinal: Boolean): Boolean {
+        val retained = if (retainFinal && !content.final && content.text.isNotBlank())
+            latest?.takeIf { it.final && it.text.isNotBlank() } else null
+        if (!retainFinal || content.final || content.text.isBlank()) deferredFinal = null
+        else if (retained != null) deferredFinal = retained
+        latest = content
+        return retained != null
+    }
+
+    fun take(): PageContent? {
+        deferredFinal?.let { deferredFinal = null; return it }
+        return latest.also { latest = null }
+    }
+
+    fun discardDeferredFinal() { deferredFinal = null }
+    fun clear() { latest = null; deferredFinal = null }
+}
+
 /** Protocol executor. It reports facts; only GlassesCoordinator chooses pages. */
 internal class GlassesDisplay(
     private val write: (ByteArray, (Result<Unit>) -> Unit) -> Unit,
@@ -39,7 +65,7 @@ internal class GlassesDisplay(
     private var failed = false
     private var navigationFrameSent = false
     private var sequence = 0x4000
-    private var pending: PageContent? = null
+    private val pending = PendingDisplayContent()
     private var lastWritten: PageContent? = null
     private val recentAudioSequences = ArrayDeque<Long>()
     private var audioReported = false
@@ -53,7 +79,7 @@ internal class GlassesDisplay(
         validate(next.mode, next.content)
         session = next
         val id = next.nativeSubtitle?.sid ?: next.nativeHint?.sid ?: UUID.randomUUID().toString().replace("-", "")
-        sid = id; pending = next.content
+        sid = id; pending.offer(next.content, retainFinal = next.nativeSubtitle != null)
         val incoming = next.nativeSubtitle?.takeUnless { it.phoneOriginated }?.reply() ?: next.nativeHint?.reply()
         if (incoming != null) {
             val ownerGeneration = generation
@@ -99,7 +125,8 @@ internal class GlassesDisplay(
         val active = session ?: return
         if (active.id != id || failed) return
         validate(active.mode, content)
-        pending = content
+        if (pending.offer(content, retainFinal = active.nativeSubtitle != null && !nativePaused))
+            diagnostic("subtitle-final-retained")
         flush()
     }
 
@@ -155,6 +182,8 @@ internal class GlassesDisplay(
                     8, 12 -> if (accepted) {
                         if (!nativePaused) {
                             nativePaused = true
+                            // Do not replay a saved final backlog after the peer resumes.
+                            pending.discardDeferredFinal()
                             discardEarlyAudio()
                             cancel(settle)
                             settled = false
@@ -244,13 +273,16 @@ internal class GlassesDisplay(
 
     private fun flush() {
         if (!accepted || !settled || writing || failed || nativePaused) return
-        val content = pending ?: return
         val id = sid ?: return
         val active = session ?: return
-        pending = null
-        if (content == lastWritten || (active.nativeSubtitle != null && content.text.isBlank()) ||
-            (active.nativeHint != null && content.text.isBlank() && content.answer.isNullOrBlank())) return
+        // A retained duplicate or blank must not strand a newer queued update.
+        var content = pending.take() ?: return
+        while (content == lastWritten || (active.nativeSubtitle != null && content.text.isBlank()) ||
+            (active.nativeHint != null && content.text.isBlank() && content.answer.isNullOrBlank())) {
+            content = pending.take() ?: return
+        }
         writing = true
+        val ownerGeneration = generation
         val text = (if (active.mode == PageMode.NAVIGATION && navigationFrameSent) "\u3000" else "") + content.text
         val payload = if (active.mode == PageMode.NAVIGATION) NavigationFrame.result(id, text)
             else if (active.nativeSubtitle != null) JSONObject().put("sid", id).put("mode", 3).put("status", if (content.final) 1 else 0)
@@ -258,13 +290,13 @@ internal class GlassesDisplay(
             else JSONObject().put("sid", id).put("mode", 4).put("status", 1).put("content", JSONObject()
                 .put("source_transcript", text).put("target_translation", content.answer.orEmpty()).put("keyword_info", JSONObject.NULL).put("label", 0))
         send(protocol(active), 5, payload) { result ->
-            if (sid != id) return@send
+            if (generation != ownerGeneration || sid != id) return@send
             writing = false
             if (result.isSuccess) {
                 lastWritten = content
                 if (active.mode == PageMode.NAVIGATION) navigationFrameSent = true
                 signal(active.id, PageSignal.Written(content))
-                flush()
+                if (generation == ownerGeneration && sid == id) flush()
             } else fail("표시 업데이트 실패: ${result.exceptionOrNull()?.message}")
         }
     }
@@ -290,7 +322,7 @@ internal class GlassesDisplay(
         generation++
         cancel(timeout); cancel(settle)
         session = null; sid = null; audioAccepted = false; accepted = false; settled = false; writing = false; failed = false
-        navigationFrameSent = false; pending = null; lastWritten = null
+        navigationFrameSent = false; pending.clear(); lastWritten = null
         nativePaused = false
         discardEarlyAudio()
         recentAudioSequences.clear(); audioReported = false; unmatchedAudioReported = false
