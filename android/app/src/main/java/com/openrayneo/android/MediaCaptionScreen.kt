@@ -151,7 +151,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     Note((if (capture.options.backend == MediaCaptionBackend.SHIZUKU) "화면 공유 없는 재생음" else "휴대폰 재생음 · Android 승인") +
                         " · " + labels.first { it.first == capture.options.language }.second +
                         if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
-                    Note("재생음: " + if (capture.heardNonzero) "감지됨" else "재생음 대기")
+                    Note("재생음: " + when {
+                        capture.phase == MediaCapturePhase.STARTING -> "첫 PCM 수신 대기"
+                        capture.heardNonzero -> "감지됨"
+                        capture.samples > 0 -> "PCM 수신 · 무음"
+                        else -> "재생음 대기"
+                    })
                     if (!capture.heardNonzero && capture.samples >= 80_000) Note("오디오가 무음입니다. 실제 재생 여부, 재생 앱의 캡처 제한 및 시스템 승인 범위를 확인하세요.")
                     Note(s.mediaAsrStatus)
                     Note("확정 인식: ${s.mediaFinalCount}문장 · 번역: ${mt.completed}문장")

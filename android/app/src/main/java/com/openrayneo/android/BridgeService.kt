@@ -3417,7 +3417,7 @@ internal class BridgeService : Service() {
             checkNotNull(startForegroundService(MediaPlaybackCaptureService.startIntent(this, id, options, resultCode, consent)))
             mediaCaptureTimeout = Runnable {
                 if (mediaCaptionState.id == id && mediaCaptionState.phase == MediaCapturePhase.STARTING)
-                    stopMediaCaption("미디어 캡처 시작 시간이 초과되었습니다.")
+                    stopMediaCaption("15초 동안 내부 재생음 PCM을 받지 못했습니다. 캡처 승인·재생 앱·기기 호환성을 확인하세요.")
             }.also { main.postDelayed(it, 15_000) }
             notifyUI()
         } catch (error: Exception) {
@@ -4270,6 +4270,11 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} coreRead=${nativeNavCoreReadbackFinished} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
             diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} media=${mediaCaptionState.phase} mediaPCM=${mediaCaptionState.samples > 0} mediaFinal=${translator.mediaFinalCount > 0}", true)
+            val media = mediaCaptionState
+            if (media.busy || media.phase == MediaCapturePhase.ERROR || media.samples > 0) {
+                val mt = translator.mediaTranslation.state
+                diagnosticEvent("media-caption", "backend=${media.options.backend} scope=${media.options.scope} phase=${media.phase} language=${media.options.language} autoKorean=${media.options.translateToKorean} pcmSeconds=${media.samples / 16000} acceptedSeconds=${(media.samples - media.dropped).coerceAtLeast(0) / 16000} firstPcmMs=${media.firstPcmMs ?: -1} nonzero=${media.heardNonzero} finalCount=${translator.mediaFinalCount} mtPhase=${mt.phase} mtCompleted=${mt.completed} mtSkipped=${mt.skipped}", true)
+            }
             diagnosticEvent("ai", "phoneRunning=${agent.running} computerRunning=${codex.running} voicePending=$voiceAiPending hintPending=${pendingNativeHint != null} stream=${realtimeStreamId != null} preview=${realtimePreviewRequest != 0L} answerPresent=${state.answer != null}", true)
         }
     }

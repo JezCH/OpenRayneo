@@ -224,7 +224,6 @@ internal class MediaPlaybackCaptureService : Service() {
 
     private fun pumpAudio(owner: BridgeService, session: String, read: (ShortArray) -> Int) {
         val started = SystemClock.elapsedRealtime()
-        main.post { if (!finished && !stopping) owner.mediaCaptureStarted(session) }
         val pcm = ShortArray(CHUNK)
         var samples = 0L
         var dropped = 0L
@@ -244,7 +243,10 @@ internal class MediaPlaybackCaptureService : Service() {
                 }
                 Thread.sleep(10); continue
             }
-            if (firstPcm == null) firstPcm = now - started
+            if (firstPcm == null) {
+                firstPcm = now - started
+                main.post { if (!finished && !stopping) owner.mediaCaptureStarted(session) }
+            }
             samples += count
             var energy = 0.0
             for (i in 0 until count) { val v = pcm[i] / 32768.0; energy += v * v }
