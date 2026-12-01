@@ -157,7 +157,10 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                     if (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending) pendingNavigation = key
                     else model.attempt { model.service().followNavigation(key) }
                 }, { devices = true })
-                "translation", "media-captions", "captions" -> RealtimeCaptionScreen(model, actions.mediaCaption, { openRoute("voice-asr") }, { devices = true })
+                "translation", "media-captions", "captions", "caption-media-start", "caption-ambient-start", "caption-bilingual-start" -> RealtimeCaptionScreen(
+                    model, actions.mediaCaption, { openRoute("voice-asr") }, { devices = true },
+                    initialInput = if (route == "caption-media-start") "media" else "ambient",
+                    initialOutput = if (route == "caption-bilingual-start") "translated" else "korean")
                 "korean-wake" -> KoreanWakeScreen(model, { openRoute("voice-asr") }, { openRoute("device-settings") })
                 "korean-glyphs" -> KoreanGlyphScreen(model)
                 "phone-notifications" -> PhoneNotificationScreen(model, actions)
@@ -704,7 +707,7 @@ private fun NavigationScreen(
         val showSetup = setupExpanded || s.nativePresetPending
         if (showSetup) Note("편집값은 이 화면에서만 유지됩니다. 화면을 나가기 전에 저장하세요.")
         NativeNavigationPresetSettings(model, visible = showSetup)
-        OfflineNativeRoutingSettings(model, visible = showSetup)
+        OfflineNativeRoutingSettings(model, actions, visible = showSetup)
         NaverPlaceLookupSettings(model, visible = showSetup)
         if (showSetup) {
             ContentCard {
@@ -814,7 +817,7 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
     val s = model.state
     val idle = s.available && !s.nativeStartTestPending && !model.kakaoProviderCheckBusy
     val unchanged = saved?.let { it.enabled == enabled && it.key == key.trim() } == true
-    var providerExpanded by rememberSaveable { mutableStateOf(false) }
+    var providerExpanded by rememberSaveable { mutableStateOf(saved?.configured != true) }
     ContentCard {
         Text("카카오맵 순정 도보 내비", style = MaterialTheme.typography.titleMedium)
         Note("실제 도보 경로와 GPS로 안경에 경로선을 표시합니다. 배경지도 없음.")
@@ -881,12 +884,13 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
 }
 
 @Composable
-private fun OfflineNativeRoutingSettings(model: AppModel, visible: Boolean = true) {
+private fun OfflineNativeRoutingSettings(model: AppModel, actions: UiActions, visible: Boolean = true) {
     val context = model.getApplication<android.app.Application>()
     var saved by remember { mutableStateOf(runCatching { OfflineNativeRouteSettings.read(context) }.getOrNull()) }
     var enabled by remember { mutableStateOf(saved?.enabled == true) }
     var home by remember { mutableStateOf(saved?.home.orEmpty()) }
     var company by remember { mutableStateOf(saved?.company.orEmpty()) }
+    var destination by remember { mutableStateOf("") }
     if (!visible) return
     val wireReady = runCatching { model.service().nativeOfflineWireAvailable }.getOrDefault(false)
     ContentCard {
@@ -912,6 +916,17 @@ private fun OfflineNativeRoutingSettings(model: AppModel, visible: Boolean = tru
         Note(if (wireReady)
             "안경의 집·회사 메뉴를 사용하려면 위의 순정 목적지 동기화도 완료해야 합니다. 도보 경로만 계산하며 기존 네이버 목적지와 설정은 그대로 유지됩니다."
             else "순정 이동수단·안내 상태의 정확한 통신값이 확인되기 전에는 활성화할 수 없습니다.")
+        val unchanged = saved?.let { it.enabled == enabled && it.home == home.trim() && it.company == company.trim() } == true
+        val s = model.state
+        val canResolve = saved?.resolve(destination.trim()) != null
+        TextButton(onClick = actions.locationPermission) { Text("정확한 위치 권한 허용") }
+        OutlinedTextField(destination, { destination = it }, label = { Text("집·회사 또는 도착 위도, 경도") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !s.nativeStartTestPending)
+        Note("현재 GPS 위치에서 출발합니다. 카카오가 선택되어 있으면 먼저 카카오 선택을 해제하세요.")
+        ToolButton(onClick = { model.attempt { model.service().startBRouterNativeNavigation(destination) } },
+            enabled = wireReady && s.available && unchanged && canResolve && !s.nativeStartTestPending,
+            modifier = Modifier.fillMaxWidth()) { Text("BRouter 도보 안내 시작") }
+        Note(s.nativeStartTestStatus.ifBlank { "연결 및 경로 준비 대기" })
     }
 }
 
@@ -957,7 +972,7 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
                 ToolButton(onClick = { model.attempt {
                     model.stopOfflineTracking()
                     model.service().startCalculatedOfflineNativeRoute(offline)
-                } }, enabled = wireReady && model.state.nativeStartTestCanRun &&
+                } }, enabled = wireReady && model.state.nativeRouteCanPrepare &&
                     !model.state.nativeStartTestPending && !model.walkingCourseBusy && !model.offlineProgressBusy,
                     modifier = Modifier.fillMaxWidth()) { Text("계산한 경로로 안경 순정 도보 내비 시작") }
                 Note(if (wireReady)

@@ -3,8 +3,10 @@ package com.openrayneo.android
 
 internal object MediaTranslationRoute {
     const val BILINGUAL = "ko-en-bidi"
+    const val AUTO = "auto"
     fun steps(language: String): List<String> = when (language) {
         BILINGUAL -> listOf("en-ko", "ko-en")
+        AUTO -> listOf("en-ko", "ja-en", "zh-en")
         "ko" -> emptyList()
         "en" -> listOf("en-ko")
         "ja" -> listOf("ja-en", "en-ko")
