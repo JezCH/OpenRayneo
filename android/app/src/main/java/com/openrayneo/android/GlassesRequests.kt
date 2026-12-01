@@ -81,7 +81,7 @@ internal class GlassesRequests(private val main: Handler,
             it in setOf("dashboard_config", "current_weather_update", "weather_update")
         } else null
         val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1), window, weatherCommand,
-            RequestCorrelation.Key(protocol, type))
+            RequestCorrelation.Key(protocol, type, weatherCommand))
         check(main.post {
             if (!window.valid(generation)) {
                 trace(operation, "cancel-before-send", "reason=expired-or-link-or-permission")

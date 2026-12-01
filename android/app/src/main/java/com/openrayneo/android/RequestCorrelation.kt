@@ -34,8 +34,9 @@ package com.openrayneo.android
  */
 internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
 
-    /** What a reply can be confused with: one protocol and one requested type. */
-    data class Key(val protocol: Int, val type: Int)
+    /** Launcher type 18 multiplexes different commands; their type 19
+     * replies echo cmd. Only attempts with the same matcher can be ambiguous. */
+    data class Key(val protocol: Int, val type: Int, val command: String? = null)
 
     enum class Decision {
         /** No unanswered attempt of this request: the reply belongs to the waiting attempt. */
