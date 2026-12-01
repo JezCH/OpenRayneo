@@ -77,7 +77,8 @@ internal object KakaoWalkingRoute {
         val connection = URL("https://dapi.kakao.com/$path?$suffix").openConnection() as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 7_000; connection.readTimeout = 7_000
+            connection.connectTimeout = NativeRoutePreparationTiming.HTTP_TIMEOUT_MS
+            connection.readTimeout = NativeRoutePreparationTiming.HTTP_TIMEOUT_MS
             connection.requestMethod = "GET"
             connection.setRequestProperty("Authorization", "KakaoAK $key")
             val status = connection.responseCode

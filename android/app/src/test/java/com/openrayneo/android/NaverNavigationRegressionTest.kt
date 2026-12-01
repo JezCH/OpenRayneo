@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NaverNavigationRegressionTest {
+    @Test fun routePreparationDeadlineCoversSequentialProviderStages() {
+        val timing = NativeRoutePreparationTiming
+        val brouter = timing.GPS_WAIT_MS + timing.BIND_WAIT_MS + timing.BROUTER_SECONDS * 1000L
+        val kakao = timing.GPS_WAIT_MS + 4L * timing.HTTP_TIMEOUT_MS
+        assertTrue(timing.TOTAL_MS > brouter)
+        assertTrue(timing.TOTAL_MS > kakao)
+        assertEquals(55_000L, timing.TOTAL_MS)
+        assertEquals(55_100L, timing.deadline(100L))
+    }
+
     @Test fun nativeStartWaitsForRealCurrentHostRegistry() {
         val startup = NativeNavigationStartup
         assertTrue(startup.hostRegistered(true, true, false, false))
