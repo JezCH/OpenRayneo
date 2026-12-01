@@ -1572,7 +1572,7 @@ internal class BridgeService : Service() {
         conversations.partial = { text, wake -> main.post { voiceTransport.partial(text, wake) } }
         recordSync = RecordSyncServer(settings, conversations.repository, conversations.recordings, main, ::notifyUI)
         migration = RecordMigration(main, conversations.repository, conversations.recordings, ::notifyUI, conversations::refreshRecords)
-        if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start()
+        if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
         voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }
         voiceTransport = GlassesVoiceTransport(connection::sendFrame, ::nativeWake, {
             voiceAudio.stop(); conversations.voiceRoundBoundary(); voiceAudio.start(1); conversations.nextRound()
@@ -4160,6 +4160,7 @@ internal class BridgeService : Service() {
             }
             method == "GET" && path == "/v1/records/sync" -> JSONObject().put("enabled", recordSync.state.enabled).put("port", recordSync.state.port)
                 .put("notice", recordSync.state.notice).put("addresses", org.json.JSONArray(recordSync.addresses()))
+                .put("exposure", if (recordSync.lanExposed) "lan" else "loopback")
             else -> null
         }
     }

@@ -6,12 +6,12 @@
 
 ## 1. 监听面与权限
 
-手机相遇同步默认 `http://<phone>:8767`，必须携带 `Authorization: Bearer <sync-token>`。
-只开放本页的 exchange/audio 两路由；与本机 Agent token 分开，可独立启停和轮换凭据。
-本机 Agent 控制入口仍为 loopback（手机默认 8766），Mac 设备控制 API 也只绑定 loopback。
-不因开启同步而把眼镜控制或人物编辑接口暴露到 LAN。
-当前使用显式可达地址、无云中转；HTTP 凭据只应通过可信本地网络传输。
-手机持久保存两个监听面的启用设置，进程重启恢复此前启用项。
+手机相遇同步默认只绑定 loopback `http://127.0.0.1:8767`，必须携带 `Authorization: Bearer <sync-token>`；
+电脑通过 USB 转发访问（`adb forward tcp:8767 tcp:8767`，与 8766 本机 Agent 相同），与 Mac 端 `peerURL` 的 `http://127.0.0.1:8767` 相容。
+明文 LAN 监听不是默认路径：只在用户在「DSH Go 与外部 Agent → 近距同步」里当次显式开启时绑定 `0.0.0.0`，30 分钟后自动关闭，服务停止或进程结束也随之消失，保存的启用值重启后只恢复 loopback。
+开启和结束 LAN 窗口都会轮换 sync token（窗口内用过的凭据不保留），所以窗口前后都要把新 token 输入 Mac；本机 Agent token 与 sync token 分开，两者可独立启停。
+只开放本页的 exchange/audio 两路由。本机 Agent 控制入口仍为 loopback（手机默认 8766），Mac 设备控制 API 也只绑定 loopback。
+不因开启同步而把眼镜控制或人物编辑接口暴露到 LAN。当前使用显式可达地址、无云中转。
 
 ## 2. 增量交换
 

@@ -3,6 +3,7 @@
 package com.openrayneo.android
 
 import android.os.Handler
+import android.os.SystemClock
 import android.util.Base64
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -14,27 +15,100 @@ import java.net.URLDecoder
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 
-/** Encounter transport adapter. Device tools remain exclusively on the loopback Agent API. */
+/**
+ * Encounter transport adapter. Device tools remain exclusively on the loopback Agent API.
+ *
+ * A08: the listener carries conversations and original audio over plain HTTP, so it binds loopback
+ * by default and only opens the plaintext LAN listener for a session the user explicitly allows.
+ * A saved "enabled" value restores the loopback listener, never a LAN one.
+ */
 internal class RecordSyncServer(private val settings: AppSettings, private val repository: ConversationRepository,
     private val audio: MeetingAudioStore, private val main: Handler, private val changed: () -> Unit) {
     private val network = Executors.newFixedThreadPool(4)
     private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+    private val lanGrant = RecordSyncLanGrant()
     @Volatile private var socket: ServerSocket? = null
+    @Volatile private var exposure = RecordSyncExposure.LOOPBACK
+    @Volatile private var lanExpiresAt: String? = null
     @Volatile private var token = ""
     @Volatile var state = AgentServerState(notice = "근거리 동기화가 꺼져 있음"); private set
+    private val closeLanAt = Runnable { if (exposure == RecordSyncExposure.LAN) dropLan("LAN 노출 시간이 끝나 자동으로 닫힘") }
+
     fun tokenForUser() = token
-    fun addresses(): List<String> = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
-        .filter { !it.isLoopbackAddress && it is java.net.Inet4Address }.map { "http://${it.hostAddress}:${state.port}" }
-    fun start() {
+    val lanExposed: Boolean get() = exposure == RecordSyncExposure.LAN && socket != null
+    fun addresses(): List<String> = when {
+        socket == null -> emptyList()
+        exposure == RecordSyncExposure.LOOPBACK -> listOf("http://${RecordSyncExposurePolicy.LOOPBACK_HOST}:${state.port}")
+        else -> NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
+            .filter { !it.isLoopbackAddress && it is java.net.Inet4Address }.map { "http://${it.hostAddress}:${state.port}" }
+    }
+
+    /** Starts the listener. Only loopback is restored from settings; LAN needs [allowLan] in this session. */
+    fun start(exposure: RecordSyncExposure = RecordSyncExposurePolicy.restoredExposure()) {
         if (socket != null) return
+        require(exposure != RecordSyncExposure.LAN || lanGrant.active(now())) { "LAN 노출은 앱에서 직접 허용해야 합니다" }
         val config = settings.read()
-        token = config.optString("recordSyncToken").ifBlank {
-            Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP or Base64.URL_SAFE)
-        }
-        val server = ServerSocket(config.optInt("recordSyncPort", 8767), 8, InetAddress.getByName("0.0.0.0"))
-        socket = server
+        token = config.optString("recordSyncToken").ifBlank { newToken() }
+        val server = open(exposure, config.optInt("recordSyncPort", 8767))
         config.put("recordSyncToken", token).put("recordSyncEnabled", true); settings.save(config)
-        state = AgentServerState(true, server.localPort, "컴퓨터 근거리 동기화 대기 중 · 오디오는 필요할 때만 전송"); changed()
+        if (exposure == RecordSyncExposure.LAN) armLease()
+        publish(server.localPort, RecordSyncExposurePolicy.notice(exposure, server.localPort, lanExpiresAt))
+    }
+
+    /** Opens the plaintext LAN listener for this app session only. It ends with the lease or with the service. */
+    fun allowLan() {
+        check(socket != null) { "기록 동기화를 먼저 켜세요" }
+        if (exposure == RecordSyncExposure.LAN) return
+        val port = state.port
+        closeListener()
+        lanGrant.grant(now())
+        try { open(RecordSyncExposure.LAN, port) } catch (error: Exception) {
+            lanGrant.revoke()
+            try { open(RecordSyncExposure.LOOPBACK, port) } catch (fallback: Exception) {
+                state = AgentServerState(notice = "동기화가 닫힘: ${fallback.message}"); changed(); return
+            }
+            publish(port, "LAN으로 열지 못했습니다: ${error.message} · USB·로컬 전용으로 유지")
+            return
+        }
+        rotateCredential(); armLease()
+        publish(port, RecordSyncExposurePolicy.notice(RecordSyncExposure.LAN, port, lanExpiresAt) + " · 토큰이 새로 발급되어 컴퓨터에 다시 입력해야 함")
+    }
+
+    /** Closes the LAN listener, keeps syncing on USB/loopback, and retires the credential used during the window. */
+    fun dropLan(reason: String = "LAN 노출을 껐습니다") {
+        main.removeCallbacks(closeLanAt); lanGrant.revoke(); lanExpiresAt = null
+        if (socket == null) { state = AgentServerState(notice = "근거리 동기화가 꺼져 있음"); changed(); return }
+        if (exposure != RecordSyncExposure.LAN) return
+        val port = state.port
+        closeListener()
+        try { open(RecordSyncExposure.LOOPBACK, port) } catch (error: Exception) {
+            state = AgentServerState(notice = "동기화가 닫힘: ${error.message}"); changed(); return
+        }
+        rotateCredential()
+        publish(port, "$reason · USB·로컬 전용으로 돌아감 · 토큰이 새로 발급되어 컴퓨터에 다시 입력해야 함")
+    }
+
+    fun stop() {
+        val wasLan = exposure == RecordSyncExposure.LAN
+        main.removeCallbacks(closeLanAt); lanGrant.revoke(); lanExpiresAt = null
+        closeSocket()
+        exposure = RecordSyncExposure.LOOPBACK
+        val config = settings.read(); config.put("recordSyncEnabled", false)
+        if (wasLan) config.put("recordSyncToken", newToken())
+        settings.save(config)
+        state = AgentServerState(notice = "근거리 동기화가 꺼져 있음"); changed()
+    }
+
+    fun rotate() {
+        val previous = exposure
+        stop()
+        val config = settings.read(); config.remove("recordSyncToken"); settings.save(config)
+        if (previous == RecordSyncExposure.LAN) { lanGrant.grant(now()); start(RecordSyncExposure.LAN) } else start()
+    }
+
+    private fun open(exposure: RecordSyncExposure, port: Int): ServerSocket {
+        val server = ServerSocket(port, 8, InetAddress.getByName(RecordSyncExposurePolicy.bindHost(exposure)))
+        socket = server; this.exposure = exposure
         network.execute {
             try { while (!server.isClosed) {
                 val client = server.accept(); clients.add(client)
@@ -43,15 +117,35 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
                 if (!server.isClosed) main.post { state = state.copy(notice = "동기화 엔드포인트 중단: ${error.message}"); changed() }
             }
         }
+        return server
     }
-    fun stop() {
-        closeSocket()
-        val config = settings.read(); config.put("recordSyncEnabled", false); settings.save(config)
-        state = AgentServerState(notice = "근거리 동기화가 꺼져 있음"); changed()
+
+    private fun publish(port: Int, notice: String) {
+        state = AgentServerState(true, port, notice, lanExposed = exposure == RecordSyncExposure.LAN); changed()
     }
-    fun rotate() { stop(); val config = settings.read(); config.remove("recordSyncToken"); settings.save(config); start() }
-    private fun closeSocket() { socket?.close(); socket = null; clients.forEach { it.close() }; clients.clear(); token = "" }
-    fun close() { closeSocket(); network.shutdownNow() }
+
+    private fun armLease() {
+        val remaining = lanGrant.remainingMs(now())
+        lanExpiresAt = java.time.LocalTime.now().plusSeconds(remaining / 1000)
+            .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+        main.removeCallbacks(closeLanAt); main.postDelayed(closeLanAt, remaining)
+    }
+
+    private fun rotateCredential() {
+        token = newToken()
+        val config = settings.read(); config.put("recordSyncToken", token); settings.save(config)
+    }
+
+    private fun newToken() = Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP or Base64.URL_SAFE)
+
+    private fun now() = SystemClock.elapsedRealtime()
+
+    private fun closeListener() { socket?.close(); socket = null; clients.forEach { it.close() }; clients.clear() }
+
+    private fun closeSocket() { closeListener(); token = "" }
+
+    fun close() { main.removeCallbacks(closeLanAt); lanGrant.revoke(); closeListener(); network.shutdownNow() }
+
     private fun handle(client: Socket) {
         client.soTimeout = 10_000
         val output = client.getOutputStream()
