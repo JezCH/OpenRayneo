@@ -49,6 +49,7 @@ internal class AsrWorkMeter(private val queued: AtomicInteger) {
     fun snapshot(): AsrWorkTiming = done.copy(queuedSamples = queued.get(), peakQueuedSamples = peak.get())
 }
 
+
 /**
  * Chooses the ASR engine from config key "asrEngine": cloud (Bailian), "local" (SenseVoice,
  * sentence by sentence), "stream" (Korean streaming zipformer) or "nemotron" (multilingual streaming).
@@ -86,12 +87,18 @@ internal object SpeechRounds {
     fun create(context: Context, config: JSONObject,
                sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
                failed: (String) -> Unit, completed: () -> Unit, interim: ((String) -> Unit)? = null): SpeechRound =
+        create(context, config, sentence, failed, completed, interim, null)
+
+    fun create(context: Context, config: JSONObject,
+               sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
+               failed: (String) -> Unit, completed: () -> Unit, interim: ((String) -> Unit)?,
+               nativeActivity: ((Boolean) -> Unit)?): SpeechRound =
         when (engine(config)) {
-            "local" -> LocalASR(context, config, sentence, failed, completed, interim)
-            "stream" -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim)
-            "stream72" -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim)
-            "stream174" -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim)
-            "nemotron" -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim)
+            "local" -> LocalASR(context, config, sentence, failed, completed, interim, nativeActivity)
+            "stream" -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, nativeActivity)
+            "stream72" -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim, nativeActivity)
+            "stream174" -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, nativeActivity)
+            "nemotron" -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity)
             else -> ConversationASR(config, sentence, failed, completed, interim)
         }
 }
@@ -403,7 +410,8 @@ internal object LocalModels {
 internal class LocalASR(private val context: Context, config: JSONObject,
     private val sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
     private val failed: (String) -> Unit, private val completed: () -> Unit,
-    private val interim: ((String) -> Unit)? = null) : SpeechRound {
+    private val interim: ((String) -> Unit)? = null,
+    private val nativeActivity: ((Boolean) -> Unit)? = null) : SpeechRound {
     private val task = UUID.randomUUID().toString()
     // Set before start(); other ASR consumers retain their existing callback contract.
     var detectedSentence: ((String, String) -> Unit)? = null
@@ -429,6 +437,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var liveDecodedAt = 0
     private var adaptiveStep = MEDIA_FIRST_STEP
     private var lastInterim: Pair<String, String>? = null
+    private var nativeSpeaking = false
 
     override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
@@ -496,12 +505,15 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             if (windowSize == WINDOW) {
                 val chunk = window.copyOf()
                 detector.acceptWaveform(chunk); windowSize = 0
+                val speaking = nativeActivity != null && detector.isSpeechDetected()
+                if (speaking && !nativeSpeaking) { nativeSpeaking = true; nativeActivity?.invoke(true) }
                 // A ready final has priority over an expensive speculative re-decode.
                 if (interim != null) {
                     if (!adaptiveMediaInterim || detector.empty()) track(detector, chunk)
                     else remember(chunk)
                 }
                 drain(detector)
+                if (!speaking && nativeSpeaking) { nativeSpeaking = false; nativeActivity?.invoke(false) }
             }
         }
     }
@@ -604,7 +616,8 @@ internal class StreamASR(private val context: Context, private val source: Local
     private val language: String?,
     private val sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
     private val failed: (String) -> Unit, private val completed: () -> Unit,
-    private val interim: ((String) -> Unit)? = null) : SpeechRound {
+    private val interim: ((String) -> Unit)? = null,
+    private val nativeActivity: ((Boolean) -> Unit)? = null) : SpeechRound {
     private val task = UUID.randomUUID().toString()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -618,6 +631,11 @@ internal class StreamASR(private val context: Context, private val source: Local
     private var denoiser: OnlineSpeechDenoiser? = null
     private var fed = 0L
     private var sentenceStart = 0L
+    private var nativeVad: Vad? = null
+    private val nativeWindow = FloatArray(512)
+    private var nativeWindowSize = 0
+    private var nativeSpeaking = false
+    private var nativeActivityPublished = false
     private var partial = ""
     private var index = 0
 
@@ -665,22 +683,44 @@ internal class StreamASR(private val context: Context, private val source: Local
         if (stream != null) return
         val model = recognizer ?: source.acquire(context).also { recognizer = it }
         if (denoiser == null) denoiser = LocalModels.denoiser(context)
+        if (nativeActivity != null && nativeVad == null) nativeVad = Vad(context.assets, VadModelConfig(
+            sileroVadModelConfig = SileroVadModelConfig("voice-models/silero-vad.onnx", minSilenceDuration = 0.5f, maxSpeechDuration = 60f),
+            sampleRate = 16000, numThreads = 1))
         stream = model.createStream().also(::configure)
     }
     private fun release() {
         stream?.release(); stream = null
+        nativeVad?.release(); nativeVad = null
         denoiser?.release(); denoiser = null
         if (recognizer != null) { recognizer = null; source.releaseUser() }
     }
 
+    private fun observeNativeActivity(samples: FloatArray) {
+        val detector = nativeVad ?: return
+        var first = 0
+        while (first < samples.size) {
+            val count = minOf(nativeWindow.size - nativeWindowSize, samples.size - first)
+            samples.copyInto(nativeWindow, nativeWindowSize, first, first + count)
+            nativeWindowSize += count; first += count
+            if (nativeWindowSize == nativeWindow.size) {
+                detector.acceptWaveform(nativeWindow); nativeWindowSize = 0
+                nativeSpeaking = detector.isSpeechDetected()
+                if (nativeSpeaking && !nativeActivityPublished) { nativeActivityPublished = true; nativeActivity?.invoke(true) }
+                while (!detector.empty()) detector.pop()
+            }
+        }
+    }
+
     private fun accept(samples: FloatArray) {
         if (samples.isEmpty()) return
+        observeNativeActivity(samples)
         val current = checkNotNull(stream); val model = checkNotNull(recognizer)
         current.acceptWaveform(samples, 16000); fed += samples.size
         while (model.isReady(current)) model.decode(current)
         val text = model.getResult(current).text.trim()
         if (text.isNotEmpty() && text != partial) { partial = text; interim?.invoke(text) }
         if (model.isEndpoint(current)) { close(text); model.reset(current); configure(current) }
+        if (!nativeSpeaking && nativeActivityPublished) { nativeActivityPublished = false; nativeActivity?.invoke(false) }
     }
     /** The language must be set before audio; set it again after each reset in case reset clears options. */
     private fun configure(stream: OnlineStream) { language?.let { stream.setOption("language", it) } }
