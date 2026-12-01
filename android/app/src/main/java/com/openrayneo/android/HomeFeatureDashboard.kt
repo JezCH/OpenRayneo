@@ -54,13 +54,18 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
     val c = s.conversation
     val cfg = model.config
     val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
-    val mic = s.deviceSettings.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")
-    val firmwareWake = s.deviceSettings.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("voiceWakeup")
+    // Do not present cached device flags from a disconnected or not-yet-read device.
+    val mic = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") else null
+    val firmwareWake = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("voiceWakeup") else null
     val speechReady = c.modelReady && model.speechConfigured
     val ai = model.aiConfigured
     val receiver = model.aiReady
     val aiSetup = model.aiStatus
     val aiRoute = if (model.aiLegacy) "agent-api" else "model"
+    val connectionInProgress = s.available && (s.glasses.link.reconnectWaiting || s.glasses.disconnecting ||
+        s.glasses.link.phase in setOf(LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING))
+    val connectionAction = if (connectionInProgress) "연결 상태·복구 확인" else "안경 연결"
+    fun resolveConnection() { if (connectionInProgress) navigate(4) else connect() }
     val ambient = cfg.optBoolean("ambientWakeEnabled")
     val fast = cfg.optBoolean("fastRealtimeHints")
     val native = cfg.optBoolean("nativeAutoAnswer")
@@ -103,14 +108,18 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
         Note("선택 AI: " + AiModelSelection.label(cfg) + " · " + selectedAiStatus(model).label)
         if (!editing && captureBusy) Note("음성 기능을 사용 중입니다. 호출·힌트 설정을 바꾸려면 먼저 종료하세요.")
         FeatureStateRow("기본 AI 호출", nativeStatus,
-            if (!linked) "안경 연결" else if (!speechReady) "음성 설정" else if (!ai || !receiver) "AI 연결 상태" else "기기·호출 설정",
-            { if (!linked) connect() else if (!speechReady) open("voice-asr") else if (!ai || !receiver) open(aiRoute) else open("korean-wake") },
+            when { !linked -> connectionAction; mic != true || firmwareWake != true -> "안경 마이크·기본 호출 설정"; !speechReady -> "음성 설정"; !ai || !receiver -> "AI 연결 상태"; else -> "호출 설정" },
+            { when { !linked -> resolveConnection(); mic != true || firmwareWake != true -> open("device-settings"); !speechReady -> open("voice-asr"); !ai || !receiver -> open(aiRoute); else -> open("korean-wake") } },
             native, editing) { toggle("nativeAutoAnswer", "기본 AI 호출", it, true) }
         HorizontalDivider()
-        FeatureStateRow("한국어 호출", ambientStatus, "호출·기록 제어", { open("korean-wake") },
+        FeatureStateRow("한국어 호출", ambientStatus,
+            when { !linked -> connectionAction; mic == false -> "안경 마이크 설정"; !speechReady -> "음성 설정"; !ai || !receiver -> "AI 연결 상태"; else -> "호출·기록 제어" },
+            { when { !linked -> resolveConnection(); mic == false -> open("device-settings"); !speechReady -> open("voice-asr"); !ai || !receiver -> open(aiRoute); else -> open("korean-wake") } },
             ambient, editing) { toggle("ambientWakeEnabled", "기록 중 한국어 호출", it, true) }
         HorizontalDivider()
-        FeatureStateRow("빠른 AI 힌트", hintStatus, "기록 제어", { navigate(2) },
+        FeatureStateRow("빠른 AI 힌트", hintStatus,
+            when { !linked -> connectionAction; s.focusMode -> "집중 모드 확인"; !s.appNotificationsEnabled -> "알림 설정"; mic == false -> "안경 마이크 설정"; !speechReady -> "음성 설정"; !ai || !receiver -> "AI 연결 상태"; else -> "기록 제어" },
+            { when { !linked -> resolveConnection(); s.focusMode -> navigate(0); !s.appNotificationsEnabled -> open("phone-notifications"); mic == false -> open("device-settings"); !speechReady -> open("voice-asr"); !ai || !receiver -> open(aiRoute); else -> navigate(2) } },
             fast, editing) { toggle("fastRealtimeHints", "빠른 AI 힌트", it, true) }
         HorizontalDivider()
         FeatureStateRow("기억 추천", FeatureStatusPolicy.resolve(cfg.optBoolean("memorySuggestOnSend"), s.available,
