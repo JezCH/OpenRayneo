@@ -361,3 +361,19 @@ Beta 关闭官方登录、上传、云记忆/音频、固件联网下载、反�
 
 SDK 源、Dart VM 指令边界与对象池统一保留在 [JADX](../analysis/reverse-2026-11-03/jadx/)、
 [Blutter](../analysis/reverse-2026-11-03/blutter-output/)；原始抓包高于字段猜测，实际 sender 高于仅名称/字符串。
+
+## 13. 原生导航证据分级（A07）
+
+原生内导航的状态不能用一个布尔值表示。Android 侧把证据分成三级（`NativeNavigationEvidence.kt`），
+每一级只由本级证据达成，低一级不会因完成而被当作高一级：
+
+| 级别 | 证据 | 不能当作 |
+| --- | --- | --- |
+| 仅尝试 `ATTEMPTED` | 已准备真实供给路径、已写出 `0x06 app.navigation.main 1.0.0.0`、已写出 `0x20` START_REQUEST（socket 写入完成） | 眼镜受理、开始成功 |
+| 眼镜回信 `VERIFIED` | 本连接收到 `0x31` 能力回信（phoneGuidance/guidance/raster）、`0x20` type2 code0 且 profile 字段一致、`0x20` type4 含 runtime_version | 路线/地图已发送、屏幕已显示 |
+| 功能确认 `FEATURE_READY` | 在上一级之上，已写出注册路线的 guidance 帧（不是 raster view 请求），并收到与本会话 sid/route_revision/route_generation/route_token 相关的 `0x32 reason=HUD_FIRST_FRAME`；`0x36 COMMITTED` 另记 | 镜片实体画面（本进程无法观察，始终标注未确认） |
+
+同一连接内，一次重查、一次失败的 STATUS 或已关闭的诊断会话都不清除眼镜已回信的证据
+（记录保持最高级别，`NavigationEvidenceLatch`）；连接改变时全部清除，与初始化事实相同。
+能力重查期间保留上次回信作为证据，但所有写入门控只使用本次连接已回信的值
+（`verifiedNativeNavCapabilities`，查询中为 null），因此旧 profile 不会打开新的变更。
