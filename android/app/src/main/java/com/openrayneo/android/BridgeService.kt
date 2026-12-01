@@ -1448,6 +1448,14 @@ internal class BridgeService : Service() {
                 }
                 if (frame.protocol == 0x0d && ProtocolCodec.message(frame.payload).type == 1) clearEarlyNativeMenu("new assistant wake")
                 if (receiveEarlyAssistant(frame, source)) return@runCatching
+                // Our own document's start/control response must not be
+                // mistaken for a firmware-owned takeover of an idle HUD.
+                // Still yield on any competing capture/page or unmatched activity.
+                val ownedPrompterActivity = frame.protocol == 0x14 &&
+                    state.intent == DisplayIntent.Idle && state.session == null && prompterReserved &&
+                    audioOwner == null && !conversations.state.running && !conversations.state.stopping &&
+                    !voiceTransport.nativeActive && voiceTransport.source == null &&
+                    !translator.active && !mediaCaptionState.busy && teleprompter.ownsDisplayActivity(frame)
                 teleprompter.observe(frame)
                 requests.receive(frame, source)
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
@@ -1455,7 +1463,7 @@ internal class BridgeService : Service() {
                     if (m.type !in setOf(3, 163, 164)) onLog("음성 이벤트 수신 type=${m.type} · binary=${m.audio?.size ?: 0}")
                 }
                 voiceTransport.receive(frame)
-                if (!handleNativeMenuFrame(frame, source)) display.receive(frame, source)
+                if (!handleNativeMenuFrame(frame, source) && !ownedPrompterActivity) display.receive(frame, source)
             }.onFailure { onLog("안경 메시지 파싱 실패: $source") } }, ::onLog,
             nativeHostSupport = { !destroyed && !state.disconnecting && hasLiveNativeHostSource() },
             bleHostCapabilityWritten = { if (!destroyed) nativeHostCapabilityDirty = true },
