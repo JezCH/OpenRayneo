@@ -64,6 +64,8 @@ internal object SpeechRounds {
     fun model(config: JSONObject): LocalModel<*>? = when (engine(config)) {
         "local" -> LocalModels.senseVoice
         "stream" -> LocalModels.zipformer
+        "stream72" -> LocalModels.zipformer72
+        "stream174" -> LocalModels.zipformer174
         "nemotron" -> LocalModels.nemotron
         else -> null
     }
@@ -94,6 +96,8 @@ internal object SpeechRounds {
         when (engine(config)) {
             "local" -> LocalASR(context, config, sentence, failed, completed, interim, nativeActivity)
             "stream" -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, nativeActivity)
+            "stream72" -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim, nativeActivity)
+            "stream174" -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, nativeActivity)
             "nemotron" -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity)
             else -> ConversationASR(config, sentence, failed, completed, interim)
         }
@@ -303,7 +307,7 @@ internal object LocalModels {
         val target = if (config.optString("asrKeepLoaded", "true") != "false") SpeechRounds.model(config) else null
         executor.execute {
             resident = target
-            listOf(senseVoice, zipformer, nemotron).forEach { it.settle(context.applicationContext, it === target) }
+            listOf(senseVoice, zipformer, nemotron, zipformer72, zipformer174).forEach { it.settle(context.applicationContext, it === target) }
         }
     }
     /** Copy official model folders here (e.g. from a PC over USB): /sdcard/OpenRayneo/models/<archive folder>/ */
@@ -342,6 +346,34 @@ internal object LocalModels {
                 endpointConfig = EndpointConfig(rule2 = EndpointRule(true, 0.8f, 0.0f), rule3 = EndpointRule(false, 0.0f, 15.0f)),
                 enableEndpoint = true))
         }, { it.release() })
+
+    /** Optional Korean playback trials: immutable upstream revision; reuse existing download integrity checks.
+     * Match the author's CPU reference: 320ms chunk, 80 mel bins, modified beam search, eight paths.
+     * Do not substitute these for the bundled model or multilingual automatic captions. */
+    private fun trialZipformer(label: String, size: String, repository: String, revision: String): LocalModel<OnlineRecognizer> {
+        val encoder = "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
+        val decoder = "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
+        val joiner = "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
+        return LocalModel(label, size, "asr/$repository-320ms", "$repository-320ms",
+            "https://huggingface.co/kangkyu/$repository/resolve/$revision/",
+            listOf(encoder to 0.96f, decoder to 0.02f, joiner to 0.019f, "tokens.txt" to 0.001f), { dir ->
+                OnlineRecognizer(null, OnlineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+                    modelConfig = OnlineModelConfig(
+                        transducer = OnlineTransducerModelConfig(
+                            encoder = File(dir, encoder).absolutePath,
+                            decoder = File(dir, decoder).absolutePath,
+                            joiner = File(dir, joiner).absolutePath),
+                        tokens = File(dir, "tokens.txt").absolutePath, numThreads = 2),
+                    endpointConfig = EndpointConfig(rule2 = EndpointRule(true, 0.8f, 0.0f), rule3 = EndpointRule(false, 0.0f, 15.0f)),
+                    enableEndpoint = true, decodingMethod = "modified_beam_search", maxActivePaths = 8))
+            }, { it.release() })
+    }
+
+    val zipformer72 = trialZipformer("한국어 Zipformer 72M · 실험", "약 73MB", "icefall-asr-ko-streaming-zipformer-72m",
+        "db24b58d22736349eaeb34cc181ad0f3debf9903")
+    val zipformer174 = trialZipformer("한국어 Zipformer 174M · 실험", "약 160MB", "icefall-asr-ko-streaming-zipformer-174m",
+        "f0e73b1653c3ea75898c6d949dd71c690c9121da")
 
     /**
      * NVIDIA Nemotron 3.5 ASR Streaming 0.6B, multilingual (ko-KR, en-US, ...), 560 ms chunks, int8.

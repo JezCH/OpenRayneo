@@ -299,7 +299,7 @@ internal class ConversationController(private val context: Context, private val 
                     // the next interim/final to arrive rather than executing it.
                     val cap = when (SpeechRounds.engine(config)) {
                         "local" -> 11_500L
-                        "stream", "nemotron" -> 14_500L
+                        "stream", "stream72", "stream174", "nemotron" -> 14_500L
                         else -> Long.MAX_VALUE
                     }
                     nativeFinalHoldUntil = if (end - begin >= cap)
