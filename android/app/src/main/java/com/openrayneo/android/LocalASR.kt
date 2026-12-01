@@ -88,10 +88,10 @@ internal object SpeechRounds {
                failed: (String) -> Unit, completed: () -> Unit, interim: ((String) -> Unit)? = null): SpeechRound =
         when (engine(config)) {
             "local" -> LocalASR(context, config, sentence, failed, completed, interim)
-            "stream" -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim)
-            "stream72" -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim)
-            "stream174" -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim)
-            "nemotron" -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim)
+            "stream" -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            "stream72" -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            "stream174" -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            "nemotron" -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
             else -> ConversationASR(config, sentence, failed, completed, interim)
         }
 }
@@ -410,6 +410,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     var detectedInterim: ((String, String) -> Unit)? = null
     private val adaptiveMediaInterim = config.optBoolean("mediaAdaptiveInterim")
     private val mediaTwoPass = config.optBoolean("mediaTwoPass")
+    private val rawPlayback = adaptiveMediaInterim && config.optBoolean("mediaRawPcm")
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -460,7 +461,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             if (ended) return@execute
             attempt {
                 val detector = prepare()
-                windows(detector, checkNotNull(denoiser).flush().samples)
+                denoiser?.let { windows(detector, it.flush().samples) }
                 if (windowSize > 0) { detector.acceptWaveform(window.copyOf(windowSize)); windowSize = 0 }
                 detector.flush(); drain(detector)
                 ended = true; release(); completed()
@@ -478,7 +479,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         vad?.let { return it }
         if (recognizer == null) recognizer = LocalModels.senseVoice.acquire(context)
         if (mediaTwoPass && streamingModel == null) streamingModel = LocalModels.nemotron.acquire(context)
-        if (denoiser == null) denoiser = LocalModels.denoiser(context)
+        if (!rawPlayback && denoiser == null) denoiser = LocalModels.denoiser(context)
         // A slightly longer silence keeps short pauses inside one sentence instead of decoding fragments.
         return Vad(context.assets, VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig("voice-models/silero-vad.onnx", minSilenceDuration = 0.5f, maxSpeechDuration = 12f),
@@ -494,7 +495,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
 
     private fun feed(samples: FloatArray) {
         val detector = prepare()
-        windows(detector, checkNotNull(denoiser).run(samples, 16000).samples)
+        windows(detector, denoiser?.run(samples, 16000)?.samples ?: samples)
     }
 
     private fun windows(detector: Vad, samples: FloatArray) {
@@ -521,6 +522,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (detector.isSpeechDetected()) {
             if (liveSize == 0) {
                 recent.forEach(::keep); liveDecodedAt = 0
+                // Long previous utterances must not delay the first partial of a new one.
+                // Keep the queue guard and recalculate the cadence from actual inference cost.
+                if (adaptiveMediaInterim) adaptiveStep = MEDIA_FIRST_STEP
                 streamingModel?.takeUnless { streamingSuppressed }?.let { model ->
                     streamingPass = model.createStream().also { it.setOption("language", "auto") }
                     recent.forEach(::feedStreamingPass)
@@ -661,7 +665,9 @@ internal class StreamASR(private val context: Context, private val source: Local
     private val language: String?,
     private val sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
     private val failed: (String) -> Unit, private val completed: () -> Unit,
-    private val interim: ((String) -> Unit)? = null) : SpeechRound {
+    private val interim: ((String) -> Unit)? = null,
+    private val mediaPlayback: Boolean = false,
+    private val rawPlayback: Boolean = false) : SpeechRound {
     private val task = UUID.randomUUID().toString()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -688,7 +694,7 @@ internal class StreamASR(private val context: Context, private val source: Local
             queued.addAndGet(-samples.size)
             if (!ended) attempt {
                 val started = System.nanoTime()
-                prepare(); accept(checkNotNull(denoiser).run(samples, 16000).samples)
+                prepare(); accept(denoiser?.run(samples, 16000)?.samples ?: samples)
                 workMeter.processed(samples.size, started)
             }
         }
@@ -700,7 +706,7 @@ internal class StreamASR(private val context: Context, private val source: Local
             if (ended) return@execute
             attempt {
                 prepare()
-                accept(checkNotNull(denoiser).flush().samples)
+                denoiser?.let { accept(it.flush().samples) }
                 // Trailing silence lets the last frames through the encoder before input ends.
                 accept(FloatArray(TAIL))
                 val current = checkNotNull(stream); val model = checkNotNull(recognizer)
@@ -721,7 +727,7 @@ internal class StreamASR(private val context: Context, private val source: Local
     private fun prepare() {
         if (stream != null) return
         val model = recognizer ?: source.acquire(context).also { recognizer = it }
-        if (denoiser == null) denoiser = LocalModels.denoiser(context)
+        if (!(mediaPlayback && rawPlayback) && denoiser == null) denoiser = LocalModels.denoiser(context)
         stream = model.createStream().also(::configure)
     }
     private fun release() {
@@ -734,7 +740,11 @@ internal class StreamASR(private val context: Context, private val source: Local
         if (samples.isEmpty()) return
         val current = checkNotNull(stream); val model = checkNotNull(recognizer)
         current.acceptWaveform(samples, 16000); fed += samples.size
-        while (model.isReady(current)) model.decode(current)
+        var decoded = false
+        while (model.isReady(current)) { model.decode(current); decoded = true }
+        // No new decoded frame means no new result/endpoint for these transducers.
+        // Avoid JNI result conversion and repeated endpoint queries per playback PCM read.
+        if (mediaPlayback && !decoded) return
         val text = model.getResult(current).text.trim()
         if (text.isNotEmpty() && text != partial) { partial = text; interim?.invoke(text) }
         if (model.isEndpoint(current)) { close(text); model.reset(current); configure(current) }

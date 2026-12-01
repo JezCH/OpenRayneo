@@ -194,7 +194,7 @@ internal class LiveTranslator(
         require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
         return speech.put("mediaTwoPass", twoPass)
     }
-    fun startMediaCaption(id: String, options: MediaCaptionOptions) = startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass).put("mediaAdaptiveInterim", true), true, false, id,
+    fun startMediaCaption(id: String, options: MediaCaptionOptions) = startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback), true, false, id,
         MediaTranslationRoute.required(options.language, options.translateToKorean), options.language,
         autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean)
 

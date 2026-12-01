@@ -10,7 +10,8 @@ internal data class MediaCaptionOptions(val scope: MediaCaptionScope = MediaCapt
                                         val translateToKorean: Boolean = true,
                                         val backend: MediaCaptionBackend = MediaCaptionBackend.PROJECTION,
                                         val koreanModel: KoreanMediaModel = KoreanMediaModel.DEFAULT,
-                                        val twoPass: Boolean = false) {
+                                        val twoPass: Boolean = false,
+                                        val enhancePlayback: Boolean = true) {
     init {
         require(language in setOf("auto", "en", "ja", "zh", "ko"))
         require(koreanModel == KoreanMediaModel.DEFAULT || (language == "ko" && !translateToKorean))
