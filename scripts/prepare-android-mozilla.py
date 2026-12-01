@@ -11,10 +11,13 @@ import shutil
 import subprocess
 import tarfile
 import urllib.request
+import urllib.error
+import time
 import fcntl
 
 SOURCE_URL = "https://github.com/Ngoroth/offline-translator-android/releases/download/v0.2.0/mozilla-native-8eada038-r2.sources.tar.gz"
 SOURCE_SHA256 = "befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710"
+SOURCE_MIRROR = "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1597/mozilla-native-8eada038-r2.sources.tar.gz"
 SOURCE_BYTES = 22653302
 SOURCE_NAME = "mozilla-native-8eada038-r2.sources.tar.gz"
 
@@ -26,14 +29,26 @@ def source_archive(cache):
     target = cache / SOURCE_NAME
     if not target.is_file():
         partial = target.with_suffix(".partial")
-        try:
-            with urllib.request.urlopen(SOURCE_URL, timeout=90) as response, partial.open("wb") as output:
-                shutil.copyfileobj(response, output)
-            if partial.stat().st_size != SOURCE_BYTES or sha256(partial) != SOURCE_SHA256:
-                raise RuntimeError("Mozilla source archive integrity mismatch")
-            partial.replace(target)
-        finally:
-            partial.unlink(missing_ok=True)
+        # Same pinned bytes on the upstream and previously published release.
+        # A stale GitHub redirect is not a reason to accept different source.
+        for attempt, url in enumerate((SOURCE_URL, SOURCE_URL, SOURCE_MIRROR), 1):
+            if attempt > 1:
+                url += "?openrayneo_retry=" + str(time.time_ns())
+            print(f"Fetching {SOURCE_NAME} (attempt {attempt}/3)", flush=True)
+            try:
+                with urllib.request.urlopen(url, timeout=90) as response, partial.open("wb") as output:
+                    shutil.copyfileobj(response, output)
+                if partial.stat().st_size != SOURCE_BYTES or sha256(partial) != SOURCE_SHA256:
+                    raise RuntimeError("Mozilla source archive integrity mismatch")
+                partial.replace(target)
+                break
+            except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as error:
+                if attempt == 3:
+                    raise
+                print(f"Mozilla source fetch failed: {type(error).__name__}; retrying", flush=True)
+                time.sleep(attempt)
+            finally:
+                partial.unlink(missing_ok=True)
     if target.stat().st_size != SOURCE_BYTES or sha256(target) != SOURCE_SHA256:
         raise RuntimeError("Cached Mozilla source archive integrity mismatch")
     return target
