@@ -11,6 +11,34 @@ import java.util.UUID
  * sending guidance or a map. A separately consented, stationary START/READY/END
  * diagnostic may test session negotiation without sending route data. */
 internal object NativeNavigationStartup {
+    /** A real configured or prepared provider plus current-link registry write.
+     * The peer's START_REPLY remains the only evidence of admission. */
+    fun hostRegistered(source: Boolean, written: Boolean, pending: Boolean, dirty: Boolean) =
+        source && written && !pending && !dirty
+
+    internal class WriteDeadline {
+        companion object {
+            const val WRITE_MS = 15_000L
+            const val REPLY_MS = 5_000L
+        }
+        enum class Expiry { WRITE, REPLY }
+        private var queuedAt: Long? = null
+        private var writtenAt: Long? = null
+        fun submitted(now: Long) {
+            check(queuedAt == null)
+            queuedAt = now
+        }
+        fun written(now: Long) {
+            check(queuedAt != null && writtenAt == null)
+            writtenAt = now
+        }
+        fun expired(now: Long): Expiry? {
+            val sent = writtenAt
+            if (sent != null) return if (now - sent >= REPLY_MS) Expiry.REPLY else null
+            val queued = queuedAt ?: return null
+            return if (now - queued >= WRITE_MS) Expiry.WRITE else null
+        }
+    }
     /** Close an existing matching peer SID, not a fabricated successful start.
      * Stock 0x105c91d2 -> 0x10740ea4 validates current SID and normal end reason.
      * No peer acknowledgement is implied by writing this packet. */
@@ -61,11 +89,23 @@ internal object NativeNavigationStartup {
         fun json() = profileJson().put("travel_mode", travelMode).put("locale", locale)
             .put("region", region).put("unit_system", unitSystem).put("driving_side", drivingSide)
             .put("area", area).put("destination_name", destination)
-        fun matchesProfile(body: JSONObject) = body.opt("engine_profile") == "PHONE_GUIDANCE_V1" &&
-            body.opt("map_profile") == profile.map && body.opt("route_scene_profile") == profile.scene
-        fun matchesReply(body: JSONObject) = matchesProfile(body) && body.opt("travel_mode") == travelMode &&
-            body.opt("locale") == locale && body.opt("region") == region &&
-            body.opt("unit_system") == unitSystem && body.opt("driving_side") == drivingSide
+        // Report only known field names and missing/mismatch status, never peer
+        // values, identifiers, coordinates or destination data.
+        fun mismatchFields(body: JSONObject, reply: Boolean): List<String> {
+            val expected = linkedMapOf<String, Any>("engine_profile" to "PHONE_GUIDANCE_V1",
+                "map_profile" to profile.map, "route_scene_profile" to profile.scene)
+            if (reply) expected.putAll(mapOf("travel_mode" to travelMode, "locale" to locale,
+                "region" to region, "unit_system" to unitSystem, "driving_side" to drivingSide))
+            return expected.mapNotNull { (key, value) ->
+                when {
+                    !body.has(key) || body.isNull(key) -> "$key:missing"
+                    body.opt(key) != value -> "$key:mismatch"
+                    else -> null
+                }
+            }
+        }
+        fun matchesProfile(body: JSONObject) = mismatchFields(body, reply = false).isEmpty()
+        fun matchesReply(body: JSONObject) = mismatchFields(body, reply = true).isEmpty()
         override fun toString() = "Parameters(profile=" + profile.name + ")"
     }
 
@@ -91,16 +131,18 @@ internal object NativeNavigationStartup {
             private set
         var incompatibleReady = false
             private set
+        private var startMismatch = emptyList<String>()
+        private var readyMismatch = emptyList<String>()
         val startupEvidence: String get() =
             "START_REPLY " + when {
                 startAccepted -> "확인"
                 presetReplySent -> "응답 송신"
                 rejectionCode != null -> "거부($rejectionCode)"
-                incompatibleStartReply -> "규격 불일치"
+                incompatibleStartReply -> "규격 불일치(" + startMismatch.joinToString(",") + ")"
                 else -> "미수신"
             } + " / GLASS_READY " + when {
                 glassReady -> "확인"
-                incompatibleReady -> "규격 불일치"
+                incompatibleReady -> "규격 불일치(" + readyMismatch.joinToString(",") + ")"
                 else -> "미수신"
             }
 
@@ -231,7 +273,8 @@ internal object NativeNavigationStartup {
                             phase = Phase.REJECTED
                             return
                         }
-                        if (!parameters.matchesReply(reply)) {
+                        startMismatch = parameters.mismatchFields(reply, reply = true)
+                        if (startMismatch.isNotEmpty()) {
                             incompatibleStartReply = true
                             return
                         }
@@ -240,8 +283,10 @@ internal object NativeNavigationStartup {
                     4 -> {
                         val response = body(message, 4) ?: return
                         val runtime = response.opt("runtime_version") as? String
-                        if (!parameters.matchesProfile(response) || runtime.isNullOrBlank() ||
-                            runtime.toByteArray(Charsets.UTF_8).size > 128) {
+                        readyMismatch = parameters.mismatchFields(response, reply = false) +
+                            if (runtime.isNullOrBlank() || runtime.toByteArray(Charsets.UTF_8).size > 128)
+                                listOf("runtime_version:missing/invalid") else emptyList()
+                        if (readyMismatch.isNotEmpty()) {
                             incompatibleReady = true
                             return
                         }
