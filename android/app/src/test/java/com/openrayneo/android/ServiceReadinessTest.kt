@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * A01: one authenticated connection reports several independent facts (settings, recorder state,
+ * general status, firmware version). Each surface must open its own gate on its own facts, and one
+ * slow, missing or failed read must never hold the others back or read as readiness.
+ */
+class ServiceReadinessTest {
+    private fun ledger(vararg reported: InitializationFact) = InitializationLedger().apply {
+        beginAll()
+        reported.forEach { settle(it, FactOutcome.REPORTED) }
+    }
+
+    @Test fun nothingIsReadyBeforeAReadSettles() {
+        val ledger = InitializationLedger()
+        assertFalse(ledger.readiness(ServiceSurface.EARLY_MENU_START).ready)
+        assertFalse(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).ready)
+        assertFalse(ledger.readiness(ServiceSurface.DEVICE_SETUP).ready)
+        // Unrequested is not the same as reported, and no reason may claim a fact.
+        ServiceSurface.entries.forEach { surface ->
+            assertEquals(ReadinessState.WAITING, ledger.readiness(surface).state)
+        }
+    }
+
+    @Test fun aStartedReadIsInFlightNotSettled() {
+        val ledger = InitializationLedger()
+        ledger.beginAll()
+        InitializationFact.ALL.forEach {
+            assertEquals(FactOutcome.PENDING, ledger.outcome(it))
+            assertFalse(ledger.isSettled(it))
+        }
+        assertEquals(ReadinessState.WAITING, ledger.readiness(ServiceSurface.EARLY_MENU_START).state)
+    }
+
+    @Test fun theMenuSurfaceOpensOnTheSettingsFactAlone() {
+        // The failure this contract exists for: the microphone flag arrived with the first
+        // settings reply, and the menu must not wait for status, recorder or firmware reads.
+        val ledger = ledger(InitializationFact.SETTINGS)
+        assertTrue(ledger.readiness(ServiceSurface.EARLY_MENU_START).ready)
+        assertFalse(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).ready)
+        assertFalse(ledger.readiness(ServiceSurface.DEVICE_SETUP).ready)
+    }
+
+    @Test fun navigationOpensOnSettingsAndRecorderWithoutStatusOrFirmware() {
+        val ledger = ledger(InitializationFact.SETTINGS, InitializationFact.RECORDER)
+        assertTrue(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).ready)
+        // The remaining optional reads are still in flight; they are still named as waiting.
+        assertEquals(ReadinessState.WAITING, ledger.readiness(ServiceSurface.DEVICE_SETUP).state)
+        assertEquals(listOf(InitializationFact.STATUS, InitializationFact.FIRMWARE),
+            ledger.readiness(ServiceSurface.DEVICE_SETUP).waitingFor)
+    }
+
+    @Test fun aMissingFirmwareReplyDoesNotCloseNavigationOrTheMenu() {
+        val ledger = ledger(InitializationFact.SETTINGS, InitializationFact.RECORDER, InitializationFact.STATUS)
+        ledger.settle(InitializationFact.FIRMWARE, FactOutcome.ABSENT)
+        val setup = ledger.readiness(ServiceSurface.DEVICE_SETUP)
+        assertEquals(ReadinessState.BLOCKED, setup.state)
+        assertEquals(InitializationFact.FIRMWARE.missing, setup.reason)
+        assertTrue(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).ready)
+        assertTrue(ledger.readiness(ServiceSurface.EARLY_MENU_START).ready)
+    }
+
+    @Test fun aMissingRecorderReportBlocksOnlyNavigation() {
+        val ledger = ledger(InitializationFact.SETTINGS, InitializationFact.STATUS, InitializationFact.FIRMWARE)
+        ledger.settle(InitializationFact.RECORDER, FactOutcome.ABSENT)
+        val navigation = ledger.readiness(ServiceSurface.NATIVE_NAVIGATION)
+        assertEquals(ReadinessState.BLOCKED, navigation.state)
+        assertEquals(InitializationFact.RECORDER.missing, navigation.reason)
+        assertTrue(navigation.waitingFor.isEmpty())
+        // A surface that never needed the recorder state is unaffected.
+        assertTrue(ledger.readiness(ServiceSurface.EARLY_MENU_START).ready)
+        assertTrue(ledger.readiness(ServiceSurface.DEVICE_SETUP).ready)
+    }
+
+    @Test fun aSettledSettingsAbsenceBlocksEverySurfaceThatNeedsIt() {
+        val ledger = InitializationLedger().apply {
+            beginAll()
+            settle(InitializationFact.SETTINGS, FactOutcome.ABSENT)
+            settle(InitializationFact.RECORDER, FactOutcome.REPORTED)
+        }
+        assertEquals(InitializationFact.SETTINGS.missing, ledger.readiness(ServiceSurface.EARLY_MENU_START).reason)
+        assertEquals(InitializationFact.SETTINGS.missing, ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).reason)
+        // Still in flight for the other facts, and still reported as such.
+        assertEquals(listOf(InitializationFact.STATUS, InitializationFact.FIRMWARE),
+            ledger.readiness(ServiceSurface.DEVICE_SETUP).waitingFor)
+    }
+
+    @Test fun aBlockedFactWinsOverAFactStillInFlight() {
+        val ledger = InitializationLedger().apply {
+            beginAll()
+            settle(InitializationFact.SETTINGS, FactOutcome.FAILED)
+        }
+        val navigation = ledger.readiness(ServiceSurface.NATIVE_NAVIGATION)
+        assertEquals(ReadinessState.BLOCKED, navigation.state)
+        assertEquals(InitializationFact.SETTINGS.missing, navigation.reason)
+        assertEquals(listOf(InitializationFact.RECORDER), navigation.waitingFor)
+    }
+
+    @Test fun aFactReportedBeforeTheReadIsNotDowngradedToInFlight() {
+        // observeRecorder may report the recorder state before the initialization read asks.
+        val ledger = InitializationLedger()
+        ledger.settle(InitializationFact.RECORDER, FactOutcome.REPORTED)
+        assertTrue(ledger.isSettled(InitializationFact.RECORDER))
+        ledger.beginAll()
+        assertEquals(FactOutcome.REPORTED, ledger.outcome(InitializationFact.RECORDER))
+        ledger.settle(InitializationFact.SETTINGS, FactOutcome.REPORTED)
+        assertTrue(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).ready)
+    }
+
+    @Test fun anAbandonedReadIsSettledAsFailedNotSilentlyPending() {
+        val ledger = InitializationLedger()
+        ledger.beginAll()
+        ledger.settle(InitializationFact.SETTINGS, FactOutcome.REPORTED)
+        ledger.abandon()
+        assertEquals(FactOutcome.REPORTED, ledger.outcome(InitializationFact.SETTINGS))
+        assertEquals(FactOutcome.FAILED, ledger.outcome(InitializationFact.RECORDER))
+        assertTrue(ledger.isSettled(InitializationFact.RECORDER))
+        assertEquals(InitializationFact.RECORDER.missing, ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).reason)
+    }
+
+    @Test fun aNewConnectionStartsWithNoFacts() {
+        val ledger = ledger(*InitializationFact.ALL.toTypedArray())
+        assertTrue(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).ready)
+        ledger.reset()
+        InitializationFact.ALL.forEach {
+            assertEquals(FactOutcome.UNREQUESTED, ledger.outcome(it))
+        }
+        // Fail closed: the previous connection's facts never authorize this one.
+        ServiceSurface.entries.forEach { assertEquals(ReadinessState.WAITING, ledger.readiness(it).state) }
+    }
+
+    @Test fun onlySettledOutcomesCanBeRecorded() {
+        val ledger = InitializationLedger()
+        listOf(FactOutcome.PENDING, FactOutcome.UNREQUESTED).forEach { outcome ->
+            val failure = runCatching { ledger.settle(InitializationFact.SETTINGS, outcome) }.exceptionOrNull()
+            assertTrue(failure is IllegalArgumentException)
+        }
+        assertEquals(FactOutcome.UNREQUESTED, ledger.outcome(InitializationFact.SETTINGS))
+    }
+
+    @Test fun eachSurfaceRequiresOnlyItsOwnMinimalFacts() {
+        assertEquals(listOf(InitializationFact.SETTINGS), ServiceSurface.required(ServiceSurface.EARLY_MENU_START))
+        assertEquals(listOf(InitializationFact.SETTINGS, InitializationFact.RECORDER),
+            ServiceSurface.required(ServiceSurface.NATIVE_NAVIGATION))
+        assertEquals(listOf(InitializationFact.SETTINGS, InitializationFact.STATUS, InitializationFact.FIRMWARE),
+            ServiceSurface.required(ServiceSurface.DEVICE_SETUP))
+        // Every fact is required by at least one surface, so none is dead bookkeeping.
+        val required = ServiceSurface.entries.flatMap { ServiceSurface.required(it) }.toSet()
+        assertEquals(InitializationFact.ALL.toSet(), required)
+    }
+
+    @Test fun aWaitingReasonNamesTheFirstFactStillInFlight() {
+        val ledger = InitializationLedger()
+        ledger.beginAll()
+        assertEquals(InitializationFact.SETTINGS.awaiting, ledger.readiness(ServiceSurface.EARLY_MENU_START).reason)
+        ledger.settle(InitializationFact.SETTINGS, FactOutcome.REPORTED)
+        assertEquals(InitializationFact.RECORDER.awaiting, ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).reason)
+    }
+
+    @Test fun aReadyReasonDoesNotClaimUnreadFacts() {
+        val ledger = ledger(InitializationFact.SETTINGS, InitializationFact.RECORDER)
+        assertEquals(ServiceSurface.NATIVE_NAVIGATION.ready, ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).reason)
+        // The recorder label is a fact only after a report.
+        assertTrue(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).waitingFor.isEmpty())
+    }
+
+    @Test fun summaryNamesEveryFactOnce() {
+        val ledger = InitializationLedger()
+        ledger.settle(InitializationFact.SETTINGS, FactOutcome.REPORTED)
+        ledger.begin(InitializationFact.RECORDER)
+        ledger.settle(InitializationFact.FIRMWARE, FactOutcome.ABSENT)
+        val summary = ledger.summary()
+        val parts = summary.split(" · ")
+        assertEquals(InitializationFact.ALL.size, parts.size)
+        InitializationFact.ALL.forEachIndexed { index, fact ->
+            assertTrue(summary, parts[index].startsWith(fact.title + "="))
+        }
+        assertTrue(summary, summary.contains("설정=확인"))
+        assertTrue(summary, summary.contains("녹음 상태=대기"))
+        assertTrue(summary, summary.contains("펌웨어=회신없음"))
+        assertTrue(summary, summary.contains("상태=미요청"))
+    }
+
+    @Test fun readinessIsIdempotentAndDoesNotMutateTheLedger() {
+        val ledger = InitializationLedger()
+        ledger.settle(InitializationFact.SETTINGS, FactOutcome.REPORTED)
+        val first = ledger.readiness(ServiceSurface.EARLY_MENU_START)
+        val second = ledger.readiness(ServiceSurface.EARLY_MENU_START)
+        assertEquals(first, second)
+        assertTrue(first.ready)
+        // Reading a surface never starts or settles a read of its own.
+        assertEquals(FactOutcome.UNREQUESTED, ledger.outcome(InitializationFact.RECORDER))
+    }
+}
