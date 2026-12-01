@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val directMtEnabled = providers.gradleProperty("openrayneo.directMt").map { it.toBoolean() }.orElse(false)
+
 android {
     namespace = "com.openrayneo.android"
     compileSdk = 36
@@ -18,6 +20,7 @@ android {
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.let { 1000 + it } ?: 37
         // CI passes the next minor version per build (see android-apk.yml); local builds keep the base name.
         versionName = System.getenv("OPENRAYNEO_VERSION_NAME") ?: "1.2.0-beta.4"
+        buildConfigField("boolean", "DIRECT_MT_ENABLED", directMtEnabled.get().toString())
         buildConfigField("String", "GIT_COMMIT", "\"" + (System.getenv("GITHUB_SHA")?.take(7) ?: "local") + "\"")
         ndk { abiFilters += providers.gradleProperty("openrayneo.abis").orElse("arm64-v8a").get().split(',') }
     }
@@ -58,6 +61,10 @@ android {
     sourceSets.getByName("main").assets.srcDir("../../ThirdParty/SherpaOnnx")
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/mozilla/jni"))
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/mozilla/assets"))
+    if (directMtEnabled.get()) {
+        sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/tencent/jni"))
+        sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/tencent/assets"))
+    }
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/bundled-speech-assets"))
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/bundled-translation-assets"))
 }
@@ -113,6 +120,19 @@ val prepareMozillaNative by tasks.registering(Exec::class) {
         "--output", output.get().asFile.absolutePath, "--abis", mozillaAbis.get())
 }
 tasks.named("preBuild") { dependsOn(prepareMozillaNative) }
+
+if (directMtEnabled.get()) {
+    val prepareTencentNative by tasks.registering(Exec::class) {
+        val script = rootProject.file("../scripts/prepare-android-tencent.py")
+        val output = layout.buildDirectory.dir("generated/tencent")
+        inputs.file(script)
+        inputs.property("abis", mozillaAbis)
+        outputs.dir(output)
+        commandLine("python3", script.absolutePath, "--cache", rootProject.file("../.build/android-tencent").absolutePath,
+            "--output", output.get().asFile.absolutePath, "--abis", mozillaAbis.get())
+    }
+    tasks.named("preBuild") { dependsOn(prepareTencentNative) }
+}
 
 dependencies {
     implementation(files("libs/sherpa-onnx-2.0.1.aar"))
