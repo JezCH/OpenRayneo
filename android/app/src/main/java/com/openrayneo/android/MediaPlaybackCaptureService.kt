@@ -250,7 +250,7 @@ internal class MediaPlaybackCaptureService : Service() {
             for (i in 0 until count) { val v = pcm[i] / 32768.0; energy += v * v }
             val rms = sqrt(energy / count)
             nonzero = nonzero || rms > 0.0001
-            if (!owner.acceptMediaPcm(session, pcm, count)) dropped += count
+            if (!owner.acceptMediaPcm(session, pcm, count, rms > 0.0001)) dropped += count
             if (now - lastReport >= 500) {
                 lastReport = now
                 val total = samples; val lost = dropped; val first = firstPcm; val heard = nonzero

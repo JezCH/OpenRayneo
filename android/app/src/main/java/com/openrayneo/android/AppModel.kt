@@ -668,7 +668,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 speechPlaying = s.speechOutput.speaking,
                 speechStatus = s.speechOutput.status,
                 mediaCaption = s.mediaCaptionState,
-                mediaAsrStatus = s.translator.status,
+                mediaAsrStatus = listOf(s.translator.status, s.translator.mediaTimingSummary()).filter { it.isNotBlank() }.joinToString("\n"),
                 mediaFinalCount = s.translator.mediaFinalCount,
                 mediaTranslation = s.translator.mediaTranslation.state,
                 translationActive = s.translator.active || s.mediaCaptionState.busy,

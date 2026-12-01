@@ -27,7 +27,28 @@ internal interface SpeechRound {
     fun append(samples: FloatArray)
     fun finish()
     fun cancel()
+    fun timing(): AsrWorkTiming? = null
 }
+
+/** Numeric-only local inference measurements; the queue excludes the currently executing chunk. */
+internal data class AsrWorkTiming(val queuedSamples: Int, val peakQueuedSamples: Int,
+                                  val processedSamples: Long, val workNanos: Long) {
+    val rtfPermille: Long? get() = if (processedSamples > 0) (workNanos.toDouble() * 16_000_000.0 / 1_000_000_000.0 / processedSamples).toLong() else null
+}
+internal class AsrWorkMeter(private val queued: AtomicInteger) {
+    private val peak = AtomicInteger()
+    @Volatile private var done = AsrWorkTiming(0, 0, 0L, 0L)
+    fun enqueued(samples: Int) {
+        val size = queued.addAndGet(samples)
+        peak.updateAndGet { maxOf(it, size) }
+    }
+    fun processed(samples: Int, startNanos: Long) {
+        val old = done
+        done = AsrWorkTiming(0, 0, old.processedSamples + samples, old.workNanos + (System.nanoTime() - startNanos).coerceAtLeast(0L))
+    }
+    fun snapshot(): AsrWorkTiming = done.copy(queuedSamples = queued.get(), peakQueuedSamples = peak.get())
+}
+
 
 /**
  * Chooses the ASR engine from config key "asrEngine": cloud (Bailian), "local" (SenseVoice,
@@ -367,6 +388,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
+    private val workMeter = AsrWorkMeter(queued)
+    override fun timing() = workMeter.snapshot()
     @Volatile private var ended = false
     @Volatile private var finishing = false
     // Executor-thread state.
@@ -390,10 +413,14 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (ended || finishing) return
         // Same contract as the cloud round: a backlog fails the round so the caller pauses and backfills later.
         check(queued.get() + samples.size <= MAX_BACKLOG) { "기기 ASR 대기 오디오가 15초를 넘어 이번 라운드를 중지했습니다" }
-        queued.addAndGet(samples.size)
+        workMeter.enqueued(samples.size)
         executor.execute {
             queued.addAndGet(-samples.size)
-            if (!ended) attempt { feed(samples) }
+            if (!ended) attempt {
+                val started = System.nanoTime()
+                feed(samples)
+                workMeter.processed(samples.size, started)
+            }
         }
     }
     override fun finish() {
@@ -562,6 +589,8 @@ internal class StreamASR(private val context: Context, private val source: Local
     private val task = UUID.randomUUID().toString()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
+    private val workMeter = AsrWorkMeter(queued)
+    override fun timing() = workMeter.snapshot()
     @Volatile private var ended = false
     @Volatile private var finishing = false
     // Executor-thread state.
@@ -583,10 +612,14 @@ internal class StreamASR(private val context: Context, private val source: Local
     override fun append(samples: FloatArray) {
         if (ended || finishing) return
         check(queued.get() + samples.size <= MAX_BACKLOG) { "기기 ASR 대기 오디오가 15초를 넘어 이번 라운드를 중지했습니다" }
-        queued.addAndGet(samples.size)
+        workMeter.enqueued(samples.size)
         executor.execute {
             queued.addAndGet(-samples.size)
-            if (!ended) attempt { prepare(); accept(checkNotNull(denoiser).run(samples, 16000).samples) }
+            if (!ended) attempt {
+                val started = System.nanoTime()
+                prepare(); accept(checkNotNull(denoiser).run(samples, 16000).samples)
+                workMeter.processed(samples.size, started)
+            }
         }
     }
     override fun finish() {
