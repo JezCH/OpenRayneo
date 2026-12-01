@@ -24,7 +24,7 @@ import org.json.JSONObject
 @Composable
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", "asrKey", "asrUrl", "asrModel", "geminiKey", "asrLanguage", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     var error by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableIntStateOf(initialCategory) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
@@ -105,12 +105,11 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         SectionLabel("안경 음성 인식 모델")
         val engine = SpeechRounds.engine(JSONObject().put("asrEngine", drafts["asrEngine"].orEmpty()))
         Column {
-            listOf("cloud" to "클라우드 (Bailian Qwen)", "nemotron" to "기기 내장 · 실시간 다국어 (Nemotron)", "stream" to "기기 내장 · 실시간 한국어 (zipformer)",
-                "local" to "기기 내장 · 문장 단위 (SenseVoice)").forEach { (key, label) ->
+            SpeechEnginePolicy.options().forEach { (key, label) ->
                 Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(engine == key, { drafts["asrEngine"] = key }); Text(label) }
             }
         }
-        Note("기본 한국어는 Zipformer, 한국어·영어 혼합은 Nemotron 또는 SenseVoice를 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. 실제 정확도와 지연은 기기·환경에 따라 달라집니다.")
+        Note("기본은 기기 내장 한국어 Zipformer입니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice·Bailian은 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
         val context = LocalContext.current
         SpeechRounds.model(JSONObject().put("asrEngine", engine))?.let { local ->
             var access by remember { mutableStateOf(android.os.Environment.isExternalStorageManager()) }
@@ -156,6 +155,11 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Checkbox(keepLoaded, { drafts["asrKeepLoaded"] = it.toString() }); Text("기기 내장 ASR 모델을 항상 메모리에 유지")
         }
         Note("켜면 고른 기기 내장 모델을 미리 올려 두어 깨울 때 불러오기 지연(Nemotron은 수 초)이 없습니다. 휴대폰 메모리를 계속 차지합니다(Nemotron 약 700MB, SenseVoice 약 250MB). 끄면 1분 동안 쓰지 않을 때 내립니다.")
+        if (engine == SpeechEnginePolicy.GEMINI) {
+            SectionLabel("Gemini 실시간 음성 인식 (선택)")
+            Note("무료 API 키로 Gemini 3.5 전사 모델을 사용합니다. 이 엔진을 선택하면 음성이 Google로 전송되며 인터넷 연결이 필요합니다.")
+            VoiceField(model, "geminiKey", "Gemini API Key", secret = true)
+        }
         if (engine == "cloud") {
             SectionLabel("클라우드 음성 인식 (선택)")
             Note("이 엔진을 선택하면 음성이 외부 ASR 서비스로 전송됩니다.")

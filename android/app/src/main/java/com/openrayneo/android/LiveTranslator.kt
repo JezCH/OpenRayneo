@@ -15,10 +15,12 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Korean ↔ English live interpretation on the phone. The glasses prompt page is only the window and
- * microphone: glasses PCM → Bailian ASR (ko,en hints, interim captions) → chat-completions translation.
+ * microphone: glasses PCM → ASR round (on-device by default, or the Gemini transcription lane) →
+ * translation through [TranslationPort].
  * Display: top line = latest speech (partial or final), bottom line = translation of the latest final
- * sentence ("…" while pending). Only the newest final is translated, so the glasses never fall behind.
- * All callbacks are funnelled onto [main]; nothing is stored or added to records.
+ * sentence ("…" while pending). Only the newest final is translated and the sentence still in flight
+ * is cancelled, so the glasses never fall behind. All callbacks are funnelled onto [main]; nothing is
+ * stored or added to records, and this is the real-time lane: no durable receipt is written.
  */
 internal class LiveTranslator(
     private val context: android.content.Context,
@@ -91,16 +93,15 @@ internal class LiveTranslator(
     var diagnosticRoundStarted = false; private set
     val diagnosticFailures get() = failures
 
-    private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
     private val translations = Executors.newSingleThreadExecutor()
+    /** The translation adapter behind the port; the provider request is built there, not here. */
+    private val translation: TranslationPort = ChatTranslation()
     private var config = JSONObject()
     @Volatile private var generation = 0
     val activityGeneration get() = generation
     @Volatile private var roundEpoch = 0
     private var asr: SpeechRound? = null
     private var resampler = ConversationAudio()
-    @Volatile private var call: Call? = null
     // Main-thread display state.
     private val history = ArrayDeque<Pair<String, String>>()
     @Volatile private var latestFinal = 0L
@@ -133,7 +134,14 @@ internal class LiveTranslator(
     fun captionConfig(settings: JSONObject): JSONObject {
         val speech = JSONObject().put("asrEngine", SpeechRounds.engine(settings))
             .put("asrLanguage", SpeechRounds.languageHints(settings))
-        require(SpeechRounds.model(speech) != null) { "자막은 기기 내장 음성 인식 모델만 지원합니다. 음성 설정에서 로컬 모델을 선택하세요." }
+            // A remote engine reads its key from the same saved settings the user edited.
+            .put("geminiKey", settings.optString("geminiKey"))
+        // Captions run on the device or on the Gemini transcription lane. A legacy cloud engine is
+        // kept for an explicitly saved setting only.
+        val engine = SpeechRounds.engine(speech)
+        require(SpeechRounds.model(speech) != null || engine in setOf(SpeechEnginePolicy.GEMINI, SpeechEnginePolicy.BAILIAN_LEGACY)) {
+            "자막은 기기 내장 음성 인식 모델 또는 Gemini 실시간 전사를 지원합니다. 음성 설정에서 엔진을 선택하세요."
+        }
         require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
         return speech
     }
@@ -161,44 +169,45 @@ internal class LiveTranslator(
             ?: SpeechRounds.languageHints(settings)
         val preferred = JSONObject(settings.toString()).put("asrLanguage", language)
         val engine = SpeechRounds.engine(preferred)
-        // The installed multilingual SenseVoice already supports these
-        // classic caption languages. Never route them to the Korean-only
-        // stream or the current Korean/English Nemotron configuration.
+        val available = SpeechRounds.availability(context, preferred)
+        // Japanese and Chinese captions need a multilingual engine. The automatic choice is the
+        // non-Chinese one (Gemini transcription lane, then Nemotron); SenseVoice is used only when
+        // the user saved it explicitly, never as a silent default.
         if (language in setOf("zh", "ja")) {
-            startSpeech(mediaCaptionConfig(language), captions = true, local = false)
+            val chosen = if (engine == SpeechEnginePolicy.SENSEVOICE_LEGACY) engine
+                else SpeechEnginePolicy.captionEngine(language, available)
+            startSpeech(mediaCaptionConfig(language, credentials = settings).put("asrEngine", chosen).put("asrLanguage", language),
+                captions = true, local = false)
             return
         }
-        if (SpeechRounds.model(preferred) == null || !SpeechRounds.ready(context, preferred) || (engine == "stream" && language != "ko")) {
-            preferred.put("asrEngine", when {
-                language == "ko" && LocalModels.zipformer.installed(context) -> "stream"
-                LocalModels.senseVoice.installed(context) -> "local"
-                LocalModels.nemotron.installed(context) -> "nemotron"
-                else -> "local"
-            })
+        if (SpeechRounds.model(preferred) == null || !SpeechRounds.ready(context, preferred) ||
+            (engine == SpeechEnginePolicy.KOREAN_STREAM && language != "ko")) {
+            preferred.put("asrEngine", SpeechEnginePolicy.captionEngine(language, available))
         }
         startSpeech(captionConfig(preferred), captions = true, local = false)
     }
 
     /** Reuse the installed ASR; never change the user's everyday ASR settings or fall back to cloud. */
-    fun mediaCaptionConfig(language: String, koreanModel: KoreanMediaModel = KoreanMediaModel.DEFAULT, twoPass: Boolean = false): JSONObject {
+    fun mediaCaptionConfig(language: String, koreanModel: KoreanMediaModel = KoreanMediaModel.DEFAULT,
+                           twoPass: Boolean = false, credentials: JSONObject = JSONObject()): JSONObject {
         require(language in setOf("auto", "en", "ja", "zh", "ko"))
         require(koreanModel == KoreanMediaModel.DEFAULT || language == "ko")
         require(!twoPass || language == "auto")
         require(!twoPass || LocalModels.nemotron.installed(context)) { "고속 2단계 인식용 Nemotron 모델을 먼저 준비하세요" }
-        val engine = koreanModel.engine ?: when {
-            language == "ko" && LocalModels.zipformer.installed(context) -> "stream"
-            language in setOf("ko", "en") && LocalModels.nemotron.installed(context) -> "nemotron"
-            else -> "local" // SenseVoice supports English, Japanese, Chinese and Korean.
-        }
+        val engine = koreanModel.engine
+            ?: SpeechEnginePolicy.captionEngine(language, SpeechRounds.availability(context, credentials))
         val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (language == "auto") "" else language)
+        if (engine == SpeechEnginePolicy.GEMINI) speech.put("geminiKey", credentials.optString("geminiKey"))
         require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
         return speech.put("mediaTwoPass", twoPass)
     }
-    fun startMediaCaption(id: String, options: MediaCaptionOptions) = startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback), true, false, id,
+    fun startMediaCaption(id: String, options: MediaCaptionOptions, credentials: JSONObject = JSONObject()) =
+        startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, credentials).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback), true, false, id,
         MediaTranslationRoute.required(options.language, options.translateToKorean), options.language,
         autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean)
 
-    fun startAmbientKorean() = startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO), true, false, autoKorean = true)
+    fun startAmbientKorean(credentials: JSONObject = JSONObject()) =
+        startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = credentials), true, false, autoKorean = true)
 
     private fun startSpeech(speech: JSONObject, captions: Boolean, local: Boolean, mediaId: String? = null,
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",
@@ -266,7 +275,7 @@ internal class LiveTranslator(
             asr?.cancel(); asr = null
         }
         restartTask?.let(main::removeCallbacks); restartTask = null
-        call?.cancel()
+        translation.cancel()
         offline.cancel()
         autoKoreanSession?.let(mediaTranslation::end)
         autoKoreanSession = null
@@ -313,7 +322,7 @@ internal class LiveTranslator(
     }
 
     /** Must be called on the main thread (service onDestroy). */
-    fun close() { stop(); mediaTranslation.close(); offline.close(); translations.shutdownNow(); http.dispatcher.executorService.shutdown() }
+    fun close() { stop(); mediaTranslation.close(); offline.close(); translations.shutdownNow(); translation.cancel() }
 
     private fun openASR() {
         if (!active) return
@@ -606,10 +615,16 @@ internal class LiveTranslator(
         }
         val context = history.toList()
         val snapshot = config
+        // A newer final supersedes the sentence still being translated: cancel it instead of
+        // letting the glasses fall behind (blueprint §6.4 rule 2).
+        translation.cancel()
         translations.execute {
             // Skip sentences already superseded by a newer final: only the latest translation is ever shown.
             if (token != generation || sequence != latestFinal) return@execute
-            val result = runCatching { translate(token, snapshot, text, from, to, context) }
+            val profile = runCatching { checkNotNull(AiModelSelection.endpoint(snapshot)) { "선택 모델 연결 필요" } }
+            val result = profile.mapCatching { chosen ->
+                translation.translate(TranslationPort.Request(chosen, text, from, to, context))
+            }
             main.post {
                 if (token != generation || !active) return@post
                 result.fold({ translated ->
@@ -623,25 +638,6 @@ internal class LiveTranslator(
                     }
                 })
             }
-        }
-    }
-
-    private fun translate(token: Int, settings: JSONObject, text: String, from: String, to: String, context: List<Pair<String, String>>): String {
-        val profile = checkNotNull(AiModelSelection.endpoint(settings)) { "선택 모델 연결 필요" }
-        val previous = if (context.isEmpty()) "" else "\nRecent conversation for context only (do not translate it again):\n" +
-            context.joinToString("\n") { (source, target) -> "- $source => $target" }
-        val system = "You are a live interpreter between Korean and English shown on smart glasses. " +
-            "Translate the user's utterance from $from to $to. Output only the translation in natural spoken $to, " +
-            "with no quotes, notes, romanization or explanations. Keep names and numbers accurate.$previous"
-        val messages = JSONArray()
-                .put(JSONObject().put("role", "system").put("content", system))
-                .put(JSONObject().put("role", "user").put("content", text))
-        val request = SelectedModelTransport.request(profile, messages)
-        val current = http.newCall(request); call = current
-        // stop() may have run between the generation check and assigning the call.
-        if (token != generation) current.cancel()
-        return current.execute().use { response ->
-            SelectedModelTransport.read(response).text.trim('"').ifBlank { error("빈 번역 결과") }
         }
     }
 

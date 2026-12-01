@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import org.json.JSONObject
+
+/**
+ * Which speech engine runs, decided without Android and without a model file.
+ *
+ * The default path is on-device and non-Chinese (blueprint §6.4 rule 4):
+ *  - Korean streaming zipformer is the everyday engine and the only default,
+ *  - NVIDIA Nemotron is the multilingual on-device engine for Korean/English,
+ *  - Gemini 3.5 transcribe-live is the cloud lane when the user has entered a free API key,
+ *  - SenseVoice (Alibaba) and Bailian/DashScope (Alibaba) are **never chosen automatically**.
+ *    They stay reachable only when the user has explicitly saved that engine, because removing a
+ *    capability is not the same as removing it from the default path.
+ *
+ * A language that no non-Chinese engine covers (Japanese, Chinese captions without Nemotron or
+ * Gemini) fails closed with the requirement instead of silently using a Chinese model.
+ */
+internal object SpeechEnginePolicy {
+    const val KOREAN_STREAM = "stream"
+    const val KOREAN_STREAM_72 = "stream72"
+    const val KOREAN_STREAM_174 = "stream174"
+    const val NEMOTRON = "nemotron"
+    const val GEMINI = "gemini"
+    const val SENSEVOICE_LEGACY = "local"
+    const val BAILIAN_LEGACY = "cloud"
+
+    /** On-device engines the user can pick, mapped to the registry speech ids. */
+    private val DEVICE_ENGINES = mapOf(
+        KOREAN_STREAM to "zipformer-ko",
+        KOREAN_STREAM_72 to "zipformer-ko-72m",
+        KOREAN_STREAM_174 to "zipformer-ko-174m",
+        NEMOTRON to "nemotron-multilingual",
+        SENSEVOICE_LEGACY to "sensevoice"
+    )
+
+    data class Availability(val installed: Set<String>, val geminiKey: Boolean = false) {
+        fun installed(engine: String) = DEVICE_ENGINES[engine]?.let { it in installed } == true
+    }
+
+    /** A blank setting is Korean streaming. A saved engine, including a legacy one, is kept. */
+    fun engine(saved: String): String = saved.trim().ifBlank { KOREAN_STREAM }
+
+    fun deviceEngineId(engine: String): String? = DEVICE_ENGINES[engine.trim()]
+
+    /** True when the engine needs no download and no key. */
+    fun onDevice(engine: String, available: Availability) = available.installed(engine)
+
+    /**
+     * Korean + English interpretation needs a bilingual engine: Nemotron on device, then the
+     * Gemini cloud lane, then a Nemotron download request. SenseVoice is never auto-selected.
+     */
+    fun bilingualEngine(saved: String, available: Availability): String {
+        val engine = engine(saved)
+        if (engine != KOREAN_STREAM) return engine
+        return when {
+            available.installed(NEMOTRON) -> NEMOTRON
+            available.geminiKey -> GEMINI
+            else -> NEMOTRON
+        }
+    }
+
+    /**
+     * Captions for one language. [koreanModel] is the user's explicit Korean-only choice; an
+     * explicitly saved legacy engine is respected. Everything automatic goes non-Chinese.
+     */
+    fun captionEngine(language: String, available: Availability, koreanModel: String? = null): String {
+        if (language == "ko") return koreanModel ?: when {
+            available.installed(KOREAN_STREAM) -> KOREAN_STREAM
+            available.installed(NEMOTRON) -> NEMOTRON
+            available.geminiKey -> GEMINI
+            else -> KOREAN_STREAM
+        }
+        return when (language) {
+            // English: Nemotron already covers en-US; the cloud lane is the fallback.
+            "en" -> when {
+                available.installed(NEMOTRON) -> NEMOTRON
+                available.geminiKey -> GEMINI
+                else -> NEMOTRON
+            }
+            // Japanese/Chinese and automatic detection need a multilingual engine. Only the
+            // Gemini transcription lane and Nemotron qualify without a Chinese model.
+            else -> when {
+                available.geminiKey -> GEMINI
+                available.installed(NEMOTRON) -> NEMOTRON
+                else -> GEMINI
+            }
+        }
+    }
+
+    /** Why [engine] cannot run yet, or null when it can. Kept next to the decision it explains. */
+    fun requirement(engine: String, available: Availability): String? = when (engine) {
+        GEMINI -> if (available.geminiKey) null else "먼저 음성 설정에서 Gemini API Key를 입력하세요"
+        BAILIAN_LEGACY -> null // the legacy cloud engine reports its own key requirement
+        else -> null
+    }
+
+    /** The stored hints, unchanged: `"ko,en"`. A missing setting means Korean. */
+    fun languageHints(config: JSONObject): String =
+        if (config.has("asrLanguage")) config.optString("asrLanguage") else "ko"
+
+    fun hints(config: JSONObject): List<String> =
+        languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** App hint (`ko`) to the BCP-47 code a remote engine expects (`ko-KR`). */
+    fun bcp47(hint: String): String = when (hint) {
+        "ko" -> "ko-KR"
+        "en" -> "en-US"
+        "ja" -> "ja-JP"
+        "zh" -> "zh-CN"
+        else -> hint
+    }
+
+    /** Engines the settings screen may offer, with the registry label and the default marker. */
+    fun options(): List<Pair<String, String>> = listOf(
+        KOREAN_STREAM to "기기 내장 · 실시간 한국어 (zipformer)",
+        NEMOTRON to "기기 내장 · 실시간 다국어 (Nemotron)",
+        GEMINI to "클라우드 · Gemini 실시간 (무료 API 키)",
+        SENSEVOICE_LEGACY to "기기 내장 · 문장 단위 (SenseVoice · 중국계 레거시)",
+        BAILIAN_LEGACY to "클라우드 · Bailian Qwen (중국계 레거시)"
+    )
+}

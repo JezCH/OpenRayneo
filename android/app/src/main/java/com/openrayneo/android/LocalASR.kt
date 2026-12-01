@@ -21,14 +21,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** One ASR round over 16 kHz mono PCM; timestamps are milliseconds from the first appended sample. */
-internal interface SpeechRound {
-    fun start()
-    fun canAcceptAudio(): Boolean
-    fun append(samples: FloatArray)
-    fun finish()
-    fun cancel()
-    fun timing(): AsrWorkTiming? = null
-}
+internal interface SpeechRound : StreamingAsrPort
 
 /** Numeric-only local inference measurements; the queue excludes the currently executing chunk. */
 internal data class AsrWorkTiming(val queuedSamples: Int, val peakQueuedSamples: Int,
@@ -50,39 +43,62 @@ internal class AsrWorkMeter(private val queued: AtomicInteger) {
 }
 
 /**
- * Chooses the ASR engine from config key "asrEngine": cloud (Bailian), "local" (SenseVoice,
- * sentence by sentence), "stream" (Korean streaming zipformer) or "nemotron" (multilingual streaming).
+ * Chooses the ASR engine from config key "asrEngine": "stream" (Korean streaming zipformer, the
+ * default), "nemotron" (multilingual streaming), "gemini" (Gemini 3.5 transcribe-live over
+ * WebSocket), "local" (SenseVoice, sentence by sentence) or "cloud" (Bailian).
+ *
+ * The automatic choices live in [SpeechEnginePolicy]: an unset configuration is on-device Korean and
+ * never a Chinese engine. An explicitly saved engine — legacy included — is preserved.
  */
 internal object SpeechRounds {
-    // New or unset configurations default to Korean local speech. Preserve existing cloud credentials
-    // and all explicitly saved engine choices, including automatic language detection.
-    fun engine(config: JSONObject): String = config.optString("asrEngine").ifBlank {
-        if (config.optString("asrKey").isNotBlank()) "cloud" else "stream"
-    }
+    fun engine(config: JSONObject): String = SpeechEnginePolicy.engine(config.optString("asrEngine"))
     fun languageHints(config: JSONObject): String = if (config.has("asrLanguage")) config.optString("asrLanguage") else "ko"
+
+    /** Registry ids of the on-device models that are ready right now. */
+    fun installedIds(context: Context): Set<String> = buildSet {
+        if (LocalModels.zipformer.installed(context)) add("zipformer-ko")
+        if (LocalModels.nemotron.installed(context)) add("nemotron-multilingual")
+        if (LocalModels.senseVoice.installed(context)) add("sensevoice")
+    }
+
+    fun availability(context: Context, config: JSONObject) = SpeechEnginePolicy.Availability(
+        installedIds(context), geminiKey = config.optString("geminiKey").isNotBlank())
+
     fun model(config: JSONObject): LocalModel<*>? = when (engine(config)) {
-        "local" -> LocalModels.senseVoice
-        "stream" -> LocalModels.zipformer
-        "stream72" -> LocalModels.zipformer72
-        "stream174" -> LocalModels.zipformer174
-        "nemotron" -> LocalModels.nemotron
+        SpeechEnginePolicy.SENSEVOICE_LEGACY -> LocalModels.senseVoice
+        SpeechEnginePolicy.KOREAN_STREAM -> LocalModels.zipformer
+        SpeechEnginePolicy.KOREAN_STREAM_72 -> LocalModels.zipformer72
+        SpeechEnginePolicy.KOREAN_STREAM_174 -> LocalModels.zipformer174
+        SpeechEnginePolicy.NEMOTRON -> LocalModels.nemotron
         else -> null
     }
-    /** A local Korean-only choice never silently switches to a cloud ASR. */
-    fun bilingual(context: Context, config: JSONObject): JSONObject = if (engine(config) != "stream") config
-        else JSONObject(config.toString()).put("asrEngine", when {
-            LocalModels.senseVoice.installed(context) -> "local"
-            LocalModels.nemotron.installed(context) -> "nemotron"
-            else -> "local" // ready() gives a concrete model-download requirement
-        })
+
+    /** A Korean-only choice never silently switches to a cloud ASR. */
+    fun bilingual(context: Context, config: JSONObject): JSONObject {
+        val engine = engine(config)
+        if (engine != SpeechEnginePolicy.KOREAN_STREAM) return config
+        val chosen = SpeechEnginePolicy.bilingualEngine(engine, availability(context, config))
+        return JSONObject(config.toString()).put("asrEngine", chosen)
+    }
+
     /** One language hint fixes the language (locale codes as in the model card); otherwise the model detects it. */
     private fun nemotronLanguage(config: JSONObject): String {
         val hints = languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }
         return when (hints.singleOrNull()) { "ko" -> "ko-KR"; "en" -> "en-US"; else -> "auto" }
     }
+
     /** Whether the configured engine can run now (key entered, or model downloaded). */
-    fun ready(context: Context, config: JSONObject) = model(config)?.installed(context) ?: config.optString("asrKey").isNotBlank()
-    fun missing(config: JSONObject) = model(config)?.let { "먼저 음성 설정에서 기기 ASR 모델(${it.title})을 내려받으세요" } ?: "먼저 음성 설정에서 Bailian ASR API Key를 입력하세요"
+    fun ready(context: Context, config: JSONObject): Boolean = when (engine(config)) {
+        SpeechEnginePolicy.GEMINI -> config.optString("geminiKey").isNotBlank()
+        else -> model(config)?.installed(context) ?: config.optString("asrKey").isNotBlank()
+    }
+
+    fun missing(config: JSONObject): String = when {
+        engine(config) == SpeechEnginePolicy.GEMINI -> "먼저 음성 설정에서 Gemini API Key를 입력하세요"
+        else -> model(config)?.let { "먼저 음성 설정에서 기기 ASR 모델(${it.title})을 내려받으세요" }
+            ?: "먼저 음성 설정에서 Bailian ASR API Key를 입력하세요"
+    }
+
     fun create(context: Context, config: JSONObject,
                sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
                failed: (String) -> Unit, completed: () -> Unit, interim: ((String) -> Unit)? = null): SpeechRound =
@@ -93,11 +109,12 @@ internal object SpeechRounds {
                failed: (String) -> Unit, completed: () -> Unit, interim: ((String) -> Unit)?,
                nativeActivity: ((Boolean) -> Unit)?): SpeechRound =
         when (engine(config)) {
-            "local" -> LocalASR(context, config, sentence, failed, completed, interim, nativeActivity)
-            "stream" -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
-            "stream72" -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
-            "stream174" -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
-            "nemotron" -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            SpeechEnginePolicy.SENSEVOICE_LEGACY -> LocalASR(context, config, sentence, failed, completed, interim, nativeActivity)
+            SpeechEnginePolicy.KOREAN_STREAM -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            SpeechEnginePolicy.KOREAN_STREAM_72 -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            SpeechEnginePolicy.KOREAN_STREAM_174 -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            SpeechEnginePolicy.NEMOTRON -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            SpeechEnginePolicy.GEMINI -> GeminiLiveAsr(config, sentence, failed, completed, interim)
             else -> ConversationASR(config, sentence, failed, completed, interim)
         }
 }
@@ -314,10 +331,22 @@ internal object LocalModels {
     /** All recognizer work (load, decode, release) for every on-device round is serialized here. */
     val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { Thread(it, "local-asr").apply { isDaemon = true } }
 
+    private fun spec(id: String): CapabilityRegistry.Speech =
+        requireNotNull(CapabilityRegistry.bundled.speech(id)) { "능력 레지스트리에 음성 엔진이 없습니다: $id" }
+
+    /**
+     * Title, size, folder names and the Hugging Face repository/revision come from the capability
+     * registry, so a moved or re-pinned upstream model is a registry edit (blueprint §8.6).
+     */
+    private fun <T> deviceModel(id: String, files: List<Pair<String, Float>>,
+                                load: (File) -> T, free: (T) -> Unit): LocalModel<T> {
+        val speech = spec(id)
+        val device = requireNotNull(speech.device) { "기기 음성 엔진이 아닙니다: $id" }
+        return LocalModel(speech.label, device.size, device.folder, device.sharedName, device.baseUrl, files, load, free)
+    }
+
     /** SenseVoice int8 (zh/en/ja/ko/yue), automatic language detection; rounds filter by their language hints. */
-    val senseVoice = LocalModel("SenseVoice", "약 240MB", "asr/sense-voice-2024-07-17",
-        "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
-        "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/",
+    val senseVoice = deviceModel("sensevoice",
         // Model first, so progress tracks the large file.
         listOf("model.int8.onnx" to 0.99f, "tokens.txt" to 0.01f), { dir ->
             OfflineRecognizer(null, OfflineRecognizerConfig(
@@ -328,9 +357,7 @@ internal object LocalModels {
         }, { it.release() })
 
     /** Korean-only streaming zipformer transducer (KsponSpeech recipe); int8 encoder/joiner, fp32 decoder as in upstream examples. */
-    val zipformer = LocalModel("한국어 스트리밍", "약 130MB", "asr/zipformer-ko-2024-06-16",
-        "sherpa-onnx-streaming-zipformer-korean-2024-06-16",
-        "https://huggingface.co/k2-fsa/sherpa-onnx-streaming-zipformer-korean-2024-06-16/resolve/main/",
+    val zipformer = deviceModel("zipformer-ko",
         listOf("encoder-epoch-99-avg-1.int8.onnx" to 0.9f, "decoder-epoch-99-avg-1.onnx" to 0.06f,
             "joiner-epoch-99-avg-1.int8.onnx" to 0.03f, "tokens.txt" to 0.01f), { dir ->
             OnlineRecognizer(null, OnlineRecognizerConfig(
@@ -348,13 +375,13 @@ internal object LocalModels {
 
     /** Optional Korean playback trials: immutable upstream revision; reuse existing download integrity checks.
      * Match the author's CPU reference: 320ms chunk, 80 mel bins, modified beam search, eight paths.
-     * Do not substitute these for the bundled model or multilingual automatic captions. */
-    private fun trialZipformer(label: String, size: String, repository: String, revision: String): LocalModel<OnlineRecognizer> {
+     * Do not substitute these for the bundled model or multilingual automatic captions.
+     * Repository, revision, folder and label come from the capability registry. */
+    private fun trialZipformer(id: String): LocalModel<OnlineRecognizer> {
         val encoder = "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
         val decoder = "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
         val joiner = "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
-        return LocalModel(label, size, "asr/$repository-320ms", "$repository-320ms",
-            "https://huggingface.co/kangkyu/$repository/resolve/$revision/",
+        return deviceModel(id,
             listOf(encoder to 0.96f, decoder to 0.02f, joiner to 0.019f, "tokens.txt" to 0.001f), { dir ->
                 OnlineRecognizer(null, OnlineRecognizerConfig(
                     featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
@@ -369,19 +396,15 @@ internal object LocalModels {
             }, { it.release() })
     }
 
-    val zipformer72 = trialZipformer("한국어 Zipformer 72M · 실험", "약 73MB", "icefall-asr-ko-streaming-zipformer-72m",
-        "db24b58d22736349eaeb34cc181ad0f3debf9903")
-    val zipformer174 = trialZipformer("한국어 Zipformer 174M · 실험", "약 160MB", "icefall-asr-ko-streaming-zipformer-174m",
-        "f0e73b1653c3ea75898c6d949dd71c690c9121da")
+    val zipformer72 = trialZipformer("zipformer-ko-72m")
+    val zipformer174 = trialZipformer("zipformer-ko-174m")
 
     /**
      * NVIDIA Nemotron 3.5 ASR Streaming 0.6B, multilingual (ko-KR, en-US, ...), 560 ms chunks, int8.
      * k2-fsa publishes it only as a tar.bz2, so the in-app download uses a Hugging Face mirror of the same
      * four files (sizes match the official listing); copying the official archive's folder works too.
      */
-    val nemotron = LocalModel("Nemotron 다국어 스트리밍", "약 680MB", "asr/nemotron-3.5-streaming-560ms-int8",
-        "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
-        "https://huggingface.co/apbaxel/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-int8/resolve/main/",
+    val nemotron = deviceModel("nemotron-multilingual",
         listOf("encoder.int8.onnx" to 0.96f, "decoder.int8.onnx" to 0.02f, "joiner.int8.onnx" to 0.015f, "tokens.txt" to 0.005f), { dir ->
             OnlineRecognizer(null, OnlineRecognizerConfig(
                 featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),

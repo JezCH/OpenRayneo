@@ -85,10 +85,18 @@ internal class TaskReceiptBook(
     /**
      * Records the intent to run [taskId] once, or reports that this exact request already has a
      * receipt. The caller executes only on [Admission.New].
+     *
+     * A real-time round (subtitles, interpretation, wake words) may not open a receipt at all:
+     * a durable write on that lane adds latency to every turn and would queue the answer behind
+     * storage. [LaneContract] owns that rule; the refusal is here so no caller can slip past it.
      */
     fun open(taskId: String, contextId: String, executor: String, fingerprint: String,
-             approval: Approval? = null): Admission {
+             approval: Approval? = null, lane: TurnLane = TurnLane.TASK): Admission {
         val now = clock()
+        if (!LaneContract.durableReceiptsAllowed(lane))
+            return Admission.Rejected("realtime-lane", LaneContract.REALTIME_RECEIPT_REFUSAL)
+        if (!LaneContract.approvalRequired(lane) && approval != null)
+            return Admission.Rejected("realtime-lane", LaneContract.REALTIME_RECEIPT_REFUSAL)
         if (!validId(taskId) || !validId(contextId) || !validId(executor))
             return Admission.Rejected("invalid-id", "작업 ID 형식이 올바르지 않습니다")
         if (!validFingerprint(fingerprint))

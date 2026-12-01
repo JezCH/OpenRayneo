@@ -391,17 +391,12 @@ internal class FreeModelAdmission(
         private const val LEDGER_WRITE_MESSAGE =
             "무료 예산 장부를 저장할 수 없어 요청을 보내지 않습니다 · 휴대폰 저장 공간을 확인하세요"
 
-        /** Budgets below are published free tiers recorded in the EDITH ledger (§19.3).
-         * They are client-side guards, not an entitlement: the account's own dashboard and
-         * the provider's response headers stay authoritative. */
-        val DEFAULT_PROVIDERS: Map<String, Provider> = mapOf(
-            "api.groq.com" to Provider("groq", Limit(30, 8_000, 1_000, 200_000),
-                "Groq 공개 한도 기준 30 RPM·8,000 TPM·1,000 RPD·200,000 TPD · 계정별 실제 한도 우선"),
-            "generativelanguage.googleapis.com" to Provider("gemini", Limit(5, 60_000, 100, 250_000),
-                "Gemini 무료 API 보수 예산 · 모델별 실제 RPM/RPD는 계정에서 확인 필요"),
-            "openrouter.ai" to Provider("openrouter", Limit(20, 0, 50, 0),
-                "OpenRouter 무료 모델 20 RPM·50 RPD(무충전) · :free 비중국계 모델만 허용", { it.endsWith(":free") })
-        )
+        /**
+         * Published free budgets recorded in [CapabilityRegistry] — the one place a limit is written.
+         * They are client-side guards, not an entitlement: the account's own dashboard and the
+         * provider's response headers stay authoritative.
+         */
+        val DEFAULT_PROVIDERS: Map<String, Provider> = CapabilityRegistry.bundled.admissionProviders()
 
         /**
          * Chinese model vendors, as published on OpenRouter's model list (2026-12-02: baidu,
