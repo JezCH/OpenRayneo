@@ -69,6 +69,11 @@ internal class CompanionContent(private val context: Context, private val reques
         weatherSettingsRevision.incrementAndGet()
         state = state.copy(automaticWeather = enabled); changed(); if (enabled) automaticWeather(force = true)
     }
+    fun onLocationPermissionGranted() {
+        weatherAttemptAt = 0L
+        if (address() != null && initialDeviceSyncFinished && state.automaticWeather && !state.busy)
+            automaticWeather(force = true)
+    }
     fun automaticWeather(force: Boolean = false) {
         if (address() == null || !initialDeviceSyncFinished || !state.automaticWeather || state.busy || !weatherIdle() ||
             !force && weatherAttemptAt != 0L && android.os.SystemClock.elapsedRealtime() - weatherAttemptAt < weatherRetryDelay) return
@@ -241,7 +246,23 @@ internal class CompanionContent(private val context: Context, private val reques
             .put("location", location).put("source", "Open-Meteo").put("fetchedAt", System.currentTimeMillis())
     }
     private fun forecast(latitude: Double, longitude: Double): JSONObject = get(
-        "https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day,precipitation_probability&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=3")
+        "https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day,precipitation_probability&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&temperature_unit=celsius&forecast_days=3")
+    /** Stock home only needs current temperature and icon. Do not depend on
+     * hourly/daily data, reverse geocoding, or a selected city. */
+    private fun fetchHomeWeather(): JSONObject {
+        val location = phoneLocation.current()
+        val latitude = location.getDouble("latitude"); val longitude = location.getDouble("longitude")
+        require(latitude in -90.0..90.0 && longitude in -180.0..180.0)
+        val response = get("https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude&current=temperature_2m,weather_code,is_day&temperature_unit=celsius&timezone=auto")
+        val current = response.getJSONObject("current")
+        val code = current.getInt("weather_code")
+        val day = current.getInt("is_day")
+        check(day in 0..1) { "현재 날씨의 주야간 구분 오류" }
+        return JSONObject().put("location", "현재 위치")
+            .put("temp", kotlin.math.round(current.getDouble("temperature_2m")).toInt())
+            .put("icon", icon(code, day == 1)).put("des", description(code))
+            .put("fetchedAt", System.currentTimeMillis())
+    }
     private fun fetchWeatherCard(city: JSONObject): JSONObject {
         val latitude = city.getDouble("latitude"); val longitude = city.getDouble("longitude")
         require(latitude in -90.0..90.0 && longitude in -180.0..180.0)
@@ -250,12 +271,14 @@ internal class CompanionContent(private val context: Context, private val reques
         val hourly = response.getJSONObject("hourly"); val data = JSONObject()
         val currentTime = LocalDateTime.parse(current.getString("time"))
         val times = hourly.getJSONArray("time")
-        val first = (0 until times.length()).lastOrNull { LocalDateTime.parse(times.getString(it)) <= currentTime } ?: 0
+        val first = (0 until times.length()).lastOrNull { LocalDateTime.parse(times.getString(it)) <= currentTime }
+            ?: error("현재 시각에 해당하는 시간별 예보 없음")
         val indices = (first until times.length()).take(5)
         check(indices.size == 5) { "시간별 예보가 충분하지 않습니다" }
         val wireTime = java.time.format.DateTimeFormatter.ofPattern("ha", java.util.Locale.US)
         for (index in indices) {
             val time = LocalDateTime.parse(times.getString(index)).format(wireTime).lowercase(java.util.Locale.US)
+            check(!data.has(time)) { "시간별 예보의 표시 시간이 중복됩니다" }
             data.put(time, JSONArray().put(kotlin.math.round(hourly.getJSONArray("temperature_2m").getDouble(index)).toInt())
                 .put(icon(hourly.getJSONArray("weather_code").getInt(index), hourly.getJSONArray("is_day").getInt(index) == 1)))
         }
@@ -277,8 +300,11 @@ internal class CompanionContent(private val context: Context, private val reques
         val chosen = slot ?: city.getLong("id").toString()
         require(chosen.isNotBlank() && (slot != null || chosen != "0"))
         require(city.getDouble("latitude") in -90.0..90.0 && city.getDouble("longitude") in -180.0..180.0)
-        val updated = bindings(id).filter { it.optString("slot") != chosen } +
-            JSONObject(city.toString()).put("slot", chosen)
+        val previous = bindings(id)
+        val replacement = JSONObject(city.toString()).put("slot", chosen)
+        val updated = if (previous.any { it.optString("slot") == chosen })
+            previous.map { if (it.optString("slot") == chosen) replacement else it }
+        else previous + replacement
         check(local.edit().putString("weatherBindings:$id", JSONArray(updated).toString()).commit())
         weatherSettingsRevision.incrementAndGet()
         state = state.copy(weatherBindings = updated)
@@ -292,7 +318,7 @@ internal class CompanionContent(private val context: Context, private val reques
     }
     private data class PreparedWeather(val home: Result<JSONObject>?, val cities: Result<List<JSONObject>>?)
     private fun prepareWeather(home: Boolean, cityList: List<JSONObject>): PreparedWeather {
-        val current = if (home) runCatching { fetchWeatherCard(currentCity()) } else null
+        val current = if (home) runCatching { fetchHomeWeather() } else null
         // Batch is complete or not sent. Never drop a city because its provider request failed.
         val cards = if (cityList.isNotEmpty()) runCatching { cityList.map(::fetchWeatherCard) } else null
         return PreparedWeather(current, cards)
@@ -319,11 +345,12 @@ internal class CompanionContent(private val context: Context, private val reques
                 }
                 requests.perform({
                     checkWeatherSession(id, revision, settings)
-                    sendPreparedWeather(prepared, id, revision, settings)
+                    sendPreparedWeather(prepared, id, revision, settings, allowCityAddition = !automatic)
                 }) { result ->
                     if (address() == id && revision == linkRevision) {
                         val message = result.fold({ it.optString("message") }, { it.message ?: "날씨 동기화 실패" })
                         weatherRetryDelay = if (result.getOrNull()?.optBoolean("complete") == true) 30 * 60_000L else 2 * 60_000L
+                        if (!home || !cities) weatherAttemptAt = 0L
                         state = state.copy(busy = false, notice = message, weatherStatus = message)
                         changed()
                     }
@@ -351,7 +378,7 @@ internal class CompanionContent(private val context: Context, private val reques
         val id = device(); val revision = linkRevision; val settings = weatherSettingsRevision.get()
         val prepared = prepareWeather(PhoneLocation.allowed(context), bindings(id))
         checkWeatherSession(id, revision, settings)
-        return sendPreparedWeather(prepared, id, revision, settings)
+        return sendPreparedWeather(prepared, id, revision, settings, allowCityAddition = true)
     }
     private fun cityIDs(config: JSONObject): List<String> {
         val ids = config.optJSONObject("widgets_data")?.optJSONObject("weather")?.optJSONArray("location_ids")
@@ -366,33 +393,42 @@ internal class CompanionContent(private val context: Context, private val reques
             raw.toString().also { check(it.isNotBlank()) }
         }
     }
-    private fun sendPreparedWeather(prepared: PreparedWeather, id: String, revision: Long, settings: Long): JSONObject {
+    private fun sendPreparedWeather(prepared: PreparedWeather, id: String, revision: Long, settings: Long,
+                                    allowCityAddition: Boolean): JSONObject {
         fun current() = checkWeatherSession(id, revision, settings)
         current()
-        val config = runCatching { dashboard() }
+        // Home is independent of Dashboard readback; do not put a layout timeout before it.
         val home = prepared.home?.mapCatching { card ->
             current()
             val wire = JSONObject().put("location", card.getString("location"))
                 .put("temp", card.getInt("temp")).put("icon", card.getInt("icon"))
-            val code = weatherAck("current_weather_update", wire.toString())
-            current()
             check(local.edit().putString("homeWeather:$id", card.toString()).commit())
             state = state.copy(homeWeather = card)
-            code
+            weatherAck("current_weather_update", wire.toString())
         }
+        current()
+        val config = runCatching { dashboard() }
         var identityReadBack = false
         val cities = prepared.cities?.mapCatching { cards ->
             current()
             val before = config.getOrThrow()
-            val expected = cards.map { it.getString("location_id") }
-            check(expected.distinct().size == expected.size)
-            val missing = cityIDs(before).filter { it !in expected }
+            val byID = cards.associateBy { it.getString("location_id") }
+            check(byID.size == cards.size) { "중복 도시 ID" }
+            val existing = cityIDs(before)
+            check(existing.distinct().size == existing.size) { "기존 도시 ID 중복 · 변경 보류" }
+            val missing = existing.filter { it !in byID }
             check(missing.isEmpty()) { "안경의 기존 도시 ${missing.size}개를 먼저 연결하세요 (기존 카드 보호)" }
-            val wire = JSONArray(cards.map { JSONObject(it.toString()).apply { remove("fetchedAt") } })
-            val code = weatherAck("weather_update", wire.toString())
-            current()
+            val newIDs = byID.keys.filter { it !in existing }
+            // Automatic refresh must not resurrect a city removed on another host.
+            val expected = existing + if (allowCityAddition) newIDs else emptyList()
+            check(expected.isNotEmpty()) { "안경에 등록된 도시 없음 · 수동 전체 동기화로 추가하세요" }
+            val ordered = expected.map { byID.getValue(it) }
+            // Retain local forecast data even if the transport rejects it.
             check(local.edit().putString("weatherCards:$id", JSONArray(cards).toString()).commit())
             state = state.copy(weather = cards.lastOrNull(), weatherCards = cards)
+            val wire = JSONArray(ordered.map { JSONObject(it.toString()).apply { remove("fetchedAt") } })
+            val code = weatherAck("weather_update", wire.toString())
+            current()
             identityReadBack = runCatching { cityIDs(dashboard()) == expected }.getOrDefault(false)
             current()
             code

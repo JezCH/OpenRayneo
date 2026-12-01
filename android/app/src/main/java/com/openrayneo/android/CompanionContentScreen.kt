@@ -345,7 +345,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                     Text("연결 시 및 30분마다 자동 갱신")
                 }
                 Note(state.weatherStatus)
-                Note("Open-Meteo 제공 · 안경 기존 도시 목록을 읽지 못하면 상세 카드 변경을 보류합니다. 날씨 위젯이 없으면 홈 레이아웃에서 추가하세요.")
+                Note("Open-Meteo 제공 · 자동 갱신은 안경에 등록된 도시만 갱신합니다. 새 도시 등록은 검색 결과 선택 또는 전체 동기화로 실행합니다. 기존 도시 목록을 읽지 못하면 상세 카드 변경을 보류합니다.")
             }
         }
     }
