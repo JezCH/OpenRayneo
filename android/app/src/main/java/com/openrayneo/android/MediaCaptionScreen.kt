@@ -58,6 +58,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     var output by rememberSaveable(initialOutput) { mutableStateOf(initialOutput) }
     var engine by rememberSaveable { mutableStateOf("bundled") }
     var language by rememberSaveable { mutableStateOf("auto") }
+    var koreanModel by rememberSaveable { mutableStateOf(KoreanMediaModel.DEFAULT.name) }
     var details by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
     var pending by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
@@ -74,7 +75,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
         else if (output == "korean") RealtimeCaptionRequest.AmbientKorean
         else RealtimeCaptionRequest.AmbientTranslation(local = engine == "external", bundled = engine == "bundled")
-    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated, MediaCaptionBackend.valueOf(backend)))
+    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated, MediaCaptionBackend.valueOf(backend), if (!translated && language == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT))
     fun preparation(item: RealtimeCaptionRequest): String? = when (item) {
         RealtimeCaptionRequest.AmbientOriginal -> null
         RealtimeCaptionRequest.AmbientKorean -> MediaTranslationRoute.AUTO
@@ -221,6 +222,30 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     labels.forEach { (code, label) -> FilterChip(language == code, { language = code }, label = { Text(label) }, enabled = editable) }
                 }
                 Note("언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다.")
+                if (language == "ko") {
+                    SectionLabel("한국어 스트리밍 모델 비교")
+                    KoreanMediaModel.entries.forEach { candidate ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(koreanModel == candidate.name, { koreanModel = candidate.name }, enabled = editable)
+                            Text(candidate.label)
+                        }
+                    }
+                    val trial = when (KoreanMediaModel.valueOf(koreanModel)) {
+                        KoreanMediaModel.DEFAULT -> null
+                        KoreanMediaModel.FAST -> LocalModels.zipformer72
+                        KoreanMediaModel.ACCURATE -> LocalModels.zipformer174
+                    }
+                    trial?.let { local ->
+                        val downloading = local.downloading
+                        if (local.installed(context) && !downloading) Note("모델 파일 준비됨 · 시작 시 무결성 확인")
+                        else ToolOutlinedButton(onClick = { local.download(context.applicationContext) },
+                            enabled = editable && !downloading) {
+                            Text(if (downloading) "모델 받는 중 ${(local.progress * 100).toInt()}%" else "선택 모델 받기 (${local.size})")
+                        }
+                        local.message?.let { Note(it) }
+                    }
+                    Note("선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 자동 번역 모드는 변경하지 않습니다.")
+                }
             } else if (!ambient || output == "korean") {
                 Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
 
