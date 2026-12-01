@@ -82,11 +82,20 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         is RealtimeCaptionRequest.AmbientTranslation -> MediaTranslationRoute.BILINGUAL.takeIf { item.bundled }
         is RealtimeCaptionRequest.Media -> item.options.language.takeIf { MediaTranslationRoute.required(it, item.options.translateToKorean) }
     }
+    val selectedTrial = when ((request as? RealtimeCaptionRequest.Media)?.options?.koreanModel) {
+        KoreanMediaModel.FAST -> LocalModels.zipformer72
+        KoreanMediaModel.ACCURATE -> LocalModels.zipformer174
+        else -> null
+    }
+    // Observe completion at the screen level so the start button is revalidated even when
+    // the download progress is rendered in a separate LazyColumn item.
+    val trialDownloading = selectedTrial?.downloading == true
     val prep = preparation(request)
     val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") &&
         translationModel.trim() == model.config.optString("offlineTranslationModel") &&
         localKey.trim() == model.config.optString("offlineTranslationKey")
     val problem = if (active || mt.preparing) null else if (!linked) "먼저 안경을 완전히 연결하세요"
+        else if (trialDownloading) "선택한 음성 모델을 내려받는 중입니다"
         else if (request is RealtimeCaptionRequest.Media && !audioGranted) "먼저 오디오 권한을 별도로 허용하세요"
         else if (request is RealtimeCaptionRequest.Media && request.options.backend == MediaCaptionBackend.SHIZUKU && shellStatus != ShizukuPlayback.Status.READY) "화면 공유 없는 재생음 권한을 먼저 준비하세요"
         else if (request is RealtimeCaptionRequest.AmbientTranslation && request.local && !prepared) "저장된 로컬 번역 모델 연결을 먼저 확인하세요"
@@ -151,6 +160,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     Note((if (capture.options.backend == MediaCaptionBackend.SHIZUKU) "화면 공유 없는 재생음" else "휴대폰 재생음 · Android 승인") +
                         " · " + labels.first { it.first == capture.options.language }.second +
                         if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
+                    if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
                     Note("재생음: " + if (capture.heardNonzero) "감지됨" else "재생음 대기")
                     if (!capture.heardNonzero && capture.samples >= 80_000) Note("오디오가 무음입니다. 실제 재생 여부, 재생 앱의 캡처 제한 및 시스템 승인 범위를 확인하세요.")
                     Note(s.mediaAsrStatus)
@@ -230,12 +240,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                             Text(candidate.label)
                         }
                     }
-                    val trial = when (KoreanMediaModel.valueOf(koreanModel)) {
-                        KoreanMediaModel.DEFAULT -> null
-                        KoreanMediaModel.FAST -> LocalModels.zipformer72
-                        KoreanMediaModel.ACCURATE -> LocalModels.zipformer174
-                    }
-                    trial?.let { local ->
+                    selectedTrial?.let { local ->
                         val downloading = local.downloading
                         if (local.installed(context) && !downloading) Note("모델 파일 준비됨 · 시작 시 무결성 확인")
                         else ToolOutlinedButton(onClick = { local.download(context.applicationContext) },
