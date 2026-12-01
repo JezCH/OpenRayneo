@@ -49,6 +49,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var confirmNewChat by remember { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showContextOptions by rememberSaveable { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
     val suggestMemory = model.config.optBoolean("memorySuggestOnSend")
     val s = model.state
     val pcAccessible = model.aiLegacy || s.computerRunning || s.approvals.isNotEmpty() ||
@@ -70,10 +71,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // Enlarged text or a short screen must have a scrollable header and composer.
     val constrained = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f ||
         androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
-    // Setup is a workspace, not a chat with a fixed composer. Keep its primary
-    // connection action visible while allowing draft input further down.
-    val scrollWorkspace = constrained || (!inputReady && !running && pendingHere == 0 &&
-        question.isBlank() && history.isEmpty())
+    // Keep the same composer location during normal connection/request changes.
+    // Small/large-font viewports scroll instead of reserving a fixed tall composer.
+    val scrollWorkspace = constrained
     val phase = opticalAiPhase(s.available, pendingHere > 0, running, inputReady, answer.isNotBlank())
     val statusDetail = if (mobile && configured && question.isBlank() && !running) model.aiStatus else status
     val destinationLabel = if (!mobile) "컴퓨터 Codex" else if (model.aiLegacy) "로컬 Agent" else AiModelSelection.label(model.config)
@@ -108,11 +108,11 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     }
     // Approval cards are the final items before the end spacer. Keep them in
     // view instead of following the answer past an actionable approval.
-    LaunchedEffect(source, answer, question, s.approvals.map { it.id }, s.agentReviews.map { it.id }, scrollWorkspace) {
+    LaunchedEffect(source, answer, question, s.approvals.map { it.id }, s.agentReviews.map { it.id }, scrollWorkspace, keyboardVisible) {
         withFrameNanos {}
         val count = list.layoutInfo.totalItemsCount
         // Do not scroll an empty thread's connection or welcome screen away.
-        if (followLatest && count > 0 && (question.isNotBlank() || history.isNotEmpty() || pendingHere > 0))
+        if (!keyboardVisible && followLatest && count > 0 && (question.isNotBlank() || history.isNotEmpty() || pendingHere > 0))
             list.scrollToItem((count - 1 - pendingHere - (if (scrollWorkspace && pendingHere > 0) 1 else 0)).coerceAtLeast(0))
     }
     if (memoryQuestion) MemoryQuestionDialog(model, model.phoneDraft, autoMemory) { memoryQuestion = false; autoMemory = false }
@@ -155,7 +155,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     )
     val assistantHeader: @Composable () -> Unit = {
         Column {
-        if (showSourceSelector) SingleChoiceSegmentedButtonRow(
+        if (showSourceSelector && !keyboardVisible) SingleChoiceSegmentedButtonRow(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
             SegmentedButton(
@@ -187,8 +187,13 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            OpticalAiStatus(phase, if (keyboardVisible || scrollWorkspace) "" else statusDetail, Modifier.weight(1f))
-            IconButton(
+            if (keyboardVisible) {
+                Text(destinationLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            } else OpticalAiStatus(phase, if (scrollWorkspace) "" else statusDetail, Modifier.weight(1f))
+            if (running) IconButton(onClick = { model.attempt { model.service().cancelAnswer(source) } }) {
+                Icon(Icons.Outlined.Stop, "현재 AI 요청 취소")
+            }
+            if (!keyboardVisible) IconButton(
                 onClick = { if (mobile && s.chatContinuity.turns.isNotEmpty()) confirmNewChat = true else model.newConversation(source) },
                 enabled = s.available && !running && (mobile || configured),
             ) {
@@ -220,42 +225,30 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (mobile) {
-                    if (model.aiLegacy) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !executeTask, onClick = { executeTask = false }, label = { Text("일반 대화") }, enabled = !running)
-                        FilterChip(selected = executeTask, onClick = { executeTask = true }, label = { Text("업무 실행") }, enabled = !running && model.aiLegacy)
-                    }
-                    if (executeTask) Note("외부 도구 사용 · 쓰기 작업은 승인 필요")
-                    else {
-                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = { autoMemory = suggestMemory && draft.isNotBlank(); memoryQuestion = true },
-                                enabled = !running && !s.migration.busy && draft.length <= 2000) {
-                                Text(if (suggestionCount > 0) "관련 기억 ${suggestionCount}개" else "기억 첨부")
-                            }
-                            TextButton(onClick = { showContextOptions = !showContextOptions }) {
-                                Text(if (showContextOptions) "맥락 설정 접기" else "맥락 설정")
-                            }
+                    if (model.aiLegacy) Box {
+                        TextButton(onClick = { showModeMenu = true }, enabled = !running) {
+                            Text(if (executeTask) "업무 실행 ▾" else "일반 대화 ▾")
                         }
-                        if (showContextOptions && !keyboardVisible) {
-                            TextButton(onClick = { continuityDialog = true }, enabled = s.available) {
-                                Text(if (s.chatContinuity.enabled) "대화 이어가기 켜짐 · ${s.chatContinuity.turns.size}턴" else "대화 이어가기 꺼짐 · 설정")
-                            }
-                            OrdinaryContextButton()
+                        DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
+                            DropdownMenuItem(text = { Text("일반 대화 · 도구 사용 안 함") },
+                                onClick = { executeTask = false; showModeMenu = false }, enabled = !running)
+                            DropdownMenuItem(text = { Text("업무 실행 · 쓰기 작업 승인 필요") },
+                                onClick = { executeTask = true; showModeMenu = false }, enabled = !running)
                         }
                     }
-                    if (s.chatContinuityError.isNotBlank()) Note(s.chatContinuityError)
                 }
-                if (!inputReady && !running && (configured || !s.available || !mobile && !model.aiLegacy)) {
-                    Note(when {
-                        !s.available -> "연결 서비스 준비 중"
-                        !mobile && !model.aiLegacy -> "현재 모델은 새 PC 실행을 지원하지 않습니다. 기존 이력만 확인할 수 있습니다."
-                        !configured -> if (mobile) "AI 연결 설정을 먼저 완료하세요." else "컴퓨터 연결 설정을 먼저 완료하세요."
-                        mobile && !model.aiReady -> "외부 Agent의 최근 수신 요청이 없습니다. DSH Go 연결 또는 처리 상태를 확인하세요. 입력 내용은 유지됩니다."
-                        !mobile && !s.computerConnected -> "컴퓨터 연결이 끊겼습니다."
-                        else -> "현재 질문을 보낼 수 없습니다."
-                    })
+                if (!inputReady && !running) {
+                    Text(when {
+                        !s.available -> "서비스 준비 중 · 초안 유지"
+                        !mobile && !model.aiLegacy -> "PC 이력만 확인 가능 · 전송 불가"
+                        !configured -> "연결 설정 필요 · 초안 유지"
+                        mobile && !model.aiReady -> "AI 연결 확인 필요 · 초안 유지"
+                        !mobile && !s.computerConnected -> "PC 재연결 필요 · 초안 유지"
+                        else -> "전송 불가 · 초안 유지"
+                    }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
                 }
                 Row(
-                    verticalAlignment = Alignment.Bottom,
+                    verticalAlignment = if (constrained && keyboardVisible) Alignment.CenterVertically else Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TextField(
@@ -263,7 +256,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         { if (mobile) model.phoneDraft = it else model.computerDraft = it },
                         Modifier.weight(1f),
                         placeholder = { Text(if (mobile) (if (executeTask) "실행할 업무를 입력하세요…" else "AI에게 질문하세요…") else "컴퓨터에 맡길 작업…") },
-                        maxLines = if (keyboardVisible) 3 else 5,
+                        maxLines = if (constrained && keyboardVisible) 2 else if (keyboardVisible) 3 else 5,
                         shape = OpticalControlShape,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -284,7 +277,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             onClick = {
                                 followLatest = true
                                 model.send(source, executeTask = mobile && executeTask)
-                                executeTask = false
+                                // A rejected request leaves the original draft and execution choice intact.
+                                if (mobile && model.phoneDraft.isBlank()) executeTask = false
                             },
                             enabled = inputReady && draft.isNotBlank(),
                             modifier = Modifier.size(48.dp),
@@ -295,11 +289,21 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             )
                         }
                 }
-                FlowRow(
+                if (!keyboardVisible) FlowRow(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (mobile && !executeTask) {
+                        TextButton(onClick = { autoMemory = suggestMemory && draft.isNotBlank(); memoryQuestion = true },
+                            enabled = !running && !s.migration.busy && draft.length <= 2000,
+                            contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text(if (suggestionCount > 0) "관련 기억 ${suggestionCount}개" else "기억 첨부", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(onClick = { showContextOptions = !showContextOptions }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text(if (showContextOptions) "맥락 접기" else "맥락", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                     TextButton(
                         onClick = { actions.voice(source) },
                         enabled = mobile || model.aiLegacy,
@@ -307,14 +311,19 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     ) {
                         Icon(Icons.Outlined.MicNone, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("휴대폰 음성 입력", style = MaterialTheme.typography.labelMedium)
+                        Text("음성 입력", style = MaterialTheme.typography.labelMedium)
                     }
-                    Text(
-                        if (mobile && executeTask) "업무 Agent로 보내기" else if (mobile && !model.aiLegacy) "$destinationLabel · 필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "기존 PC 작업 · 전송 불가",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
+                if (mobile && !executeTask && showContextOptions && !keyboardVisible) {
+                    TextButton(onClick = { continuityDialog = true }, enabled = s.available) {
+                        Text(if (s.chatContinuity.enabled) "대화 이어가기 켜짐 · ${s.chatContinuity.turns.size}턴" else "대화 이어가기 꺼짐 · 설정")
+                    }
+                    OrdinaryContextButton()
+                }
+                if (!keyboardVisible || executeTask) Text(
+                    if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · 필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "기존 PC 작업 · 전송 불가",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (mobile && s.chatContinuityError.isNotBlank() && !keyboardVisible) Note(s.chatContinuityError)
             }
         }
         }
@@ -329,7 +338,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
         ) {
             if (scrollWorkspace) item(key = "assistant-header") {
                 assistantHeader()
-                if (configured && statusDetail.isNotBlank()) Note(statusDetail)
+                if (configured && statusDetail.isNotBlank() && !keyboardVisible) Note(statusDetail)
             }
             if (!mobile && !model.aiLegacy)
                 item {
@@ -341,21 +350,14 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 }
             else if (!configured)
                 item {
-                    OpticalHeroPanel {
-                        OpticalWorkspaceHeading(
-                            if (mobile) "AI 연결 필요" else "컴퓨터 연결 필요",
-                            destinationLabel,
-                            if (mobile) 1 else 3,
-                        )
+                    OpticalPanel {
+                        Text(if (mobile) "AI 연결 필요" else "컴퓨터 연결 필요", style = MaterialTheme.typography.titleMedium)
                         ToolButton(onClick = { configure(if (mobile) "model" else "computer") },
                             modifier = Modifier.fillMaxWidth()) {
                             Text(if (mobile) "AI 연결 설정" else "컴퓨터 연결 설정")
                         }
-                        if (statusDetail.isNotBlank()) Note(statusDetail)
-                        Note(
-                            if (mobile) "사용할 AI 모델을 선택하고 연결하세요. 질문 초안은 연결 전에도 입력할 수 있습니다."
-                            else "컴퓨터의 Codex에 연결해 작업 진행 상황을 보고, 여기서 승인하고 답변을 받습니다."
-                        )
+                        Note(if (mobile) "모델을 연결하기 전에도 질문을 작성할 수 있습니다."
+                            else "Codex 연결 후 PC 작업을 보낼 수 있습니다.")
                     }
                 }
             else if (mobile && !model.aiReady && !running)
@@ -422,9 +424,10 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Note(if (!mobile && s.approvals.isNotEmpty()) "응답을 기다리는 중" else "처리 중…")
+                            Note(if (pendingHere > 0) "사용자 확인 대기" else status.ifBlank { "요청 처리 중" })
                         }
                     } else if (answer.isNotBlank()) {
+                        if (status.isNotBlank()) Note(status)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = {
                                 model.attempt { model.service().speakKorean(answer) }
@@ -456,7 +459,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                                 Text("복사")
                             }
                         }
+                    } else {
+                        Note(status.ifBlank { "이 요청에 표시할 답변이 없습니다." })
                     }
+                    if (!running && draft.isBlank()) TextButton(onClick = {
+                        if (mobile) model.phoneDraft = question else model.computerDraft = question
+                    }) { Text("이 질문 다시 편집") }
                 }
             if ((s.glasses.intent as? DisplayIntent.Answer)?.ref?.source == source)
                 item {
@@ -651,7 +659,15 @@ private fun AgentReceiptCard(model: AppModel, receipts: List<LocalAgentServer.Re
                     model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) }
                 }) { Text("남은 실행 취소") }
             }
-        } else Note(receipts.first().name + " · " + receipts.first().status)
+        } else {
+            Note(receipts.first().name + " · " + receipts.first().status)
+            val runningReceipts = receipts.filter { it.status == "실행 중" }
+            runningReceipts.forEach { receipt ->
+                TextButton(onClick = { model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) } }) {
+                    Text(receipt.name + " · 남은 실행 취소")
+                }
+            }
+        }
     }
 }
 

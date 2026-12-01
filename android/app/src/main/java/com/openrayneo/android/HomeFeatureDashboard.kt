@@ -30,17 +30,18 @@ internal fun RecommendedSettingsCard(model: AppModel) {
 private fun FeatureStateRow(title: String, status: FeatureStatusPolicy.Status, action: String, onAction: () -> Unit,
                             checked: Boolean? = null, enabled: Boolean = true, change: ((Boolean) -> Unit)? = null) {
     val phase = status.phase
-    val color = when (phase) {
-        FeatureStatusPolicy.Phase.ERROR -> MaterialTheme.colorScheme.error
-        FeatureStatusPolicy.Phase.BLOCKED, FeatureStatusPolicy.Phase.SETUP -> MaterialTheme.colorScheme.tertiary
-        FeatureStatusPolicy.Phase.ACTIVE -> OpticalActiveInk()
-        FeatureStatusPolicy.Phase.READY -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val tone = when (phase) {
+        FeatureStatusPolicy.Phase.ERROR -> OpticalStatusTone.ERROR
+        FeatureStatusPolicy.Phase.BLOCKED, FeatureStatusPolicy.Phase.SETUP -> OpticalStatusTone.ACTION
+        FeatureStatusPolicy.Phase.ACTIVE -> OpticalStatusTone.ACTIVE
+        FeatureStatusPolicy.Phase.READY -> OpticalStatusTone.READY
+        else -> OpticalStatusTone.NEUTRAL
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(phase.label + " · " + status.detail, color = color, style = MaterialTheme.typography.bodySmall)
+            OpticalStateLine(phase.label, tone)
+            Note(status.detail)
             TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 0.dp)) { Text(action) }
         }
         if (checked != null && change != null) Switch(checked, change, enabled = enabled)
@@ -103,7 +104,7 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
         if (!editing && captureBusy) Note("음성 기능을 사용 중입니다. 호출·힌트 설정을 바꾸려면 먼저 종료하세요.")
         FeatureStateRow("기본 AI 호출", nativeStatus,
             if (!linked) "안경 연결" else if (!speechReady) "음성 설정" else if (!ai || !receiver) "AI 연결 상태" else "기기·호출 설정",
-            { if (!linked) connect() else if (!speechReady) open("voice-settings") else if (!ai || !receiver) open(aiRoute) else open("korean-wake") },
+            { if (!linked) connect() else if (!speechReady) open("voice-asr") else if (!ai || !receiver) open(aiRoute) else open("korean-wake") },
             native, editing) { toggle("nativeAutoAnswer", "기본 AI 호출", it, true) }
         HorizontalDivider()
         FeatureStateRow("한국어 호출", ambientStatus, "호출·기록 제어", { open("korean-wake") },

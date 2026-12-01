@@ -44,7 +44,8 @@ internal fun nativeStartRejection(frame: ProtocolCodec.Frame, error: Throwable?)
  * Exact device-originated behavior on 1.0.7.11 needs hardware verification.
  * No force-start, recording retention, arbitrary language or mode. */
 internal data class NativeSubtitleStart(
-    val sid: String, val mode: String, val source: String, val target: String, val direction: String
+    val sid: String, val mode: String, val source: String, val target: String, val direction: String,
+    val phoneOriginated: Boolean = false
 ) {
     val captions get() = mode == "classic"
     val languageHint get() = language(source)
@@ -55,10 +56,15 @@ internal data class NativeSubtitleStart(
     fun withPhoneLanguage(config: JSONObject): NativeSubtitleStart =
         if (captions) copy(source = NativeSpeechLanguage.source(config), target = "") else this
 
-    fun reply() = JSONObject().put("sid", sid).put("code", 1).put("final_settings",
-        JSONObject().put("mode", mode).put("source_language", source).put("target_language", target)
-            .put("direction", direction).put("save_audio", false))
+    private fun wireSettings() = JSONObject().put("mode", mode).put("source_language", source).put("target_language", target)
+        .put("direction", direction).put("save_audio", false)
+    fun reply() = JSONObject().put("sid", sid).put("code", 1).put("final_settings", wireSettings())
+    fun phoneStart() = JSONObject().put("sid", sid).put("trigger", 1).put("force", false).put("code", 0)
+        .put("settings", wireSettings())
     companion object {
+        fun phone(source: String, target: String = "") = NativeSubtitleStart(
+            java.util.UUID.randomUUID().toString().replace("-", ""),
+            if (target.isBlank()) "classic" else "bilingual", source, target, "ahead", phoneOriginated = true)
         fun language(value: String): String? = when (value) {
             "ko", "ko-KR" -> "ko"
             "en", "en-US", "en-GB" -> "en"

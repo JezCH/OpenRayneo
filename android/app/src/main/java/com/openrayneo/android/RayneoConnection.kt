@@ -47,8 +47,9 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var presenceScan: ScanCallback? = null
     private var automaticConnection = false
     private var ready = false
-    // At most one in-place RFCOMM recovery per authenticated BLE generation.
+    // One in-place recovery per unstable interval; a stable data link earns a new recovery.
     private var sppRecoveryUsed = false
+    private var sppReadyAt = 0L
     private var sppConnectDeadline: Runnable? = null
     private var expectedAddress: String? = null
     val resolvedClassicAddress: String? get() = expectedAddress
@@ -91,6 +92,24 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var connectionStage = "연결 대기 중"
     private val timeout = Runnable { fail("연결 시간 초과: $connectionStage", "connection-timeout") }
     private var sppAttempt = 0
+    private var bleRxBytes = 0L
+    private var bleRxFrames = 0L
+    private var bleRxAcks = 0L
+    private data class SppRxSnapshot(val bytes: Long = 0, val frames: Long = 0, val acks: Long = 0, val pending: Int = 0, val lastRead: Long = -1)
+    private class SppRxEvidence(val session: Int, val attempt: Int) {
+        @Volatile var snapshot = SppRxSnapshot()
+    }
+    private var sppRxEvidence: SppRxEvidence? = null
+    val diagnosticScope: String get() = "g=$generation spp=$sppAttempt auth=$authenticationHandled ready=$ready"
+    fun recordDiagnosticEnvironment() {
+        environmentEvidence("user-marker")
+        evidence("link-decoder", "event=snapshot source=BLE bytes=$bleRxBytes frames=$bleRxFrames acks=$bleRxAcks ${bleDecoder.diagnosticState}")
+        val spp = sppRxEvidence?.takeIf { it.session == generation && it.attempt == sppAttempt }?.snapshot
+        if (spp != null) {
+            val age = if (spp.lastRead < 0L) -1L else android.os.SystemClock.elapsedRealtime() - spp.lastRead
+            evidence("link-decoder", "event=snapshot source=SPP bytes=${spp.bytes} frames=${spp.frames} acks=${spp.acks} pending=${spp.pending} lastReadAgeMs=$age")
+        } else evidence("link-decoder", "event=snapshot source=SPP reader=absent")
+    }
 
     // Only fixed labels, counts and booleans. No identities, raw packet data,
     // error messages or conversation content enter the persistent timeline.
@@ -231,7 +250,9 @@ internal class RayneoConnection(private val context: Context, private val listen
         this.bleOnly = bleOnly
         expectedAddress = device.classicAddress
         pairingSequence = 0
-        bleDecoder = ProtocolCodec.StreamDecoder()
+        bleDecoder = ProtocolCodec.StreamDecoder().also { decoder ->
+            decoder.diagnostic = { detail -> evidence("link-decoder", "event=issue source=BLE $detail") }
+        }
         evidence("link-lifecycle", "event=attempt automatic=$automatic bleOnly=$bleOnly")
         environmentEvidence("attempt")
         // The official SDK and upstream Mac register over BLE before a new
@@ -315,6 +336,7 @@ internal class RayneoConnection(private val context: Context, private val listen
 
         override fun onServicesDiscovered(connection: BluetoothGatt, status: Int) {
             if (connection !== gatt) return
+            evidence("link-gatt", "event=services status=$status")
             guarded {
                 check(status == BluetoothGatt.GATT_SUCCESS) { "서비스 탐색 실패: $status" }
                 if (!identityGate.servicesReady()) return@guarded
@@ -329,6 +351,7 @@ internal class RayneoConnection(private val context: Context, private val listen
 
         override fun onMtuChanged(connection: BluetoothGatt, mtu: Int, status: Int) {
             if (connection !== gatt || !identityGate.mtuReady()) return
+            evidence("link-gatt", "event=mtu status=$status size=$mtu")
             guarded {
                 check(status == BluetoothGatt.GATT_SUCCESS && mtu >= 160) {
                     "BLE MTU  부족: mtu=$mtu, status=$status"
@@ -346,6 +369,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         override fun onCharacteristicRead(connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic,
                                           value: ByteArray, status: Int) {
             if (connection !== gatt || characteristic.uuid != PAIR_INFO) return
+            evidence("link-gatt", "event=pair-info status=$status bytes=${value.size}")
             guarded {
                 check(status == BluetoothGatt.GATT_SUCCESS && value.size >= 13) { "안경 신원 읽기 실패: $status" }
                 classicAddress = value.copyOfRange(0, 6)
@@ -409,7 +433,13 @@ internal class RayneoConnection(private val context: Context, private val listen
         override fun onCharacteristicChanged(connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
             if (connection !== gatt || characteristic.uuid != RECEIVE) return
             guarded {
-                bleDecoder.append(value).forEach { frame ->
+                if (bleRxBytes == 0L && value.isNotEmpty()) evidence("link-gatt", "event=first-notify bytes=${value.size}")
+                bleRxBytes += value.size
+                val frames = bleDecoder.append(value)
+                if (bleRxFrames == 0L && frames.isNotEmpty()) evidence("link-gatt", "event=first-decoded frames=${frames.size}")
+                bleRxFrames += frames.size
+                bleRxAcks += frames.count { it.acknowledgement }
+                frames.forEach { frame ->
                     if (connection !== gatt) return@forEach
                     if (frame.acknowledgement) {
                         if (bleOnly) log("BLE 전송 확인 수신: seq=${frame.sequence}")
@@ -439,6 +469,11 @@ internal class RayneoConnection(private val context: Context, private val listen
                         } else if (authenticationHandled) {
                             if (frame.protocol == 0x0f && initialLauncherWait != null) observeInitialLauncher(frame)
                             if (connection === gatt) listener.onFrame(frame, "BLE")
+                        } else if (frame.protocol in setOf(0x0d, 0x0f, 0x13, 0x17, 0x20)) {
+                            // No unauthenticated business frame is replayed. Log only message shape;
+                            // the authenticated launcher read obtains current state independently.
+                            val type = runCatching { ProtocolCodec.message(frame.payload).type }.getOrNull()
+                            evidence("link-ingress", "event=preauth-drop source=BLE protocol=${frame.protocol} type=$type bytes=${frame.payload.size}")
                         }
                     }
                 }
@@ -500,23 +535,12 @@ internal class RayneoConnection(private val context: Context, private val listen
         when (frame.payload.firstOrNull()?.toInt()?.and(255)) {
             22 -> {
                 val status = ProtocolCodec.pairingStatusBytes(frame.payload)
-                // Official SDK sc/b.k -> sc/d.e: empty body or a nonzero first
-                // byte is a negative pairing result; zero is positive. Keep
-                // malformed lengths distinct from a genuine negative reply.
-                val accepted = when {
-                    status != null -> status.first() == 0
-                    frame.payload.contentEquals(byteArrayOf(22, 0, 0)) -> false
-                    else -> null
-                }
+                val accepted = ProtocolCodec.initialPairingAccepted(frame.payload)
                 val outcome = when (accepted) { true -> "accepted"; false -> "rejected"; null -> "unknown" }
                 peerConnectionStatus = "$source [${status?.joinToString(",") ?: if (accepted == false) "empty" else "unparsed"}] $outcome"
                 evidence("link-peer", "event=cmd22 source=$source bytes=${frame.payload.size} status=${status?.joinToString(",") ?: "unparsed"} outcome=$outcome")
                 log("안경 연결 상태 cmd22=$peerConnectionStatus")
-                // During the current initial BLE exchange, honor an explicit
-                // negative result instead of proceeding to a false FULL state.
-                // Do not infer rejection from silence, reset the bond, or tear
-                // down a previously usable data link on a late status event.
-                if (source == "BLE" && pairingStarted && !ready && accepted == false) {
+                if (ProtocolCodec.shouldRejectInitialPairing(accepted, source == "BLE", pairingStarted, ready)) {
                     fail("안경이 연결 인증 결과를 거부했습니다 (cmd22)", "peer-pair-rejected")
                 }
             }
@@ -532,10 +556,12 @@ internal class RayneoConnection(private val context: Context, private val listen
     private fun processPairing(frame: ProtocolCodec.Frame) {
         check(frame.payload.size >= 3) { "인증 응답이 불완전함" }
         val command = frame.payload[0].toInt() and 255
+        evidence("link-peer", "event=pair-rx command=$command bytes=${frame.payload.size}")
         log("BLE 명령 수신 $command")
         when (command) {
             17 -> {
                 val fields = ProtocolCodec.pairingFields(frame.payload)
+                evidence("link-peer", "event=pair-mode accountBindingRequired=${25 in fields || fields[26]?.isNotEmpty() == true}")
                 check(25 !in fields && fields[26]?.isNotEmpty() != true) {
                     "안경이 계정 바인딩 인증을 요구하지만 현재 검증 버전은 지원하지 않음"
                 }
@@ -547,7 +573,9 @@ internal class RayneoConnection(private val context: Context, private val listen
                 val fields = ProtocolCodec.pairingFields(frame.payload)
                 val random = checkNotNull(fields[16]) { "인증 응답에 챌린지 값이 없음" }
                 check(random.size == 4) { "인증 챌린지 값 길이 오류" }
-                check(fields[17]?.contentEquals(authentication(random)) == true) { "앱 인증이 거부됨" }
+                val verified = fields[17]?.contentEquals(authentication(random)) == true
+                evidence("link-peer", "event=cmd25-check matched=$verified")
+                check(verified) { "앱 인증이 거부됨" }
                 if (!authenticationHandled) {
                     authenticationHandled = true
                     evidence("link-peer", "event=cmd25-verified peerRnlinkUnknown=true")
@@ -569,7 +597,11 @@ internal class RayneoConnection(private val context: Context, private val listen
 
     private fun writePairing(command: Int, fields: List<Pair<Int, ByteArray>>) {
         val bytes = ProtocolCodec.pairing(pairingSequence++, command, fields)
-        enqueueBleFrame(bytes, "BLE 명령 전송 $command (${bytes.size}바이트)")
+        val session = generation
+        evidence("link-peer", "event=pair-tx-queued command=$command bytes=${bytes.size}")
+        enqueueBleFrame(bytes, "BLE 명령 전송 $command (${bytes.size}바이트)") { result ->
+            if (session == generation) evidence("link-peer", "event=pair-tx-result command=$command success=${result.isSuccess}")
+        }
     }
 
     private fun enqueueBleFrame(bytes: ByteArray, completion: String?, callback: ((Result<Unit>) -> Unit)? = null) {
@@ -677,8 +709,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         ensureBond(target) { connectRfcomm(target) }
     }
 
-    /** Keep the existing authenticated BLE transport on one failed SPP
-     * attempt, including the first reconnect on an existing bond. Never
+    /** Keep authenticated BLE on one failed SPP attempt per unstable interval,
+     * including the first reconnect on an existing bond. Never
      * retry a new registration through this path or replay business traffic. */
     private fun sppFailed(connection: BluetoothSocket, session: Int, reason: String, origin: String, metrics: String = "") {
         if (session != generation || socket !== connection) return
@@ -687,14 +719,19 @@ internal class RayneoConnection(private val context: Context, private val listen
         val peer = runCatching { expectedAddress?.let(adapter::getRemoteDevice) }.getOrNull()
         val wasReady = ready
         val existingReconnect = connectionPairValue == 2.toByte()
+        val stableFor = if (wasReady && sppReadyAt > 0L) android.os.SystemClock.elapsedRealtime() - sppReadyAt else 0L
+        if (stableFor >= 60_000L) sppRecoveryUsed = false
+        sppReadyAt = 0L
+        val bonded = peer != null && runCatching { peer.bondState }.getOrNull() == BluetoothDevice.BOND_BONDED
         // A failed initial RFCOMM connect must not immediately remove the only
         // authenticated transport on an existing registered connection.
         if ((!wasReady && !existingReconnect) || bleOnly || sppRecoveryUsed || !authenticationHandled || gatt == null ||
-            peer == null || runCatching { peer.bondState }.getOrNull() != BluetoothDevice.BOND_BONDED) {
+            peer == null || !bonded) {
+            evidence("link-lifecycle", "event=spp-fallback-decision previouslyReady=$wasReady existingReconnect=$existingReconnect recoveryUsed=$sppRecoveryUsed bleOnly=$bleOnly bonded=$bonded stableForMs=$stableFor")
             fail(reason, "spp-fallback")
             return
         }
-        evidence("link-lifecycle", "event=spp-only-recovery previouslyReady=$wasReady")
+        evidence("link-lifecycle", "event=spp-only-recovery previouslyReady=$wasReady stableForMs=$stableFor")
         sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
         sppRecoveryUsed = true
         ready = false
@@ -742,6 +779,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                     sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
                     ready = true
                     pairingStarted = false
+                    sppReadyAt = android.os.SystemClock.elapsedRealtime()
                     evidence("link-spp", "event=connect-success")
                     startReader(pending, session)
                     state("연결됨: BLE 인증과 RFCOMM 모두 정상", ready = true)
@@ -758,8 +796,14 @@ internal class RayneoConnection(private val context: Context, private val listen
     }
 
     private fun startReader(connection: BluetoothSocket, session: Int) {
+        val readerEvidence = SppRxEvidence(session, sppAttempt)
+        sppRxEvidence = readerEvidence
         Thread({
-            val decoder = ProtocolCodec.StreamDecoder()
+            val decoder = ProtocolCodec.StreamDecoder().also { decoder ->
+                decoder.diagnostic = { detail -> main.post {
+                    if (session == generation && socket === connection) evidence("link-decoder", "event=issue source=SPP $detail")
+                } }
+            }
             val buffer = ByteArray(4096)
             var readBytes = 0L
             var parsedFrames = 0L
@@ -780,6 +824,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                     val frames = decoder.append(buffer.copyOf(count))
                     parsedFrames += frames.size
                     ackFrames += frames.count { it.acknowledgement }
+                    readerEvidence.snapshot = SppRxSnapshot(readBytes, parsedFrames, ackFrames, decoder.pendingBytes, lastRead)
                     // Match upstream transport semantics: reply on the same SPP stream
                     // to frames requesting receipts. ACK frames themselves never get ACKed.
                     val acks = ProtocolCodec.transportAcknowledgements(frames)
@@ -805,7 +850,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             } catch (error: Exception) {
                 val origin = if (eof) "read-eof" else "read-exception"
                 val age = if (lastRead < 0L) -1L else android.os.SystemClock.elapsedRealtime() - lastRead
-                val metrics = "error=${error.javaClass.simpleName} bytes=$readBytes frames=$parsedFrames acks=$ackFrames lastReadAgeMs=$age"
+                val metrics = "error=${error.javaClass.simpleName} bytes=$readBytes frames=$parsedFrames acks=$ackFrames lastReadAgeMs=$age ${decoder.diagnosticState}"
                 main.post { sppFailed(connection, session, "데이터 연결 종료: ${error.message}", origin, metrics) }
             }
         }, "rayneo-reader").start()
@@ -894,14 +939,17 @@ internal class RayneoConnection(private val context: Context, private val listen
     fun disconnect() { resetConnection("explicit-disconnect"); state("연결 끊김") }
 
     private fun resetConnection(origin: String) {
-        if (gatt != null || socket != null || authenticationHandled) evidence("link-lifecycle", "event=reset-before-close origin=$origin")
+        if (gatt != null || socket != null || authenticationHandled) evidence("link-lifecycle", "event=reset-before-close origin=$origin bleBytes=$bleRxBytes bleFrames=$bleRxFrames bleAcks=$bleRxAcks ${bleDecoder.diagnosticState}")
         generation++
         sppAttempt = 0
+        bleRxBytes = 0L; bleRxFrames = 0L; bleRxAcks = 0L
+        sppRxEvidence = null
         main.removeCallbacks(timeout)
         stopObservingBond()
         stopScan()
         ready = false
         sppRecoveryUsed = false
+        sppReadyAt = 0L
         sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
         authenticationHandled = false
         pairingStarted = false

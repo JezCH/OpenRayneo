@@ -116,7 +116,7 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
             live -> c.mode.title + " · " + if(c.liveTranscriptOnly) "원본 미보존" else if(c.mode == ConversationMode.ENROLL) "목소리 등록" else "원본 보존 설정"
             else -> "직접 시작한 기록만 실행"
         }, "records")
-        addRow("음성·기록", "음성 인식 설정", if(model.speechConfigured) status(Phase.READY,"설정됨") else status(Phase.BLOCKED,"설정 필요"), "모델 확보 또는 외부 설정 · 인식 성공과 별도", "voice-settings", needsAction = !model.speechConfigured)
+        addRow("음성·기록", "음성 인식 설정", if(model.speechConfigured) status(Phase.READY,"설정됨") else status(Phase.BLOCKED,"설정 필요"), "모델 확보 또는 외부 설정 · 인식 성공과 별도", "voice-asr", needsAction = !model.speechConfigured)
         addRow("음성·기록", "기록·화자 엔진", if(c.modelReady) status(Phase.READY,"초기화 완료") else if(c.error != null) status(Phase.ERROR,"초기화 실패") else status(Phase.WAITING,"초기화 대기"), "실제 화자 식별 품질은 별도", "voice-profiles")
         addRow("음성·기록", "기록 요약", if(c.summarizing) status(Phase.ACTIVE,"요약 중") else off, "저장된 기록 처리", "records")
         addRow("음성·기록", "음성 출력", active(s.speechPlaying), "휴대폰 오디오 경로", "voice-settings")
@@ -141,17 +141,15 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         addRow("업무", "PC 작업", active(s.computerRunning), "PC 작업 처리", "ai")
         val pending = s.approvals.size + s.agentReviews.size
         addRow("업무", "작업 승인", if(pending > 0) status(Phase.WAITING,"${pending}건 대기") else off, "명시적 확인 필요", "ai", needsAction = pending > 0)
-        val surroundingTranslation = s.translationActive && !s.captionActive && !s.mediaCaption.busy && !s.wakeActive && !s.wakePending
-        val nativePaused = s.glasses.session?.nativePaused == true
-        addRow("번역·도구", "주변 통역", if (surroundingTranslation && nativePaused) status(Phase.WAITING, "일시정지") else active(surroundingTranslation), "통역 세션 · HUD 실표시는 별도", "translation")
-        addRow("번역·도구", "주변 자막", if (s.captionActive && nativePaused) status(Phase.WAITING, "일시정지") else active(s.captionActive), "안경 음성 자막 세션", "captions")
-        addRow("번역·도구", "영상 자막", when(s.mediaCaption.phase) {
-            MediaCapturePhase.IDLE -> off
-            MediaCapturePhase.STARTING -> status(Phase.BUSY,"준비 중")
-            MediaCapturePhase.CAPTURING -> status(Phase.ACTIVE,"수집 중")
-            MediaCapturePhase.STOPPING -> status(Phase.BUSY,"종료 중")
-            MediaCapturePhase.ERROR -> status(Phase.ERROR,"오류")
-        }, "휴대폰 재생음 · 안경 마이크와 별도", "media-captions")
+        addRow("번역·도구", "실시간 자막", when {
+            s.realtimeCaptionActive && s.glasses.session?.nativePaused == true -> status(Phase.WAITING,"일시정지")
+            s.mediaCaption.phase == MediaCapturePhase.STARTING -> status(Phase.BUSY,"준비 중")
+            s.mediaCaption.phase == MediaCapturePhase.STOPPING -> status(Phase.BUSY,"종료 중")
+            s.realtimeCaptionActive -> status(Phase.ACTIVE,"작동 중")
+            s.mediaTranslation.preparing || s.offlinePreparing -> status(Phase.BUSY,"준비 중")
+            s.mediaCaption.phase == MediaCapturePhase.ERROR -> status(Phase.ERROR,"최근 오류")
+            else -> off
+        }, if (s.realtimeCaptionActive) s.realtimeCaptionLabel else "안경 마이크·YouTube·재생음 / 원문·번역", "captions")
         val selectedNav = s.navigationEntries.firstOrNull { it.key == s.glasses.navigation.key }
         addRow("번역·도구", "길 안내", when {
             s.navigationSwitchPending -> status(Phase.BUSY, "기록 종료·전환 대기")
@@ -180,7 +178,7 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         }, "phone-notifications", s.appNotificationsEnabled, s.appNotificationsEnabled && !s.focusMode && linked && (!model.notificationAllowed || s.notificationReadPhase == NotificationReadPhase.FAILED))
         addRow("자동 기능", "백그라운드 서비스", active(s.foregroundService), "Android 지속 알림 서비스", "device")
         addRow("자동 기능", "기록 동기화", allowed(s.recordSync.enabled,true), "연결 서버 활성 여부 · 전송 성공 별도", "agent-api", s.recordSync.enabled)
-        addRow("유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", if(s.mediaTranslation.language == MediaTranslationRoute.BILINGUAL || s.offlinePreparing) "translation" else "media-captions")
+        addRow("유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", "captions")
         addRow("유지관리", "기록 이전", if(!s.available) unknown else if(s.migration.busy) status(Phase.BUSY,"이전 중") else off, "기존 앱 기록 가져오기", "record-migration")
         if(AppUpdate.supported) addRow("유지관리", "앱 업데이트", when {
             AppUpdateInstall.sessionId != null -> status(Phase.BUSY,"설치 준비")
@@ -192,27 +190,24 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         }, if(updates.downloading && updates.downloadTotal > 0) "전송 ${(updates.downloadProgress * 100 / updates.downloadTotal).coerceIn(0,100)}% · 복원 별도" else "서명 검증 후 사용자 승인", "app-update")
     }
 }
-@Composable private fun statusColor(phase: Phase): Color = when(phase) {
-    Phase.ERROR -> MaterialTheme.colorScheme.error
-    Phase.BLOCKED -> MaterialTheme.colorScheme.tertiary
-    Phase.ACTIVE -> OpticalActiveInk()
-    Phase.READY -> MaterialTheme.colorScheme.primary
-    Phase.BUSY -> MaterialTheme.colorScheme.secondary
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
+private fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
+    Phase.ERROR -> OpticalStatusTone.ERROR
+    Phase.BLOCKED -> OpticalStatusTone.ACTION
+    Phase.ACTIVE -> OpticalStatusTone.ACTIVE
+    Phase.READY -> OpticalStatusTone.READY
+    Phase.BUSY, Phase.WAITING -> OpticalStatusTone.WAITING
+    else -> OpticalStatusTone.NEUTRAL
 }
+@Composable private fun statusColor(phase: Phase): Color = opticalStatusInk(statusTone(phase))
 @Composable internal fun SystemStatusStrip(model: AppModel, phoneInput: String?, compact: Boolean = false, open: () -> Unit) {
     val s = model.state
     val rec = recording(s)
     val capture = when {
         phoneInput != null -> phoneInput
         !s.available -> "기록 미확인"
-        s.mediaCaption.busy -> "영상 자막"
+        s.realtimeCaptionActive -> s.realtimeCaptionLabel
         s.wakeActive || s.wakePending -> "호출 대기"
         s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending -> rec.label
-        s.captionActive && s.glasses.session?.nativePaused == true -> "주변 자막 일시정지"
-        s.translationActive && s.glasses.session?.nativePaused == true -> "통역 일시정지"
-        s.captionActive -> "주변 자막"
-        s.translationActive -> "통역 세션"
         s.audioLevels.active -> "음성 수신 세션"
         else -> "기록 꺼짐"
     }
@@ -304,10 +299,8 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
                 val s = model.state
                 if(s.conversation.running || s.alwaysOnResumePending)
                     ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !s.conversation.stopping) { Text(if(s.conversation.reprocessing) "재전사 중지" else "기록 중지") }
-                if(s.mediaCaption.busy) ToolOutlinedButton(onClick = { model.attempt { model.service().stopMediaCaption() } }, enabled = s.mediaCaption.phase != MediaCapturePhase.STOPPING) { Text("영상 자막 종료") }
+                if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.mediaCaption.phase != MediaCapturePhase.STOPPING) { Text("실시간 자막 종료") }
                 if(s.wakeActive || s.wakePending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("호출 중지") }
-                if(s.captionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopCaption() } }) { Text("주변 자막 종료") }
-                if(s.translationActive && !s.mediaCaption.busy) ToolOutlinedButton(onClick = { model.attempt { model.service().stopTranslation() } }) { Text("통역 종료") }
                 if(s.speechPlaying) ToolOutlinedButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 출력 중지") }
             }
         }
@@ -315,16 +308,21 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
         sections.forEach { (group, entries) ->
             item(key = "group:"+group) { SectionLabel(group) }
             items(entries, key = { it.title }) { row ->
-                Card(onClick = { go(row.route) }, modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    ListItem(headlineContent = { Text(row.title) }, supportingContent = {
-                        Column {
-                            Text(row.status.label, color = statusColor(row.status.phase), style = MaterialTheme.typography.labelLarge)
-                            Text(row.detail)
-                            row.permitted?.let { Text(if(it) "허용 설정 켜짐" else "허용 설정 꺼짐", style = MaterialTheme.typography.labelSmall) }
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = { go(row.route) })
+                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(row.title, style = MaterialTheme.typography.titleSmall)
+                            OpticalStateLine(row.status.label, statusTone(row.status.phase))
+                            Note(row.detail)
+                            row.permitted?.let { Text(if(it) "허용 설정 켜짐" else "허용 설정 꺼짐",
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
-                    }, trailingContent = { Icon(Icons.Outlined.ChevronRight,"관리") },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent))
+                        Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }

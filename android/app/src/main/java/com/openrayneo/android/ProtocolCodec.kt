@@ -53,6 +53,18 @@ internal object ProtocolCodec {
 
     fun pairingStatus(payload: ByteArray): Int? = pairingStatusBytes(payload)?.firstOrNull()
 
+    /** Official APK 1.0.30 sc/b.k 488..520 -> sc/d.e: empty or
+     * nonzero first byte is rejection; zero is positive. Only the known
+     * raw cmd22 shapes are interpreted. cmd23 registration is independent. */
+    fun initialPairingAccepted(payload: ByteArray): Boolean? {
+        if (payload.firstOrNull()?.toInt() != 22) return null
+        if (payload.contentEquals(byteArrayOf(22, 0, 0))) return false
+        return pairingStatusBytes(payload)?.firstOrNull()?.let { it == 0 }
+    }
+
+    fun shouldRejectInitialPairing(accepted: Boolean?, ble: Boolean, pairingStarted: Boolean, ready: Boolean) =
+        accepted == false && ble && pairingStarted && !ready
+
     fun isCapabilityRequest(frame: Frame): Boolean =
         frame.protocol == 6 && !frame.acknowledgement && frame.payload.size in 1..8192 &&
             runCatching { org.json.JSONObject(frame.payload.toString(Charsets.UTF_8)).opt("type") == 1 }.getOrDefault(false)
@@ -238,10 +250,32 @@ internal object ProtocolCodec {
     private fun u16(bytes: ByteArray, offset: Int) =
         ((bytes[offset].toInt() and 255) shl 8) or (bytes[offset + 1].toInt() and 255)
 
-    class StreamDecoder {
+    class StreamDecoder(private val monotonicMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
         private var pending = byteArrayOf()
+        private var incompleteSince: Long? = null
+        private var discardedBytes = 0L
+        private var invalidLengths = 0L
+        private var invalidCrc = 0L
+        private var invalidOffsets = 0L
+        private var staleResets = 0L
+        var diagnostic: ((String) -> Unit)? = null
+        val pendingBytes: Int get() = pending.size
+        val diagnosticState: String get() = "pending=${pending.size} discarded=$discardedBytes invalidLength=$invalidLengths crcFailure=$invalidCrc invalidOffset=$invalidOffsets staleReset=$staleResets"
 
         fun append(bytes: ByteArray): List<Frame> {
+            if (bytes.isEmpty()) return emptyList()
+            val now = monotonicMs()
+            val before = discardedBytes + invalidLengths + invalidCrc + invalidOffsets + staleResets
+            // Stock SDK pc/h has a 30-second incomplete-buffer reset. A stale
+            // truncated header must not swallow later independent messages.
+            // Bound the age of an incomplete prefix, not the gap between reads:
+            // continuous subsequent input must not indefinitely renew it.
+            if (incompleteSince?.let { now - it >= 30_000L } == true) {
+                discardedBytes += pending.size
+                staleResets++
+                pending = byteArrayOf()
+                incompleteSince = null
+            }
             pending += bytes
             val frames = mutableListOf<Frame>()
             while (pending.size >= 4) {
@@ -250,21 +284,28 @@ internal object ProtocolCodec {
                         (pending[it] == 0x55.toByte() && pending[it + 1] == 0xaa.toByte())
                 }
                 if (start == null) {
+                    discardedBytes += pending.size - 1
                     pending = pending.takeLast(1).toByteArray()
+                    incompleteSince = null
                     break
                 }
+                if (start > 0) { incompleteSince = null; discardedBytes += start }
                 pending = pending.copyOfRange(start, pending.size)
                 if (pending.size < 4) break
                 val length = u16(pending, 2)
                 if (length < 4) {
+                    invalidLengths++; discardedBytes++
                     pending = pending.copyOfRange(1, pending.size)
+                    incompleteSince = null
                     continue
                 }
                 val total = length + 6
                 if (pending.size < total) break
                 val body = pending.copyOfRange(4, 4 + length)
                 if (crc16(body) != u16(pending, 4 + length)) {
+                    invalidCrc++; discardedBytes++
                     pending = pending.copyOfRange(1, pending.size)
+                    incompleteSince = null
                     continue
                 }
                 val flags = body[2].toInt() and 255
@@ -272,8 +313,13 @@ internal object ProtocolCodec {
                 if (protocolOffset < body.size) {
                     frames += Frame(body[protocolOffset].toInt() and 255, u16(body, 0),
                         body.copyOfRange(protocolOffset + 1, body.size), flags, pending[0] == 0x55.toByte())
-                }
+                } else { invalidOffsets++; discardedBytes += total }
                 pending = pending.copyOfRange(total, pending.size)
+                incompleteSince = null
+            }
+            incompleteSince = if (pending.isEmpty()) null else incompleteSince ?: now
+            if (before != discardedBytes + invalidLengths + invalidCrc + invalidOffsets + staleResets) {
+                diagnostic?.let { callback -> runCatching { callback(diagnosticState) } }
             }
             return frames
         }

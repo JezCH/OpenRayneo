@@ -5,6 +5,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NaverNavigationRegressionTest {
+    @Test fun nativeStartWaitsForRealCurrentHostRegistry() {
+        val startup = NativeNavigationStartup
+        assertTrue(startup.hostRegistered(true, true, false, false))
+        assertFalse(startup.hostRegistered(false, true, false, false))
+        assertFalse(startup.hostRegistered(true, false, false, false))
+        assertFalse(startup.hostRegistered(true, true, true, false))
+        assertFalse(startup.hostRegistered(true, true, false, true))
+    }
+
+    @Test fun nativeStartupMismatchNamesNeverExposePeerValues() {
+        val p = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
+            2, "ko-KR", "KR", 1, 1, "overseas", "test")
+        val body = p.json().put("travel_mode", 1).put("locale", "untrusted-value")
+        body.remove("region")
+        assertEquals(listOf("travel_mode:mismatch", "locale:mismatch", "region:missing"),
+            p.mismatchFields(body, reply = true))
+        assertFalse(p.matchesReply(body))
+        assertTrue(p.matchesProfile(body))
+    }
+
+    @Test fun nativeStartReplyDeadlineBeginsAfterSocketWrite() {
+        val deadline = NativeNavigationStartup.WriteDeadline()
+        deadline.submitted(100L)
+        assertNull(deadline.expired(5_100L))
+        deadline.written(12_100L)
+        assertNull(deadline.expired(15_100L))
+        assertNull(deadline.expired(17_099L))
+        assertEquals(NativeNavigationStartup.WriteDeadline.Expiry.REPLY, deadline.expired(17_100L))
+        val stalled = NativeNavigationStartup.WriteDeadline()
+        stalled.submitted(100L)
+        assertNull(stalled.expired(15_099L))
+        assertEquals(NativeNavigationStartup.WriteDeadline.Expiry.WRITE, stalled.expired(15_100L))
+    }
+
     @Test fun reciprocalNavigationCapabilityUsesExactHostIdAndWithdrawsWhenUnavailable() {
         fun decode(reply: Boolean, supported: Boolean): org.json.JSONObject {
             val frame = ProtocolCodec.StreamDecoder().append(

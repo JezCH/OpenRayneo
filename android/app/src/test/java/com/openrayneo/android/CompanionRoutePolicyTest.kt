@@ -38,6 +38,19 @@ class CompanionRoutePolicyTest {
         assertEquals(24, CompanionRoutePolicy.titles.size)
     }
 
+    @Test fun focusedEntriesReuseExistingWorkspaceTitleAndPreserveReturnPath() {
+        assertEquals(CompanionRoutePolicy.title("voice-settings"), CompanionRoutePolicy.title("voice-asr"))
+        assertEquals(CompanionRoutePolicy.title("content"), CompanionRoutePolicy.title("content-tasks"))
+        val stack = listOf("korean-wake")
+        val focused = CompanionRoutePolicy.open(stack, "voice-asr")
+        assertEquals(stack + "voice-asr", focused)
+        assertEquals(stack, CompanionRoutePolicy.back(focused))
+        assertEquals(listOf("voice-asr"), CompanionRoutePolicy.removed(focused, stack))
+        assertEquals(listOf("content-tasks"), CompanionRoutePolicy.open(emptyList(), "content-tasks"))
+        assertEquals(focused, CompanionRoutePolicy.open(focused, "voice-asr"))
+        assertNull(CompanionRoutePolicy.title("voice-unknown"))
+    }
+
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {
         val stack = listOf("settings")
         assertEquals(stack, CompanionRoutePolicy.open(stack, "unknown"))

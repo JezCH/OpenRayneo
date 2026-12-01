@@ -26,25 +26,144 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
     fun clear() { rows.clear(); last.clear() }
 }
 
+/** Separate bounded evidence for a user-labelled A/B trial. Keep the initial
+ * handshake and recent failure even if a later feature streams events.
+ * Labels and scope are local diagnostic metadata, not claims about peer state. */
+internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
+    private data class Trial(val condition: String, val started: Long, val context: String,
+        val rows: MutableList<String> = mutableListOf(), var omitted: Int = 0,
+        var ended: Long? = null, val last: MutableMap<String, String> = mutableMapOf())
+    private val trials = mutableListOf<Trial>()
+    init {
+        for (i in maxOf(0, saved.length() - 3) until saved.length()) {
+            val item = saved.optJSONObject(i) ?: continue
+            val rows = item.optJSONArray("rows") ?: JSONArray()
+            val values = (0 until minOf(rows.length(), 180)).map { rows.optString(it) }.toMutableList()
+            trials.add(Trial(item.optString("condition"), item.optLong("started"),
+                item.optString("context"), values, item.optInt("omitted"),
+                item.optLong("ended").takeIf { it > 0 }))
+        }
+    }
+    fun begin(condition: String, at: Long, context: String) {
+        end(at)
+        trials.add(Trial(condition, at, context))
+        while (trials.size > 3) trials.removeAt(0)
+    }
+    fun end(at: Long) { trials.lastOrNull()?.let { if (it.ended == null) it.ended = at } }
+    val activeCondition: String? get() = trials.lastOrNull()?.takeIf { it.ended == null }?.condition
+    fun add(at: Long, category: String, detail: String, scope: String, snapshot: Boolean): Boolean {
+        val trial = trials.lastOrNull()?.takeIf { it.ended == null } ?: return false
+        if (!relevant(category)) return false
+        // New feature windows must not deduplicate observations against a previous test.
+        if (category == "link-user-observation" && detail.startsWith("event=test-")) trial.last.clear()
+        val value = ("$scope $detail").replace('\n', ' ').replace('\r', ' ').take(500)
+        if (snapshot && trial.last[category] == value) return false
+        if (snapshot) trial.last[category] = value
+        if (trial.rows.size >= 180) {
+            val remove = (60 until trial.rows.size).firstOrNull { " | link-user-observation | " !in trial.rows[it] } ?: 60
+            trial.rows.removeAt(remove); trial.omitted++
+        }
+        trial.rows.add("$at | $category | $value")
+        return true
+    }
+    fun json(): JSONArray = JSONArray().also { array -> trials.forEach { trial ->
+        array.put(JSONObject().put("condition", trial.condition).put("started", trial.started)
+            .put("context", trial.context).put("ended", trial.ended ?: 0L)
+            .put("omitted", trial.omitted).put("rows", JSONArray(trial.rows)))
+    } }
+    fun export(): String = if (trials.isEmpty()) "No labelled trial. Select a condition before connecting." else
+        trials.joinToString("\n\n") { trial ->
+            "condition=${trial.condition} userReported=true started=${trial.started} ended=${trial.ended ?: "active"} omitted=${trial.omitted} ${trial.context}\n" +
+                summarize(trial) + "\n" + trial.rows.joinToString("\n")
+        }
+    /** Classify only the observed boundary within explicitly marked windows.
+     * A missing event is never proof of a firmware state or packet non-emission. */
+    private fun summarize(trial: Trial): String {
+        fun marker(row: String): String? = if (" | link-user-observation | " in row)
+            row.substringAfter("event=").substringBefore(' ') else null
+        val featureProtocol = mapOf("test-caption" to "13", "test-hint" to "17", "test-wake" to "d", "test-nav" to "20")
+        val results = setOf("official-app-required-on-hud", "native-feature-worked-on-hud", "native-feature-no-result")
+        val scopePattern = Regex("serviceEpoch=([0-9]+) g=([0-9]+) spp=([0-9]+)")
+        val summaries = mutableListOf<String>()
+        var start = -1
+        for ((index, row) in trial.rows.withIndex()) {
+            val mark = marker(row) ?: continue
+            if (mark in featureProtocol) {
+                if (start >= 0) summaries.add("feature=${marker(trial.rows[start])} result=missing")
+                start = index
+            } else if (mark in results && start >= 0) {
+                val first = trial.rows[start]
+                val feature = marker(first).orEmpty()
+                val protocol = featureProtocol[feature] ?: ""
+                val window = trial.rows.subList(start + 1, index)
+                val scope = scopePattern.find(first)?.value
+                val changed = scope == null || scope != scopePattern.find(row)?.value ||
+                    window.any { " | link-phase | " in it && "to=FULL" !in it }
+                val ingress = window.any { " | wire-0x$protocol | " in it && " type=1 " in it }
+                val gate = window.lastOrNull { " | native-gate | " in it && "protocol=0x$protocol " in it }
+                    ?.substringAfter("blockedAt=")?.substringBefore(' ')
+                val decoderIssue = window.any { " | link-decoder | " in it && "event=issue" in it }
+                val malformedEnvelope = window.any { " | wire-parse | " in it && "protocol=0x$protocol " in it }
+                val preauthDrop = window.any { " | link-ingress | " in it && "event=preauth-drop" in it &&
+                    "protocol=${protocol.toIntOrNull(16)} " in it }
+                val boundary = when {
+                    trial.condition == "official-only" -> "reference-HUD-only"
+                    mark == "native-feature-worked-on-hud" -> "HUD-worked-user-reported"
+                    changed || "phase=FULL" !in first -> "link-not-full-or-changed"
+                    gate != null -> "host-gate-$gate"
+                    ingress -> "start-reached-host; inspect reply/write/audio evidence"
+                    preauthDrop -> "host-dropped-preauth-business-frame; feature-correlation-unknown"
+                    malformedEnvelope -> "malformed-business-envelope-observed; feature-correlation-unknown"
+                    decoderIssue -> "decode-issue-observed; feature-correlation-unknown"
+                    trial.omitted > 0 -> "incomplete-retained-window"
+                    else -> "no-start-observed; peer-gate-vs-transport-unknown"
+                }
+                summaries.add("feature=$feature result=$mark boundary=$boundary")
+                start = -1
+            }
+        }
+        if (start >= 0) summaries.add("feature=${marker(trial.rows[start])} result=missing")
+        return "[Observed boundaries, not root-cause verdicts]\n" + summaries.takeLast(20).joinToString("\n").ifEmpty { "No completed feature observation." }
+    }
+    fun clear() { trials.clear() }
+    companion object {
+        fun relevant(category: String): Boolean = category.startsWith("link-") ||
+            category.startsWith("native-menu-") || category.startsWith("wire-") ||
+            category in setOf("service", "firmware", "connection", "host-capability", "display-wire",
+                "voice-wire", "request-wire", "native-gate", "audio", "caption", "display",
+                "navigation-reply", "navigation-schema", "navigation-wire", "navigation", "navigation-setup")
+    }
+}
+
 internal class DiagnosticTrace(context: Context) {
     private val prefs = context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE)
     private val timeline = DiagnosticTimeline(runCatching {
         val saved = JSONArray(prefs.getString("events", "[]"))
         (maxOf(0, saved.length() - 400) until saved.length()).map { saved.getString(it) }
     }.getOrDefault(emptyList()))
+    private val trials = LinkTrialJournal(runCatching { JSONArray(prefs.getString("link-trials", "[]")) }.getOrDefault(JSONArray()))
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var pending = false
     private val write = Runnable { pending = false; save() }
-    private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString()).apply() }
+    private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString())
+        .putString("link-trials", trials.json().toString()).apply() }
     // Coalesce bursts of state changes into one private metadata write.
-    fun event(category: String, detail: String, snapshot: Boolean = false) {
-        if (timeline.add(System.currentTimeMillis(), category, detail, snapshot) && !pending) {
+    fun event(category: String, detail: String, snapshot: Boolean = false, scope: String = "") {
+        val at = System.currentTimeMillis()
+        val added = timeline.add(at, category, detail, snapshot)
+        val captured = trials.add(at, category, detail, scope, snapshot)
+        if ((added || captured) && !pending) {
             pending = true; main.postDelayed(write, 500L)
         }
     }
+    val activeLinkTrial: String? get() = trials.activeCondition
+    fun beginLinkTrial(condition: String, scope: String) { trials.begin(condition, System.currentTimeMillis(), scope); flush() }
+    fun endLinkTrial() { trials.end(System.currentTimeMillis()); flush() }
     fun flush() { main.removeCallbacks(write); pending = false; save() }
     fun export() = timeline.entries().joinToString("\n")
-    fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); prefs.edit().remove("events").apply() }
+    fun exportLinkTrials() = trials.export()
+    fun exportLinkHistory() = timeline.entries().filter { LinkTrialJournal.relevant(it.substringAfter(" | ").substringBefore(" | ")) }.takeLast(100).joinToString("\n")
+    fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); trials.clear(); prefs.edit().remove("events").remove("link-trials").apply() }
 }
 
 /** Report wire structure rather than raw JSON or arbitrary capability names. */

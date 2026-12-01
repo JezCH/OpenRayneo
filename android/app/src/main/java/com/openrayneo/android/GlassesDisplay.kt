@@ -54,7 +54,7 @@ internal class GlassesDisplay(
         session = next
         val id = next.nativeSubtitle?.sid ?: next.nativeHint?.sid ?: UUID.randomUUID().toString().replace("-", "")
         sid = id; pending = next.content
-        val incoming = next.nativeSubtitle?.reply() ?: next.nativeHint?.reply()
+        val incoming = next.nativeSubtitle?.takeUnless { it.phoneOriginated }?.reply() ?: next.nativeHint?.reply()
         if (incoming != null) {
             val ownerGeneration = generation
             awaitingNativeReply = true
@@ -79,6 +79,11 @@ internal class GlassesDisplay(
                 signal(next.id, PageSignal.Settling)
                 if (generation == ownerGeneration) schedule(settle, 500)
             }
+            return
+        }
+        if (next.nativeSubtitle?.phoneOriginated == true) {
+            schedule(timeout, 8_000)
+            send(0x13, 1, next.nativeSubtitle.phoneStart()) { if (sid == id && it.isFailure) fail("실시간 자막 시작 전송 실패") }
             return
         }
         val (source, target) = if (next.mode == PageMode.NAVIGATION) "zh-CN" to "zh-CN" else phonePromptLanguages()
