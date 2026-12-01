@@ -180,9 +180,10 @@ internal class LiveTranslator(
     }
 
     /** Reuse the installed ASR; never change the user's everyday ASR settings or fall back to cloud. */
-    fun mediaCaptionConfig(language: String): JSONObject {
+    fun mediaCaptionConfig(language: String, koreanModel: KoreanMediaModel = KoreanMediaModel.DEFAULT): JSONObject {
         require(language in setOf("auto", "en", "ja", "zh", "ko"))
-        val engine = when {
+        require(koreanModel == KoreanMediaModel.DEFAULT || language == "ko")
+        val engine = koreanModel.engine ?: when {
             language == "ko" && LocalModels.zipformer.installed(context) -> "stream"
             language in setOf("ko", "en") && LocalModels.nemotron.installed(context) -> "nemotron"
             else -> "local" // SenseVoice supports English, Japanese, Chinese and Korean.
@@ -191,7 +192,7 @@ internal class LiveTranslator(
         require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
         return speech
     }
-    fun startMediaCaption(id: String, options: MediaCaptionOptions) = startSpeech(mediaCaptionConfig(options.language).put("mediaAdaptiveInterim", true), true, false, id,
+    fun startMediaCaption(id: String, options: MediaCaptionOptions) = startSpeech(mediaCaptionConfig(options.language, options.koreanModel).put("mediaAdaptiveInterim", true), true, false, id,
         MediaTranslationRoute.required(options.language, options.translateToKorean), options.language,
         autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean)
 
