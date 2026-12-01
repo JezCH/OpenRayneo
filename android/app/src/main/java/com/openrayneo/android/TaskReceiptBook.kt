@@ -14,8 +14,9 @@ package com.openrayneo.android
  * opaque fingerprint of the arguments and an opaque result reference; the receipt only says
  * whether that exact request was already seen and how far it got.
  *
- * This is a contract only: no call site uses it yet. Wiring DshRelay and LocalAgentServer is the
- * next slice, and their existing read-only receipt list stays the display source until then.
+ * [ToolTaskReceipts] is the only writer today: it admits phone tool calls, moves the execution
+ * axis as the call runs and reconciles what a restart left behind. The book itself still knows
+ * nothing about tools, arguments or people.
  */
 internal class TaskReceiptBook(
     private val store: DurableTextStore = DurableTextStore.None,
@@ -103,6 +104,12 @@ internal class TaskReceiptBook(
             }
             if (approval != null && approval.expiresAt <= now)
                 return Admission.Rejected("approval-expired", "승인이 만료되었습니다 · 다시 승인을 받아야 합니다")
+            // A full book must not become a wedge: finished work is forgotten first, oldest first.
+            // A live or unknown outcome is never dropped to make room.
+            makeRoom()
+            if (receipts.size >= TaskReceiptCodec.MAX_RECEIPTS)
+                return Admission.Rejected("receipt-store",
+                    "작업 영수증이 가득 찼습니다 · 끝난 영수증을 정리하기 전에는 실행하지 않습니다")
             val receipt = Receipt(taskId, contextId, executor, fingerprint,
                 if (approval != null) Execution.WAITING_APPROVAL else Execution.QUEUED,
                 Verification.NOT_CHECKED, Delivery.PENDING, approval, null, now, now, null)
@@ -242,6 +249,15 @@ internal class TaskReceiptBook(
         Delivery.DELIVERED -> to == Delivery.EXPIRED
         Delivery.FAILED -> to in setOf(Delivery.PENDING, Delivery.DELIVERED, Delivery.EXPIRED)
         Delivery.EXPIRED -> false
+    }
+
+    /** Drops only finished receipts, oldest first, so the counted cap never blocks live work. */
+    private fun makeRoom() {
+        if (receipts.size < TaskReceiptCodec.MAX_RECEIPTS) return
+        val excess = receipts.size - TaskReceiptCodec.MAX_RECEIPTS + 1
+        val droppable = receipts.values.filter { it.execution.terminal }
+            .sortedBy { it.finishedAt ?: it.updatedAt }
+        droppable.take(excess).forEach { receipts.remove(it.taskId) }
     }
 
     private fun prune(now: Long) {

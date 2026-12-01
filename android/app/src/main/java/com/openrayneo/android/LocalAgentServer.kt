@@ -32,7 +32,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private val status: () -> JSONObject, private val records: () -> JSONArray,
     private val execute: (String, JSONObject, () -> Boolean, (Result<JSONObject>) -> Unit) -> Unit,
     private val harness: () -> DshRelay,
-    private val recordAPI: (String, String, JSONObject) -> JSONObject?) {
+    private val recordAPI: (String, String, JSONObject) -> JSONObject?,
+    private val taskReceipts: ToolTaskReceipts) {
     data class Review(val id: String, val name: String, val arguments: String, val expiresAt: Long)
     data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long)
     private data class Task(val name: String, val args: JSONObject, val approval: Boolean,
@@ -41,6 +42,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         @Volatile var cancelled: Boolean = false, var state: String = "running",
         var phase: String = if (approval) "awaiting_approval" else "executing",
         var result: JSONObject? = null, var error: String? = null,
+        val receiptId: String? = null,
         val ownerAllowed: () -> Boolean = { true }, val completion: ((Result<JSONObject>) -> Unit)? = null)
     private val tasks = linkedMapOf<String, Task>() // Main-thread owned.
     private val reviewMs = 40_000L
@@ -50,28 +52,47 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         Review(it.id, it.name, it.args.toString(2), it.createdAt + reviewMs)
     }
     // Recent receipts contain only the operation name and status, not private arguments/results.
-    val receipts: List<Receipt> get() = tasks.values.filter { it.approval && it.phase != "awaiting_approval" }
-        .takeLast(8).asReversed().map { task ->
-            val result = task.result
-            val status = when {
-                task.phase == "executing" -> "실행 중"
-                task.phase == "not_executed" -> "미실행"
-                task.phase == "outcome_unknown" -> "결과 미확인"
-                result?.optBoolean("duplicate") == true -> "중복 요청 · 재조회 필요"
-                result?.optBoolean("readBack") == true -> "기기 재조회 확인"
-                result?.optBoolean("persisted") == true -> "로컬 저장 확인"
-                result?.has("readBack") == true -> "기기 결과 미확인"
-                result?.has("queued") == true -> if (result.optBoolean("queued")) "전송 대기열 등록 · 표시 미확인" else "전송 안 됨"
-                else -> "도구 응답 반환 · 결과 별도 확인"
+    // Live tasks answer from memory; a task that outlived its process answers from its durable
+    // receipt, so a restart does not hide work that may already have happened.
+    val receipts: List<Receipt> get() {
+        val live = tasks.values.filter { it.approval && it.phase != "awaiting_approval" }
+            .takeLast(8).asReversed().map { task ->
+                val result = task.result
+                val status = when {
+                    task.phase == "executing" -> "실행 중"
+                    task.phase == "not_executed" -> "미실행"
+                    task.phase == "outcome_unknown" -> "결과 미확인"
+                    result?.optBoolean("duplicate") == true -> "중복 요청 · 재조회 필요"
+                    result?.optBoolean("readBack") == true -> "기기 재조회 확인"
+                    result?.optBoolean("persisted") == true -> "로컬 저장 확인"
+                    result?.has("readBack") == true -> "기기 결과 미확인"
+                    result?.has("queued") == true -> if (result.optBoolean("queued")) "전송 대기열 등록 · 표시 미확인" else "전송 안 됨"
+                    else -> "도구 응답 반환 · 결과 별도 확인"
+                }
+                Receipt(task.id, task.name, status, if (task.phase == "outcome_unknown") "이미 실행된 변경이 있을 수 있습니다. 재조회하세요." else "", task.createdAt)
             }
-            Receipt(task.id, task.name, status, if (task.phase == "outcome_unknown") "이미 실행된 변경이 있을 수 있습니다. 재조회하세요." else "", task.createdAt)
-        }
+        val durable = taskReceipts.rows().filter { row -> tasks.values.none { it.receiptId == row.id } }
+            .map { row -> Receipt(row.id, row.name, statusOf(row.screen), row.detail, row.createdAt) }
+        return (live + durable).sortedByDescending { it.createdAt }.take(8)
+    }
+    private fun statusOf(screen: TaskReceiptBook.Screen) = when (screen) {
+        TaskReceiptBook.Screen.SUBMITTED -> "접수"
+        TaskReceiptBook.Screen.WORKING -> "실행 중"
+        TaskReceiptBook.Screen.NEEDS_INPUT -> "확인 필요"
+        TaskReceiptBook.Screen.APPROVAL_REQUIRED -> "승인 대기"
+        TaskReceiptBook.Screen.CONFIRMED_EFFECT -> "효과 확인"
+        TaskReceiptBook.Screen.COMPLETED -> "완료 · 효과 미확인"
+        TaskReceiptBook.Screen.FAILED -> "실패"
+        TaskReceiptBook.Screen.CANCELED -> "취소 · 미실행"
+        TaskReceiptBook.Screen.OUTCOME_UNKNOWN -> "결과 미확인"
+    }
     private fun end(task: Task, reason: String) {
         if (task.state != "running") return
         val executing = task.phase == "executing"
         task.cancelled = true; task.state = "cancelled"
         task.phase = if (executing) "outcome_unknown" else "not_executed"
         task.error = reason + if (executing) " · 이미 실행된 변경은 취소되지 않을 수 있습니다. 재조회하세요." else " · 실행하지 않았습니다."
+        task.receiptId?.let { taskReceipts.ended(it, executed = executing) }
         changed()
         task.completion?.invoke(Result.failure(IllegalStateException(task.error ?: "업무 요청 취소")))
     }
@@ -104,22 +125,30 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             task.state = if (result.isSuccess) "completed" else "failed"
             task.result = result.getOrNull(); task.error = result.exceptionOrNull()?.message
             task.phase = if (result.isFailure && task.approval) "outcome_unknown" else if (result.isFailure) "failed" else "returned"
+            task.receiptId?.let { id ->
+                when {
+                    result.isSuccess -> taskReceipts.completed(id, task.result)
+                    // An approved call that failed may already have reached the device: unknown, not failed.
+                    task.approval -> taskReceipts.ended(id, executed = true)
+                    else -> taskReceipts.failed(id)
+                }
+            }
             changed()
             task.completion?.invoke(result)
         }
         if (!allowed()) { end(task, "요청 시간 만료 또는 취소"); return }
+        // The durable receipt decides whether this call may still run: an approval that expired
+        // while the phone slept, or a receipt that already finished, stops here.
+        val refused = task.receiptId?.let { taskReceipts.started(it) }
+        if (refused != null) { task.phase = "not_executed"; end(task, "승인이 만료되었거나 이미 종료된 요청"); return }
         try { execute(task.name, JSONObject(task.args.toString()), allowed, ::finish) }
         catch (error: Exception) { finish(Result.failure(error)) }
     }
-    // Canonicalize object key order without altering arrays or values.
-    private fun canonical(value: Any?): String = when (value) {
-        is JSONObject -> value.keys().asSequence().sorted().joinToString(",", "{", "}") { JSONObject.quote(it) + ":" + canonical(value.get(it)) }
-        is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonical(value.get(it)) }
-        is String -> JSONObject.quote(value)
-        else -> value.toString()
-    }
+    private fun canonical(value: Any?): String = ToolTaskReceipts.canonical(value)
+
     private fun submitTool(name: String, args: JSONObject, ownerAllowed: () -> Boolean = { true },
-                           completion: ((Result<JSONObject>) -> Unit)? = null): JSONObject {
+                           completion: ((Result<JSONObject>) -> Unit)? = null,
+                           channel: ToolTaskReceipts.Channel = ToolTaskReceipts.Channel.EXTERNAL_AGENT): JSONObject {
         check(ownerAllowed()) { "업무 요청 취소" }
         tasks.values.toList().forEach(::expire)
         tasks.entries.removeAll { it.value.state != "running" && SystemClock.elapsedRealtime() - it.value.startedAt > taskMs }
@@ -127,7 +156,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val requestId = args.optString("request_id")
         if (CompanionTools.mutates(name)) require(requestId.isNotBlank()) { "쓰기 작업에는 고정 request_id가 필요합니다" }
         if (requestId.isNotBlank()) {
-            require(requestId.length <= 256)
+            require(requestId.length <= 128) { "request_id는 128자 이하여야 합니다" }
             val prior = tasks.values.firstOrNull { it.args.optString("request_id") == requestId }
             if (prior != null) {
                 check(prior.name == name && canonical(prior.args) == canonical(args)) { "같은 request_id에 다른 작업을 제출할 수 없습니다" }
@@ -141,13 +170,40 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             require(args.toString().length <= 16_384) { "휴대폰에서 검토 가능한 요청 길이를 초과했습니다" }
             check(tasks.values.count { it.state == "running" && it.phase == "awaiting_approval" } < 4) { "승인 대기 요청이 너무 많습니다" }
         }
-        val task = Task(name, JSONObject(args.toString()), approval, ownerAllowed = ownerAllowed, completion = completion)
+        // B4/D08: the durable receipt is the authority for "was this exact request already seen",
+        // so a retry after a restart answers with what happened instead of acting twice. Only work
+        // that can change something, or that the caller gave a stable ID to, is recorded: a plain
+        // read is repeatable by definition and would only fill the book.
+        val receiptId = requestId.ifBlank { UUID.randomUUID().toString() }
+        val recorded = requestId.isNotBlank() || CompanionTools.requiresReview(name)
+        if (recorded) {
+            val admission = taskReceipts.admit(receiptId, channel, name, args,
+                if (approval) System.currentTimeMillis() + reviewMs else null)
+            when (admission) {
+                is ToolTaskReceipts.Admission.Rejected -> error(admission.message)
+                is ToolTaskReceipts.Admission.Existing -> {
+                    val answered = receiptJSON(admission.row)
+                    // A completion caller must always get an answer: the work is already recorded,
+                    // so it is told what happened rather than left waiting.
+                    completion?.invoke(Result.success(answered))
+                    return answered
+                }
+                is ToolTaskReceipts.Admission.New -> Unit
+            }
+        }
+        val task = Task(name, JSONObject(args.toString()), approval, ownerAllowed = ownerAllowed,
+            completion = completion, receiptId = receiptId.takeIf { recorded })
         tasks[task.id] = task
         main.postDelayed({ expire(task) }, reviewMs)
         main.postDelayed({ expire(task) }, taskMs)
         if (approval) changed() else executeTask(task)
         return taskJSON(task)
     }
+    /** A task that outlived its process answers from its receipt: same fields, no re-execution. */
+    private fun receiptJSON(row: ToolTaskReceipts.Row) = JSONObject()
+        .put("id", row.id).put("state", row.state).put("phase", row.phase)
+        .put("screen", row.screen.name.lowercase()).put("duplicate", true).put("durable", true)
+        .put("result", JSONObject.NULL).put("error", row.detail)
     /** Direct model tasks use exactly the same approvals, receipts and device
      * permission gate, without opening the external Agent HTTP listener. */
     fun selectedTool(name: String, args: JSONObject, valid: () -> Boolean,
@@ -158,7 +214,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         main.post {
             try {
                 check(allowed()) { "업무 요청 취소" }
-                taskId = submitTool(name, args, allowed, completion).getString("id")
+                taskId = submitTool(name, args, allowed, completion, ToolTaskReceipts.Channel.SELECTED_MODEL).getString("id")
             } catch (error: Exception) { completion(Result.failure(error)) }
         }
         return {
@@ -265,14 +321,27 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                         request[0] == "GET" && path == "/v1/tools" -> JSONObject().put("tools", CompanionTools.definitions())
                         request[0] == "GET" && path == "/v1/conversations" -> JSONObject().put("items", records())
                         request[0] == "GET" && path == "/v1/harness/requests" -> JSONObject().put("items", harness().list())
-                        request[0] == "GET" && path == "/v1/tasks" -> JSONObject().put("items", JSONArray(tasks.values.map { taskJSON(it).put("createdAt", it.createdAt) }))
+                        request[0] == "GET" && path == "/v1/tasks" -> JSONObject().put("items", JSONArray(
+                            tasks.values.map { taskJSON(it).put("createdAt", it.createdAt) } +
+                                taskReceipts.rows().filter { row -> tasks.values.none { it.receiptId == row.id } }
+                                    .map { receiptJSON(it).put("createdAt", it.createdAt) }))
                         request[0] == "GET" && path.startsWith("/v1/harness/requests/") -> harness().status(path.substringAfterLast('/'))
                         request[0] == "POST" && path.startsWith("/v1/harness/requests/") -> harness().update(path.substringAfterLast('/'), body)
-                        request[0] == "GET" && path.startsWith("/v1/tasks/") -> taskJSON(checkNotNull(tasks[path.substringAfterLast('/')]) { "작업이 없거나 만료됨" })
+                        request[0] == "GET" && path.startsWith("/v1/tasks/") -> {
+                            val id = path.substringAfterLast('/')
+                            val live = tasks[id]
+                            if (live != null) {
+                                // The caller has now fetched the answer: the delivery axis can say so.
+                                if (live.state == "completed" || live.state == "failed")
+                                    live.receiptId?.let { taskReceipts.noteDelivered(it) }
+                                taskJSON(live)
+                            } else receiptJSON(taskReceipts.noteDelivered(id) ?: error("작업이 없거나 만료됨"))
+                        }
                         request[0] == "POST" && path.startsWith("/v1/tasks/") && path.endsWith("/cancel") -> {
-                            val task = checkNotNull(tasks[path.removeSuffix("/cancel").substringAfterLast('/')])
-                            end(task, "요청 취소")
-                            taskJSON(task)
+                            val id = path.removeSuffix("/cancel").substringAfterLast('/')
+                            val task = tasks[id]
+                            if (task != null) { end(task, "요청 취소"); taskJSON(task) }
+                            else receiptJSON(checkNotNull(taskReceipts.row(id)) { "작업이 없거나 만료됨" })
                         }
                         request[0] == "POST" && path == "/v1/tools/call" -> {
                             val name = body.getString("name"); val args = body.optJSONObject("arguments") ?: JSONObject()

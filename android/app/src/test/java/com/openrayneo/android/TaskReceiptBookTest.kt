@@ -240,6 +240,43 @@ class TaskReceiptBookTest {
         assertTrue(saved.startsWith(TaskReceiptCodec.HEADER))
     }
 
+    @Test fun aFullBookForgetsFinishedWorkFirstAndKeepsUnknownOnes() {
+        val store = MemoryStore()
+        val book = book(store)
+        val unknown = TaskReceiptBook.fingerprint("unknown-work")
+        assertTrue(book.open("task-unknown", "c", "phone-agent", unknown) is TaskReceiptBook.Admission.New)
+        assertNull(book.transition("task-unknown", execution = TaskReceiptBook.Execution.LEASED))
+        assertNull(book.transition("task-unknown", execution = TaskReceiptBook.Execution.OUTCOME_UNKNOWN))
+        var index = 0
+        while (book.receipts().size < TaskReceiptCodec.MAX_RECEIPTS) {
+            val id = "task-fill-$index"
+            assertTrue(book.open(id, "c", "phone-agent", TaskReceiptBook.fingerprint("work", "$index")) is TaskReceiptBook.Admission.New)
+            assertNull(book.transition(id, execution = TaskReceiptBook.Execution.RUNNING))
+            assertNull(book.transition(id, execution = TaskReceiptBook.Execution.COMPLETED))
+            index++
+        }
+        // The book is full of finished work; the oldest finished receipt makes room for the next.
+        assertTrue(book.open("task-next", "c", "phone-agent", TaskReceiptBook.fingerprint("work", "next")) is TaskReceiptBook.Admission.New)
+        assertEquals(TaskReceiptCodec.MAX_RECEIPTS, book.receipts().size)
+        assertNull(book.receipt("task-fill-0"))
+        assertNotNull(book.receipt("task-unknown"))
+        assertEquals(TaskReceiptBook.Screen.OUTCOME_UNKNOWN, book.screen(book.receipt("task-unknown")!!))
+    }
+
+    @Test fun aBookOfOnlyLiveWorkRefusesNewWorkInsteadOfDroppingIt() {
+        val live = (0 until TaskReceiptCodec.MAX_RECEIPTS).map {
+            TaskReceiptBook.Receipt("task-live-$it", "c", "phone-agent", args,
+                TaskReceiptBook.Execution.OUTCOME_UNKNOWN, TaskReceiptBook.Verification.NOT_CHECKED,
+                TaskReceiptBook.Delivery.PENDING, null, null, now, now, null)
+        }
+        val store = MemoryStore(TaskReceiptCodec.encode(now, live))
+        val book = book(store)
+        assertEquals(TaskReceiptCodec.MAX_RECEIPTS, book.receipts().size)
+        val admission = book.open(task, "turn-1", "phone-agent", args)
+        assertEquals("receipt-store", (admission as TaskReceiptBook.Admission.Rejected).code)
+        assertNotNull(book.receipt("task-live-0"))
+    }
+
     @Test fun theFingerprintIsStableAndOpaque() {
         val a = TaskReceiptBook.fingerprint("add_calendar", "2026-12-03T09:00", "치과")
         assertEquals(a, TaskReceiptBook.fingerprint("add_calendar", "2026-12-03T09:00", "치과"))

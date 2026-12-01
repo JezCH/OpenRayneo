@@ -1464,6 +1464,9 @@ internal class BridgeService : Service() {
         runCatching { ChatGptSubscription.initialize(this) }
         // Load the durable free budget before any inference request can be admitted (G1-A2).
         runCatching { SelectedModelTransport.initialize(this) }
+        // Close whatever the previous process left half-open in the task receipts (B4/D08),
+        // before the local Agent endpoint can accept a call.
+        runCatching { AgentTaskReceipts.initialize(filesDir) }
         chatContinuity = ChatContinuityStore.open(this)
         speechOutput = KoreanSpeechOutput(this, main, ::notifyUI)
         LocalModels.keepResident(this, settings.read())
@@ -1518,7 +1521,8 @@ internal class BridgeService : Service() {
                 .put("phoneId", nativeIdentity().getString("phoneId")).put("link", state.link.phase.name).put("display", state.displayDescription).put("conversationRunning", conversations.state.running)
         }, {
             org.json.JSONArray(conversations.repository.records.map { it.json().apply { remove("speakerSamples") } })
-        }, { name, args, allowed, completion -> requests.withPermission(allowed) { executeTool(name, args, completion) } }, { agent.harness }, ::recordAPI)
+        }, { name, args, allowed, completion -> requests.withPermission(allowed) { executeTool(name, args, completion) } }, { agent.harness }, ::recordAPI,
+        AgentTaskReceipts.initialize(filesDir))
         requests.observe = { protocol, type, body ->
             when (protocol) {
                 15 -> {
