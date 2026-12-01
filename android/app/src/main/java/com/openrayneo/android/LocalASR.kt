@@ -435,6 +435,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var streamingText = ""
     private var confirmedLanguage = ""
     private var languageCheckedAt = 0
+    private var streamingSuppressed = false
 
     override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
@@ -520,12 +521,14 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (detector.isSpeechDetected()) {
             if (liveSize == 0) {
                 recent.forEach(::keep); liveDecodedAt = 0
-                streamingModel?.let { model ->
+                streamingModel?.takeUnless { streamingSuppressed }?.let { model ->
                     streamingPass = model.createStream().also { it.setOption("language", "auto") }
                     recent.forEach(::feedStreamingPass)
                 }
             }
             keep(chunk)
+            // If combined inference cannot keep pace, retain the baseline final path for this utterance.
+            if (streamingPass != null && queued.get() >= STREAMING_BACKLOG_LIMIT) suppressStreamingPass()
             feedStreamingPass(chunk)
             // Confirm language with SenseVoice, not guessed script or removed Nemotron tags.
             // Recheck occasionally for language changes; final always decodes the entire VAD segment.
@@ -540,10 +543,13 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     val elapsedMs = (System.nanoTime() - started) / 1_000_000L
                     adaptiveStep = (elapsedMs * 48L).coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
                 }
-                if (mediaTwoPass) {
-                    confirmedLanguage = result?.second.orEmpty()
+                if (mediaTwoPass && streamingPass != null) {
+                    val detected = result?.second.orEmpty()
+                    // Do not re-label a whole accumulated multilingual stream after a language change.
+                    if (confirmedLanguage.isNotBlank() && detected.isNotBlank() && detected != confirmedLanguage) suppressStreamingPass()
+                    confirmedLanguage = if (streamingSuppressed) "" else detected
                     languageCheckedAt = liveSize
-                    if (result != null && (confirmedLanguage !in MEDIA_LANGUAGES || streamingText.isBlank())) publishInterim(result)
+                    if (result != null && (streamingSuppressed || confirmedLanguage !in MEDIA_LANGUAGES || streamingText.isBlank())) publishInterim(result)
                 } else if (result != null) publishInterim(result)
             }
             if (mediaTwoPass && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank() &&
@@ -576,7 +582,12 @@ internal class LocalASR(private val context: Context, config: JSONObject,
 
     private fun resetStreamingPass() {
         streamingPass?.release(); streamingPass = null
-        streamingText = ""; confirmedLanguage = ""; languageCheckedAt = 0
+        streamingText = ""; confirmedLanguage = ""; languageCheckedAt = 0; streamingSuppressed = false
+    }
+
+    private fun suppressStreamingPass() {
+        resetStreamingPass()
+        streamingSuppressed = true
     }
 
     private fun remember(chunk: FloatArray) {
@@ -630,6 +641,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         const val MEDIA_FIRST_STEP = 10240 // 640 ms of 16 kHz audio
         const val MEDIA_QUEUE_LIMIT = 4000 // 250 ms of waiting audio
         const val MEDIA_MAX_STEP = 48000 // 3 s under sustained inference load
+        const val STREAMING_BACKLOG_LIMIT = 16000 // 1 s waiting PCM: fall back for this utterance
         const val LANGUAGE_RECHECK_STEP = 64000 // 4 s; final language still comes from the full segment
         val MEDIA_LANGUAGES = setOf("ko", "en", "ja", "zh")
         const val MAX_LIVE = 16000 * 12
