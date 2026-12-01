@@ -22,7 +22,7 @@ class FreeBudgetPersistenceTest {
     private var now = 1_700_000_000_000L
     private val custom = "custom-12345678-1234-1234-1234-123456789abc"
 
-    private class MemoryStore(var payload: String? = null) : FreeBudgetStore {
+    private class MemoryStore(var payload: String? = null) : DurableTextStore {
         var failRead = false
         var failWrite = false
         override fun read(): String? {
@@ -35,7 +35,7 @@ class FreeBudgetPersistenceTest {
         }
     }
 
-    private fun admission(store: FreeBudgetStore, limit: FreeModelAdmission.Limit = FreeModelAdmission.Limit(10, 0, 100, 0)) =
+    private fun admission(store: DurableTextStore, limit: FreeModelAdmission.Limit = FreeModelAdmission.Limit(10, 0, 100, 0)) =
         FreeModelAdmission({ now }, mapOf("api.groq.com" to FreeModelAdmission.Provider("groq", limit, "테스트 한도")), store)
 
     private fun route(a: FreeModelAdmission) = a.route(custom, "https://api.groq.com/openai/v1", "openai/gpt-oss-120b")
@@ -205,7 +205,7 @@ class FreeBudgetPersistenceTest {
         val directory = Files.createTempDirectory("free-budget").toFile()
         try {
             val file = File(directory, "nested/free_budget_ledger.txt")
-            val store = FileFreeBudgetStore(file)
+            val store = FileDurableTextStore(file)
             assertNull(store.read())
             val first = FreeBudgetLedgerCodec.encode(FreeBudgetLedgerCodec.State(1, emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap()))
             val second = FreeBudgetLedgerCodec.encode(FreeBudgetLedgerCodec.State(2, emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap()))
@@ -222,7 +222,7 @@ class FreeBudgetPersistenceTest {
     @Test fun aFileLedgerLeftByAnOlderRunGovernsTheNextAdmission() {
         val directory = Files.createTempDirectory("free-budget").toFile()
         try {
-            val store = FileFreeBudgetStore(File(directory, "free_budget_ledger.txt"))
+            val store = FileDurableTextStore(File(directory, "free_budget_ledger.txt"))
             val first = admission(store, FreeModelAdmission.Limit(10, 0, 1, 0))
             managed(first)
             val restarted = admission(store, FreeModelAdmission.Limit(10, 0, 1, 0))

@@ -25,7 +25,7 @@ import java.net.URI
 internal class FreeModelAdmission(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val providers: Map<String, Provider> = DEFAULT_PROVIDERS,
-    private val store: FreeBudgetStore = FreeBudgetStore.None
+    private val store: DurableTextStore = DurableTextStore.None
 ) {
     enum class Kind { FREE, BLOCKED, UNMANAGED }
 
@@ -81,7 +81,7 @@ internal class FreeModelAdmission(
     }
 
     /** True when a durable store is behind this policy and its state has been read successfully. */
-    val durable: Boolean get() = store !== FreeBudgetStore.None
+    val durable: Boolean get() = store !== DurableTextStore.None
 
     /** Resolves the provider a selected profile would talk to. Never mutates the profile. */
     fun route(profileId: String, url: String, model: String): Route {
@@ -326,7 +326,7 @@ internal class FreeModelAdmission(
 
     /** Writes the whole ledger; called with [lock] held. False means the payload did not land. */
     private fun persist(now: Long): Boolean {
-        if (store === FreeBudgetStore.None) return true
+        if (store === DurableTextStore.None) return true
         if (ledgerBroken) return false
         val state = FreeBudgetLedgerCodec.State(
             now,

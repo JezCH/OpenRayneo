@@ -32,7 +32,7 @@ internal object SelectedModelTransport {
     @Synchronized
     fun initialize(context: Context) {
         if (durable) return
-        admission = FreeModelAdmission(store = FileFreeBudgetStore(File(context.filesDir, BUDGET_LEDGER_FILE)))
+        admission = FreeModelAdmission(store = FileDurableTextStore(File(context.filesDir, BUDGET_LEDGER_FILE)))
         durable = true
     }
 
