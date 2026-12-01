@@ -58,6 +58,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     var output by rememberSaveable(initialOutput) { mutableStateOf(initialOutput) }
     var engine by rememberSaveable { mutableStateOf("bundled") }
     var language by rememberSaveable { mutableStateOf("auto") }
+    var translatedLanguage by rememberSaveable { mutableStateOf("auto") }
     var koreanModel by rememberSaveable { mutableStateOf(KoreanMediaModel.DEFAULT.name) }
     var twoPass by rememberSaveable { mutableStateOf(false) }
     var enhancePlayback by rememberSaveable { mutableStateOf(true) }
@@ -73,11 +74,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     val active = s.realtimeCaptionActive
     val editable = !active && !mt.preparing && !s.offlinePreparing && pending == null && confirm == null
     val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
+    val sourceLanguage = if (translated) translatedLanguage else language
     val request = if (ambient) {
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
         else if (output == "korean") RealtimeCaptionRequest.AmbientKorean
         else RealtimeCaptionRequest.AmbientTranslation(local = engine == "external", bundled = engine == "bundled")
-    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated, MediaCaptionBackend.valueOf(backend), if (!translated && language == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT, translated && twoPass, enhancePlayback))
+    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, sourceLanguage, translated && sourceLanguage != "ko", MediaCaptionBackend.valueOf(backend), if (sourceLanguage == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT, translated && sourceLanguage == "auto" && twoPass, enhancePlayback))
     fun preparation(item: RealtimeCaptionRequest): String? = when (item) {
         RealtimeCaptionRequest.AmbientOriginal -> null
         RealtimeCaptionRequest.AmbientKorean -> MediaTranslationRoute.AUTO
@@ -92,7 +94,8 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     // Observe completion at the screen level so the start button is revalidated even when
     // the download progress is rendered in a separate LazyColumn item.
     val twoPassDownloading = (request as? RealtimeCaptionRequest.Media)?.options?.twoPass == true && LocalModels.nemotron.downloading
-    val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading
+    val englishDownloading = !ambient && translated && sourceLanguage == "en" && LocalModels.nemotron.downloading
+    val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading || englishDownloading
     val prep = preparation(request)
     val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") &&
         translationModel.trim() == model.config.optString("offlineTranslationModel") &&
@@ -236,13 +239,21 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 원래 이어폰 재생 유지가 목표이며 기기 호환성은 실기 검증 전입니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
                 } else Note("재생음 시작 시 Android 시스템 화면 공유 승인이 필요합니다. 화면 영상은 수집하지 않습니다.")
             }
-            if (!ambient && !translated) {
+            if (!ambient) {
                 SectionLabel("원문 언어")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    labels.forEach { (code, label) -> FilterChip(language == code, { language = code }, label = { Text(label) }, enabled = editable) }
+                    labels.forEach { (code, label) -> FilterChip(sourceLanguage == code, { if (translated) translatedLanguage = code else language = code }, label = { Text(label) }, enabled = editable) }
                 }
-                Note("언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다.")
-                if (language == "ko") {
+                Note(if (!translated) "언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다." else if (sourceLanguage == "auto") "혼합 언어를 자동 감지합니다." else "선택한 원문 언어의 인식과 한국어 번역 경로만 사용합니다. 다른 언어가 섞이면 자동 감지로 변경하세요.")
+                if (translated && sourceLanguage == "en") {
+                    val english = LocalModels.nemotron
+                    Note(if (english.installed(context)) "영어 Nemotron 스트리밍 사용" else "영어 SenseVoice 사용 · Nemotron을 받으면 스트리밍 인식 사용")
+                    if (!english.installed(context) || english.downloading) ToolOutlinedButton(onClick = { english.download(context.applicationContext) }, enabled = editable && !english.downloading) {
+                        Text(if (english.downloading) "모델 받는 중 ${(english.progress * 100).toInt()}%" else "영어 스트리밍 모델 받기 (${english.size})")
+                    }
+                    english.message?.let { Note(it) }
+                }
+                if (sourceLanguage == "ko") {
                     SectionLabel("한국어 스트리밍 모델 비교")
                     KoreanMediaModel.entries.forEach { candidate ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -259,11 +270,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         }
                         local.message?.let { Note(it) }
                     }
-                    Note("선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 자동 번역 모드는 변경하지 않습니다.")
+                    Note("선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 한국어로 고정한 경우 번역 연산 없이 출력합니다.")
                 }
-            } else if (!ambient || output == "korean") {
-                Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
-                if (!ambient) {
+            }
+            if ((ambient && output == "korean") || (!ambient && translated)) {
+                if (ambient || sourceLanguage == "auto") Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
+                if (!ambient && sourceLanguage == "auto") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(twoPass, { twoPass = it }, enabled = editable)
                         Text("고속 2단계 인식 (실험)")
@@ -279,7 +291,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     }
                 }
 
-            } else if (translated) {
+            } else if (ambient && translated) {
                 SectionLabel("번역 엔진")
                 listOf("bundled" to "앱 내장 · 오프라인", "external" to "외부 로컬 서버 (고급)", "cloud" to "기존 AI 번역 (고급)").forEach { (key, label) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {

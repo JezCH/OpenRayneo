@@ -103,6 +103,10 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         require(language != MediaTranslationRoute.BILINGUAL)
         return enqueue(id, language, MediaTranslationRoute.steps(language), text, callback)
     }
+    fun submitMedia(id: String, language: String, text: String, callback: (Result<String>) -> Unit): Boolean {
+        require(language in setOf("en", "ja", "zh"))
+        return enqueue(id, language, MediaTranslationRoute.steps(language), text, callback, mediaBurst = true)
+    }
     fun submitBilingual(id: String, fromKorean: Boolean, text: String, callback: (Result<String>) -> Unit): Boolean =
         enqueue(id, MediaTranslationRoute.BILINGUAL, listOf(if (fromKorean) "ko-en" else "en-ko"), text, callback)
     fun submitAuto(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean =
@@ -114,9 +118,12 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     }
     /** Best effort only: never queue a draft behind a final or another draft. A final can replace
      * an unstarted draft; an executing native call cannot be preempted safely. */
-    fun submitAutoDraft(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean {
-        if (detected !in setOf("en", "ja", "zh") || closed || activeSession != id ||
-            !state.readyFor(MediaTranslationRoute.AUTO) || text.isBlank()) return false
+    fun submitAutoDraft(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean =
+        submitDraft(id, MediaTranslationRoute.AUTO, detected, text, callback)
+
+    fun submitDraft(id: String, route: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean {
+        if (detected !in setOf("en", "ja", "zh") || (route != MediaTranslationRoute.AUTO && route != detected) ||
+            closed || activeSession != id || !state.readyFor(route) || text.isBlank()) return false
         synchronized(lock) {
             if (draining || pending.isNotEmpty()) return false
             pending.addLast(Job(id, MediaTranslationRoute.steps(detected), text, callback, draft = true))
