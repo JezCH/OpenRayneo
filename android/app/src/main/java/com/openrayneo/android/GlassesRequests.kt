@@ -4,6 +4,7 @@ package com.openrayneo.android
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -25,8 +26,21 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
     private var sequence = 0x6200
     private var diagnosticSequence = 0L
     var diagnostic: (String) -> Unit = {}
+    // The worker's wait and main-thread send share one monotonic deadline.
+    private class RequestWindow(val generation: Int, val allowed: () -> Boolean) {
+        private val deadline = SystemClock.elapsedRealtime() + 6_000L
+        @Volatile private var closed = false
+        @Volatile var dispatched = false
+        fun valid(currentGeneration: Int): Boolean =
+            !closed && generation == currentGeneration && SystemClock.elapsedRealtime() < deadline && allowed()
+        fun await(latch: CountDownLatch): Boolean = try {
+            latch.await((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+        } finally {
+            closed = true
+        }
+    }
     private data class Pending(val protocol: Int, val type: Int, val route: String, val id: Long, val generation: Int,
-        val matches: (Int, JSONObject) -> Boolean, val latch: CountDownLatch,
+        val matches: (Int, JSONObject) -> Boolean, val latch: CountDownLatch, val window: RequestWindow,
         var result: JSONObject? = null, var error: Throwable? = null)
     private fun trace(op: Pending, event: String, detail: String = "") {
         runCatching { diagnostic("op=${op.id} requestGeneration=${op.generation} protocol=${op.protocol} type=${op.type} txRoute=${op.route} event=$event $detail") }
@@ -38,46 +52,89 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
         worker.execute {
             operationGeneration = token; operationAllowed = allowed
             val result = runCatching { check(token == generation && allowed()) { "기기 작업이 취소됨" }; work() }
-            main.post { completion(result) }
+            main.post {
+                if (result.isSuccess && (token != generation || !allowed()))
+                    completion(Result.failure(IllegalStateException("기기 연결 또는 작업 권한이 변경됨. 이전 작업 결과 재확인 필요")))
+                else completion(result)
+            }
         }
     }
     fun request(protocol: Int, type: Int, body: JSONObject?, wait: Boolean = true, overBle: Boolean = false,
                 matches: (Int, JSONObject) -> Boolean = { reply, _ -> reply == type }): JSONObject? {
         check(Looper.myLooper() != Looper.getMainLooper()) { "기기 요청이 UI를 막아서는 안 됨" }
         val token = operationGeneration; val allowed = operationAllowed
-        val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1))
-        main.post {
-            if (token != generation || !allowed()) { trace(operation, "cancel-before-send"); operation.error = IllegalStateException("기기 연결이 전환되어 이전 작업이 취소됨"); operation.latch.countDown(); return@post }
-            trace(operation, "send", "wait=$wait")
-            if (wait) pending = operation
+        val window = RequestWindow(token, allowed)
+        val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1), window)
+        check(main.post {
+            if (!window.valid(generation)) {
+                trace(operation, "cancel-before-send", "reason=expired-or-link-or-permission")
+                operation.error = IllegalStateException("기기 요청이 만료되거나 연결·권한이 변경되어 전송되지 않음")
+                operation.latch.countDown()
+                return@post
+            }
             val sender = if (overBle) writeBle else write
-            try { sender(ProtocolCodec.display(protocol, sequence++ and 65535, type, body?.toString().orEmpty(),
-                if (protocol == 0x0e || protocol == 0x09) byteArrayOf() else null)) { result ->
-                trace(operation, "write-result", "success=${result.isSuccess}")
-                if (result.isFailure) { operation.error = result.exceptionOrNull(); operation.latch.countDown() }
-                else if (!wait) operation.latch.countDown()
-            } } catch (error: Exception) { trace(operation, "write-exception", "error=${error.javaClass.simpleName}"); operation.error = error; operation.latch.countDown() }
+            try {
+                val frame = ProtocolCodec.display(protocol, sequence++ and 65535, type, body?.toString().orEmpty(),
+                    if (protocol == 0x0e || protocol == 0x09) byteArrayOf() else null)
+                if (!window.valid(generation)) {
+                    trace(operation, "cancel-before-send", "reason=expired-or-link-or-permission")
+                    operation.error = IllegalStateException("기기 요청이 만료되거나 연결·권한이 변경되어 전송되지 않음")
+                    operation.latch.countDown()
+                    return@post
+                }
+                if (wait) pending = operation
+                window.dispatched = true
+                trace(operation, "send", "wait=$wait")
+                sender(frame) { result ->
+                    trace(operation, "write-result", "success=${result.isSuccess}")
+                    if (window.valid(generation) && operation.latch.count > 0L) {
+                        if (result.isFailure) { operation.error = result.exceptionOrNull(); operation.latch.countDown() }
+                        else if (!wait) operation.latch.countDown()
+                    }
+                }
+            } catch (error: Exception) {
+                trace(operation, "write-exception", "error=${error.javaClass.simpleName}")
+                operation.error = error; operation.latch.countDown()
+            }
+        }) { "기기 전송 대기열을 사용할 수 없음" }
+        val replied = try { window.await(operation.latch) } finally {
+            main.post {
+                if (pending === operation) pending = null
+            }
         }
-        val replied = operation.latch.await(6, TimeUnit.SECONDS)
-        main.post {
-            if (!replied) trace(operation, "timeout")
-            if (pending === operation) pending = null
+        if (!replied) {
+            main.post { trace(operation, "timeout", "dispatchAttempted=${window.dispatched}") }
+            throw IllegalStateException(if (window.dispatched) "기기가 제때 응답하지 않았습니다. 변경 결과는 재조회 확인 대기"
+                else "기기 요청 대기 시간이 초과되었습니다. 전송이 시작되지 않았습니다")
         }
         operation.error?.let { throw it }
-        if (!replied) throw IllegalStateException("기기가 제때 응답하지 않았습니다. 변경 결과는 재조회 확인 대기")
+        check(token == generation && allowed()) { "기기 연결 또는 작업 권한이 변경됨. 이전 작업 결과 재확인 필요" }
         return operation.result
     }
     fun sendRaw(frame: ByteArray) {
         check(Looper.myLooper() != Looper.getMainLooper())
         val token = operationGeneration; val allowed = operationAllowed
+        val window = RequestWindow(token, allowed)
         val latch = CountDownLatch(1); var error: Throwable? = null
-        main.post {
-            if (token != generation || !allowed()) { error = IllegalStateException("연결이 전환되어 전송 취소됨"); latch.countDown(); return@post }
-            try { write(frame) { result -> error = result.exceptionOrNull(); latch.countDown() } }
-            catch (failure: Exception) { error = failure; latch.countDown() }
+        check(main.post {
+            if (!window.valid(generation)) {
+                error = IllegalStateException("요청 만료 또는 연결·권한 변경으로 전송 취소됨"); latch.countDown(); return@post
+            }
+            try {
+                window.dispatched = true
+                write(frame) { result ->
+                    if (window.valid(generation) && latch.count > 0L) {
+                        error = result.exceptionOrNull(); latch.countDown()
+                    }
+                }
+            } catch (failure: Exception) { error = failure; latch.countDown() }
+        }) { "기기 전송 대기열을 사용할 수 없음" }
+        check(window.await(latch)) {
+            if (window.dispatched) "데이터 전송 시간 초과. 기기 수신 여부는 확인되지 않음"
+            else "데이터 전송 대기 시간 초과"
         }
-        check(latch.await(6, TimeUnit.SECONDS)) { "데이터 전송 시간 초과" }
         error?.let { throw it }
+        check(token == generation && allowed()) { "기기 연결 또는 작업 권한이 변경됨. 이전 전송 결과 재확인 필요" }
     }
     fun receive(frame: ProtocolCodec.Frame, source: String = "unknown") {
         if (frame.protocol !in setOf(0x0f, 0x16, 0x14, 0x0e, 0x09)) return
@@ -85,6 +142,11 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
         val body = message.json?.let(::JSONObject) ?: return
         observe(frame.protocol, message.type, body)
         val current = pending ?: return
+        if (!current.window.valid(generation) || current.latch.count == 0L) {
+            trace(current, "reply-outside-window", "rxRoute=$source replyType=${message.type}")
+            if (pending === current) pending = null
+            return
+        }
         if (current.protocol == frame.protocol) {
             if (current.matches(message.type, body)) {
                 trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=existing-matcher-only")
