@@ -124,6 +124,21 @@ class NaverNavigationRegressionTest {
         assertEquals("""{"request_id":"preset-request","revision":2,"home":{"available":true,"preset_id":"1234567890abcdef"},"company":{"available":true,"preset_id":"fedcba0987654321"}}""", message.json)
     }
 
+    @Test fun navigationExitFallbackRequiresEveryActualAnswerWrite() {
+        val writes = NativeNavigationAnswerWrites()
+        assertFalse(writes.completed(2, true))
+        assertFalse(writes.completed(9, true))
+        assertFalse(writes.completed(9, true))
+        assertFalse(writes.completed(12, true))
+        assertTrue(writes.completed(32, true))
+        assertFalse(writes.completed(12, true))
+        for (failed in listOf(2, 9, 32, 12)) {
+            val attempt = NativeNavigationAnswerWrites()
+            for (type in listOf(2, 9, 32, 12))
+                assertFalse(attempt.completed(type, type != failed))
+        }
+    }
+
     @Test fun nativeNavigationTerminalExitIsSingleUseAndWakeScoped() {
         val gate = NativeNavigationExitGate()
         assertFalse(gate.take("old"))
