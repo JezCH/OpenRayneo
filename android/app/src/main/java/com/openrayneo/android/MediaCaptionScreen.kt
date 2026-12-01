@@ -242,7 +242,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     }
                     selectedTrial?.let { local ->
                         val downloading = local.downloading
-                        if (local.installed(context) && !downloading) Note("모델 파일 준비됨 · 시작 시 무결성 확인")
+                        if (local.installed(context) && !downloading) Note("모델 파일 준비됨 · 고정 배포 버전")
                         else ToolOutlinedButton(onClick = { local.download(context.applicationContext) },
                             enabled = editable && !downloading) {
                             Text(if (downloading) "모델 받는 중 ${(local.progress * 100).toInt()}%" else "선택 모델 받기 (${local.size})")

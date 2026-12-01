@@ -3499,7 +3499,7 @@ internal class BridgeService : Service() {
     }
 
     /** Audio worker; LiveTranslator's synchronized lease prevents old PCM entering a newer session. */
-    fun acceptMediaPcm(id: String, pcm: ShortArray, count: Int): Boolean = translator.acceptMedia(id, pcm, count)
+    fun acceptMediaPcm(id: String, pcm: ShortArray, count: Int, nonzero: Boolean = false): Boolean = translator.acceptMedia(id, pcm, count, nonzero)
 
     fun mediaCaptureStats(id: String, samples: Long, dropped: Long, rms: Double, firstPcmMs: Long?, heard: Boolean) {
         if (mediaCaptionState.id != id || mediaCaptionState.phase != MediaCapturePhase.CAPTURING) return
@@ -4328,6 +4328,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} coreRead=${nativeNavCoreReadbackFinished} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
             diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} media=${mediaCaptionState.phase} mediaPCM=${mediaCaptionState.samples > 0} mediaFinal=${translator.mediaFinalCount > 0}", true)
+            if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
             diagnosticEvent("ai", "phoneRunning=${agent.running} computerRunning=${codex.running} voicePending=$voiceAiPending hintPending=${pendingNativeHint != null} stream=${realtimeStreamId != null} preview=${realtimePreviewRequest != 0L} answerPresent=${state.answer != null}", true)
         }
     }

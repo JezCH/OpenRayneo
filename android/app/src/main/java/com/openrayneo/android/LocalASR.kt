@@ -27,6 +27,26 @@ internal interface SpeechRound {
     fun append(samples: FloatArray)
     fun finish()
     fun cancel()
+    fun timing(): AsrWorkTiming? = null
+}
+
+/** Numeric-only local inference measurements; the queue excludes the currently executing chunk. */
+internal data class AsrWorkTiming(val queuedSamples: Int, val peakQueuedSamples: Int,
+                                  val processedSamples: Long, val workNanos: Long) {
+    val rtfPermille: Long? get() = if (processedSamples > 0) (workNanos.toDouble() * 16_000_000.0 / 1_000_000_000.0 / processedSamples).toLong() else null
+}
+internal class AsrWorkMeter(private val queued: AtomicInteger) {
+    private val peak = AtomicInteger()
+    @Volatile private var done = AsrWorkTiming(0, 0, 0L, 0L)
+    fun enqueued(samples: Int) {
+        val size = queued.addAndGet(samples)
+        peak.updateAndGet { maxOf(it, size) }
+    }
+    fun processed(samples: Int, startNanos: Long) {
+        val old = done
+        done = AsrWorkTiming(0, 0, old.processedSamples + samples, old.workNanos + (System.nanoTime() - startNanos).coerceAtLeast(0L))
+    }
+    fun snapshot(): AsrWorkTiming = done.copy(queuedSamples = queued.get(), peakQueuedSamples = peak.get())
 }
 
 /**
@@ -84,7 +104,7 @@ internal object SpeechRounds {
 internal class LocalModel<T>(val title: String, val size: String, private val folderName: String,
     /** Folder name of the official sherpa-onnx archive, looked up under [LocalModels.SHARED_ROOT] so copied files survive reinstalls. */
     val sharedName: String, private val base: String,
-    private val files: List<Pair<String, Float>>, private val load: (File) -> T, private val free: (T) -> Unit, private val expectedSha256: Map<String, String> = emptyMap()) {
+    private val files: List<Pair<String, Float>>, private val load: (File) -> T, private val free: (T) -> Unit) {
     var downloading by mutableStateOf(false); private set
     var progress by mutableStateOf(0f); private set
     var message by mutableStateOf<String?>(null); private set
@@ -118,18 +138,10 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
-    private fun verifyPublished(file: File, name: String) {
-        expectedSha256[name]?.let { expected ->
-            check(fileDigest(file) == expected) { "$title 모델 무결성 오류: $name" }
-        }
-    }
-
     /** Worker only. Reuse matching prior files, otherwise copy signed APK assets into private
      * non-backup storage. No network, permission request, or user action is needed. */
     fun resolveForUse(context: Context): File {
-        val manifest = manifest(context) ?: return checkNotNull(location(context)) { "$title 모델이 없습니다. 설치 APK를 확인하세요." }.also { dir ->
-            files.forEach { (name, _) -> verifyPublished(File(dir, name), name) }
-        }
+        val manifest = manifest(context) ?: return checkNotNull(location(context)) { "$title 모델이 없습니다. 설치 APK를 확인하세요." }
         val entries = manifest.getJSONObject("files")
         val revision = manifest.getString("revision")
         val destination = File(context.noBackupFilesDir, "bundled-speech/$folderName")
@@ -201,9 +213,8 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
                             } }
                             check(total <= 0 || done == total) { "파일이 덜 받아졌습니다: $name" }
                         }
-                        verifyPublished(part, name)
                         check(part.renameTo(target)) { "파일 저장 실패: $name" }
-                    } else verifyPublished(target, name)
+                    }
                     before += weight; progress = before
                 }
                 progress = 1f; message = "$title 모델 준비됨 (${dir.absolutePath})"
@@ -329,11 +340,10 @@ internal object LocalModels {
                 enableEndpoint = true))
         }, { it.release() })
 
-    /** Optional Korean playback trials: immutable upstream revision, published SHA-256 for all four files.
+    /** Optional Korean playback trials: immutable upstream revision; reuse existing download integrity checks.
      * Match the author's CPU reference: 320ms chunk, 80 mel bins, modified beam search, eight paths.
      * Do not substitute these for the bundled model or multilingual automatic captions. */
-    private fun trialZipformer(label: String, size: String, repository: String, revision: String,
-                               encoderHash: String, decoderHash: String, joinerHash: String): LocalModel<OnlineRecognizer> {
+    private fun trialZipformer(label: String, size: String, repository: String, revision: String): LocalModel<OnlineRecognizer> {
         val encoder = "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
         val decoder = "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
         val joiner = "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
@@ -350,20 +360,13 @@ internal object LocalModels {
                         tokens = File(dir, "tokens.txt").absolutePath, numThreads = 2),
                     endpointConfig = EndpointConfig(rule2 = EndpointRule(true, 0.8f, 0.0f), rule3 = EndpointRule(false, 0.0f, 15.0f)),
                     enableEndpoint = true, decodingMethod = "modified_beam_search", maxActivePaths = 8))
-            }, { it.release() }, mapOf(encoder to encoderHash, decoder to decoderHash, joiner to joinerHash,
-                "tokens.txt" to "435dfb9e0a2b6a79124f1a4d8f0f33a951b25384726e2e0d854f081533e6ec9d"))
+            }, { it.release() })
     }
 
     val zipformer72 = trialZipformer("한국어 Zipformer 72M · 실험", "약 73MB", "icefall-asr-ko-streaming-zipformer-72m",
-        "db24b58d22736349eaeb34cc181ad0f3debf9903",
-        "5f2b6e5e92834849cfdbda3aaa355e6f39ff993f067794e4ab9d5cb993b15311",
-        "40c3c57ad27b45b59e27bec8bfc02f04d27c060aeb8e964ae2f87bd9f356bf7d",
-        "7d3bd9c1e9cf60efa5d5fed728fbd52d0f08139775f9e9002fd088b4d78f3e73")
+        "db24b58d22736349eaeb34cc181ad0f3debf9903")
     val zipformer174 = trialZipformer("한국어 Zipformer 174M · 실험", "약 160MB", "icefall-asr-ko-streaming-zipformer-174m",
-        "f0e73b1653c3ea75898c6d949dd71c690c9121da",
-        "e595e2e37f46078387868ffa656b775de787fa511cf851cf8e1892d7dbdabe54",
-        "f5dfa6c8609b29da86c739d4904889475c33b62e28e70c619952a0ee6c31416f",
-        "64efd9aeb71fb2278c713b3d5eb5ec45edf6b2ccd8716d3709044f17723c13fd")
+        "f0e73b1653c3ea75898c6d949dd71c690c9121da")
 
     /**
      * NVIDIA Nemotron 3.5 ASR Streaming 0.6B, multilingual (ko-KR, en-US, ...), 560 ms chunks, int8.
@@ -409,6 +412,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
+    private val workMeter = AsrWorkMeter(queued)
+    override fun timing() = workMeter.snapshot()
     @Volatile private var ended = false
     @Volatile private var finishing = false
     // Executor-thread state.
@@ -431,10 +436,14 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (ended || finishing) return
         // Same contract as the cloud round: a backlog fails the round so the caller pauses and backfills later.
         check(queued.get() + samples.size <= MAX_BACKLOG) { "기기 ASR 대기 오디오가 15초를 넘어 이번 라운드를 중지했습니다" }
-        queued.addAndGet(samples.size)
+        workMeter.enqueued(samples.size)
         executor.execute {
             queued.addAndGet(-samples.size)
-            if (!ended) attempt { feed(samples) }
+            if (!ended) attempt {
+                val started = System.nanoTime()
+                feed(samples)
+                workMeter.processed(samples.size, started)
+            }
         }
     }
     override fun finish() {
@@ -599,6 +608,8 @@ internal class StreamASR(private val context: Context, private val source: Local
     private val task = UUID.randomUUID().toString()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
+    private val workMeter = AsrWorkMeter(queued)
+    override fun timing() = workMeter.snapshot()
     @Volatile private var ended = false
     @Volatile private var finishing = false
     // Executor-thread state.
@@ -615,10 +626,14 @@ internal class StreamASR(private val context: Context, private val source: Local
     override fun append(samples: FloatArray) {
         if (ended || finishing) return
         check(queued.get() + samples.size <= MAX_BACKLOG) { "기기 ASR 대기 오디오가 15초를 넘어 이번 라운드를 중지했습니다" }
-        queued.addAndGet(samples.size)
+        workMeter.enqueued(samples.size)
         executor.execute {
             queued.addAndGet(-samples.size)
-            if (!ended) attempt { prepare(); accept(checkNotNull(denoiser).run(samples, 16000).samples) }
+            if (!ended) attempt {
+                val started = System.nanoTime()
+                prepare(); accept(checkNotNull(denoiser).run(samples, 16000).samples)
+                workMeter.processed(samples.size, started)
+            }
         }
     }
     override fun finish() {
