@@ -46,7 +46,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
-    var backend by rememberSaveable { mutableStateOf(MediaCaptionBackend.SHIZUKU.name) }
+    // Keep an already authorized, working no-screen-sharing choice available.
+    // Without Shizuku, default to the standard Android consent path. Do not
+    // switch a saved choice or fall back automatically after an error.
+    var backend by rememberSaveable { mutableStateOf(
+        if (ShizukuPlayback.status() == ShizukuPlayback.Status.READY) MediaCaptionBackend.SHIZUKU.name
+        else MediaCaptionBackend.PROJECTION.name) }
     var shellStatus by remember { mutableStateOf(ShizukuPlayback.status()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -58,6 +63,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     var output by rememberSaveable(initialOutput) { mutableStateOf(initialOutput) }
     var engine by rememberSaveable { mutableStateOf("bundled") }
     var language by rememberSaveable { mutableStateOf("auto") }
+    var translatedLanguage by rememberSaveable { mutableStateOf("auto") }
     var koreanModel by rememberSaveable { mutableStateOf(KoreanMediaModel.DEFAULT.name) }
     var twoPass by rememberSaveable { mutableStateOf(false) }
     var enhancePlayback by rememberSaveable { mutableStateOf(true) }
@@ -73,11 +79,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     val active = s.realtimeCaptionActive
     val editable = !active && !mt.preparing && !s.offlinePreparing && pending == null && confirm == null
     val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
+    val sourceLanguage = if (translated) translatedLanguage else language
     val request = if (ambient) {
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
         else if (output == "korean") RealtimeCaptionRequest.AmbientKorean
         else RealtimeCaptionRequest.AmbientTranslation(local = engine == "external", bundled = engine == "bundled")
-    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated, MediaCaptionBackend.valueOf(backend), if (!translated && language == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT, translated && twoPass, enhancePlayback))
+    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, sourceLanguage, translated && sourceLanguage != "ko", MediaCaptionBackend.valueOf(backend), if (sourceLanguage == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT, translated && sourceLanguage == "auto" && twoPass, enhancePlayback))
     fun preparation(item: RealtimeCaptionRequest): String? = when (item) {
         RealtimeCaptionRequest.AmbientOriginal -> null
         RealtimeCaptionRequest.AmbientKorean -> MediaTranslationRoute.AUTO
@@ -92,7 +99,8 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     // Observe completion at the screen level so the start button is revalidated even when
     // the download progress is rendered in a separate LazyColumn item.
     val twoPassDownloading = (request as? RealtimeCaptionRequest.Media)?.options?.twoPass == true && LocalModels.nemotron.downloading
-    val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading
+    val englishDownloading = !ambient && translated && sourceLanguage == "en" && LocalModels.nemotron.downloading
+    val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading || englishDownloading
     val prep = preparation(request)
     val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") &&
         translationModel.trim() == model.config.optString("offlineTranslationModel") &&
@@ -100,7 +108,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     val problem = if (active || mt.preparing) null else if (!linked) "먼저 안경을 완전히 연결하세요"
         else if (trialDownloading) "선택한 음성 모델을 내려받는 중입니다"
         else if (request is RealtimeCaptionRequest.Media && !audioGranted) "먼저 오디오 권한을 별도로 허용하세요"
-        else if (request is RealtimeCaptionRequest.Media && request.options.backend == MediaCaptionBackend.SHIZUKU && shellStatus != ShizukuPlayback.Status.READY) "화면 공유 없는 재생음 권한을 먼저 준비하세요"
+        else if (request is RealtimeCaptionRequest.Media && request.options.backend == MediaCaptionBackend.SHIZUKU && shellStatus != ShizukuPlayback.Status.READY) shellStatus.detail
         else if (request is RealtimeCaptionRequest.AmbientTranslation && request.local && !prepared) "저장된 로컬 번역 모델 연결을 먼저 확인하세요"
         else runCatching { model.service().checkRealtimeCaption(request, requirePrepared = false) }
             .exceptionOrNull()?.let { it.message ?: "자막 시작 조건 확인 실패" }
@@ -166,7 +174,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
                     if (capture.options.twoPass) Note("고속 2단계 인식 · Nemotron 중간 + SenseVoice 최종")
                     Note(if (capture.options.enhancePlayback) "재생음 전처리: 배경음 감소" else "재생음 전처리: 원본 PCM")
-                    Note("재생음: " + if (capture.heardNonzero) "감지됨" else "재생음 대기")
+                    Note("재생음: " + when {
+                        capture.phase == MediaCapturePhase.STARTING -> "첫 PCM 수신 대기"
+                        capture.heardNonzero -> "감지됨"
+                        capture.samples > 0 -> "PCM 수신 · 무음"
+                        else -> "재생음 대기"
+                    })
                     if (!capture.heardNonzero && capture.samples >= 80_000) Note("오디오가 무음입니다. 실제 재생 여부, 재생 앱의 캡처 제한 및 시스템 승인 범위를 확인하세요.")
                     Note(s.mediaAsrStatus)
                     Note("확정 인식: ${s.mediaFinalCount}문장 · 번역: ${mt.completed}문장")
@@ -186,6 +199,17 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 Note("휴대폰에서 직접 시작 · 안경 메뉴를 별도로 누를 필요가 없습니다.")
                 Note(if (ambient) "선택 입력: 안경 마이크 (주변 대화)" else "선택 입력: 휴대폰 내부 재생음 (유튜브·게임·영상·음악)")
                 if (capture.phase == MediaCapturePhase.ERROR) Note("최근 미디어 종료: " + capture.detail)
+                if (!ambient) {
+                    SectionLabel("재생음 수집 방식")
+                    listOf(MediaCaptionBackend.SHIZUKU to "화면 공유 없음 · Shizuku (실험)",
+                        MediaCaptionBackend.PROJECTION to "추가 앱 없음 · Android 시스템 승인").forEach { (mode, label) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(backend == mode.name, { backend = mode.name }, enabled = editable); Text(label)
+                        }
+                    }
+                    if (backend == MediaCaptionBackend.PROJECTION.name)
+                        Note("Android 화면 공유 승인이 필요하지만 영상은 수집하지 않습니다. 공유 자체가 제한되는 환경에서는 이 방식이 작동하지 않을 수 있습니다.")
+                }
                 problem?.let { Note("시작 조건: " + it) }
                 ToolButton(onClick = { if (request is RealtimeCaptionRequest.Media) prepareAndBegin(request) else confirm = request },
                     enabled = editable && linked && problem == null, modifier = Modifier.fillMaxWidth()) {
@@ -198,7 +222,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     if (shellStatus == ShizukuPlayback.Status.PERMISSION) ToolOutlinedButton(
                         onClick = { model.attempt { ShizukuPlayback.requestPermission() } }, enabled = editable,
                         modifier = Modifier.fillMaxWidth()) { Text("Shizuku 권한 별도 허용") }
-                    if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku 앱 실행 및 무선 디버깅 설정이 필요합니다. 아래에서 화면 공유 대체 방식도 선택할 수 있습니다.")
+                    if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku 미준비 · 위에서 Android 시스템 승인 방식을 선택하거나 Shizuku를 시작하세요. 자동 전환하지 않습니다.")
                 }
                 Note("주변 대화와 휴대폰 재생음은 현재 동시에 수집하지 않습니다.")
             }
@@ -224,25 +248,23 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     Text("배경음 감소")
                 }
                 Note("강연·뉴스처럼 깨끗한 재생음은 끄면 원본 PCM을 바로 인식합니다. 음악·효과음이 큰 영상은 켜서 비교하세요.")
-                SectionLabel("재생음 수집 방식")
-                listOf(MediaCaptionBackend.SHIZUKU to "화면 공유 없음 · Shizuku (실험)", MediaCaptionBackend.PROJECTION to "Android 화면 공유 승인 · 대체 방식").forEach { (mode, label) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(backend == mode.name, { backend = mode.name }, enabled = editable); Text(label)
-                    }
-                }
-                if (backend == MediaCaptionBackend.SHIZUKU.name) {
-                    Note(shellStatus.detail)
-                    if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku 앱에서 무선 디버깅으로 서비스를 시작하세요. 루팅은 필요하지 않으며 재부팅 후 다시 시작해야 할 수 있습니다.")
-                    Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 원래 이어폰 재생 유지가 목표이며 기기 호환성은 실기 검증 전입니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
-                } else Note("재생음 시작 시 Android 시스템 화면 공유 승인이 필요합니다. 화면 영상은 수집하지 않습니다.")
+                if (backend == MediaCaptionBackend.SHIZUKU.name) Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
             }
-            if (!ambient && !translated) {
+            if (!ambient) {
                 SectionLabel("원문 언어")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    labels.forEach { (code, label) -> FilterChip(language == code, { language = code }, label = { Text(label) }, enabled = editable) }
+                    labels.forEach { (code, label) -> FilterChip(sourceLanguage == code, { if (translated) translatedLanguage = code else language = code }, label = { Text(label) }, enabled = editable) }
                 }
-                Note("언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다.")
-                if (language == "ko") {
+                Note(if (!translated) "언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다." else if (sourceLanguage == "auto") "혼합 언어를 자동 감지합니다." else "선택한 원문 언어의 인식과 한국어 번역 경로만 사용합니다. 다른 언어가 섞이면 자동 감지로 변경하세요.")
+                if (translated && sourceLanguage == "en") {
+                    val english = LocalModels.nemotron
+                    Note(if (english.installed(context)) "영어 Nemotron 스트리밍 사용" else "영어 SenseVoice 사용 · Nemotron을 받으면 스트리밍 인식 사용")
+                    if (!english.installed(context) || english.downloading) ToolOutlinedButton(onClick = { english.download(context.applicationContext) }, enabled = editable && !english.downloading) {
+                        Text(if (english.downloading) "모델 받는 중 ${(english.progress * 100).toInt()}%" else "영어 스트리밍 모델 받기 (${english.size})")
+                    }
+                    english.message?.let { Note(it) }
+                }
+                if (sourceLanguage == "ko") {
                     SectionLabel("한국어 스트리밍 모델 비교")
                     KoreanMediaModel.entries.forEach { candidate ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -259,11 +281,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         }
                         local.message?.let { Note(it) }
                     }
-                    Note("선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 자동 번역 모드는 변경하지 않습니다.")
+                    Note("선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 한국어로 고정한 경우 번역 연산 없이 출력합니다.")
                 }
-            } else if (!ambient || output == "korean") {
-                Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
-                if (!ambient) {
+            }
+            if ((ambient && output == "korean") || (!ambient && translated)) {
+                if (ambient || sourceLanguage == "auto") Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
+                if (!ambient && sourceLanguage == "auto") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(twoPass, { twoPass = it }, enabled = editable)
                         Text("고속 2단계 인식 (실험)")
@@ -279,7 +302,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     }
                 }
 
-            } else if (translated) {
+            } else if (ambient && translated) {
                 SectionLabel("번역 엔진")
                 listOf("bundled" to "앱 내장 · 오프라인", "external" to "외부 로컬 서버 (고급)", "cloud" to "기존 AI 번역 (고급)").forEach { (key, label) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {

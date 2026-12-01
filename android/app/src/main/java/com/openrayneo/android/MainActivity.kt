@@ -124,7 +124,11 @@ internal class MainActivity : ComponentActivity() {
             }
         }
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (PhoneLocation.allowed(this)) model.attempt { model.service().enableLocationWhileVisible() }
+        if (PhoneLocation.allowed(this)) model.attempt {
+            val service = model.service()
+            service.enableLocationWhileVisible()
+            service.content.onLocationPermissionGranted()
+        }
     }
     private val importFile =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

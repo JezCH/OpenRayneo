@@ -25,6 +25,20 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     // Worker-only, one exact draft result. Never reuse a prefix for a different final.
     private data class DraftResult(val id: String, val steps: List<String>, val text: String, val value: String)
     private var lastDraft: DraftResult? = null
+    // Reject malformed/oversize input before calling Mozilla: its guarded JNI wrapper
+    // disposes the entire runtime on any MozillaNativeException, including input limits.
+    private class InvalidTranslationInput : IllegalArgumentException("번역 입력 제한")
+    private fun validInput(text: String): Boolean {
+        if (text.isBlank() || text.length > 4096 || '\u0000' in text) return false
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i++]
+            if (Character.isHighSurrogate(ch)) {
+                if (i >= text.length || !Character.isLowSurrogate(text[i++])) return false
+            } else if (Character.isLowSurrogate(ch)) return false
+        }
+        return true
+    }
     private data class Job(val id: String, val steps: List<String>, val text: String, val callback: (Result<String>) -> Unit,
                            val draft: Boolean = false, val mediaBurst: Boolean = false,
                            val queuedAt: Long = SystemClock.elapsedRealtime())
@@ -103,6 +117,10 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         require(language != MediaTranslationRoute.BILINGUAL)
         return enqueue(id, language, MediaTranslationRoute.steps(language), text, callback)
     }
+    fun submitMedia(id: String, language: String, text: String, callback: (Result<String>) -> Unit): Boolean {
+        require(language in setOf("en", "ja", "zh"))
+        return enqueue(id, language, MediaTranslationRoute.steps(language), text, callback, mediaBurst = true)
+    }
     fun submitBilingual(id: String, fromKorean: Boolean, text: String, callback: (Result<String>) -> Unit): Boolean =
         enqueue(id, MediaTranslationRoute.BILINGUAL, listOf(if (fromKorean) "ko-en" else "en-ko"), text, callback)
     fun submitAuto(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean =
@@ -114,9 +132,12 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     }
     /** Best effort only: never queue a draft behind a final or another draft. A final can replace
      * an unstarted draft; an executing native call cannot be preempted safely. */
-    fun submitAutoDraft(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean {
-        if (detected !in setOf("en", "ja", "zh") || closed || activeSession != id ||
-            !state.readyFor(MediaTranslationRoute.AUTO) || text.isBlank()) return false
+    fun submitAutoDraft(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean =
+        submitDraft(id, MediaTranslationRoute.AUTO, detected, text, callback)
+
+    fun submitDraft(id: String, route: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean {
+        if (detected !in setOf("en", "ja", "zh") || (route != MediaTranslationRoute.AUTO && route != detected) ||
+            closed || activeSession != id || !state.readyFor(route) || !validInput(text)) return false
         synchronized(lock) {
             if (draining || pending.isNotEmpty()) return false
             pending.addLast(Job(id, MediaTranslationRoute.steps(detected), text, callback, draft = true))
@@ -128,7 +149,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
 
     private fun enqueue(id: String, language: String, steps: List<String>, text: String, callback: (Result<String>) -> Unit,
                         mediaBurst: Boolean = false): Boolean {
-        if (closed || activeSession != id || !state.readyFor(language) || text.isBlank()) return false
+        if (closed || activeSession != id || !state.readyFor(language) || !validInput(text)) return false
         val job = Job(id, steps, text, callback, mediaBurst = mediaBurst)
         var skipped = 0
         var schedule = false
@@ -178,26 +199,38 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
                 var value = job.text
                 for (step in job.steps) {
                     if (closed || activeSession != job.id) throw java.util.concurrent.CancellationException()
+                    if (!validInput(value)) throw InvalidTranslationInput()
                     value = owner.translate(step, value)
                 }
                 if (job.draft && value.isNotBlank()) lastDraft = DraftResult(job.id, job.steps, job.text, value)
                 value
             }
-            val cancelled = result.exceptionOrNull() is java.util.concurrent.CancellationException
-            if (result.isFailure && !cancelled) {
+            val failure = result.exceptionOrNull()
+            val cancelled = failure is java.util.concurrent.CancellationException
+            val fatal = failure != null && !cancelled && failure !is InvalidTranslationInput
+            val abandoned = if (fatal) {
                 lastDraft = null
                 runCatching { releaseRuntime() }
-                synchronized(lock) { pending.clear() }
+                // Notify each accepted final rather than silently erasing it on a native failure.
+                synchronized(lock) { pending.toList().also { pending.clear() } }
+            } else {
+                if (failure != null) lastDraft = null
+                emptyList()
             }
             val elapsed = SystemClock.elapsedRealtime() - started
             main.post {
                 if (closed) return@post
-                if (result.isFailure && !cancelled && !state.preparing && state.phase == LocalMediaTranslationPhase.READY) {
+                if (fatal && !state.preparing && state.phase == LocalMediaTranslationPhase.READY) {
                     publish(state.copy(phase = LocalMediaTranslationPhase.ERROR, detail = "내장 번역 오류 · 원문 표시 유지, 모델 다시 준비 필요"))
                 }
-                if (activeSession != job.id || cancelled) return@post
-                if (result.isSuccess && !job.draft) publish(state.copy(completed = state.completed + 1, lastMs = elapsed, detail = if (state.language == MediaTranslationRoute.BILINGUAL) "기기 내장 한영 통역" else "기기 내장 한국어 번역"))
-                job.callback(result)
+                if (activeSession == job.id && !cancelled) {
+                    if (result.isSuccess && !job.draft) publish(state.copy(completed = state.completed + 1, lastMs = elapsed, detail = if (state.language == MediaTranslationRoute.BILINGUAL) "기기 내장 한영 통역" else "기기 내장 한국어 번역"))
+                    job.callback(result)
+                }
+                for (waiting in abandoned) {
+                    if (activeSession == waiting.id && !waiting.draft)
+                        waiting.callback(Result.failure(checkNotNull(failure)))
+                }
             }
         }
     }

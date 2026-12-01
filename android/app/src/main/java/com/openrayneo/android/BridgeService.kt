@@ -1491,9 +1491,12 @@ internal class BridgeService : Service() {
             bleHostCapabilityWritten = { if (!destroyed) nativeHostCapabilityDirty = true },
             linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) })
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
-        requests.diagnostic = { detail -> diagnosticEvent("request-wire", detail) }
+        requests.diagnostic = { detail -> diagnosticEvent(if (detail.startsWith("weather-rx ") || detail.contains("weatherCmd=")) "weather-wire" else "request-wire", detail) }
         deviceSettings = GlassesDeviceSettings(requests, ::notifyUI)
-        content = CompanionContent(this, requests, { connection.resolvedClassicAddress?.takeIf { state.link.phase == LinkPhase.FULL } }, ::notifyUI)
+        content = CompanionContent(this, requests, { connection.resolvedClassicAddress?.takeIf { state.link.phase == LinkPhase.FULL && !state.disconnecting } }, ::notifyUI) {
+            !destroyed && !state.disconnecting && state.intent == DisplayIntent.Idle && state.session == null &&
+                !conversations.state.running && !translator.active && !voiceTransport.nativeActive
+        }
         teleprompter = TeleprompterLibrary(this, requests, ::notifyUI) {
             !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting && state.intent == DisplayIntent.Idle &&
                 state.session == null && !conversations.state.running && !translator.active && !voiceTransport.nativeActive
@@ -3495,7 +3498,7 @@ internal class BridgeService : Service() {
             checkNotNull(startForegroundService(MediaPlaybackCaptureService.startIntent(this, id, options, resultCode, consent)))
             mediaCaptureTimeout = Runnable {
                 if (mediaCaptionState.id == id && mediaCaptionState.phase == MediaCapturePhase.STARTING)
-                    stopMediaCaption("미디어 캡처 시작 시간이 초과되었습니다.")
+                    stopMediaCaption("15초 동안 내부 재생음 PCM을 받지 못했습니다. 캡처 승인·재생 앱·기기 호환성을 확인하세요.")
             }.also { main.postDelayed(it, 15_000) }
             notifyUI()
         } catch (error: Exception) {

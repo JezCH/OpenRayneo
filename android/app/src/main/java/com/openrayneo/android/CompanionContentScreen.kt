@@ -42,7 +42,7 @@ private data class ContentDeleteReview(val page: Int, val id: Long, val title: S
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts, initialPage: Int = 0) {
+internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts, initialPage: Int = 0, locationPermission: () -> Unit) {
     val state = model.state.content
     val connected = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val editable = connected && !state.busy
@@ -300,25 +300,59 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 }
             }
             3 -> {
-                ToolButton(onClick = { model.attempt { val content = model.service().content
-                    content.run { content.weather(content.currentCity()); content.pushWeather() }
-                } }, enabled = editable) { Text("현재 위치 날씨를 안경에 표시") }
-                Note("휴대폰 위치로 날씨를 가져와 안경에 보냅니다. 자동 업데이트를 켜면 매번 현재 위치를 다시 찾습니다. 다른 도시는 아래에서 검색하세요.")
+                TextButton(onClick = locationPermission) { Text("위치 접근 허용") }
+                ToolButton(onClick = { model.attempt { val service = model.service()
+                    service.enableLocationWhileVisible()
+                    service.content.syncWeather(home = true, cities = false)
+                } }, enabled = editable) { Text("현재 위치 홈 날씨 갱신") }
+                state.homeWeather?.let { card ->
+                    Text("홈: ${card.getString("location")} · ${card.getInt("temp")}° · ${card.getString("des")}")
+                }
+                Note("홈은 휴대폰 위치, 상세 카드는 지정 도시를 사용합니다. 위치 권한 없이도 상세 카드를 갱신할 수 있습니다.")
                 OutlinedTextField(cityQuery, { cityQuery = it }, Modifier.fillMaxWidth(), label = { Text("도시 검색") })
                 ToolButton(onClick = { model.attempt { model.service().content.run { model.service().content.searchCities(cityQuery) } } }, enabled = !state.busy && cityQuery.isNotBlank()) { Text("도시 찾기") }
-                state.weatherCities.forEach { city -> TextButton(onClick = { model.attempt { model.service().content.run { model.service().content.weather(city) } } }, enabled = editable) {
+                val configured = state.dashboard?.optJSONObject("widgets_data")?.optJSONObject("weather")?.optJSONArray("location_ids")
+                val existing = if (configured == null) emptyList() else List(configured.length()) { configured.optString(it) }.filter { it.isNotBlank() }
+                val unbound = existing.filter { id -> state.weatherBindings.none { it.optString("slot") == id } }
+                var selectedSlot by remember(existing, unbound) { mutableStateOf("") }
+                if (existing.isNotEmpty()) {
+                    Note(if (unbound.isNotEmpty()) "기존 도시 ${unbound.size}개가 연결되지 않았습니다. 기존 도시를 직접 선택한 뒤 해당 지역을 검색하세요." else "기존 도시를 선택해 변경하거나 새 도시를 추가하세요.")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selectedSlot.isEmpty(), { selectedSlot = "" }, label = { Text("새 도시") })
+                        existing.forEachIndexed { index, id ->
+                            val binding = state.weatherBindings.firstOrNull { it.optString("slot") == id }
+                            FilterChip(selectedSlot == id, { selectedSlot = id }, label = { Text(binding?.optString("name") ?: "기존 도시 ${index + 1}") })
+                        }
+                    }
+                }
+                state.weatherCities.forEach { city -> TextButton(onClick = { model.attempt {
+                    model.service().content.selectWeatherCity(city, selectedSlot.takeIf { it.isNotBlank() })
+                } }, enabled = editable) {
                     Text(listOf(city.optString("name"), city.optString("admin1"), city.optString("country")).filter { it.isNotBlank() }.joinToString(" · "))
                 } }
-                state.weather?.let { card ->
-                    Text("${card.getString("location")} · ${card.getInt("temp")}° · ${card.getString("des")}", style = MaterialTheme.typography.titleMedium)
-                    ToolButton(onClick = { model.attempt { model.service().content.run { model.service().content.pushWeather() } } }, enabled = editable) { Text("홈 온도와 날씨 카드 동기화") }
-                    Row {
-                        Checkbox(state.automaticWeather, { model.attempt { model.service().content.setAutomaticWeather(it) } }, enabled = editable)
-                        Text("연결 시 및 30분마다 날씨 업데이트")
+                state.weatherBindings.forEach { binding ->
+                    val card = state.weatherCards.firstOrNull { it.optString("location_id") == binding.optString("slot") }
+                    val slot = binding.optString("slot")
+                    val registration = when {
+                        slot in existing -> "안경 등록"
+                        binding.optBoolean("pendingAdd") -> "등록 대기"
+                        configured != null -> "기기 미등록"
+                        else -> "기기 등록 미확인"
                     }
-                    ToolOutlinedButton(onClick = { model.attempt { model.service().content.automaticWeather(force = true) } }, enabled = editable && state.automaticWeather) { Text("지금 자동 업데이트") }
-                    Note("홈 온도는 여기서 고른 도시나 현재 위치를 사용합니다. 날씨는 Open-Meteo에서 제공하며 연결이 끊기면 업데이트가 중지됩니다.")
+                    Text("상세: " + binding.optString("name") + (card?.let { " · ${it.optInt("temp")}° · ${it.optString("des")}" } ?: " · 조회 대기") + " · " + registration)
+                    val fetched = card?.optLong("fetchedAt", 0) ?: 0L
+                    if (fetched > 0) Text("조회 시각: " + java.time.Instant.ofEpochMilli(fetched).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM/dd HH:mm")), style = MaterialTheme.typography.bodySmall)
                 }
+                ToolButton(onClick = { model.attempt { val service = model.service()
+                    service.enableLocationWhileVisible()
+                    service.content.syncWeather()
+                } }, enabled = editable) { Text("최신 날씨 전체 동기화") }
+                Row {
+                    Checkbox(state.automaticWeather, { model.attempt { model.service().content.setAutomaticWeather(it) } }, enabled = editable)
+                    Text("연결 시 및 30분마다 자동 갱신")
+                }
+                Note(state.weatherStatus)
+                Note("Open-Meteo 제공 · 자동 갱신은 안경에 등록된 도시만 갱신합니다. 새 도시는 검색 결과에서 직접 선택한 뒤 등록하며, 실패한 등록은 전체 동기화로 다시 시도할 수 있습니다. 기존 도시 목록을 읽지 못하면 상세 카드 변경을 보류합니다.")
             }
         }
     }
@@ -351,9 +385,16 @@ private fun DashboardLayoutEditor(model: AppModel) {
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(1,2,3,6).filter { it !in widgets }.forEach { id ->
-            TextButton(onClick = { widgets = widgets + id }, enabled = widgets.size < 5 && (id != 1 || state.weather != null)) { Text("추가: ${names[id]}") }
+            TextButton(onClick = { widgets = widgets + id }, enabled = widgets.size < 5 && (id != 1 || state.weatherBindings.isNotEmpty())) { Text("추가: ${names[id]}") }
         }
     }
     Note("날씨는 먼저 날씨 탭에서 도시를 설정하세요. 세계 시계는 휴대폰의 현재 시간대를 사용합니다. 기존 주식·메일 위젯은 유지되며 데이터 소스는 원래 설정을 따릅니다.")
-    ToolButton(onClick = { model.attempt { model.service().content.run { model.service().content.layout(mode, widgets) } } }, enabled = enabled) { Text("홈 레이아웃 적용") }
+    ToolButton(onClick = { model.attempt {
+        val content = model.service().content
+        val addedWeather = 1 in widgets && 1 !in config.optJSONArray("widgets").ints()
+        content.runWithResult({ content.layout(mode, widgets) }) { result ->
+            if (addedWeather && result.getOrNull()?.optBoolean("readBack") == true && content.state.weatherBindings.isNotEmpty())
+                content.syncWeather(home = false)
+        }
+    } }, enabled = enabled) { Text("홈 레이아웃 적용") }
 }

@@ -431,6 +431,12 @@ internal class LiveTranslator(
         heard()
         sourceFinal = false
         sourceLine = text
+        if (mediaTranslate) {
+            offerAutoDraft(token, roundEpoch, text, mediaLanguage)
+            // A displayed draft is newer than the last rendered final, even after its final is queued.
+            // Do not restore an older translation or untranslated partial while that final is pending.
+            if (autoDraftShownFor > mediaRenderedSequence && mediaTranslation.state.phase != LocalMediaTranslationPhase.ERROR) return
+        }
         // Do not display an earlier final's translation beside a newer partial.
         if (!captionOnly && !mediaTranslate) targetLine = "…"
         render()
@@ -444,27 +450,37 @@ internal class LiveTranslator(
      * CJK drafts require a punctuation boundary to avoid cutting a word/phrase arbitrarily.
      * SenseVoice uses a rolling window: if the prefix shifts, start agreement again. */
     private fun offerAutoDraft(token: Int, epoch: Int, text: String, language: String) {
-        val id = autoKoreanSession ?: return
+        val automatic = autoKoreanSession != null
+        val id = autoKoreanSession ?: mediaSessionId?.takeIf { mediaTranslate } ?: return
+        val route = if (automatic) MediaTranslationRoute.AUTO else mediaLanguage
         val current = text.trim()
         val previous = autoDraftText.takeIf { autoDraftLanguage == language }.orEmpty()
         if (autoDraftLanguage != language || !current.startsWith(autoDraftSubmitted)) autoDraftSubmitted = ""
         autoDraftLanguage = language
         autoDraftText = current
         val shared = previous.commonPrefixWith(current)
-        val boundary = shared.indexOfLast { it in ".,!?;:，。！？；、" || (language == "en" && it.isWhitespace()) }
+        // Do not cut an agreed prefix at decimal punctuation (3.14, 1,000) or at an
+        // unconfirmed trailing punctuation mark. The following character must also agree.
+        val boundary = shared.indices.lastOrNull { i ->
+            val c = shared[i]
+            if (language == "en" && c.isWhitespace()) true
+            else if (c !in ".,!?;:，。！？；、" || i + 1 >= shared.length) false
+            else !(c in ".,:，" && i > 0 && shared[i - 1].isDigit() && shared[i + 1].isDigit())
+        } ?: -1
         if (boundary < 0) return
         val prefix = shared.take(boundary + 1).trim()
         if (prefix.length < (if (language == "en") 24 else 12) || prefix == autoDraftSubmitted) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - autoDraftAt < 1200L) return
         val utterance = latestFinal + 1
-        if (mediaTranslation.submitAutoDraft(id, language, prefix) { result ->
-                if (!active || token != generation || epoch != roundEpoch || autoKoreanSession != id ||
+        if (mediaTranslation.submitDraft(id, route, language, prefix) { result ->
+                val sameSession = if (automatic) autoKoreanSession == id else mediaTranslate && mediaSessionId == id && mediaLanguage == route
+                if (!active || token != generation || epoch != roundEpoch || !sameSession ||
                     latestFinal + 1 != utterance || autoDraftLanguage != language ||
-                    !autoDraftText.startsWith(prefix) || autoDraftSubmitted != prefix) return@submitAutoDraft
-                val translated = result.getOrNull()?.takeIf { it.isNotBlank() } ?: return@submitAutoDraft
+                    !autoDraftText.startsWith(prefix) || autoDraftSubmitted != prefix) return@submitDraft
+                val translated = result.getOrNull()?.takeIf { it.isNotBlank() } ?: return@submitDraft
                 autoDraftShownFor = utterance
-                emit("한국어 자막 · 임시", clip(translated, TARGET_LIMIT), false)
+                emit(if (automatic) "한국어 자막 · 임시" else clip(prefix, SOURCE_LIMIT), clip(translated, TARGET_LIMIT), false)
             }) {
             autoDraftSubmitted = prefix
             autoDraftAt = now
@@ -538,19 +554,26 @@ internal class LiveTranslator(
         if (mediaTranslate) {
             val id = mediaSessionId ?: return
             if (text.isBlank()) return
+            resetAutoDraft()
             val sequence = ++latestFinal
-            sourceLine = text
-            val accepted = mediaTranslation.submit(id, mediaLanguage, text) { result ->
-                if (token != generation || !active || mediaSessionId != id || sequence <= mediaRenderedSequence) return@submit
-                result.fold({ translated ->
-                    mediaRenderedSequence = sequence
+            sourceLine = text; sourceFinal = true
+            fun showFixedResult(translated: String?) {
+                if (sequence <= mediaRenderedSequence || autoDraftShownFor > sequence) return
+                mediaRenderedSequence = sequence
+                if (translated.isNullOrBlank()) {
+                    mediaFinalSource = ""; mediaFinalTarget = ""
+                    emit("번역 실패 · 원문", clip(text, TARGET_LIMIT), true)
+                } else {
                     mediaFinalSource = text; mediaFinalTarget = translated
-                }, { mediaFinalSource = ""; mediaFinalTarget = "" })
-                status = listening()
-                render(); changed()
+                    emit(clip(text, SOURCE_LIMIT), clip(translated, TARGET_LIMIT), true)
+                }
+                status = listening(); changed()
             }
-            if (!accepted) { mediaFinalSource = ""; mediaFinalTarget = ""; status = listening(); changed() }
-            render()
+            val accepted = mediaTranslation.submitMedia(id, mediaLanguage, text) { result ->
+                if (token != generation || !active || mediaSessionId != id) return@submitMedia
+                showFixedResult(result.getOrNull())
+            }
+            if (!accepted) showFixedResult(null)
             return
         }
         sourceFinal = true

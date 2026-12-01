@@ -49,10 +49,10 @@ internal class GlassesRequests(private val main: Handler,
         }
     }
     private data class Pending(val protocol: Int, val type: Int, val route: String, val id: Long, val generation: Int,
-        val matches: (Int, JSONObject) -> Boolean, val latch: CountDownLatch, val window: RequestWindow,
+        val matches: (Int, JSONObject) -> Boolean, val latch: CountDownLatch, val window: RequestWindow, val weatherCommand: String?,
         var result: JSONObject? = null, var error: Throwable? = null)
     private fun trace(op: Pending, event: String, detail: String = "") {
-        runCatching { diagnostic("op=${op.id} requestGeneration=${op.generation} protocol=${op.protocol} type=${op.type} txRoute=${op.route} event=$event $detail") }
+        runCatching { diagnostic("op=${op.id} requestGeneration=${op.generation} protocol=${op.protocol} type=${op.type} txRoute=${op.route} event=$event " + (op.weatherCommand?.let { "weatherCmd=$it " } ?: "") + detail) }
     }
     private var pending: Pending? = null
     var observe: (Int, Int, JSONObject) -> Unit = { _, _, _ -> }
@@ -73,7 +73,10 @@ internal class GlassesRequests(private val main: Handler,
         check(Looper.myLooper() != Looper.getMainLooper()) { "기기 요청이 UI를 막아서는 안 됨" }
         val token = operationGeneration; val allowed = operationAllowed
         val window = RequestWindow(token, allowed)
-        val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1), window)
+        val weatherCommand = if (protocol == 15 && type == 18) body?.optString("cmd")?.takeIf {
+            it in setOf("dashboard_config", "current_weather_update", "weather_update")
+        } else null
+        val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1), window, weatherCommand)
         check(main.post {
             if (!window.valid(generation)) {
                 trace(operation, "cancel-before-send", "reason=expired-or-link-or-permission")
@@ -147,6 +150,13 @@ internal class GlassesRequests(private val main: Handler,
         if (frame.protocol !in setOf(0x0f, 0x16, 0x14, 0x0e, 0x09)) return
         val message = ProtocolCodec.message(frame.payload)
         val body = message.json?.let(::JSONObject) ?: return
+        // Observe exact weather commands without assuming the direction/type of requests.
+        // Do not log location, coordinates, city IDs or raw payload.
+        if (frame.protocol == 0x0f && body.optString("cmd") in setOf(
+                "dashboard_config", "current_weather_update", "weather_update", "current_weather_request", "weather_request")) {
+            val value = body.optJSONObject("payload")?.opt("value") as? Number
+            runCatching { diagnostic("weather-rx route=$source type=${message.type} cmd=${body.optString("cmd")} value=${value ?: "missing"}") }
+        }
         observe(frame.protocol, message.type, body)
         val current = pending ?: return
         if (!current.window.valid(generation) || current.latch.count == 0L) {
