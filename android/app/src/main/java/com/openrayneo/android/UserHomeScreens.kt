@@ -112,6 +112,21 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item { SectionLabel("바로 사용") }
         item {
+            ContentCard {
+                SectionLabel("실시간 자막 · 휴대폰에서 시작")
+                Note("안경 메뉴의 기존 마이크 자막과 별개입니다. 현재는 입력 하나씩 사용합니다.")
+                ToolButton(onClick = { open("caption-media-start") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("유튜브·휴대폰 재생음 자막")
+                }
+                ToolOutlinedButton(onClick = { open("caption-ambient-start") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("주변 대화 · 자동 한국어 자막")
+                }
+                ToolOutlinedButton(onClick = { open("caption-bilingual-start") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("한영 양방향 통역")
+                }
+            }
+        }
+        item {
             OpticalQuickPair(first = { tileModifier ->
                 OpticalQuickTile("AI에게 질문", "질문 · PC 작업", Icons.AutoMirrored.Outlined.Chat, tileModifier) { navigate(1) }
             }, second = { tileModifier ->
@@ -135,7 +150,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item {
             OpticalQuickPair(first = { tileModifier ->
-                OpticalQuickTile("실시간 자막", "대화·번역·영상 자막", Icons.Outlined.GraphicEq, tileModifier) { open("captions") }
+                OpticalQuickTile("자막 설정·진단", "입력 선택 · 실행 상태", Icons.Outlined.GraphicEq, tileModifier) { open("captions") }
             }, second = { tileModifier ->
                 OpticalQuickTile("길 안내", "도보 경로", Icons.Outlined.NearMe, tileModifier) { open("navigation") }
             })

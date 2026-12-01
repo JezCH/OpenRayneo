@@ -157,7 +157,10 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                     if (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending) pendingNavigation = key
                     else model.attempt { model.service().followNavigation(key) }
                 }, { devices = true })
-                "translation", "media-captions", "captions" -> RealtimeCaptionScreen(model, actions.mediaCaption, { openRoute("voice-asr") }, { devices = true })
+                "translation", "media-captions", "captions", "caption-media-start", "caption-ambient-start", "caption-bilingual-start" -> RealtimeCaptionScreen(
+                    model, actions.mediaCaption, { openRoute("voice-asr") }, { devices = true },
+                    initialInput = if (route == "caption-media-start") "media" else "ambient",
+                    initialOutput = if (route == "caption-bilingual-start") "translated" else "korean")
                 "korean-wake" -> KoreanWakeScreen(model, { openRoute("voice-asr") }, { openRoute("device-settings") })
                 "korean-glyphs" -> KoreanGlyphScreen(model)
                 "phone-notifications" -> PhoneNotificationScreen(model, actions)
