@@ -53,8 +53,10 @@ internal data class EarlyMenuFacts(
     /** `null` means this connection has not reported the microphone flag yet. */
     val mic: Boolean?,
     /**
-     * True once the connection's own initialization read has finished (successfully or not).
-     * After that, a missing microphone flag is a settled fact, not something still in flight.
+     * True once this connection's settings read — the one that carries the microphone flag —
+     * has finished, successfully or not (A01: the surface waits for its own fact, not for the
+     * whole initialization readback). After that, a missing microphone flag is a settled fact,
+     * not something still in flight.
      */
     val initializationSettled: Boolean,
     /** Another feature currently owns the display/capture the new session would need. */
