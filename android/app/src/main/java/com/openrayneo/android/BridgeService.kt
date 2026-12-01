@@ -190,6 +190,22 @@ internal class BridgeService : Service() {
     val nativeStartTestCanRun get() = nativeRouteCanPrepare && nativeHostRegisteredForStart()
     private fun liveNativeCanStart(route: NativeLiveNavigation.Route) =
         nativeSessionCanStart && nativeHostRegisteredForStart() && liveNativeSourceMatches(route)
+
+    /** Explain the existing admission gates without weakening them. */
+    private fun nativeRouteStartWaitReason(route: NativeLiveNavigation.Route?): String = when {
+        route == null -> "실제 경로 준비 미확인"
+        route.observation()?.guidance?.freshAt(SystemClock.elapsedRealtime()) != true -> "정확한 경로상 GPS/최신 안내 대기"
+        !liveNativeSourceMatches(route) -> "경로 공급자 또는 기존 지도 안내 상태 확인"
+        !nativeHostRegisteredForStart() -> "휴대폰 내비 기능 등록 대기"
+        !nativeNavCoreReadbackFinished -> "기기 초기 조회 완료 대기"
+        !canQueryNativeNavigation() -> "현재 연결/순정 기능 조회 또는 세션 처리 대기"
+        voiceTransport.nativeActive -> "안경 AI 종료 회신 대기"
+        conversations.state.stopping || conversations.state.running || voiceTransport.source != null || audioOwner != null -> "기존 음성 세션 종료 대기"
+        deviceSettings.state.busy || deviceSettings.state.initialization.recorder != NativeRecorderState.IDLE -> "안경 녹음 유휴 상태 확인 대기"
+        state.ownership != DisplayOwnership.APP || state.session != null || state.intent != DisplayIntent.Idle || navigation.enabled -> "기존 안경 화면/내비 소유권 정리 대기"
+        !nativeSessionCanStart -> "다른 기기 작업 종료 대기"
+        else -> "순정 시작 조건 확인 중"
+    }
     private fun liveNativeSourceMatches(route: NativeLiveNavigation.Route): Boolean {
         if (route is OfflineNativeRoute && (!offlineLocationAvailable() ||
                 (route.requiresProviderSelection && !offlineProviderAvailable(route.provider)))) return false
@@ -590,8 +606,10 @@ internal class BridgeService : Service() {
         if (destination != null) {
             if (SystemClock.elapsedRealtime() >= queuedNativeDeadline) {
                 val sid = queuedNativePeerSid
+                val reason = nativeRouteStartWaitReason(preparedNativeRoute)
                 clearPreparedNativeRoute()
-                navigationSwitchStatus = "순정 내비 시작 대기 만료"
+                navigationSwitchStatus = "순정 내비 시작 대기 만료 · $reason"
+                diagnosticEvent("navigation-start-wait", "timeout · $reason")
                 nativeStartTestStatus = navigationSwitchStatus
                 sid?.let { rejectNativePresetStart(it, nativeStartTestStatus) }
                 notifyUI()
@@ -602,14 +620,17 @@ internal class BridgeService : Service() {
                     if (liveNativeCanStart(route)) {
                         navigationSwitchStatus = startPreparedNativeRoute(destination, queuedNativePeerSid)
                         notifyUI()
-                    } else if (!nativeHostRegisteredForStart()) {
-                        val status = "순정 내비 시작 대기 · 휴대폰 내비 기능 등록"
-                        if (nativeStartTestStatus != status) {
-                            nativeStartTestStatus = status
-                            notifyUI()
-                        }
-                        syncNativeHostCapability()
                     }
+                }
+                if (queuedNativeDestination == destination) {
+                    val reason = nativeRouteStartWaitReason(preparedNativeRoute)
+                    val status = "순정 내비 시작 대기 · $reason"
+                    if (nativeStartTestStatus != status) {
+                        nativeStartTestStatus = status
+                        diagnosticEvent("navigation-start-wait", reason)
+                        notifyUI()
+                    }
+                    if (!nativeHostRegisteredForStart()) syncNativeHostCapability()
                 }
             }
         }

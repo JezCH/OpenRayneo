@@ -162,29 +162,43 @@ internal class GlassesVoiceTransport(
             navigationExit.arm(expectedWake)
             navigationExitAllowed = navigationHandoff
         }
+        // Start the optional navigation exit fallback only after the actual
+        // reply writes complete, not while the answer is waiting in the SPP
+        // queue. Type11 can still complete the handoff immediately.
+        val answerWrites = if (navigationHandoff != null) NativeNavigationAnswerWrites() else null
+        fun sendReply(type: Int, body: JSONObject) {
+            send(0x0d, type, body) { success ->
+                if (answerWrites?.completed(type, success) == true &&
+                    nativeActive && wakeId == expectedWake && navigationExit.owns(expectedWake) &&
+                    !navigationExit.sent(expectedWake)) {
+                    diagnostic("navigation handoff: answer writes completed; exit fallback armed")
+                    main.postDelayed({ exitForNavigation(expectedWake) }, 4_000L)
+                }
+            }
+        }
         // Exactly as upstream: close capture before presenting the answer.
-        // An explicit new wake remains available; never simulate one from
-        // unclassified speaker leakage or from a phone timer.
-        send(0x0d, 2, JSONObject().put("rc", 2))
+        sendReply(2, JSONObject().put("rc", 2))
         val body = JSONObject().put("sub", "workflow").put("vendor", "OpenRayneo").put("uuid", client)
             .put("sid", expectedWake.replace("-", "").lowercase()).put("round", -1).put("timestamp", System.currentTimeMillis() / 1000)
             .put("query", query).put("domain", "chat").put("intent", "chat").put("offline", false)
             .put("answer", JSONObject().put("text", text).put("isFinal", true))
         lastReply = expectedWake.replace("-", "").lowercase()
-        send(0x0d, 9, JSONObject().put("rc", 3)); send(0x0d, 32, body); send(0x0d, 12, JSONObject())
-        // If display-complete is absent, request exit after a short reading window only for a requested navigation handoff.
-        // A new wake/disconnect or invalidated navigation request cancels the write.
-        if (navigationHandoff != null) main.postDelayed({ exitForNavigation(expectedWake) }, 4_000L)
+        sendReply(9, JSONObject().put("rc", 3)); sendReply(32, body); sendReply(12, JSONObject())
         return true
     }
-    private fun send(protocol: Int, type: Int, body: JSONObject) {
+    private fun send(protocol: Int, type: Int, body: JSONObject, completed: ((Boolean) -> Unit)? = null) {
         val control = !(protocol == 0x0d && type == 5 && !body.optBoolean("final"))
         val meta = "0x${protocol.toString(16)} type=$type rc=${body.optInt("rc", -1)}"
         if (control) { trace("음성 이벤트 송신 $meta"); diagnostic("tx $meta") }
         try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, body.toString())) { result ->
             if (control) diagnostic("write $meta success=${result.isSuccess}")
+            completed?.invoke(result.isSuccess)
             result.onFailure { failure("안경 음성 제어 전송 실패: ${it.message}") }
-        } } catch (error: Exception) { diagnostic("write $meta failed"); failure("안경 음성 제어 전송 실패: ${error.message}") }
+        } } catch (error: Exception) {
+            diagnostic("write $meta failed")
+            completed?.invoke(false)
+            failure("안경 음성 제어 전송 실패: ${error.message}")
+        }
     }
 }
 
@@ -197,4 +211,16 @@ internal object NativeAnswerTurnPolicy {
 
     fun advance(active: Boolean, answer: String?, advanced: String?, receivedSid: String) =
         active && answer != null && advanced != answer && (receivedSid.isBlank() || receivedSid == answer)
+}
+
+/** Single-use barrier for one correlated reply. A successful local write is
+ * not proof of display completion; the fallback still requires real type8. */
+internal class NativeNavigationAnswerWrites {
+    private val pending = mutableSetOf(2, 9, 32, 12)
+    private var failed = false
+    fun completed(type: Int, success: Boolean): Boolean {
+        if (failed || !pending.remove(type)) return false
+        if (!success) { failed = true; return false }
+        return pending.isEmpty()
+    }
 }
