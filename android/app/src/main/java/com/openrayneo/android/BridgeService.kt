@@ -3429,7 +3429,7 @@ internal class BridgeService : Service() {
             "현재 기록·안경 화면·AI 작업을 먼저 종료하세요"
         }
         check(!translator.mediaTranslation.state.preparing) { "번역 모델 준비가 끝난 후 시작하세요" }
-        translator.mediaCaptionConfig(options.language, options.koreanModel)
+        translator.mediaCaptionConfig(options.language, options.koreanModel, options.twoPass)
         if (requirePrepared && MediaTranslationRoute.required(options.language, options.translateToKorean))
             check(translator.mediaTranslation.state.readyFor(options.language)) { "내장 한국어 번역 모델을 먼저 준비하세요" }
         if (options.backend == MediaCaptionBackend.SHIZUKU) {

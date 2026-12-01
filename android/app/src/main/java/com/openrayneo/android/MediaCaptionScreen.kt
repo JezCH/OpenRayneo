@@ -59,6 +59,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     var engine by rememberSaveable { mutableStateOf("bundled") }
     var language by rememberSaveable { mutableStateOf("auto") }
     var koreanModel by rememberSaveable { mutableStateOf(KoreanMediaModel.DEFAULT.name) }
+    var twoPass by rememberSaveable { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
     var pending by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
@@ -75,7 +76,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
         else if (output == "korean") RealtimeCaptionRequest.AmbientKorean
         else RealtimeCaptionRequest.AmbientTranslation(local = engine == "external", bundled = engine == "bundled")
-    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated, MediaCaptionBackend.valueOf(backend), if (!translated && language == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT))
+    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated, MediaCaptionBackend.valueOf(backend), if (!translated && language == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT, translated && twoPass))
     fun preparation(item: RealtimeCaptionRequest): String? = when (item) {
         RealtimeCaptionRequest.AmbientOriginal -> null
         RealtimeCaptionRequest.AmbientKorean -> MediaTranslationRoute.AUTO
@@ -89,7 +90,8 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     }
     // Observe completion at the screen level so the start button is revalidated even when
     // the download progress is rendered in a separate LazyColumn item.
-    val trialDownloading = selectedTrial?.downloading == true
+    val twoPassDownloading = (request as? RealtimeCaptionRequest.Media)?.options?.twoPass == true && LocalModels.nemotron.downloading
+    val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading
     val prep = preparation(request)
     val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") &&
         translationModel.trim() == model.config.optString("offlineTranslationModel") &&
@@ -161,6 +163,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         " · " + labels.first { it.first == capture.options.language }.second +
                         if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
                     if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
+                    if (capture.options.twoPass) Note("고속 2단계 인식 · Nemotron 중간 + SenseVoice 최종")
                     Note("재생음: " + if (capture.heardNonzero) "감지됨" else "재생음 대기")
                     if (!capture.heardNonzero && capture.samples >= 80_000) Note("오디오가 무음입니다. 실제 재생 여부, 재생 앱의 캡처 제한 및 시스템 승인 범위를 확인하세요.")
                     Note(s.mediaAsrStatus)
@@ -253,6 +256,21 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 }
             } else if (!ambient || output == "korean") {
                 Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
+                if (!ambient) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(twoPass, { twoPass = it }, enabled = editable)
+                        Text("고속 2단계 인식 (실험)")
+                    }
+                    if (twoPass) {
+                        val local = LocalModels.nemotron
+                        if (!local.installed(context) || local.downloading) ToolOutlinedButton(
+                            onClick = { local.download(context.applicationContext) }, enabled = editable && !local.downloading) {
+                            Text(if (local.downloading) "모델 받는 중 ${(local.progress * 100).toInt()}%" else "Nemotron 모델 받기 (${local.size})")
+                        }
+                        local.message?.let { Note(it) }
+                        Note("언어 확인 뒤 Nemotron 스트리밍 중간 결과를 표시하고 SenseVoice가 전체 문장을 다시 인식합니다. 추가 모델 메모리와 연산으로 느려질 수도 있습니다. 자동 언어/최종 정확도 비교 전 기본값은 끔.")
+                    }
+                }
 
             } else if (translated) {
                 SectionLabel("번역 엔진")

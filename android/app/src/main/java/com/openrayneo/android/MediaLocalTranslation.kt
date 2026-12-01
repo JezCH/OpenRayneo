@@ -21,6 +21,9 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     private val lock = Any()
     private var pending: Job? = null
     private var draining = false
+    // Worker-only, one exact draft result. Never reuse a prefix for a different final.
+    private data class DraftResult(val id: String, val steps: List<String>, val text: String, val value: String)
+    private var lastDraft: DraftResult? = null
     private data class Job(val id: String, val steps: List<String>, val text: String, val callback: (Result<String>) -> Unit, val draft: Boolean = false)
     var state = LocalMediaTranslationState(); private set
 
@@ -61,7 +64,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
                 if (!closed && ticket == preparationId) {
                     if (cancelPrepare) {
                         // Cancel may race native completion; queue cleanup before another prepare.
-                        worker.execute { runCatching { releaseRuntime() } }
+                        worker.execute { lastDraft = null; runCatching { releaseRuntime() } }
                         publish(LocalMediaTranslationState(language = language, detail = "모델 준비 취소됨 · 완료된 파일은 유지"))
                     } else result.fold({
                         publish(state.copy(phase = LocalMediaTranslationPhase.READY, detail = "내장 번역 엔진 준비됨"))
@@ -83,7 +86,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         check(!closed && activeSession == null && !state.preparing) { "번역과 모델 준비를 먼저 종료하세요" }
         ++preparationId
         publish(LocalMediaTranslationState(detail = "모델 메모리 해제 · 설치 파일 유지"))
-        worker.execute { runCatching { releaseRuntime() } }
+        worker.execute { lastDraft = null; runCatching { releaseRuntime() } }
     }
 
     fun begin(id: String, language: String) {
@@ -142,16 +145,21 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
             if (closed || activeSession != job.id) continue
             val started = SystemClock.elapsedRealtime()
             val result = runCatching {
+                val cached = lastDraft?.takeIf { !job.draft && it.id == job.id && it.steps == job.steps && it.text == job.text }
+                if (!job.draft) lastDraft = null
+                if (cached != null) return@runCatching cached.value
                 val owner = checkNotNull(runtime)
                 var value = job.text
                 for (step in job.steps) {
                     if (closed || activeSession != job.id) throw java.util.concurrent.CancellationException()
                     value = owner.translate(step, value)
                 }
+                if (job.draft && value.isNotBlank()) lastDraft = DraftResult(job.id, job.steps, job.text, value)
                 value
             }
             val cancelled = result.exceptionOrNull() is java.util.concurrent.CancellationException
             if (result.isFailure && !cancelled) {
+                lastDraft = null
                 runCatching { releaseRuntime() }
                 synchronized(lock) { pending = null }
             }
@@ -172,13 +180,14 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         if (activeSession != id) return
         activeSession = null
         synchronized(lock) { pending = null }
+        worker.execute { lastDraft = null }
         if (state.phase == LocalMediaTranslationPhase.READY) publish(state.copy(detail = "내장 번역 엔진 준비됨"))
     }
 
     fun close() {
         closed = true; cancelPrepare = true; activeSession = null
         synchronized(lock) { pending = null }
-        worker.execute { runCatching { releaseRuntime() } }
+        worker.execute { lastDraft = null; runCatching { releaseRuntime() } }
         worker.shutdown()
     }
     private fun releaseRuntime() { val old = runtime; runtime = null; old?.close() }

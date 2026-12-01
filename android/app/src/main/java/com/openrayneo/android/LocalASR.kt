@@ -409,6 +409,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     var detectedSentence: ((String, String) -> Unit)? = null
     var detectedInterim: ((String, String) -> Unit)? = null
     private val adaptiveMediaInterim = config.optBoolean("mediaAdaptiveInterim")
+    private val mediaTwoPass = config.optBoolean("mediaTwoPass")
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -429,6 +430,11 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var liveDecodedAt = 0
     private var adaptiveStep = MEDIA_FIRST_STEP
     private var lastInterim: Pair<String, String>? = null
+    private var streamingModel: OnlineRecognizer? = null
+    private var streamingPass: OnlineStream? = null
+    private var streamingText = ""
+    private var confirmedLanguage = ""
+    private var languageCheckedAt = 0
 
     override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
@@ -470,6 +476,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private fun prepare(): Vad {
         vad?.let { return it }
         if (recognizer == null) recognizer = LocalModels.senseVoice.acquire(context)
+        if (mediaTwoPass && streamingModel == null) streamingModel = LocalModels.nemotron.acquire(context)
         if (denoiser == null) denoiser = LocalModels.denoiser(context)
         // A slightly longer silence keeps short pauses inside one sentence instead of decoding fragments.
         return Vad(context.assets, VadModelConfig(
@@ -477,6 +484,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             sampleRate = 16000, numThreads = 1)).also { vad = it }
     }
     private fun release() {
+        resetStreamingPass()
+        if (streamingModel != null) { streamingModel = null; LocalModels.nemotron.releaseUser() }
         vad?.release(); vad = null
         denoiser?.release(); denoiser = null
         if (recognizer != null) { recognizer = null; LocalModels.senseVoice.releaseUser() }
@@ -509,10 +518,19 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     /** Keeps the audio of the utterance in progress (with a short lead-in) and decodes it periodically. */
     private fun track(detector: Vad, chunk: FloatArray) {
         if (detector.isSpeechDetected()) {
-            if (liveSize == 0) { recent.forEach(::keep); liveDecodedAt = 0 }
+            if (liveSize == 0) {
+                recent.forEach(::keep); liveDecodedAt = 0
+                streamingModel?.let { model ->
+                    streamingPass = model.createStream().also { it.setOption("language", "auto") }
+                    recent.forEach(::feedStreamingPass)
+                }
+            }
             keep(chunk)
-            // Preserve final recognition. Speculative media partials only run while the audio queue is healthy.
-            val step = if (adaptiveMediaInterim) adaptiveStep else INTERIM_STEP
+            feedStreamingPass(chunk)
+            // Confirm language with SenseVoice, not guessed script or removed Nemotron tags.
+            // Recheck occasionally for language changes; final always decodes the entire VAD segment.
+            val useStreaming = mediaTwoPass && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank()
+            val step = if (useStreaming) maxOf(adaptiveStep, LANGUAGE_RECHECK_STEP) else if (adaptiveMediaInterim) adaptiveStep else INTERIM_STEP
             val queueLimit = if (adaptiveMediaInterim) MEDIA_QUEUE_LIMIT else INTERIM_STEP
             if (liveSize - liveDecodedAt >= step && queued.get() < queueLimit) {
                 liveDecodedAt = liveSize
@@ -520,21 +538,45 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 val result = decode(live.copyOfRange(maxOf(0, liveSize - MAX_INTERIM), liveSize))
                 if (adaptiveMediaInterim) {
                     val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-                    // Budget roughly one third of real time for repeated partial inference.
                     adaptiveStep = (elapsedMs * 48L).coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
                 }
-                if (result != null && (!adaptiveMediaInterim || result != lastInterim)) {
-                    lastInterim = result
-                    val (text, lang) = result
-                    val callback = detectedInterim
-                    if (callback != null) callback(text, lang) else interim?.invoke(text)
-                }
+                if (mediaTwoPass) {
+                    confirmedLanguage = result?.second.orEmpty()
+                    languageCheckedAt = liveSize
+                    if (result != null && (confirmedLanguage !in MEDIA_LANGUAGES || streamingText.isBlank())) publishInterim(result)
+                } else if (result != null) publishInterim(result)
+            }
+            if (mediaTwoPass && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank() &&
+                liveSize - languageCheckedAt in 0..LANGUAGE_RECHECK_STEP * 2) {
+                publishInterim(streamingText to confirmedLanguage)
             }
         } else {
             liveSize = 0
             lastInterim = null
+            resetStreamingPass()
         }
         remember(chunk)
+    }
+
+    private fun publishInterim(result: Pair<String, String>) {
+        if (adaptiveMediaInterim && result == lastInterim) return
+        lastInterim = result
+        val callback = detectedInterim
+        if (callback != null) callback(result.first, result.second) else interim?.invoke(result.first)
+    }
+
+    private fun feedStreamingPass(chunk: FloatArray) {
+        val model = streamingModel ?: return
+        val stream = streamingPass ?: return
+        stream.acceptWaveform(chunk, 16000)
+        var decoded = false
+        while (model.isReady(stream)) { model.decode(stream); decoded = true }
+        if (decoded) streamingText = model.getResult(stream).text.trim()
+    }
+
+    private fun resetStreamingPass() {
+        streamingPass?.release(); streamingPass = null
+        streamingText = ""; confirmedLanguage = ""; languageCheckedAt = 0
     }
 
     private fun remember(chunk: FloatArray) {
@@ -554,6 +596,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         while (!detector.empty()) {
             val segment = detector.front(); detector.pop()
             liveSize = 0; liveDecodedAt = 0; lastInterim = null
+            resetStreamingPass()
             val (text, lang) = decode(segment.samples) ?: continue
             val begin = segment.start.toLong() * 1000 / 16000
             val callback = detectedSentence
@@ -587,6 +630,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         const val MEDIA_FIRST_STEP = 10240 // 640 ms of 16 kHz audio
         const val MEDIA_QUEUE_LIMIT = 4000 // 250 ms of waiting audio
         const val MEDIA_MAX_STEP = 48000 // 3 s under sustained inference load
+        const val LANGUAGE_RECHECK_STEP = 64000 // 4 s; final language still comes from the full segment
+        val MEDIA_LANGUAGES = setOf("ko", "en", "ja", "zh")
         const val MAX_LIVE = 16000 * 12
         const val MAX_QUEUED = 16000 * 8
         const val MAX_BACKLOG = 16000 * 15
