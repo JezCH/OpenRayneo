@@ -14,6 +14,17 @@ class NaverNavigationRegressionTest {
         assertFalse(startup.hostRegistered(true, true, false, true))
     }
 
+    @Test fun nativeStartupMismatchNamesNeverExposePeerValues() {
+        val p = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
+            2, "ko-KR", "KR", 1, 1, "overseas", "test")
+        val body = p.json().put("travel_mode", 1).put("locale", "untrusted-value")
+        body.remove("region")
+        assertEquals(listOf("travel_mode:mismatch", "locale:mismatch", "region:missing"),
+            p.mismatchFields(body, reply = true))
+        assertFalse(p.matchesReply(body))
+        assertTrue(p.matchesProfile(body))
+    }
+
     @Test fun nativeStartReplyDeadlineBeginsAfterSocketWrite() {
         val deadline = NativeNavigationStartup.WriteDeadline()
         deadline.submitted(100L)

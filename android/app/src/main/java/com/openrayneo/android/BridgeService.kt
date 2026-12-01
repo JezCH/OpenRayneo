@@ -184,8 +184,11 @@ internal class BridgeService : Service() {
     private fun nativeHostRegisteredForStart() =
         NativeNavigationStartup.hostRegistered(hasLiveNativeHostSource(), nativeHostCapabilitySent,
             nativeHostCapabilityPending, nativeHostCapabilityDirty)
-    val nativeStartTestCanRun get() = nativeSessionCanStart && nativeHostRegisteredForStart() &&
+    // Preparation must precede registry for a genuine one-off BRouter route.
+    // Only transmitting START requires the positive registry write.
+    val nativeRouteCanPrepare get() = nativeSessionCanStart &&
         navigation.activeNavigationCount == 0 && preparedNativeRoute == null && !nativeRouteWaiting
+    val nativeStartTestCanRun get() = nativeRouteCanPrepare && nativeHostRegisteredForStart()
     private fun liveNativeCanStart(route: NativeLiveNavigation.Route) =
         nativeSessionCanStart && nativeHostRegisteredForStart() && liveNativeSourceMatches(route)
     private fun liveNativeSourceMatches(route: NativeLiveNavigation.Route): Boolean {
@@ -329,10 +332,22 @@ internal class BridgeService : Service() {
         notifyUI()
     }
 
-    fun startKakaoNativeNavigation(destination: String) {
-        check(selectedNativeProvider() == "kakao") { "카카오맵 순정 도보 공급자를 먼저 선택하세요." }
+    fun startKakaoNativeNavigation(destination: String) =
+        startSelectedNativeWalkingRoute("kakao", destination)
+    fun startBRouterNativeNavigation(destination: String) =
+        startSelectedNativeWalkingRoute("brouter", destination)
+    private fun startSelectedNativeWalkingRoute(provider: String, destination: String) {
+        check(selectedNativeProvider() == provider) {
+            if (provider == "kakao") "카카오맵 순정 도보 공급자를 먼저 선택하세요."
+            else "BRouter를 선택하고 카카오 선택을 해제하세요. 공급자는 자동으로 바꾸지 않습니다."
+        }
         val target = destination.trim()
-        require(target.length in 1..120 && target.none(Char::isISOControl)) { "목적지 이름 또는 위도, 경도를 입력하세요." }
+        require(target.length in 1..120 && target.none(Char::isISOControl)) { "목적지를 입력하세요." }
+        if (provider == "brouter") {
+            check(OfflineNativeRouteSettings.read(this).resolve(target) != null) {
+                "저장한 집·회사 또는 실제 도착 위도, 경도를 입력하세요."
+            }
+        }
         if (hostVisible) enableLocationWhileVisible()
         val result = requestNativeNavigation(NaverVoiceCommand.Request(target, NaverVoiceCommand.Mode.WALK))
         if (!nativeRouteWaiting && nativeStartProbe == null) { nativeStartTestStatus = result; notifyUI() }
@@ -460,7 +475,7 @@ internal class BridgeService : Service() {
         check(hostVisible && foreground && !destroyed && nativeStartProbe == null) {
             "앱 화면에서 연결 상태를 확인한 뒤 시작하세요."
         }
-        check(nativeStartTestCanRun) { "안경 연결·순정 PNG 지원·다른 기능 종료를 확인하세요." }
+        check(nativeRouteCanPrepare) { "안경 연결·순정 PNG 지원·다른 기능 종료를 확인하세요." }
         val wire = checkNotNull(OfflineNativeRoute.verifiedWire()) {
             "순정 도보 이동수단·안내 상태 규격 확인이 아직 필요합니다."
         }
