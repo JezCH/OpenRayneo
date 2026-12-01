@@ -46,8 +46,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
-    // The ordinary Android route must not require an extra app. The shell route is opt-in only.
-    var backend by rememberSaveable(key = "mediaBackendChoiceV2") { mutableStateOf(MediaCaptionBackend.PROJECTION.name) }
+    // Keep an already authorized, working no-screen-sharing choice available.
+    // Without Shizuku, default to the standard Android consent path. Do not
+    // switch a saved choice or fall back automatically after an error.
+    var backend by rememberSaveable { mutableStateOf(
+        if (ShizukuPlayback.status() == ShizukuPlayback.Status.READY) MediaCaptionBackend.SHIZUKU.name
+        else MediaCaptionBackend.PROJECTION.name) }
     var shellStatus by remember { mutableStateOf(ShizukuPlayback.status()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -59,6 +63,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     var output by rememberSaveable(initialOutput) { mutableStateOf(initialOutput) }
     var engine by rememberSaveable { mutableStateOf("bundled") }
     var language by rememberSaveable { mutableStateOf("auto") }
+    var koreanModel by rememberSaveable { mutableStateOf(KoreanMediaModel.DEFAULT.name) }
     var details by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
     var pending by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
@@ -75,18 +80,27 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
         else if (output == "korean") RealtimeCaptionRequest.AmbientKorean
         else RealtimeCaptionRequest.AmbientTranslation(local = engine == "external", bundled = engine == "bundled")
-    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated, MediaCaptionBackend.valueOf(backend)))
+    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, if (translated) "auto" else language, translated, MediaCaptionBackend.valueOf(backend), if (!translated && language == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT))
     fun preparation(item: RealtimeCaptionRequest): String? = when (item) {
         RealtimeCaptionRequest.AmbientOriginal -> null
         RealtimeCaptionRequest.AmbientKorean -> MediaTranslationRoute.AUTO
         is RealtimeCaptionRequest.AmbientTranslation -> MediaTranslationRoute.BILINGUAL.takeIf { item.bundled }
         is RealtimeCaptionRequest.Media -> item.options.language.takeIf { MediaTranslationRoute.required(it, item.options.translateToKorean) }
     }
+    val selectedTrial = when ((request as? RealtimeCaptionRequest.Media)?.options?.koreanModel) {
+        KoreanMediaModel.FAST -> LocalModels.zipformer72
+        KoreanMediaModel.ACCURATE -> LocalModels.zipformer174
+        else -> null
+    }
+    // Observe completion at the screen level so the start button is revalidated even when
+    // the download progress is rendered in a separate LazyColumn item.
+    val trialDownloading = selectedTrial?.downloading == true
     val prep = preparation(request)
     val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") &&
         translationModel.trim() == model.config.optString("offlineTranslationModel") &&
         localKey.trim() == model.config.optString("offlineTranslationKey")
     val problem = if (active || mt.preparing) null else if (!linked) "먼저 안경을 완전히 연결하세요"
+        else if (trialDownloading) "선택한 음성 모델을 내려받는 중입니다"
         else if (request is RealtimeCaptionRequest.Media && !audioGranted) "먼저 오디오 권한을 별도로 허용하세요"
         else if (request is RealtimeCaptionRequest.Media && request.options.backend == MediaCaptionBackend.SHIZUKU && shellStatus != ShizukuPlayback.Status.READY) shellStatus.detail
         else if (request is RealtimeCaptionRequest.AmbientTranslation && request.local && !prepared) "저장된 로컬 번역 모델 연결을 먼저 확인하세요"
@@ -126,7 +140,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     }
     val labels = listOf("auto" to "자동 감지", "en" to "영어", "ja" to "일본어", "zh" to "중국어", "ko" to "한국어")
     val startLabel = when (request) {
-        is RealtimeCaptionRequest.Media -> (if (translated) "재생음 한국어 자막 시작" else "재생음 원문 자막 시작") + if (request.options.backend == MediaCaptionBackend.PROJECTION) " · 시스템 승인" else ""
+        is RealtimeCaptionRequest.Media -> if (translated) "재생음 한국어 자막 시작" else "재생음 원문 자막 시작"
         RealtimeCaptionRequest.AmbientKorean -> "주변 대화 한국어 자막 시작"
         RealtimeCaptionRequest.AmbientOriginal -> "주변 대화 원문 자막 시작"
         is RealtimeCaptionRequest.AmbientTranslation -> "한영 양방향 통역 시작"
@@ -151,6 +165,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     Note((if (capture.options.backend == MediaCaptionBackend.SHIZUKU) "화면 공유 없는 재생음" else "휴대폰 재생음 · Android 승인") +
                         " · " + labels.first { it.first == capture.options.language }.second +
                         if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
+                    if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
                     Note("재생음: " + when {
                         capture.phase == MediaCapturePhase.STARTING -> "첫 PCM 수신 대기"
                         capture.heardNonzero -> "감지됨"
@@ -178,18 +193,14 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 if (capture.phase == MediaCapturePhase.ERROR) Note("최근 미디어 종료: " + capture.detail)
                 if (!ambient) {
                     SectionLabel("재생음 수집 방식")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(backend == MediaCaptionBackend.PROJECTION.name, { backend = MediaCaptionBackend.PROJECTION.name }, enabled = editable)
-                        Text("추가 앱 없이 사용 · Android 시스템 승인")
+                    listOf(MediaCaptionBackend.SHIZUKU to "화면 공유 없음 · Shizuku (실험)",
+                        MediaCaptionBackend.PROJECTION to "추가 앱 없음 · Android 시스템 승인").forEach { (mode, label) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(backend == mode.name, { backend = mode.name }, enabled = editable); Text(label)
+                        }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(backend == MediaCaptionBackend.SHIZUKU.name, { backend = MediaCaptionBackend.SHIZUKU.name }, enabled = editable)
-                        Text("화면 공유 없이 사용 · Shizuku 별도 설치 (실험)")
-                    }
-                    if (backend == MediaCaptionBackend.PROJECTION.name) {
-                        Note("추가 설치나 개발자 옵션은 필요하지 않습니다. Android가 화면 공유 승인 창을 띄우지만 앱은 화면 영상 없이 오디오만 수집합니다.")
-                        Note("Android 승인 상태에서는 기기에 따라 다른 기능이 제한될 수 있습니다. 화면 공유 자체가 허용되지 않는 환경이라면 이 방식을 시작하지 마세요.")
-                    }
+                    if (backend == MediaCaptionBackend.PROJECTION.name)
+                        Note("Android 화면 공유 승인이 필요하지만 영상은 수집하지 않습니다. 공유 자체가 제한되는 환경에서는 이 방식이 작동하지 않을 수 있습니다.")
                 }
                 problem?.let { Note("시작 조건: " + it) }
                 ToolButton(onClick = { if (request is RealtimeCaptionRequest.Media) prepareAndBegin(request) else confirm = request },
@@ -203,7 +214,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     if (shellStatus == ShizukuPlayback.Status.PERMISSION) ToolOutlinedButton(
                         onClick = { model.attempt { ShizukuPlayback.requestPermission() } }, enabled = editable,
                         modifier = Modifier.fillMaxWidth()) { Text("Shizuku 권한 별도 허용") }
-                    if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku를 설치하지 않았다면 위의 추가 앱 없이 사용을 선택하세요. 화면 공유도 금지된 경우 현재 지원되는 내부 재생음 경로가 없습니다.")
+                    if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku 미준비 · 위에서 Android 시스템 승인 방식을 선택하거나 Shizuku를 시작하세요. 자동 전환하지 않습니다.")
                 }
                 Note("주변 대화와 휴대폰 재생음은 현재 동시에 수집하지 않습니다.")
             }
@@ -224,9 +235,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             if (!ambient) {
                 Note("오디오 권한: " + if (audioGranted) "허용됨" else "미허용")
                 Note("오디오 권한 허용만으로 자막은 시작되지 않습니다.")
-                if (backend == MediaCaptionBackend.SHIZUKU.name) {
-                    Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
-                } else Note("오디오만 수집하지만 Android의 시스템 공유 상태는 활성화됩니다. 공유 상태에서 다른 기능이 제한되는 기기에서는 자막을 종료해야 합니다.")
+                if (backend == MediaCaptionBackend.SHIZUKU.name) Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
             }
             if (!ambient && !translated) {
                 SectionLabel("원문 언어")
@@ -234,6 +243,25 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     labels.forEach { (code, label) -> FilterChip(language == code, { language = code }, label = { Text(label) }, enabled = editable) }
                 }
                 Note("언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다.")
+                if (language == "ko") {
+                    SectionLabel("한국어 스트리밍 모델 비교")
+                    KoreanMediaModel.entries.forEach { candidate ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(koreanModel == candidate.name, { koreanModel = candidate.name }, enabled = editable)
+                            Text(candidate.label)
+                        }
+                    }
+                    selectedTrial?.let { local ->
+                        val downloading = local.downloading
+                        if (local.installed(context) && !downloading) Note("모델 파일 준비됨 · 고정 배포 버전")
+                        else ToolOutlinedButton(onClick = { local.download(context.applicationContext) },
+                            enabled = editable && !downloading) {
+                            Text(if (downloading) "모델 받는 중 ${(local.progress * 100).toInt()}%" else "선택 모델 받기 (${local.size})")
+                        }
+                        local.message?.let { Note(it) }
+                    }
+                    Note("선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 자동 번역 모드는 변경하지 않습니다.")
+                }
             } else if (!ambient || output == "korean") {
                 Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
 

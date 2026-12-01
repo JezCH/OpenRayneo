@@ -75,14 +75,14 @@ internal object OfflineWalkingRoute {
         val bound = context.bindService(Intent().setComponent(component), connection, Context.BIND_AUTO_CREATE)
         check(bound) { "BRouter 설치 및 오프라인 데이터 준비가 필요합니다." }
         try {
-            check(ready.await(5, TimeUnit.SECONDS)) { "BRouter 연결 시간 초과" }
+            check(ready.await(NativeRoutePreparationTiming.BIND_WAIT_MS, TimeUnit.MILLISECONDS)) { "BRouter 연결 시간 초과" }
             val service = checkNotNull(remote.get()) { "BRouter 연결 실패" }
             val input = Bundle().apply {
                 putDoubleArray("lats", doubleArrayOf(start.latitude, end.latitude))
                 putDoubleArray("lons", doubleArrayOf(start.longitude, end.longitude))
                 putString("v", "foot"); putString("fast", "1")
                 putString("trackFormat", "json"); putString("timode", "2")
-                putString("maxRunningTime", "30")
+                putString("maxRunningTime", NativeRoutePreparationTiming.BROUTER_SECONDS.toString())
             }
             val raw = service.getTrackFromParams(input)
             check(raw != null && raw.length in 1..1_048_576 && raw.trimStart().startsWith("{")) {

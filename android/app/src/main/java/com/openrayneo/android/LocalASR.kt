@@ -27,7 +27,28 @@ internal interface SpeechRound {
     fun append(samples: FloatArray)
     fun finish()
     fun cancel()
+    fun timing(): AsrWorkTiming? = null
 }
+
+/** Numeric-only local inference measurements; the queue excludes the currently executing chunk. */
+internal data class AsrWorkTiming(val queuedSamples: Int, val peakQueuedSamples: Int,
+                                  val processedSamples: Long, val workNanos: Long) {
+    val rtfPermille: Long? get() = if (processedSamples > 0) (workNanos.toDouble() * 16_000_000.0 / 1_000_000_000.0 / processedSamples).toLong() else null
+}
+internal class AsrWorkMeter(private val queued: AtomicInteger) {
+    private val peak = AtomicInteger()
+    @Volatile private var done = AsrWorkTiming(0, 0, 0L, 0L)
+    fun enqueued(samples: Int) {
+        val size = queued.addAndGet(samples)
+        peak.updateAndGet { maxOf(it, size) }
+    }
+    fun processed(samples: Int, startNanos: Long) {
+        val old = done
+        done = AsrWorkTiming(0, 0, old.processedSamples + samples, old.workNanos + (System.nanoTime() - startNanos).coerceAtLeast(0L))
+    }
+    fun snapshot(): AsrWorkTiming = done.copy(queuedSamples = queued.get(), peakQueuedSamples = peak.get())
+}
+
 
 /**
  * Chooses the ASR engine from config key "asrEngine": cloud (Bailian), "local" (SenseVoice,
@@ -43,6 +64,8 @@ internal object SpeechRounds {
     fun model(config: JSONObject): LocalModel<*>? = when (engine(config)) {
         "local" -> LocalModels.senseVoice
         "stream" -> LocalModels.zipformer
+        "stream72" -> LocalModels.zipformer72
+        "stream174" -> LocalModels.zipformer174
         "nemotron" -> LocalModels.nemotron
         else -> null
     }
@@ -64,10 +87,18 @@ internal object SpeechRounds {
     fun create(context: Context, config: JSONObject,
                sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
                failed: (String) -> Unit, completed: () -> Unit, interim: ((String) -> Unit)? = null): SpeechRound =
+        create(context, config, sentence, failed, completed, interim, null)
+
+    fun create(context: Context, config: JSONObject,
+               sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
+               failed: (String) -> Unit, completed: () -> Unit, interim: ((String) -> Unit)?,
+               nativeActivity: ((Boolean) -> Unit)?): SpeechRound =
         when (engine(config)) {
-            "local" -> LocalASR(context, config, sentence, failed, completed, interim)
-            "stream" -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim)
-            "nemotron" -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim)
+            "local" -> LocalASR(context, config, sentence, failed, completed, interim, nativeActivity)
+            "stream" -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, nativeActivity)
+            "stream72" -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim, nativeActivity)
+            "stream174" -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, nativeActivity)
+            "nemotron" -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity)
             else -> ConversationASR(config, sentence, failed, completed, interim)
         }
 }
@@ -276,7 +307,7 @@ internal object LocalModels {
         val target = if (config.optString("asrKeepLoaded", "true") != "false") SpeechRounds.model(config) else null
         executor.execute {
             resident = target
-            listOf(senseVoice, zipformer, nemotron).forEach { it.settle(context.applicationContext, it === target) }
+            listOf(senseVoice, zipformer, nemotron, zipformer72, zipformer174).forEach { it.settle(context.applicationContext, it === target) }
         }
     }
     /** Copy official model folders here (e.g. from a PC over USB): /sdcard/OpenRayneo/models/<archive folder>/ */
@@ -316,6 +347,34 @@ internal object LocalModels {
                 enableEndpoint = true))
         }, { it.release() })
 
+    /** Optional Korean playback trials: immutable upstream revision; reuse existing download integrity checks.
+     * Match the author's CPU reference: 320ms chunk, 80 mel bins, modified beam search, eight paths.
+     * Do not substitute these for the bundled model or multilingual automatic captions. */
+    private fun trialZipformer(label: String, size: String, repository: String, revision: String): LocalModel<OnlineRecognizer> {
+        val encoder = "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
+        val decoder = "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
+        val joiner = "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
+        return LocalModel(label, size, "asr/$repository-320ms", "$repository-320ms",
+            "https://huggingface.co/kangkyu/$repository/resolve/$revision/",
+            listOf(encoder to 0.96f, decoder to 0.02f, joiner to 0.019f, "tokens.txt" to 0.001f), { dir ->
+                OnlineRecognizer(null, OnlineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+                    modelConfig = OnlineModelConfig(
+                        transducer = OnlineTransducerModelConfig(
+                            encoder = File(dir, encoder).absolutePath,
+                            decoder = File(dir, decoder).absolutePath,
+                            joiner = File(dir, joiner).absolutePath),
+                        tokens = File(dir, "tokens.txt").absolutePath, numThreads = 2),
+                    endpointConfig = EndpointConfig(rule2 = EndpointRule(true, 0.8f, 0.0f), rule3 = EndpointRule(false, 0.0f, 15.0f)),
+                    enableEndpoint = true, decodingMethod = "modified_beam_search", maxActivePaths = 8))
+            }, { it.release() })
+    }
+
+    val zipformer72 = trialZipformer("한국어 Zipformer 72M · 실험", "약 73MB", "icefall-asr-ko-streaming-zipformer-72m",
+        "db24b58d22736349eaeb34cc181ad0f3debf9903")
+    val zipformer174 = trialZipformer("한국어 Zipformer 174M · 실험", "약 160MB", "icefall-asr-ko-streaming-zipformer-174m",
+        "f0e73b1653c3ea75898c6d949dd71c690c9121da")
+
     /**
      * NVIDIA Nemotron 3.5 ASR Streaming 0.6B, multilingual (ko-KR, en-US, ...), 560 ms chunks, int8.
      * k2-fsa publishes it only as a tar.bz2, so the in-app download uses a Hugging Face mirror of the same
@@ -351,14 +410,18 @@ internal object LocalModels {
 internal class LocalASR(private val context: Context, config: JSONObject,
     private val sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
     private val failed: (String) -> Unit, private val completed: () -> Unit,
-    private val interim: ((String) -> Unit)? = null) : SpeechRound {
+    private val interim: ((String) -> Unit)? = null,
+    private val nativeActivity: ((Boolean) -> Unit)? = null) : SpeechRound {
     private val task = UUID.randomUUID().toString()
     // Set before start(); other ASR consumers retain their existing callback contract.
     var detectedSentence: ((String, String) -> Unit)? = null
     var detectedInterim: ((String, String) -> Unit)? = null
+    private val adaptiveMediaInterim = config.optBoolean("mediaAdaptiveInterim")
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
+    private val workMeter = AsrWorkMeter(queued)
+    override fun timing() = workMeter.snapshot()
     @Volatile private var ended = false
     @Volatile private var finishing = false
     // Executor-thread state.
@@ -372,6 +435,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var live = FloatArray(MAX_LIVE)
     private var liveSize = 0
     private var liveDecodedAt = 0
+    private var adaptiveStep = MEDIA_FIRST_STEP
+    private var lastInterim: Pair<String, String>? = null
+    private var nativeSpeaking = false
 
     override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
@@ -379,10 +445,14 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (ended || finishing) return
         // Same contract as the cloud round: a backlog fails the round so the caller pauses and backfills later.
         check(queued.get() + samples.size <= MAX_BACKLOG) { "기기 ASR 대기 오디오가 15초를 넘어 이번 라운드를 중지했습니다" }
-        queued.addAndGet(samples.size)
+        workMeter.enqueued(samples.size)
         executor.execute {
             queued.addAndGet(-samples.size)
-            if (!ended) attempt { feed(samples) }
+            if (!ended) attempt {
+                val started = System.nanoTime()
+                feed(samples)
+                workMeter.processed(samples.size, started)
+            }
         }
     }
     override fun finish() {
@@ -435,8 +505,15 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             if (windowSize == WINDOW) {
                 val chunk = window.copyOf()
                 detector.acceptWaveform(chunk); windowSize = 0
-                if (interim != null) track(detector, chunk)
+                val speaking = nativeActivity != null && detector.isSpeechDetected()
+                if (speaking && !nativeSpeaking) { nativeSpeaking = true; nativeActivity?.invoke(true) }
+                // A ready final has priority over an expensive speculative re-decode.
+                if (interim != null) {
+                    if (!adaptiveMediaInterim || detector.empty()) track(detector, chunk)
+                    else remember(chunk)
+                }
                 drain(detector)
+                if (!speaking && nativeSpeaking) { nativeSpeaking = false; nativeActivity?.invoke(false) }
             }
         }
     }
@@ -446,15 +523,33 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (detector.isSpeechDetected()) {
             if (liveSize == 0) { recent.forEach(::keep); liveDecodedAt = 0 }
             keep(chunk)
-            // Captions are best effort: skip while audio is waiting, so finals never fall behind.
-            if (liveSize - liveDecodedAt >= INTERIM_STEP && queued.get() < INTERIM_STEP) {
+            // Preserve final recognition. Speculative media partials only run while the audio queue is healthy.
+            val step = if (adaptiveMediaInterim) adaptiveStep else INTERIM_STEP
+            val queueLimit = if (adaptiveMediaInterim) MEDIA_QUEUE_LIMIT else INTERIM_STEP
+            if (liveSize - liveDecodedAt >= step && queued.get() < queueLimit) {
                 liveDecodedAt = liveSize
-                decode(live.copyOfRange(maxOf(0, liveSize - MAX_INTERIM), liveSize))?.let { (text, lang) ->
+                val started = System.nanoTime()
+                val result = decode(live.copyOfRange(maxOf(0, liveSize - MAX_INTERIM), liveSize))
+                if (adaptiveMediaInterim) {
+                    val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+                    // Budget roughly one third of real time for repeated partial inference.
+                    adaptiveStep = (elapsedMs * 48L).coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                }
+                if (result != null && (!adaptiveMediaInterim || result != lastInterim)) {
+                    lastInterim = result
+                    val (text, lang) = result
                     val callback = detectedInterim
                     if (callback != null) callback(text, lang) else interim?.invoke(text)
                 }
             }
-        } else liveSize = 0
+        } else {
+            liveSize = 0
+            lastInterim = null
+        }
+        remember(chunk)
+    }
+
+    private fun remember(chunk: FloatArray) {
         recent.addLast(chunk); while (recent.size > LEAD_WINDOWS) recent.removeFirst()
     }
 
@@ -470,7 +565,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private fun drain(detector: Vad) {
         while (!detector.empty()) {
             val segment = detector.front(); detector.pop()
-            liveSize = 0; liveDecodedAt = 0
+            liveSize = 0; liveDecodedAt = 0; lastInterim = null
             val (text, lang) = decode(segment.samples) ?: continue
             val begin = segment.start.toLong() * 1000 / 16000
             val callback = detectedSentence
@@ -501,6 +596,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         const val WINDOW = 512
         const val LEAD_WINDOWS = 8
         const val INTERIM_STEP = 16000
+        const val MEDIA_FIRST_STEP = 10240 // 640 ms of 16 kHz audio
+        const val MEDIA_QUEUE_LIMIT = 4000 // 250 ms of waiting audio
+        const val MEDIA_MAX_STEP = 48000 // 3 s under sustained inference load
         const val MAX_LIVE = 16000 * 12
         const val MAX_QUEUED = 16000 * 8
         const val MAX_BACKLOG = 16000 * 15
@@ -518,10 +616,13 @@ internal class StreamASR(private val context: Context, private val source: Local
     private val language: String?,
     private val sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
     private val failed: (String) -> Unit, private val completed: () -> Unit,
-    private val interim: ((String) -> Unit)? = null) : SpeechRound {
+    private val interim: ((String) -> Unit)? = null,
+    private val nativeActivity: ((Boolean) -> Unit)? = null) : SpeechRound {
     private val task = UUID.randomUUID().toString()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
+    private val workMeter = AsrWorkMeter(queued)
+    override fun timing() = workMeter.snapshot()
     @Volatile private var ended = false
     @Volatile private var finishing = false
     // Executor-thread state.
@@ -530,6 +631,11 @@ internal class StreamASR(private val context: Context, private val source: Local
     private var denoiser: OnlineSpeechDenoiser? = null
     private var fed = 0L
     private var sentenceStart = 0L
+    private var nativeVad: Vad? = null
+    private val nativeWindow = FloatArray(512)
+    private var nativeWindowSize = 0
+    private var nativeSpeaking = false
+    private var nativeActivityPublished = false
     private var partial = ""
     private var index = 0
 
@@ -538,10 +644,14 @@ internal class StreamASR(private val context: Context, private val source: Local
     override fun append(samples: FloatArray) {
         if (ended || finishing) return
         check(queued.get() + samples.size <= MAX_BACKLOG) { "기기 ASR 대기 오디오가 15초를 넘어 이번 라운드를 중지했습니다" }
-        queued.addAndGet(samples.size)
+        workMeter.enqueued(samples.size)
         executor.execute {
             queued.addAndGet(-samples.size)
-            if (!ended) attempt { prepare(); accept(checkNotNull(denoiser).run(samples, 16000).samples) }
+            if (!ended) attempt {
+                val started = System.nanoTime()
+                prepare(); accept(checkNotNull(denoiser).run(samples, 16000).samples)
+                workMeter.processed(samples.size, started)
+            }
         }
     }
     override fun finish() {
@@ -573,22 +683,44 @@ internal class StreamASR(private val context: Context, private val source: Local
         if (stream != null) return
         val model = recognizer ?: source.acquire(context).also { recognizer = it }
         if (denoiser == null) denoiser = LocalModels.denoiser(context)
+        if (nativeActivity != null && nativeVad == null) nativeVad = Vad(context.assets, VadModelConfig(
+            sileroVadModelConfig = SileroVadModelConfig("voice-models/silero-vad.onnx", minSilenceDuration = 0.5f, maxSpeechDuration = 60f),
+            sampleRate = 16000, numThreads = 1))
         stream = model.createStream().also(::configure)
     }
     private fun release() {
         stream?.release(); stream = null
+        nativeVad?.release(); nativeVad = null
         denoiser?.release(); denoiser = null
         if (recognizer != null) { recognizer = null; source.releaseUser() }
     }
 
+    private fun observeNativeActivity(samples: FloatArray) {
+        val detector = nativeVad ?: return
+        var first = 0
+        while (first < samples.size) {
+            val count = minOf(nativeWindow.size - nativeWindowSize, samples.size - first)
+            samples.copyInto(nativeWindow, nativeWindowSize, first, first + count)
+            nativeWindowSize += count; first += count
+            if (nativeWindowSize == nativeWindow.size) {
+                detector.acceptWaveform(nativeWindow); nativeWindowSize = 0
+                nativeSpeaking = detector.isSpeechDetected()
+                if (nativeSpeaking && !nativeActivityPublished) { nativeActivityPublished = true; nativeActivity?.invoke(true) }
+                while (!detector.empty()) detector.pop()
+            }
+        }
+    }
+
     private fun accept(samples: FloatArray) {
         if (samples.isEmpty()) return
+        observeNativeActivity(samples)
         val current = checkNotNull(stream); val model = checkNotNull(recognizer)
         current.acceptWaveform(samples, 16000); fed += samples.size
         while (model.isReady(current)) model.decode(current)
         val text = model.getResult(current).text.trim()
         if (text.isNotEmpty() && text != partial) { partial = text; interim?.invoke(text) }
         if (model.isEndpoint(current)) { close(text); model.reset(current); configure(current) }
+        if (!nativeSpeaking && nativeActivityPublished) { nativeActivityPublished = false; nativeActivity?.invoke(false) }
     }
     /** The language must be set before audio; set it again after each reset in case reset clears options. */
     private fun configure(stream: OnlineStream) { language?.let { stream.setOption("language", it) } }
