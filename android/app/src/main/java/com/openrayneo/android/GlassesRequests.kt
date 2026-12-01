@@ -48,7 +48,8 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
         val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1))
         main.post {
             if (token != generation || !allowed()) { trace(operation, "cancel-before-send"); operation.error = IllegalStateException("기기 연결이 전환되어 이전 작업이 취소됨"); operation.latch.countDown(); return@post }
-            trace(operation, "send", "wait=$wait")
+            trace(operation, "send", "wait=$wait" + if (protocol == 15 && type == 18 &&
+                body?.optString("cmd") in setOf("dashboard_config", "current_weather_update", "weather_update")) " cmd=${body?.optString("cmd")}" else "")
             if (wait) pending = operation
             val sender = if (overBle) writeBle else write
             try { sender(ProtocolCodec.display(protocol, sequence++ and 65535, type, body?.toString().orEmpty(),
@@ -83,6 +84,13 @@ internal class GlassesRequests(private val main: Handler, private val write: (By
         if (frame.protocol !in setOf(0x0f, 0x16, 0x14, 0x0e, 0x09)) return
         val message = ProtocolCodec.message(frame.payload)
         val body = message.json?.let(::JSONObject) ?: return
+        // Observe exact weather commands without assuming the direction/type of requests.
+        // Do not log location, coordinates, city IDs or raw payload.
+        if (frame.protocol == 0x0f && body.optString("cmd") in setOf(
+                "dashboard_config", "current_weather_update", "weather_update", "current_weather_request", "weather_request")) {
+            val value = body.optJSONObject("payload")?.opt("value") as? Number
+            runCatching { diagnostic("weather-rx route=$source type=${message.type} cmd=${body.optString("cmd")} value=${value ?: "missing"}") }
+        }
         observe(frame.protocol, message.type, body)
         val current = pending ?: return
         if (current.protocol == frame.protocol) {
