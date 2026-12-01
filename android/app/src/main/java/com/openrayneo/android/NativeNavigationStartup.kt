@@ -11,6 +11,34 @@ import java.util.UUID
  * sending guidance or a map. A separately consented, stationary START/READY/END
  * diagnostic may test session negotiation without sending route data. */
 internal object NativeNavigationStartup {
+    /** A real configured or prepared provider plus current-link registry write.
+     * The peer's START_REPLY remains the only evidence of admission. */
+    fun hostRegistered(source: Boolean, written: Boolean, pending: Boolean, dirty: Boolean) =
+        source && written && !pending && !dirty
+
+    internal class WriteDeadline {
+        companion object {
+            const val WRITE_MS = 15_000L
+            const val REPLY_MS = 5_000L
+        }
+        enum class Expiry { WRITE, REPLY }
+        private var queuedAt: Long? = null
+        private var writtenAt: Long? = null
+        fun submitted(now: Long) {
+            check(queuedAt == null)
+            queuedAt = now
+        }
+        fun written(now: Long) {
+            check(queuedAt != null && writtenAt == null)
+            writtenAt = now
+        }
+        fun expired(now: Long): Expiry? {
+            val sent = writtenAt
+            if (sent != null) return if (now - sent >= REPLY_MS) Expiry.REPLY else null
+            val queued = queuedAt ?: return null
+            return if (now - queued >= WRITE_MS) Expiry.WRITE else null
+        }
+    }
     /** Close an existing matching peer SID, not a fabricated successful start.
      * Stock 0x105c91d2 -> 0x10740ea4 validates current SID and normal end reason.
      * No peer acknowledgement is implied by writing this packet. */
