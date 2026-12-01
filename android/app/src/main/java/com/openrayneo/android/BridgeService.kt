@@ -1693,6 +1693,9 @@ internal class BridgeService : Service() {
                 if (previous.link.phase != state.link.phase) diagnosticEvent("link-phase", "from=${previous.link.phase.name} to=${state.link.phase.name} recovery=${state.link.reconnectWaiting}")
                 if (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING) {
                     initialAssistantWake = null
+                    // A hold belongs to the connection that received it.
+                    linkEpoch++
+                    earlyMenuQueue.linkChanged(linkEpoch)
                     clearEarlyNativeMenu("new connection")
                     nativeSubtitleRequests.clear()
                     nativeHintRequests.clear()
@@ -1776,6 +1779,9 @@ internal class BridgeService : Service() {
                         // callback must not cross an authenticated link change.
                         nativeNavCoreReadbackFinished = true
                         negotiateNativeNavigation()
+                        // Initialization is over: a held menu start must be decided now,
+                        // not left until its window ends.
+                        main.post { deliverEarlyNativeMenu() }
                     } }.onFailure { onLog("연결 초기화 시작 실패") }
                     deliverInitialAssistantWake()
                     main.post { deliverEarlyNativeMenu() }
@@ -3242,58 +3248,94 @@ internal class BridgeService : Service() {
 
     fun startCaption() = startRealtimeCaption(RealtimeCaptionRequest.AmbientOriginal)
 
-    // Hold only a parsed, explicit current-link start while transport or the
-    // first microphone readback is pending. No pre-auth frames, audio, replay
-    // across generations, implicit permission, or automatic session restart.
-    private data class EarlyNativeMenu(val frame: ProtocolCodec.Frame, val source: String, val sid: String, val at: Long)
+    // Hold only a parsed, explicit current-link start until the link is FULL and
+    // this connection has reported the microphone privacy switch. The hold is
+    // bounded by the settings read that carries that flag, not by an arbitrary
+    // delay, and its end is always reported with the fact that was missing.
+    // No pre-auth frames, audio, replay across connections, implicit permission,
+    // or automatic session restart.
+    private data class EarlyNativeMenu(val frame: ProtocolCodec.Frame, val source: String, val request: EarlyMenuRequest)
     private var earlyNativeMenu: EarlyNativeMenu? = null
+    private val earlyMenuQueue = EarlyNativeMenuQueue()
+    private var linkEpoch = 0L
+
+    private fun pendingMicFlag(): Boolean? =
+        deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")
+
+    private fun nativeMenuBusy(): Boolean =
+        state.intent != DisplayIntent.Idle || state.session != null || voiceTransport.nativeActive ||
+            conversations.state.running || conversations.state.stopping || translator.active || mediaCaptionState.busy ||
+            prompterReserved || deviceSettings.state.initialization.recorder.occupied
+
     private fun clearEarlyNativeMenu(reason: String) {
         val pending = earlyNativeMenu ?: return
         earlyNativeMenu = null
-        diagnosticEvent("native-gate", "protocol=${pending.frame.protocol} pending-start cleared=$reason")
+        earlyMenuQueue.cancel()
+        diagnosticEvent("native-gate", "protocol=${pending.request.protocol} pending-start cleared=$reason")
     }
     private fun deliverEarlyNativeMenu() {
         val pending = earlyNativeMenu ?: return
-        if (destroyed || !foreground || state.disconnecting ||
-            state.link.phase !in setOf(LinkPhase.CONNECTING, LinkPhase.FULL) ||
-            SystemClock.elapsedRealtime() - pending.at >= 1_500L) {
-            clearEarlyNativeMenu("expired or link changed"); return
+        val step = earlyMenuQueue.step(EarlyMenuFacts(
+            epoch = linkEpoch,
+            live = !destroyed && foreground && !state.disconnecting &&
+                state.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.FULL),
+            linkFull = state.link.phase == LinkPhase.FULL,
+            mic = pendingMicFlag(),
+            busy = nativeMenuBusy(),
+            initializationSettled = deviceSettings.state.readback !in setOf(DeviceReadback.NONE, DeviceReadback.PENDING),
+            now = SystemClock.elapsedRealtime()))
+        if (step !is EarlyMenuStep.Hold) earlyNativeMenu = null
+        when (step) {
+            is EarlyMenuStep.Admit -> {
+                val waited = SystemClock.elapsedRealtime() - step.request.receivedAt
+                diagnosticEvent("native-gate", "protocol=${pending.frame.protocol} pending-start dispatch after ${waited}ms")
+                // Re-enter the normal admission path; all recorder/display/model and
+                // capture ownership checks still apply.
+                handleNativeMenuFrame(pending.frame, pending.source)
+            }
+            is EarlyMenuStep.Refuse -> {
+                val label = earlyMenuRefusalLabel(step.reason)
+                noteNativeMenu(step.request.protocol, label)
+                onLog(label + " · " + step.request.source + " 요청 " +
+                    ((SystemClock.elapsedRealtime() - step.request.receivedAt) / 1_000) + "초 대기 후 처리하지 않음")
+                diagnosticEvent("native-gate", "protocol=${step.request.protocol} pending-start refused=${step.reason}")
+            }
+            else -> Unit
         }
-        if (state.link.phase != LinkPhase.FULL) return
-        val mic = deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")
-        if (mic == null) return
-        earlyNativeMenu = null
-        if (!mic) {
-            noteNativeMenu(pending.frame.protocol, "시작 보류 · 안경 마이크 꺼짐")
-            return
-        }
-        // Re-enter the normal admission path; all recorder/display/model and
-        // capture ownership checks still apply.
-        diagnosticEvent("native-gate", "protocol=${pending.frame.protocol} pending-start dispatch")
-        handleNativeMenuFrame(pending.frame, pending.source)
     }
     private fun deferEarlyNativeMenu(frame: ProtocolCodec.Frame, source: String, sid: String): Boolean {
         if (destroyed || !foreground || state.disconnecting ||
             state.link.phase !in setOf(LinkPhase.CONNECTING, LinkPhase.FULL)) return false
-        val mic = deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")
-        if (mic == false || (state.link.phase == LinkPhase.FULL && mic == true)) return false
         if (state.link.phase == LinkPhase.CONNECTING && source != "BLE") return false
-        if (state.intent != DisplayIntent.Idle || state.session != null || voiceTransport.nativeActive ||
-            conversations.state.running || conversations.state.stopping || translator.active || mediaCaptionState.busy ||
-            prompterReserved || deviceSettings.state.initialization.recorder.occupied) return false
+        val mic = pendingMicFlag()
+        // A reported off switch is refused by the normal path with its own message;
+        // the flag this hold exists for is the one that has not been read yet.
+        if (mic == false || (state.link.phase == LinkPhase.FULL && mic == true)) return false
+        if (nativeMenuBusy()) return false
+        val step = earlyMenuQueue.offer(EarlyMenuRequest(frame.protocol, sid, source, linkEpoch, SystemClock.elapsedRealtime()))
+        if (step is EarlyMenuStep.Refuse) {
+            // This connection already ended this SID with a refusal; answer at once instead of
+            // holding the same request for another full window.
+            val label = earlyMenuRefusalLabel(step.reason)
+            noteNativeMenu(frame.protocol, label)
+            onLog(label + " · " + source + " 동일 요청 재수신")
+            return true
+        }
+        val held = (step as? EarlyMenuStep.Hold)?.request ?: return false
         val prior = earlyNativeMenu
-        if (prior != null && prior.frame.protocol == frame.protocol && prior.sid == sid) return true // Do not extend the lifetime on retransmission.
-        clearEarlyNativeMenu("new menu request")
+        if (prior != null && prior.request.protocol == held.protocol && prior.request.sid == held.sid &&
+            prior.request.epoch == held.epoch) return true // Do not extend the window on retransmission.
+        if (prior != null) diagnosticEvent("native-gate", "protocol=${prior.request.protocol} pending-start replaced by new request")
+        earlyNativeMenu = EarlyNativeMenu(frame, source, held)
         initialAssistantWake = null
-        val pending = EarlyNativeMenu(frame, source, sid, SystemClock.elapsedRealtime())
-        earlyNativeMenu = pending
-        noteNativeMenu(frame.protocol, "시작 요청 수신 · 현재 연결/마이크 확인 대기")
+        noteNativeMenu(frame.protocol, "시작 요청 접수 · 연결/마이크 확인 대기")
+        // Re-evaluate exactly at the end of the window so whatever is still missing is
+        // reported to the user instead of the request being dropped in silence.
         main.postDelayed({
-            if (earlyNativeMenu === pending) {
-                clearEarlyNativeMenu("expired")
-                noteNativeMenu(frame.protocol, "시작 보류 · 초기 연결/마이크 확인 시간 초과")
-            }
-        }, 1_500L)
+            val current = earlyNativeMenu
+            if (current != null && current.request.epoch == held.epoch && current.request.protocol == held.protocol &&
+                current.request.sid == held.sid) deliverEarlyNativeMenu()
+        }, earlyMenuQueue.holdWindowMs)
         return true
     }
 
@@ -3306,10 +3348,10 @@ internal class BridgeService : Service() {
         if (message.type == 3) {
             val pending = earlyNativeMenu
             val body = runCatching { JSONObject(message.json ?: "") }.getOrNull()
-            if (pending != null && pending.frame.protocol == frame.protocol && body != null && body.optString("sid") == pending.sid &&
+            if (pending != null && pending.frame.protocol == frame.protocol && body != null && body.optString("sid") == pending.request.sid &&
                 body.optInt("reason_code", -1) in setOf(1, 2, 3, 4, 5, 6, 7, 10, 11, 14)) {
                 val cancelled = if (frame.protocol == 0x13) nativeSubtitleRequests else nativeHintRequests
-                cancelled.add(pending.sid)
+                cancelled.add(pending.request.sid)
                 if (cancelled.size > 64) cancelled.remove(cancelled.first())
                 clearEarlyNativeMenu("peer ended")
                 return true
@@ -3362,7 +3404,8 @@ internal class BridgeService : Service() {
                 !reconnectCapture.pending && !migration.state.busy && wakeRequest == null && !agent.running && !codex.running &&
                 !speechOutput.speaking && !translator.mediaTranslation.state.preparing) { "다른 화면·기록·AI 작업 진행 중" }
             stage = "microphone"
-            check(deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true) { "안경 마이크 허용 상태 미확인" }
+            val mic = pendingMicFlag()
+            check(mic == true) { nativeMenuMicLabel(mic) }
             stage = "session-start"
             val config = settings.read()
             cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery()
@@ -3380,7 +3423,7 @@ internal class BridgeService : Service() {
             if (state.session?.nativeSubtitle?.sid == request.sid) {
                 translator.stop(); dispatch(GlassesEvent.PauseDisplay)
             } else if (starting && translator.active) translator.stop()
-            noteNativeMenu(0x13, "시작 보류 · 연결/마이크/기능 준비 확인")
+            noteNativeMenu(0x13, "시작 보류 · " + (error.message ?: "연결/마이크/기능 준비 확인"))
             onLog("안경 자막 시작 보류: " + (error.message ?: "준비 상태 확인 필요"))
         }
         return true
@@ -3416,7 +3459,8 @@ internal class BridgeService : Service() {
                 wakeRequest == null && !agent.running && !codex.running && !speechOutput.speaking &&
                 !translator.mediaTranslation.state.preparing) { "다른 화면·기록·AI 작업 진행 중" }
             stage = "microphone"
-            check(deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true) { "안경 마이크 허용 상태 미확인" }
+            val mic = pendingMicFlag()
+            check(mic == true) { nativeMenuMicLabel(mic) }
             stage = "ai-model"
             check(aiReady()) { "선택한 AI 모델 연결을 확인하세요" }
             stage = "focus"
@@ -3444,7 +3488,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("native-gate", "protocol=0x17 blockedAt=$stage phase=${state.link.phase.name} foreground=$foreground mic=${deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")}")
             if (pendingNativeHint?.sid == request.sid) pendingNativeHint = null
             if (starting && conversations.state.running && conversations.state.source == ConversationSource.REALTIME) conversations.stop()
-            noteNativeMenu(0x17, "시작 보류 · 연결/마이크/AI 준비 확인")
+            noteNativeMenu(0x17, "시작 보류 · " + (error.message ?: "연결/마이크/AI 준비 확인"))
             onLog("안경 AI 힌트 시작 보류: " + (error.message ?: "준비 상태 확인 필요"))
         }
         return true
