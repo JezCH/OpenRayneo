@@ -1461,9 +1461,12 @@ internal class BridgeService : Service() {
             bleHostCapabilityWritten = { if (!destroyed) nativeHostCapabilityDirty = true },
             linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) })
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
-        requests.diagnostic = { detail -> diagnosticEvent("request-wire", detail) }
+        requests.diagnostic = { detail -> diagnosticEvent(if (detail.startsWith("weather-rx ") || detail.contains("weatherCmd=")) "weather-wire" else "request-wire", detail) }
         deviceSettings = GlassesDeviceSettings(requests, ::notifyUI)
-        content = CompanionContent(this, requests, { connection.resolvedClassicAddress?.takeIf { state.link.phase == LinkPhase.FULL } }, ::notifyUI)
+        content = CompanionContent(this, requests, { connection.resolvedClassicAddress?.takeIf { state.link.phase == LinkPhase.FULL && !state.disconnecting } }, ::notifyUI) {
+            !destroyed && !state.disconnecting && state.intent == DisplayIntent.Idle && state.session == null &&
+                !conversations.state.running && !translator.active && !voiceTransport.nativeActive
+        }
         teleprompter = TeleprompterLibrary(this, requests, ::notifyUI) {
             !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting && state.intent == DisplayIntent.Idle &&
                 state.session == null && !conversations.state.running && !translator.active && !voiceTransport.nativeActive

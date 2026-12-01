@@ -314,9 +314,9 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 val configured = state.dashboard?.optJSONObject("widgets_data")?.optJSONObject("weather")?.optJSONArray("location_ids")
                 val existing = if (configured == null) emptyList() else List(configured.length()) { configured.optString(it) }.filter { it.isNotBlank() }
                 val unbound = existing.filter { id -> state.weatherBindings.none { it.optString("slot") == id } }
-                var selectedSlot by remember(existing, unbound) { mutableStateOf(unbound.firstOrNull().orEmpty()) }
+                var selectedSlot by remember(existing, unbound) { mutableStateOf("") }
                 if (existing.isNotEmpty()) {
-                    Note("기존 도시를 유지하려면 안경의 도시 ID와 검색 도시를 연결하세요. 신규 추가는 별도 선택입니다.")
+                    Note(if (unbound.isNotEmpty()) "기존 도시 ${unbound.size}개가 연결되지 않았습니다. 기존 도시를 직접 선택한 뒤 해당 지역을 검색하세요." else "기존 도시를 선택해 변경하거나 새 도시를 추가하세요.")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selectedSlot.isEmpty(), { selectedSlot = "" }, label = { Text("새 도시") })
                         existing.forEachIndexed { index, id ->
@@ -382,5 +382,12 @@ private fun DashboardLayoutEditor(model: AppModel) {
         }
     }
     Note("날씨는 먼저 날씨 탭에서 도시를 설정하세요. 세계 시계는 휴대폰의 현재 시간대를 사용합니다. 기존 주식·메일 위젯은 유지되며 데이터 소스는 원래 설정을 따릅니다.")
-    ToolButton(onClick = { model.attempt { model.service().content.run { model.service().content.layout(mode, widgets) } } }, enabled = enabled) { Text("홈 레이아웃 적용") }
+    ToolButton(onClick = { model.attempt {
+        val content = model.service().content
+        val addedWeather = 1 in widgets && 1 !in config.optJSONArray("widgets").ints()
+        content.runWithResult({ content.layout(mode, widgets) }) { result ->
+            if (addedWeather && result.getOrNull()?.optBoolean("readBack") == true && content.state.weatherBindings.isNotEmpty())
+                content.syncWeather(home = false)
+        }
+    } }, enabled = enabled) { Text("홈 레이아웃 적용") }
 }
