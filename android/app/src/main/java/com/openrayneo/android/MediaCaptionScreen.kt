@@ -2,6 +2,9 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
@@ -14,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
@@ -201,10 +205,10 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 if (capture.phase == MediaCapturePhase.ERROR) Note("최근 미디어 종료: " + capture.detail)
                 if (!ambient) {
                     SectionLabel("재생음 수집 방식")
-                    listOf(MediaCaptionBackend.SHIZUKU to "화면 공유 없음 · Shizuku (실험)",
-                        MediaCaptionBackend.PROJECTION to "추가 앱 없음 · Android 시스템 승인").forEach { (mode, label) ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(backend == mode.name, { backend = mode.name }, enabled = editable); Text(label)
+                    Column(Modifier.selectableGroup()) {
+                        listOf(MediaCaptionBackend.SHIZUKU to "화면 공유 없음 · Shizuku (실험)",
+                            MediaCaptionBackend.PROJECTION to "추가 앱 없음 · Android 시스템 승인").forEach { (mode, label) ->
+                            CaptionRadioRow(label, backend == mode.name, editable) { backend = mode.name }
                         }
                     }
                     if (backend == MediaCaptionBackend.PROJECTION.name)
@@ -229,24 +233,23 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         } }
         if (!active) item { ContentCard {
             SectionLabel("음성 입력")
-            listOf("ambient" to "주변 대화 · 안경 마이크", "media" to "휴대폰 재생음 · 영상·게임·음악").forEach { (key, label) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(inputKey == key, { input = key; if (key != "ambient" && output == "translated") output = "korean" }, enabled = editable); Text(label)
+            Column(Modifier.selectableGroup()) {
+                listOf("ambient" to "주변 대화 · 안경 마이크", "media" to "휴대폰 재생음 · 영상·게임·음악").forEach { (key, label) ->
+                    CaptionRadioRow(label, inputKey == key, editable) {
+                        input = key; if (key != "ambient" && output == "translated") output = "korean"
+                    }
                 }
             }
             SectionLabel("자막 출력")
-            (listOf("korean" to "한국어 자막 · 자동 번역", "original" to "원문 자막") + if (ambient) listOf("translated" to "한영 양방향 번역") else emptyList()).forEach { (key, label) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(output == key, { output = key }, enabled = editable); Text(label)
+            Column(Modifier.selectableGroup()) {
+                (listOf("korean" to "한국어 자막 · 자동 번역", "original" to "원문 자막") + if (ambient) listOf("translated" to "한영 양방향 번역") else emptyList()).forEach { (key, label) ->
+                    CaptionRadioRow(label, output == key, editable) { output = key }
                 }
             }
             if (!ambient) {
                 Note("오디오 권한: " + if (audioGranted) "허용됨" else "미허용")
                 Note("오디오 권한 허용만으로 자막은 시작되지 않습니다.")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(enhancePlayback, { enhancePlayback = it }, enabled = editable)
-                    Text("배경음 감소")
-                }
+                CaptionCheckboxRow("배경음 감소", enhancePlayback, editable) { enhancePlayback = it }
                 Note("강연·뉴스처럼 깨끗한 재생음은 끄면 원본 PCM을 바로 인식합니다. 음악·효과음이 큰 영상은 켜서 비교하세요.")
                 if (backend == MediaCaptionBackend.SHIZUKU.name) Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
             }
@@ -266,10 +269,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 }
                 if (sourceLanguage == "ko") {
                     SectionLabel("한국어 스트리밍 모델 비교")
-                    KoreanMediaModel.entries.forEach { candidate ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(koreanModel == candidate.name, { koreanModel = candidate.name }, enabled = editable)
-                            Text(candidate.label)
+                    Column(Modifier.selectableGroup()) {
+                        KoreanMediaModel.entries.forEach { candidate ->
+                            CaptionRadioRow(candidate.label, koreanModel == candidate.name, editable) { koreanModel = candidate.name }
                         }
                     }
                     selectedTrial?.let { local ->
@@ -287,10 +289,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             if ((ambient && output == "korean") || (!ambient && translated)) {
                 if (ambient || sourceLanguage == "auto") Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
                 if (!ambient && sourceLanguage == "auto") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(twoPass, { twoPass = it }, enabled = editable)
-                        Text("고속 2단계 인식 (실험)")
-                    }
+                    CaptionCheckboxRow("고속 2단계 인식 (실험)", twoPass, editable) { twoPass = it }
                     if (twoPass) {
                         val local = LocalModels.nemotron
                         if (!local.installed(context) || local.downloading) ToolOutlinedButton(
@@ -304,9 +303,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
 
             } else if (ambient && translated) {
                 SectionLabel("번역 엔진")
-                listOf("bundled" to "앱 내장 · 오프라인", "external" to "외부 로컬 서버 (고급)", "cloud" to "기존 AI 번역 (고급)").forEach { (key, label) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(engine == key, { engine = key }, enabled = editable); Text(label)
+                Column(Modifier.selectableGroup()) {
+                    listOf("bundled" to "앱 내장 · 오프라인", "external" to "외부 로컬 서버 (고급)", "cloud" to "기존 AI 번역 (고급)").forEach { (key, label) ->
+                        CaptionRadioRow(label, engine == key, editable) { engine = key }
                     }
                 }
                 if (engine == "external") {
@@ -362,5 +361,34 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             confirmButton = { TextButton(onClick = { confirm = null; prepareAndBegin(item) },
                 enabled = !active && linked && problem == null && item == request) { Text("동의하고 시작") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("취소") } })
+    }
+}
+
+/** The full label is one semantic, keyboard- and touch-operable choice. */
+@Composable
+private fun CaptionRadioRow(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RadioButton(selected = selected, onClick = null, enabled = enabled)
+        Text(label, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun CaptionCheckboxRow(label: String, checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+        Text(label, modifier = Modifier.weight(1f))
     }
 }
