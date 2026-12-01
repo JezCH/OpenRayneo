@@ -11,8 +11,13 @@ import org.json.JSONObject
 /** Single transport contract for all app-owned remote text inference.
  * The immutable profile belongs to the caller's selected model. No fallback. */
 internal object SelectedModelTransport {
-    data class Answer(val text: String, val reportedModel: String?)
+    data class Answer(val text: String, val reportedModel: String?, val usage: FreeModelAdmission.Usage? = null)
     private const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
+    // A free route has no output cap of its own yet, so the reservation carries an expected
+    // answer size. It is a budget guard, not a request parameter: unsupported provider
+    // parameters would turn a working free route into HTTP 400.
+    private const val EXPECTED_ANSWER_TOKENS = 512
+    private val admission = FreeModelAdmission()
 
     fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request {
         if (profile.id == AiModelSelection.CHATGPT_PLAN) {
@@ -24,9 +29,19 @@ internal object SelectedModelTransport {
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         }
         val body = JSONObject().put("model", profile.model).put("stream", false).put("messages", messages)
-        return Request.Builder().url(MobileModelEndpoint.resolve(profile.url, profile.key))
+        // 0-won admission: a free provider's published request/token budget is reserved before
+        // the request leaves the phone, and a blocked supply chain is refused here. Every other
+        // endpoint returns Unmanaged and keeps the previous behaviour exactly.
+        val route = admission.route(profile.id, profile.url, profile.model)
+        val reservation = when (val outcome = admission.admit(route, body.toString(), EXPECTED_ANSWER_TOKENS)) {
+            is FreeModelAdmission.Outcome.Refused -> error(outcome.message)
+            is FreeModelAdmission.Outcome.Managed -> outcome.reservation
+            FreeModelAdmission.Outcome.Unmanaged -> null
+        }
+        val builder = Request.Builder().url(MobileModelEndpoint.resolve(profile.url, profile.key))
             .apply { if (profile.key.isNotBlank()) header("Authorization", "Bearer ${profile.key}") }
-            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        if (reservation != null) builder.tag(FreeModelAdmission.Reservation::class.java, reservation)
+        return builder.post(body.toString().toRequestBody("application/json".toMediaType())).build()
     }
 
     fun read(response: Response): Answer {
@@ -34,15 +49,38 @@ internal object SelectedModelTransport {
             check(response.isSuccessful) { "ChatGPT 구독 응답 실패 (HTTP ${response.code})" }
             return readSubscription(checkNotNull(response.body).source())
         }
-        check(response.isSuccessful) { "선택 모델 응답 실패 (HTTP ${response.code})" }
+        val route = admission.routeForHost(response.request.url.host)
+        if (!response.isSuccessful) {
+            val reason = admission.noteFailure(route, response.code,
+                runCatching { response.header("Retry-After")?.trim()?.toLong() }.getOrNull())
+            // Keep the fixed prefix DshRelay maps to a diagnostic category, and add only the
+            // operational next step - never a provider body, URL, key or conversation text.
+            check(false) { failureMessage(response.code, reason) }
+        }
         val source = checkNotNull(response.body).source()
         check(!source.request(MAX_RESPONSE_BYTES + 1)) { "AI 응답 길이 초과" }
         val body = JSONObject(source.readUtf8())
+        val usage = body.optJSONObject("usage")?.let { row ->
+            FreeModelAdmission.Usage(
+                if (row.has("prompt_tokens")) row.optInt("prompt_tokens") else null,
+                if (row.has("completion_tokens")) row.optInt("completion_tokens") else null
+            )
+        }
+        admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), usage)
         val choice = body.getJSONArray("choices").getJSONObject(0)
         check(choice.optString("finish_reason") == "stop") { "AI 답변 미완료" }
         return Answer(choice.getJSONObject("message").getString("content").trim().ifBlank { error("빈 AI 답변") },
-            body.optString("model").takeIf { it.isNotBlank() })
+            body.optString("model").takeIf { it.isNotBlank() }, usage)
     }
+
+    private fun failureMessage(status: Int, reason: String?): String =
+        "선택 모델 응답 실패 (HTTP $status)" + when (reason) {
+            "too-large" -> " · 무료 모델이 요청 크기를 거절했습니다. 문맥을 줄여 다시 시도하세요"
+            "cooling-down" -> " · 무료 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요"
+            "payment" -> " · 무료 제공자가 결제를 요구합니다. 호출하지 않습니다"
+            "auth" -> " · 무료 모델 인증을 확인하세요"
+            else -> ""
+        }
 
     /** The subscription route is deliberately isolated from paid Chat Completions.
      * No paid service tier, unsupported parameters, tools, or stored response IDs. */
