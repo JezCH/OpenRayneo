@@ -4527,7 +4527,7 @@ internal class BridgeService : Service() {
         PhoneNotificationForwarding.reset()
         resetAmbientWake(); cancelNativeChat(clearHistory = true)
         wakeGeneration++; wakeRequest?.let(agent.harness::cancelRequest); wakeRequest = null
-        migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); content.close(); display.reset(); audio.close(); voiceAudio.close(); supervisor.close()
+        migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); voiceAudio.close(); supervisor.close()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

@@ -24,6 +24,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     // Read-only recorder (0x0e) re-reads for this connection; main-thread bookkeeping only.
     private var recorderAttempts = 0
     private var recorderReadbackScheduled = false
+    private var closed = false
     /** Two independent, correlated business replies from this connection.
      * A rejected or timed-out read does not make the transport disconnect,
      * and a successful socket write does not become device-readback success. */
@@ -95,13 +96,14 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     /** Ask once more, read-only, while the glasses' own recorder state is unread.
      * Bounded by [RecorderReadbackPolicy]; a confirmed state ends the sequence. */
     fun refreshRecorderIfUnconfirmed() {
-        if (recorderReadbackScheduled) return
+        if (closed || recorderReadbackScheduled) return
         val delay = RecorderReadbackPolicy.nextDelayMs(state.initialization.recorder, recorderAttempts) ?: return
         recorderReadbackScheduled = true
         main.postDelayed({
             if (state.initialization.recorder.confirmed) { recorderReadbackScheduled = false; return@postDelayed }
             recorderAttempts++
-            queryRecorderState()
+            // The service may have been destroyed while this delay was pending.
+            runCatching { queryRecorderState() }
         }, delay)
     }
 
@@ -135,6 +137,11 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         recorderAttempts = 0; recorderReadbackScheduled = false
         main.removeCallbacksAndMessages(null)
         changed()
+    }
+    /** Service teardown: no pending readback may touch a closed request queue. */
+    fun close() {
+        closed = true; recorderReadbackScheduled = false
+        main.removeCallbacksAndMessages(null)
     }
     private fun readAll() {
         checkNotNull(readLauncherSnapshot(1, "request_general_status", "generalStatus")) { "안경 상태 회신 없음" }
