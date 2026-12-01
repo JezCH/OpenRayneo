@@ -28,6 +28,9 @@ internal data class LocalMediaTranslationState(
     val completed: Long = 0,
     val skipped: Long = 0,
     val lastMs: Long? = null,
+    val lastQueueMs: Long? = null,
+    val peakQueueMs: Long = 0,
+    val lastTotalMs: Long? = null,
 ) {
     val preparing get() = phase in setOf(LocalMediaTranslationPhase.VERIFYING, LocalMediaTranslationPhase.DOWNLOADING,
         LocalMediaTranslationPhase.LOADING, LocalMediaTranslationPhase.CANCELLING)

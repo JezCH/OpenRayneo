@@ -4319,7 +4319,13 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} coreRead=${nativeNavCoreReadbackFinished} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
             diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} media=${mediaCaptionState.phase} mediaPCM=${mediaCaptionState.samples > 0} mediaFinal=${translator.mediaFinalCount > 0}", true)
-            if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
+            if (mediaCaptionState.busy) {
+                diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
+                if (mediaCaptionState.options.translateToKorean) {
+                    val mt = translator.mediaTranslation.state
+                    diagnosticEvent("media-mt-timing", "route=${mt.language} phase=${mt.phase} completed=${mt.completed} skipped=${mt.skipped} queueMs=${mt.lastQueueMs ?: -1} computeMs=${mt.lastMs ?: -1} totalMs=${mt.lastTotalMs ?: -1} peakQueueMs=${mt.peakQueueMs}", true)
+                }
+            }
             diagnosticEvent("ai", "phoneRunning=${agent.running} computerRunning=${codex.running} voicePending=$voiceAiPending hintPending=${pendingNativeHint != null} stream=${realtimeStreamId != null} preview=${realtimePreviewRequest != 0L} answerPresent=${state.answer != null}", true)
         }
     }

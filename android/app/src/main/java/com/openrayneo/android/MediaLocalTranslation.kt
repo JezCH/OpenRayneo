@@ -131,7 +131,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     fun begin(id: String, language: String) {
         check(!closed && state.readyFor(language) && activeSession == null) { "내장 번역 모델을 먼저 준비하세요" }
         synchronized(lock) { activeSession = id }
-        publish(state.copy(completed = 0, skipped = 0, lastMs = null, detail = if (language == MediaTranslationRoute.BILINGUAL) "내장 한영 통역 대기" else "한국어 번역 대기"))
+        publish(state.copy(completed = 0, skipped = 0, lastMs = null, lastQueueMs = null, peakQueueMs = 0, lastTotalMs = null, detail = if (language == MediaTranslationRoute.BILINGUAL) "내장 한영 통역 대기" else "한국어 번역 대기"))
     }
 
     /** Main thread. Bounded pending work; never publish an old lease. */
@@ -220,6 +220,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
                 }
             }
             val started = SystemClock.elapsedRealtime()
+            val queueMs = (started - job.queuedAt).coerceAtLeast(0L)
             val result = runCatching {
                 val cached = lastDraft?.takeIf { !job.draft && it.id == job.id && it.steps == job.steps && it.text == job.text }
                 if (!job.draft) lastDraft = null
@@ -260,7 +261,8 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
                     publish(state.copy(phase = LocalMediaTranslationPhase.ERROR, detail = "내장 번역 오류 · 원문 표시 유지, 모델 다시 준비 필요"))
                 }
                 if (activeSession == job.id && !cancelled) {
-                    if (result.isSuccess && !job.draft) publish(state.copy(completed = state.completed + 1, lastMs = elapsed, detail = if (state.language == MediaTranslationRoute.BILINGUAL) "기기 내장 한영 통역" else "기기 내장 한국어 번역"))
+                    if (result.isSuccess && !job.draft) publish(state.copy(completed = state.completed + 1, lastMs = elapsed,
+                        lastQueueMs = queueMs, peakQueueMs = maxOf(state.peakQueueMs, queueMs), lastTotalMs = queueMs + elapsed, detail = if (state.language == MediaTranslationRoute.BILINGUAL) "기기 내장 한영 통역" else "기기 내장 한국어 번역"))
                     job.callback(result)
                 }
                 for (waiting in abandoned) {

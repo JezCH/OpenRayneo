@@ -180,7 +180,8 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     if (details) {
                         Note("PCM ${capture.samples / 16000}초 · ASR 미수용 ${capture.dropped}샘플 · 첫 PCM ${capture.firstPcmMs ?: "대기"} ms")
                         Note("ASR 입력 수락 ${(capture.samples - capture.dropped).coerceAtLeast(0) / 16000}초 · " + s.mediaAsrStatus)
-                        Note(mt.detail + " · 생략 ${mt.skipped}문장 · 번역 지연 ${mt.lastMs ?: "대기"} ms")
+                        Note(mt.detail + " · 생략 ${mt.skipped}문장")
+                        if (capture.options.translateToKorean) Note("최근 완료 번역: 대기 ${mt.lastQueueMs ?: "—"} · 연산 ${mt.lastMs ?: "—"} · 합계 ${mt.lastTotalMs ?: "—"} ms / 최대 대기 ${mt.peakQueueMs} ms")
                     }
                 }
                 ToolButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } },
