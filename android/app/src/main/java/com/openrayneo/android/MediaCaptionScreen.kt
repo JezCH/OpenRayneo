@@ -46,7 +46,8 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
-    var backend by rememberSaveable { mutableStateOf(MediaCaptionBackend.SHIZUKU.name) }
+    // The ordinary Android route must not require an extra app. The shell route is opt-in only.
+    var backend by rememberSaveable(key = "mediaBackendChoiceV2") { mutableStateOf(MediaCaptionBackend.PROJECTION.name) }
     var shellStatus by remember { mutableStateOf(ShizukuPlayback.status()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -87,7 +88,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         localKey.trim() == model.config.optString("offlineTranslationKey")
     val problem = if (active || mt.preparing) null else if (!linked) "먼저 안경을 완전히 연결하세요"
         else if (request is RealtimeCaptionRequest.Media && !audioGranted) "먼저 오디오 권한을 별도로 허용하세요"
-        else if (request is RealtimeCaptionRequest.Media && request.options.backend == MediaCaptionBackend.SHIZUKU && shellStatus != ShizukuPlayback.Status.READY) "화면 공유 없는 재생음 권한을 먼저 준비하세요"
+        else if (request is RealtimeCaptionRequest.Media && request.options.backend == MediaCaptionBackend.SHIZUKU && shellStatus != ShizukuPlayback.Status.READY) shellStatus.detail
         else if (request is RealtimeCaptionRequest.AmbientTranslation && request.local && !prepared) "저장된 로컬 번역 모델 연결을 먼저 확인하세요"
         else runCatching { model.service().checkRealtimeCaption(request, requirePrepared = false) }
             .exceptionOrNull()?.let { it.message ?: "자막 시작 조건 확인 실패" }
@@ -125,7 +126,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     }
     val labels = listOf("auto" to "자동 감지", "en" to "영어", "ja" to "일본어", "zh" to "중국어", "ko" to "한국어")
     val startLabel = when (request) {
-        is RealtimeCaptionRequest.Media -> if (translated) "재생음 한국어 자막 시작" else "재생음 원문 자막 시작"
+        is RealtimeCaptionRequest.Media -> (if (translated) "재생음 한국어 자막 시작" else "재생음 원문 자막 시작") + if (request.options.backend == MediaCaptionBackend.PROJECTION) " · 시스템 승인" else ""
         RealtimeCaptionRequest.AmbientKorean -> "주변 대화 한국어 자막 시작"
         RealtimeCaptionRequest.AmbientOriginal -> "주변 대화 원문 자막 시작"
         is RealtimeCaptionRequest.AmbientTranslation -> "한영 양방향 통역 시작"
@@ -170,6 +171,21 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 Note("휴대폰에서 직접 시작 · 안경 메뉴를 별도로 누를 필요가 없습니다.")
                 Note(if (ambient) "선택 입력: 안경 마이크 (주변 대화)" else "선택 입력: 휴대폰 내부 재생음 (유튜브·게임·영상·음악)")
                 if (capture.phase == MediaCapturePhase.ERROR) Note("최근 미디어 종료: " + capture.detail)
+                if (!ambient) {
+                    SectionLabel("재생음 수집 방식")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(backend == MediaCaptionBackend.PROJECTION.name, { backend = MediaCaptionBackend.PROJECTION.name }, enabled = editable)
+                        Text("추가 앱 없이 사용 · Android 시스템 승인")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(backend == MediaCaptionBackend.SHIZUKU.name, { backend = MediaCaptionBackend.SHIZUKU.name }, enabled = editable)
+                        Text("화면 공유 없이 사용 · Shizuku 별도 설치 (실험)")
+                    }
+                    if (backend == MediaCaptionBackend.PROJECTION.name) {
+                        Note("추가 설치나 개발자 옵션은 필요하지 않습니다. Android가 화면 공유 승인 창을 띄우지만 앱은 화면 영상 없이 오디오만 수집합니다.")
+                        Note("Android 14 이상에서 단일 앱 선택지가 표시되면 재생할 앱을 선택해 보세요. 다른 기능의 공유 제한이 사라진다고 보장할 수 없습니다.")
+                    }
+                }
                 problem?.let { Note("시작 조건: " + it) }
                 ToolButton(onClick = { if (request is RealtimeCaptionRequest.Media) prepareAndBegin(request) else confirm = request },
                     enabled = editable && linked && problem == null, modifier = Modifier.fillMaxWidth()) {
@@ -182,7 +198,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     if (shellStatus == ShizukuPlayback.Status.PERMISSION) ToolOutlinedButton(
                         onClick = { model.attempt { ShizukuPlayback.requestPermission() } }, enabled = editable,
                         modifier = Modifier.fillMaxWidth()) { Text("Shizuku 권한 별도 허용") }
-                    if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku 앱 실행 및 무선 디버깅 설정이 필요합니다. 아래에서 화면 공유 대체 방식도 선택할 수 있습니다.")
+                    if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku를 설치하지 않았다면 위의 추가 앱 없이 사용을 선택하세요. 화면 공유도 금지된 경우 현재 지원되는 내부 재생음 경로가 없습니다.")
                 }
                 Note("주변 대화와 휴대폰 재생음은 현재 동시에 수집하지 않습니다.")
             }
@@ -203,17 +219,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             if (!ambient) {
                 Note("오디오 권한: " + if (audioGranted) "허용됨" else "미허용")
                 Note("오디오 권한 허용만으로 자막은 시작되지 않습니다.")
-                SectionLabel("재생음 수집 방식")
-                listOf(MediaCaptionBackend.SHIZUKU to "화면 공유 없음 · Shizuku (실험)", MediaCaptionBackend.PROJECTION to "Android 화면 공유 승인 · 대체 방식").forEach { (mode, label) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(backend == mode.name, { backend = mode.name }, enabled = editable); Text(label)
-                    }
-                }
                 if (backend == MediaCaptionBackend.SHIZUKU.name) {
-                    Note(shellStatus.detail)
-                    if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku 앱에서 무선 디버깅으로 서비스를 시작하세요. 루팅은 필요하지 않으며 재부팅 후 다시 시작해야 할 수 있습니다.")
-                    Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 원래 이어폰 재생 유지가 목표이며 기기 호환성은 실기 검증 전입니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
-                } else Note("재생음 시작 시 Android 시스템 화면 공유 승인이 필요합니다. 화면 영상은 수집하지 않습니다.")
+                    Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
+                } else Note("오디오만 수집하지만 Android의 시스템 공유 상태는 활성화됩니다. 공유 상태에서 다른 기능이 제한되는 기기에서는 자막을 종료해야 합니다.")
             }
             if (!ambient && !translated) {
                 SectionLabel("원문 언어")
