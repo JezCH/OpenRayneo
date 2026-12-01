@@ -24,7 +24,8 @@ import java.net.URI
  */
 internal class FreeModelAdmission(
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val providers: Map<String, Provider> = DEFAULT_PROVIDERS
+    private val providers: Map<String, Provider> = DEFAULT_PROVIDERS,
+    private val store: FreeBudgetStore = FreeBudgetStore.None
 ) {
     enum class Kind { FREE, BLOCKED, UNMANAGED }
 
@@ -46,10 +47,11 @@ internal class FreeModelAdmission(
     }
 
     /** Marks one admitted request so its reservation can be settled from the response. */
-    data class Reservation(val provider: String, val tokens: Int, val at: Long)
+    data class Reservation(val provider: String, val tokens: Int, val at: Long, val id: Long = 0L)
 
     data class Snapshot(val provider: String, val minuteTokens: Int, val minuteRequests: Int,
-                        val dayTokens: Int, val dayRequests: Int, val unknownUsage: Int, val note: String)
+                        val dayTokens: Int, val dayRequests: Int, val unknownUsage: Int, val note: String,
+                        val ledgerBroken: Boolean = false)
 
     sealed class Outcome {
         data class Managed(val reservation: Reservation) : Outcome()
@@ -64,6 +66,22 @@ internal class FreeModelAdmission(
     private val inputCeiling = mutableMapOf<String, Int>()
     private val ineligible = mutableMapOf<String, String>()
     private val usageUnknown = mutableMapOf<String, Int>()
+    private val settled = LinkedHashSet<Long>()
+    private var nextReservationId = 1L
+
+    /**
+     * True when the durable ledger can no longer be trusted or written. Free calls then fail
+     * closed: a fresh in-memory bucket would spend a new day's quota on every restart, and the
+     * provider's own 429 is the only other guard. An explicit [resetAfterUserAction] recovers.
+     */
+    private var ledgerBroken = false
+
+    init {
+        restore()
+    }
+
+    /** True when a durable store is behind this policy and its state has been read successfully. */
+    val durable: Boolean get() = store !== FreeBudgetStore.None
 
     /** Resolves the provider a selected profile would talk to. Never mutates the profile. */
     fun route(profileId: String, url: String, model: String): Route {
@@ -99,6 +117,7 @@ internal class FreeModelAdmission(
         val reserved = input + expectedAnswerTokens.coerceAtLeast(0)
         val now = clock()
         synchronized(lock) {
+            if (ledgerBroken) return Outcome.Refused("ledger", LEDGER_MESSAGE)
             ineligible[route.provider]?.let { code -> return Outcome.Refused(code, ineligibleMessage(code)) }
             coolingUntil[route.provider]?.let { until ->
                 if (until > now) return Outcome.Refused("cooling-down",
@@ -131,7 +150,13 @@ internal class FreeModelAdmission(
                 return Outcome.Refused("tokens-day",
                     "무료 일일 토큰 한도(${limit.tokensPerDay})에 도달했습니다. 한도가 회복될 때까지 기다립니다 · 유료 대체 호출 없음")
             ledger.addLast(Charge(now, reserved, 1))
-            return Outcome.Managed(Reservation(route.provider, reserved, now))
+            // The reservation is only allowed out after it is durable: a request that is not
+            // written down would spend a free bucket invisibly once the process restarts.
+            if (!persist(now)) {
+                ledger.removeLast()
+                return Outcome.Refused("ledger-write", LEDGER_WRITE_MESSAGE)
+            }
+            return Outcome.Managed(Reservation(route.provider, reserved, now, nextReservationId++))
         }
     }
 
@@ -142,16 +167,22 @@ internal class FreeModelAdmission(
         val actual = usage?.total
         val now = clock()
         synchronized(lock) {
+            // One reservation is settled once. A repeated settle would count the same usage twice
+            // and make the next request look more expensive than it is.
+            if (reservation.id != 0L && !settled.add(reservation.id)) return
+            if (settled.size > MAX_SETTLED) settled.remove(settled.first())
             val ledger = ledgers.getOrPut(reservation.provider) { ArrayDeque() }
             prune(ledger, now)
             if (actual == null || actual <= 0) {
                 usageUnknown[reservation.provider] = (usageUnknown[reservation.provider] ?: 0) + 1
+                persist(now)
                 return
             }
             val delta = actual - reservation.tokens
             if (delta != 0) ledger.addLast(Charge(now, delta, 0))
             coolingUntil.remove(reservation.provider)
             if (ineligible[reservation.provider] == "auth") ineligible.remove(reservation.provider)
+            persist(now)
         }
     }
 
@@ -180,6 +211,9 @@ internal class FreeModelAdmission(
                 "payment" -> ineligible[route.provider] = "payment"
                 "auth" -> ineligible[route.provider] = "auth"
             }
+            // The cooldown and the learned failure state survive a restart: a new process must
+            // not send a request that the provider just refused with 429.
+            persist(now)
         }
         return code
     }
@@ -189,6 +223,18 @@ internal class FreeModelAdmission(
     fun clearFailures(provider: String? = null) = synchronized(lock) {
         val targets = if (provider == null) providers.values.map { it.id } else listOf(provider)
         targets.forEach { coolingUntil.remove(it); inputCeiling.remove(it); ineligible.remove(it) }
+        persist(clock())
+    }
+
+    /**
+     * Forgets every recorded charge and every learned failure. Only an explicit user action may
+     * call this: the ledger itself never resets on corruption, on a clock change or on restart.
+     */
+    fun resetAfterUserAction() = synchronized(lock) {
+        ledgers.clear(); coolingUntil.clear(); inputCeiling.clear(); ineligible.clear();
+        usageUnknown.clear(); settled.clear()
+        ledgerBroken = false
+        persist(clock())
     }
 
     /** Free-of-charge view for diagnostics: model calls are never needed to show this. */
@@ -205,7 +251,8 @@ internal class FreeModelAdmission(
             if (charge.at > now - DAY) { dayTokens += charge.tokens; dayRequests += charge.requests }
         }
         Snapshot(provider, minuteTokens, minuteRequests, dayTokens, dayRequests,
-            usageUnknown[provider] ?: 0, providers.values.firstOrNull { it.id == provider }?.note.orEmpty())
+            usageUnknown[provider] ?: 0, providers.values.firstOrNull { it.id == provider }?.note.orEmpty(),
+            ledgerBroken)
     }
 
     /**
@@ -239,6 +286,62 @@ internal class FreeModelAdmission(
         while (ledger.size > MAX_CHARGES) ledger.removeFirst()
     }
 
+    /**
+     * Reads the durable ledger once, at construction. A store that cannot be read, or a payload
+     * that is not exactly what this app wrote, marks the ledger broken instead of falling back to
+     * an empty one. Records stamped in the future mean the phone's clock moved backwards: they are
+     * charged to the current minute rather than dropped, so a clock change cannot erase spend.
+     */
+    private fun restore() {
+        val payload = try { store.read() } catch (failure: Exception) { null.also { ledgerBroken = true } }
+        if (payload == null) return
+        val state = try { FreeBudgetLedgerCodec.decode(payload) } catch (failure: Exception) { null }
+        if (state == null) {
+            // Deliberately not reset: an unreadable ledger must stop free calls, not restart quota.
+            ledgerBroken = true
+            return
+        }
+        synchronized(lock) {
+            val now = clock()
+            var futureDated = false
+            for ((provider, rows) in state.records) {
+                val ledger = ledgers.getOrPut(provider) { ArrayDeque() }
+                rows.forEach { row ->
+                    if (row.at > now) futureDated = true
+                    ledger.addLast(Charge(minOf(row.at, now), row.tokens, row.requests))
+                }
+                prune(ledger, now)
+            }
+            for ((provider, until) in state.coolingUntil) {
+                if (until > now) coolingUntil[provider] = minOf(until, now + MAX_COOLDOWN)
+            }
+            inputCeiling.putAll(state.inputCeiling)
+            ineligible.putAll(state.ineligible)
+            usageUnknown.putAll(state.usageUnknown)
+            // Rewrite the clamped ledger so a second restart does not clamp the same records
+            // again and extend the wait for as long as the clock stays behind.
+            if (futureDated) persist(now)
+        }
+    }
+
+    /** Writes the whole ledger; called with [lock] held. False means the payload did not land. */
+    private fun persist(now: Long): Boolean {
+        if (store === FreeBudgetStore.None) return true
+        if (ledgerBroken) return false
+        val state = FreeBudgetLedgerCodec.State(
+            now,
+            ledgers.mapValues { (_, rows) -> rows.map { FreeBudgetLedgerCodec.Record(it.at, it.tokens, it.requests) } },
+            coolingUntil.toMap(), inputCeiling.toMap(), ineligible.toMap(), usageUnknown.toMap())
+        return try {
+            store.write(FreeBudgetLedgerCodec.encode(state))
+            true
+        } catch (failure: Exception) {
+            // The previous payload is still on disk and still governs the next admission, so a
+            // failed write refuses this one request instead of opening an unrecorded bucket.
+            false
+        }
+    }
+
     private fun supplyChainBlocked(host: String): Boolean =
         host.contains("deepseek") || BLOCKED_DOMAINS.any { host == it || host.endsWith(".$it") }
 
@@ -249,6 +352,12 @@ internal class FreeModelAdmission(
         private const val MIN_TOKENS_PER_MINUTE = 8_000
         private const val MIN_INPUT_CEILING = 2_000
         private const val MAX_CHARGES = 4_096
+        private const val MAX_SETTLED = 4_096
+        private const val MAX_COOLDOWN = 3_600_000L
+        private const val LEDGER_MESSAGE =
+            "무료 예산 장부를 읽을 수 없어 요청을 보내지 않습니다 · 자동으로 초기화하지 않음"
+        private const val LEDGER_WRITE_MESSAGE =
+            "무료 예산 장부를 저장할 수 없어 요청을 보내지 않습니다 · 휴대폰 저장 공간을 확인하세요"
 
         /** Budgets below are published free tiers recorded in the EDITH ledger (§19.3).
          * They are client-side guards, not an entitlement: the account's own dashboard and

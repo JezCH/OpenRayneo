@@ -1462,6 +1462,8 @@ internal class BridgeService : Service() {
         settings = AppSettings(this)
         nativePresetHandoffEnabled = runCatching { NativeNavigationPresets.handoffEnabled(this) }.getOrDefault(false)
         runCatching { ChatGptSubscription.initialize(this) }
+        // Load the durable free budget before any inference request can be admitted (G1-A2).
+        runCatching { SelectedModelTransport.initialize(this) }
         chatContinuity = ChatContinuityStore.open(this)
         speechOutput = KoreanSpeechOutput(this, main, ::notifyUI)
         LocalModels.keepResident(this, settings.read())
