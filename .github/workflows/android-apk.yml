@@ -12,6 +12,7 @@ on:
       - "scripts/prepare-android-bundled-translation.py"
       - "ThirdParty/MozillaTranslation/**"
       - "scripts/prepare-android-mozilla.py"
+      - "scripts/prepare-android-tencent.py"
       - "scripts/build-install-bundle.py"
       - "scripts/validation-update-manifest.py"
       - "scripts/apk-delta.py"
@@ -131,6 +132,11 @@ jobs:
             echo "::error::Fixed signing key missing. Distribution blocked; configure ANDROID_DEBUG_KEYSTORE_B64 before publishing."
             if [ "$DISTRIBUTE_APK" = "true" ]; then exit 1; fi
           fi
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "latest-known"
+          enable-cache: false
 
       - uses: gradle/actions/setup-gradle@v4
 

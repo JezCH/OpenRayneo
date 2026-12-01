@@ -18,6 +18,9 @@ internal object DirectMediaModel {
     private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).build()
 
+    @Volatile private var activeCall: okhttp3.Call? = null
+    fun cancelDownload() { activeCall?.cancel() }
+
     fun prepare(context: Context, cancelled: () -> Boolean,
                 progress: (LocalMediaTranslationPhase, Long, Long) -> Unit): String {
         check(BuildConfig.DIRECT_MT_ENABLED) { "직접 번역 네이티브 빌드가 필요합니다" }
@@ -33,8 +36,11 @@ internal object DirectMediaModel {
         var received = 0L
         var reported = 0L
         progress(LocalMediaTranslationPhase.DOWNLOADING, 0, BYTES)
+        val call = client.newCall(Request.Builder().url(url).build())
+        activeCall = call
         try {
-            client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (cancelled()) call.cancel()
+            call.execute().use { response ->
                 if (!response.isSuccessful) throw IOException("번역 모델 HTTP " + response.code)
                 checkNotNull(response.body).byteStream().use { input ->
                     partial.outputStream().buffered().use { output ->
@@ -62,6 +68,7 @@ internal object DirectMediaModel {
             progress(LocalMediaTranslationPhase.DOWNLOADING, BYTES, BYTES)
             return target.absolutePath
         } finally {
+            activeCall = null
             partial.delete()
         }
     }

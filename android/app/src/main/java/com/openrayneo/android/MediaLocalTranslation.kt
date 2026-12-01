@@ -9,14 +9,15 @@ import java.util.concurrent.Executors
 
 /** Main-thread session owner, one native worker. Media auto captions tolerate a short bounded burst;
  * other sessions retain the single latest waiting final. Speculative drafts are idle-only.
- * Model preparation reads the APK's bundled assets, never a network.
+ * Bergamot preparation reads bundled assets; explicit direct MT can download its model.
  */
 internal class MediaLocalTranslation(context: Context, private val main: Handler, private val changed: () -> Unit) {
     private val appContext = context.applicationContext
     private val models = MozillaMediaModels(appContext)
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "openrayneo-local-mt") }
     private var runtime: MozillaNativeRuntime? = null // worker only
-    private var directRuntime: io.github.ngoroth.offlinetranslator.tencent.TencentNativeRuntime? = null // worker only
+    // Guard publication/reset/cancel by lock; native work and close stay on the worker.
+    private var directRuntime: io.github.ngoroth.offlinetranslator.tencent.TencentNativeRuntime? = null
     @Volatile private var closed = false
     @Volatile private var cancelPrepare = false
     @Volatile private var activeSession: String? = null
@@ -75,10 +76,14 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
                 if (directPath != null) {
                     val candidate = io.github.ngoroth.offlinetranslator.tencent.TencentNativeRuntime()
                     try {
+                        synchronized(lock) {
+                            check(!cancelled()) { "번역 모델 준비 취소" }
+                            directRuntime = candidate
+                        }
                         candidate.load(directPath)
                         check(!cancelled()) { "번역 모델 준비 취소" }
-                        directRuntime = candidate
                     } catch (failure: Throwable) {
+                        synchronized(lock) { if (directRuntime === candidate) directRuntime = null }
                         runCatching { candidate.close() }; throw failure
                     }
                 } else {
@@ -111,7 +116,8 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
 
     fun cancelPreparation() {
         if (!state.preparing || closed) return
-        cancelPrepare = true
+        synchronized(lock) { cancelPrepare = true; directRuntime?.cancel() }
+        DirectMediaModel.cancelDownload()
         publish(state.copy(phase = LocalMediaTranslationPhase.CANCELLING, detail = "모델 준비 취소 중"))
     }
 
@@ -124,7 +130,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
 
     fun begin(id: String, language: String) {
         check(!closed && state.readyFor(language) && activeSession == null) { "내장 번역 모델을 먼저 준비하세요" }
-        activeSession = id
+        synchronized(lock) { activeSession = id }
         publish(state.copy(completed = 0, skipped = 0, lastMs = null, detail = if (language == MediaTranslationRoute.BILINGUAL) "내장 한영 통역 대기" else "한국어 번역 대기"))
     }
 
@@ -223,14 +229,20 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
                     if (closed || activeSession != job.id) throw java.util.concurrent.CancellationException()
                     if (!validInput(value)) throw InvalidTranslationInput()
                     value = if (step == "direct-ko") {
-                        checkNotNull(directRuntime).translate("Korean", value)
+                        val direct = synchronized(lock) {
+                            if (closed || activeSession != job.id) throw java.util.concurrent.CancellationException()
+                            checkNotNull(directRuntime).also { it.resetCancellation() }
+                        }
+                        direct.translate("Korean", value)
                     } else checkNotNull(runtime).translate(step, value)
                 }
                 if (job.draft && value.isNotBlank()) lastDraft = DraftResult(job.id, job.steps, job.text, value)
                 value
             }
             val failure = result.exceptionOrNull()
-            val cancelled = failure is java.util.concurrent.CancellationException
+            val cancelled = failure is java.util.concurrent.CancellationException ||
+                (failure is io.github.ngoroth.offlinetranslator.tencent.TencentNativeException &&
+                    failure.code == "cancelled" && (closed || activeSession != job.id))
             val fatal = failure != null && !cancelled && failure !is InvalidTranslationInput
             val abandoned = if (fatal) {
                 lastDraft = null
@@ -261,22 +273,24 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
 
     fun end(id: String) {
         if (activeSession != id) return
-        activeSession = null
-        synchronized(lock) { pending.clear() }
+        synchronized(lock) { activeSession = null; pending.clear(); directRuntime?.cancel() }
         worker.execute { lastDraft = null }
         if (state.phase == LocalMediaTranslationPhase.READY) publish(state.copy(detail = "내장 번역 엔진 준비됨"))
     }
 
     fun close() {
-        closed = true; cancelPrepare = true; activeSession = null
-        synchronized(lock) { pending.clear() }
+        synchronized(lock) {
+            closed = true; cancelPrepare = true; activeSession = null
+            pending.clear(); directRuntime?.cancel()
+        }
+        DirectMediaModel.cancelDownload()
         worker.execute { lastDraft = null; runCatching { releaseRuntime() } }
         worker.shutdown()
     }
     private companion object { const val MEDIA_WAIT_LIMIT_MS = 1500L }
     private fun releaseRuntime() {
         val old = runtime; runtime = null
-        val direct = directRuntime; directRuntime = null
+        val direct = synchronized(lock) { directRuntime.also { directRuntime = null } }
         try { old?.close() } finally { direct?.close() }
     }
     private fun publish(value: LocalMediaTranslationState) { state = value; changed() }

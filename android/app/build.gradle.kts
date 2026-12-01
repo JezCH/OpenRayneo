@@ -128,7 +128,7 @@ if (directMtEnabled.get()) {
         inputs.file(script)
         inputs.property("abis", mozillaAbis)
         outputs.dir(output)
-        commandLine("python3", script.absolutePath, "--cache", rootProject.file("../.build/android-tencent").absolutePath,
+        commandLine("uv", "run", "--no-project", "--python", "3.12", "python", script.absolutePath, "--cache", rootProject.file("../.build/android-tencent").absolutePath,
             "--output", output.get().asFile.absolutePath, "--abis", mozillaAbis.get())
     }
     tasks.named("preBuild") { dependsOn(prepareTencentNative) }

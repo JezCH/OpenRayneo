@@ -5,6 +5,7 @@ import argparse
 import fcntl
 from pathlib import Path
 import subprocess
+import sys
 import zipfile
 
 REVISION = "f26a09d72324edbcbc0cb4fd2705f638496619fc"
@@ -34,9 +35,9 @@ def prepare(cache, output, abis):
             raise RuntimeError("Pinned upstream checkout has modified tracked files")
         helper = source / "tools/android/prepare-tencent-native.py"
         archive = source / "engine-tencent/libs" / ARTIFACT
-        if not archive.is_file() or subprocess.run(["python3", str(helper), "--verify-only"]).returncode:
-            run("python3", helper)
-        run("python3", helper, "--verify-only")
+        if not archive.is_file() or subprocess.run([sys.executable, str(helper), "--verify-only"]).returncode:
+            run(sys.executable, helper)
+        run(sys.executable, helper, "--verify-only")
         with zipfile.ZipFile(archive) as packed:
             for abi in abis:
                 names = ["tencent_cpu_features", "tencent_jni"]
