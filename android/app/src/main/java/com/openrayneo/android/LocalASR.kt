@@ -729,7 +729,7 @@ internal class StreamASR(private val context: Context, private val source: Local
                 val current = checkNotNull(stream); val model = checkNotNull(recognizer)
                 current.inputFinished()
                 while (model.isReady(current)) model.decode(current)
-                close(model.getResult(current).text.trim())
+                close(mediaResultText(model.getResult(current)))
                 ended = true; release(); completed()
             }
         }
@@ -783,10 +783,35 @@ internal class StreamASR(private val context: Context, private val source: Local
         // No new decoded frame means no new result/endpoint for these transducers.
         // Avoid JNI result conversion and repeated endpoint queries per playback PCM read.
         if (mediaPlayback && nativeActivity == null && !decoded) return
-        val text = model.getResult(current).text.trim()
+        val text = mediaResultText(model.getResult(current))
         if (text.isNotEmpty() && text != partial) { partial = text; interim?.invoke(text) }
         if (model.isEndpoint(current)) { close(text); model.reset(current); configure(current) }
         if (!nativeSpeaking && nativeActivityPublished) { nativeActivityPublished = false; nativeActivity?.invoke(false) }
+    }
+    /** Sherpa v2.0.1 removes spaces between Hangul in transducer result.text (#4128).
+     * Restore only token-evidenced Hangul word boundaries, never change recognized letters,
+     * punctuation, ITN output, or any other model/voice consumer. */
+    private fun mediaResultText(result: OnlineRecognizerResult): String {
+        val text = result.text.trim()
+        if (!mediaPlayback || (source !== LocalModels.zipformer &&
+            source !== LocalModels.zipformer72 && source !== LocalModels.zipformer174) ||
+            text.none { it in '가'..'힣' }) return text
+        val tokens = result.tokens.joinToString("").trim()
+        if (tokens == text || ' ' !in tokens || tokens.filterNot { it == ' ' } != text.filterNot { it == ' ' }) return text
+        var tokenIndex = 0
+        return buildString {
+            for (i in text.indices) {
+                val c = text[i]
+                if (c == ' ') { append(c); continue }
+                var boundary = false
+                while (tokenIndex < tokens.length && tokens[tokenIndex] == ' ') {
+                    boundary = true; tokenIndex++
+                }
+                if (boundary && i > 0 && text[i - 1] in '가'..'힣' && c in '가'..'힣') append(' ')
+                append(c)
+                tokenIndex++
+            }
+        }
     }
     /** The language must be set before audio; set it again after each reset in case reset clears options. */
     private fun configure(stream: OnlineStream) { language?.let { stream.setOption("language", it) } }
