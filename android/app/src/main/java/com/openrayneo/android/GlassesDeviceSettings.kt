@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
 
 internal data class DeviceSettingsState(val status: JSONObject = JSONObject(), val settings: JSONObject = JSONObject(),
@@ -17,7 +19,11 @@ internal fun JSONObject.deviceFlag(key: String): Boolean? = when (val value = op
 internal class GlassesDeviceSettings(private val requests: GlassesRequests, private val changed: () -> Unit) {
     @Volatile var state = DeviceSettingsState(); private set
     private val reported = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val main = Handler(Looper.getMainLooper())
     private var revision = 0L
+    // Read-only recorder (0x0e) re-reads for this connection; main-thread bookkeeping only.
+    private var recorderAttempts = 0
+    private var recorderReadbackScheduled = false
     /** Two independent, correlated business replies from this connection.
      * A rejected or timed-out read does not make the transport disconnect,
      * and a successful socket write does not become device-readback success. */
@@ -80,8 +86,39 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                         actual?.third ?: previous.firmwareVersion,
                         previous.recorder))
                 changed()
+                refreshRecorderIfUnconfirmed()
                 completed()
             }
+        }
+    }
+
+    /** Ask once more, read-only, while the glasses' own recorder state is unread.
+     * Bounded by [RecorderReadbackPolicy]; a confirmed state ends the sequence. */
+    fun refreshRecorderIfUnconfirmed() {
+        if (recorderReadbackScheduled) return
+        val delay = RecorderReadbackPolicy.nextDelayMs(state.initialization.recorder, recorderAttempts) ?: return
+        recorderReadbackScheduled = true
+        main.postDelayed({
+            if (state.initialization.recorder.confirmed) { recorderReadbackScheduled = false; return@postDelayed }
+            recorderAttempts++
+            queryRecorderState()
+        }, delay)
+    }
+
+    /** Firmware 0x0e type 5 action 1 is a read-only query; the report is action 2. */
+    private fun queryRecorderState() {
+        requests.perform({
+            requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
+                type == 5 && body.optInt("action", -1) == 2 &&
+                    NativeRecorderState.from(body.deviceInt("state")) != NativeRecorderState.UNKNOWN
+            }?.let { NativeRecorderState.from(it.deviceInt("state")) }
+        }) { result ->
+            recorderReadbackScheduled = false
+            val actual = result.getOrNull()
+            if (actual != null && actual.confirmed) {
+                state = state.copy(initialization = state.initialization.copy(recorder = actual))
+                changed()
+            } else refreshRecorderIfUnconfirmed()
         }
     }
 
@@ -93,7 +130,12 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         state = state.copy(initialization = state.initialization.copy(recorder = actual))
         changed()
     }
-    fun disconnected() { revision++; state = DeviceSettingsState(); reported.clear(); changed() }
+    fun disconnected() {
+        revision++; state = DeviceSettingsState(); reported.clear()
+        recorderAttempts = 0; recorderReadbackScheduled = false
+        main.removeCallbacksAndMessages(null)
+        changed()
+    }
     private fun readAll() {
         checkNotNull(readLauncherSnapshot(1, "request_general_status", "generalStatus")) { "안경 상태 회신 없음" }
         checkNotNull(readSettingsForVoice()) { "안경 설정 회신 없음" }
