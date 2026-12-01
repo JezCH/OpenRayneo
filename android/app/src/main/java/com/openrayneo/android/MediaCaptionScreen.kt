@@ -183,7 +183,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     }
                     if (backend == MediaCaptionBackend.PROJECTION.name) {
                         Note("추가 설치나 개발자 옵션은 필요하지 않습니다. Android가 화면 공유 승인 창을 띄우지만 앱은 화면 영상 없이 오디오만 수집합니다.")
-                        Note("Android 14 이상에서 단일 앱 선택지가 표시되면 재생할 앱을 선택해 보세요. 다른 기능의 공유 제한이 사라진다고 보장할 수 없습니다.")
+                        Note("Android 승인 상태에서는 기기에 따라 다른 기능이 제한될 수 있습니다. 화면 공유 자체가 허용되지 않는 환경이라면 이 방식을 시작하지 마세요.")
                     }
                 }
                 problem?.let { Note("시작 조건: " + it) }

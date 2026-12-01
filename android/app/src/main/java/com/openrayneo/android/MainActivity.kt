@@ -148,11 +148,7 @@ internal class MainActivity : ComponentActivity() {
     private fun launchMediaConsent() {
         try {
             val manager = getSystemService(android.media.projection.MediaProjectionManager::class.java)
-            // Preserve user choice of a single app or the entire display; never force whole-screen sharing.
-            val intent = if (android.os.Build.VERSION.SDK_INT >= 34)
-                manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForUserChoice())
-            else manager.createScreenCaptureIntent()
-            mediaProjection.launch(intent)
+            mediaProjection.launch(manager.createScreenCaptureIntent())
         } catch (failure: Exception) { pendingMediaCaption = null; model.error = failure.message ?: "캡처 승인 화면을 열지 못했습니다." }
     }
     private fun requestMediaCaption(options: MediaCaptionOptions) = model.attempt {
