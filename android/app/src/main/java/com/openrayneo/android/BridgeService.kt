@@ -190,6 +190,22 @@ internal class BridgeService : Service() {
     val nativeStartTestCanRun get() = nativeRouteCanPrepare && nativeHostRegisteredForStart()
     private fun liveNativeCanStart(route: NativeLiveNavigation.Route) =
         nativeSessionCanStart && nativeHostRegisteredForStart() && liveNativeSourceMatches(route)
+
+    /** Explain the existing admission gates without weakening them. */
+    private fun nativeRouteStartWaitReason(route: NativeLiveNavigation.Route?): String = when {
+        route == null -> "실제 경로 준비 미확인"
+        route.observation()?.guidance?.freshAt(SystemClock.elapsedRealtime()) != true -> "정확한 경로상 GPS/최신 안내 대기"
+        !liveNativeSourceMatches(route) -> "경로 공급자 또는 기존 지도 안내 상태 확인"
+        !nativeHostRegisteredForStart() -> "휴대폰 내비 기능 등록 대기"
+        !nativeNavCoreReadbackFinished -> "기기 초기 조회 완료 대기"
+        !canQueryNativeNavigation() -> "현재 연결/순정 기능 조회 또는 세션 처리 대기"
+        voiceTransport.nativeActive -> "안경 AI 종료 회신 대기"
+        conversations.state.stopping || conversations.state.running || voiceTransport.source != null || audioOwner != null -> "기존 음성 세션 종료 대기"
+        deviceSettings.state.busy || deviceSettings.state.initialization.recorder != NativeRecorderState.IDLE -> "안경 녹음 유휴 상태 확인 대기"
+        state.ownership != DisplayOwnership.APP || state.session != null || state.intent != DisplayIntent.Idle || navigation.enabled -> "기존 안경 화면/내비 소유권 정리 대기"
+        !nativeSessionCanStart -> "다른 기기 작업 종료 대기"
+        else -> "순정 시작 조건 확인 중"
+    }
     private fun liveNativeSourceMatches(route: NativeLiveNavigation.Route): Boolean {
         if (route is OfflineNativeRoute && (!offlineLocationAvailable() ||
                 (route.requiresProviderSelection && !offlineProviderAvailable(route.provider)))) return false
@@ -590,8 +606,10 @@ internal class BridgeService : Service() {
         if (destination != null) {
             if (SystemClock.elapsedRealtime() >= queuedNativeDeadline) {
                 val sid = queuedNativePeerSid
+                val reason = nativeRouteStartWaitReason(preparedNativeRoute)
                 clearPreparedNativeRoute()
-                navigationSwitchStatus = "순정 내비 시작 대기 만료"
+                navigationSwitchStatus = "순정 내비 시작 대기 만료 · $reason"
+                diagnosticEvent("navigation-start-wait", "timeout · $reason")
                 nativeStartTestStatus = navigationSwitchStatus
                 sid?.let { rejectNativePresetStart(it, nativeStartTestStatus) }
                 notifyUI()
@@ -602,14 +620,17 @@ internal class BridgeService : Service() {
                     if (liveNativeCanStart(route)) {
                         navigationSwitchStatus = startPreparedNativeRoute(destination, queuedNativePeerSid)
                         notifyUI()
-                    } else if (!nativeHostRegisteredForStart()) {
-                        val status = "순정 내비 시작 대기 · 휴대폰 내비 기능 등록"
-                        if (nativeStartTestStatus != status) {
-                            nativeStartTestStatus = status
-                            notifyUI()
-                        }
-                        syncNativeHostCapability()
                     }
+                }
+                if (queuedNativeDestination == destination) {
+                    val reason = nativeRouteStartWaitReason(preparedNativeRoute)
+                    val status = "순정 내비 시작 대기 · $reason"
+                    if (nativeStartTestStatus != status) {
+                        nativeStartTestStatus = status
+                        diagnosticEvent("navigation-start-wait", reason)
+                        notifyUI()
+                    }
+                    if (!nativeHostRegisteredForStart()) syncNativeHostCapability()
                 }
             }
         }
@@ -1448,6 +1469,15 @@ internal class BridgeService : Service() {
                 }
                 if (frame.protocol == 0x0d && ProtocolCodec.message(frame.payload).type == 1) clearEarlyNativeMenu("new assistant wake")
                 if (receiveEarlyAssistant(frame, source)) return@runCatching
+                // Our own document's start/control response must not be
+                // mistaken for a firmware-owned takeover of an idle HUD.
+                // Still yield on any competing capture/page or unmatched activity.
+                val ownedPrompterActivity = frame.protocol == 0x14 &&
+                    state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+                    state.intent == DisplayIntent.Idle && state.session == null && prompterReserved &&
+                    audioOwner == null && !conversations.state.running && !conversations.state.stopping &&
+                    !voiceTransport.nativeActive && voiceTransport.source == null &&
+                    !translator.active && !mediaCaptionState.busy && teleprompter.ownsDisplayActivity(frame)
                 teleprompter.observe(frame)
                 requests.receive(frame, source)
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
@@ -1455,7 +1485,7 @@ internal class BridgeService : Service() {
                     if (m.type !in setOf(3, 163, 164)) onLog("음성 이벤트 수신 type=${m.type} · binary=${m.audio?.size ?: 0}")
                 }
                 voiceTransport.receive(frame)
-                if (!handleNativeMenuFrame(frame, source)) display.receive(frame, source)
+                if (!handleNativeMenuFrame(frame, source) && !ownedPrompterActivity) display.receive(frame, source)
             }.onFailure { onLog("안경 메시지 파싱 실패: $source") } }, ::onLog,
             nativeHostSupport = { !destroyed && !state.disconnecting && hasLiveNativeHostSource() },
             bleHostCapabilityWritten = { if (!destroyed) nativeHostCapabilityDirty = true },
@@ -1742,6 +1772,8 @@ internal class BridgeService : Service() {
                     clearEarlyNativeMenu("external page")
                 }
                 if (currentEvent is GlassesEvent.ExternalPage && prompterLaunchPending) cancelPrompterLaunch()
+                if (currentEvent is GlassesEvent.ExternalPage && teleprompter.state.smartFollow)
+                    teleprompter.suspendFollow("다른 안경 화면 활동 감지 · 따라 읽기 중지. 원고 상태를 확인하세요")
                 if (currentEvent is GlassesEvent.ExternalPage && conversations.state.running && !conversations.state.stopping) {
                     // A firmware-owned prompter was actually observed. Stop our capture,
                     // but do not seize the external display or automatically restart recording.
@@ -3429,7 +3461,7 @@ internal class BridgeService : Service() {
             "현재 기록·안경 화면·AI 작업을 먼저 종료하세요"
         }
         check(!translator.mediaTranslation.state.preparing) { "번역 모델 준비가 끝난 후 시작하세요" }
-        translator.mediaCaptionConfig(options.language, options.koreanModel)
+        translator.mediaCaptionConfig(options.language, options.koreanModel, options.twoPass)
         if (requirePrepared && MediaTranslationRoute.required(options.language, options.translateToKorean))
             check(translator.mediaTranslation.state.readyFor(options.language)) { "내장 한국어 번역 모델을 먼저 준비하세요" }
         if (options.backend == MediaCaptionBackend.SHIZUKU) {
