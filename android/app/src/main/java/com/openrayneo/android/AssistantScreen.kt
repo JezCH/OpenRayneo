@@ -651,7 +651,7 @@ private fun AgentReceiptCard(model: AppModel, receipts: List<LocalAgentServer.Re
     ContentCard {
         TextButton(onClick = { expanded = !expanded }) { Text("최근 외부 작업 결과 (${receipts.size})") }
         if (expanded) {
-            Note("현재 로컬 Agent 세션의 최근 상태입니다. 도구 응답과 실제 안경 상태를 구별합니다. 영구 작업 기록은 아닙니다.")
+            Note("앱을 다시 시작해도 남는 작업 영수증입니다. 같은 요청은 두 번 실행하지 않고, 결과를 모르는 작업은 재조회 대상으로 남깁니다. 도구 응답과 실제 안경 상태를 구별합니다.")
             receipts.forEach { receipt ->
                 Text(receipt.name + " · " + receipt.status, fontWeight = FontWeight.Medium)
                 if (receipt.detail.isNotBlank()) Note(receipt.detail)
