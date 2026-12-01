@@ -144,10 +144,12 @@ internal class BridgeService : Service() {
     }
     val nativePresetPending get() = pendingNativePreset != null
     val nativePresetConsentEpoch get() = "$nativePresetServiceId:$navProbeRevision"
-    val nativePresetCanSync get() = nativeNavCoreReadbackFinished &&
+    val nativePresetCanSync get() = nativeNavCoreReadbackReady &&
         nativeNavCapabilities?.let { it.phoneGuidance && it.guidance } == true &&
         nativeNavigationMutationIdle() && state.ownership == DisplayOwnership.APP &&
-        !deviceSettings.state.busy && deviceSettings.state.initialization.recorder == NativeRecorderState.IDLE &&
+        // A read-only readback of the current settings does not hold navigation back; only an
+        // actual setting write does (A01 · 서비스별 readiness).
+        !deviceSettings.state.mutating && deviceSettings.state.initialization.recorder == NativeRecorderState.IDLE &&
         !mediaCaptionState.busy && !wakePending &&
         !speechOutput.speaking && !agent.running && !codex.running && !navigation.enabled
     // Actual peer capabilities belong to this authenticated connection only.
@@ -155,7 +157,9 @@ internal class BridgeService : Service() {
     private var nativeNavQueryAttempts = 0
     private var nativeNavQuerySettled = false
     private var nativeNavRetryAt = 0L
-    private var nativeNavCoreReadbackFinished = false
+    /** Per-surface readiness of the facts this connection actually reported (A01). */
+    private val initialization = InitializationLedger()
+    private val nativeNavCoreReadbackReady get() = initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).ready
     private var nativeNavCapabilityStatus = "순정 내비 기능 조회 미실행"
     // One explicitly consented, stationary START/READY/END round trip. It is
     // a real stock session, but never sends 0x34/0x35/0x3F or a fabricated route.
@@ -197,11 +201,11 @@ internal class BridgeService : Service() {
         route.observation()?.guidance?.freshAt(SystemClock.elapsedRealtime()) != true -> "정확한 경로상 GPS/최신 안내 대기"
         !liveNativeSourceMatches(route) -> "경로 공급자 또는 기존 지도 안내 상태 확인"
         !nativeHostRegisteredForStart() -> "휴대폰 내비 기능 등록 대기"
-        !nativeNavCoreReadbackFinished -> "기기 초기 조회 완료 대기"
+        !nativeNavCoreReadbackReady -> initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).reason
         !canQueryNativeNavigation() -> "현재 연결/순정 기능 조회 또는 세션 처리 대기"
         voiceTransport.nativeActive -> "안경 AI 종료 회신 대기"
         conversations.state.stopping || conversations.state.running || voiceTransport.source != null || audioOwner != null -> "기존 음성 세션 종료 대기"
-        deviceSettings.state.busy -> "안경 설정 읽기 대기"
+        deviceSettings.state.mutating -> "안경 설정 변경 대기"
         !deviceSettings.state.initialization.recorder.confirmed -> "안경 녹음 상태 미확인 · 다시 읽는 중"
         deviceSettings.state.initialization.recorder != NativeRecorderState.IDLE -> "안경 녹음 유휴 상태 확인 대기"
         state.ownership != DisplayOwnership.APP || state.session != null || state.intent != DisplayIntent.Idle || navigation.enabled -> "기존 안경 화면/내비 소유권 정리 대기"
@@ -333,7 +337,10 @@ internal class BridgeService : Service() {
             "위치 서비스: " + if (locationService) "실행 중" else "앱 화면에서 시작 필요",
             "GPS: " + if (gps) "켜짐" else "꺼짐",
             "순정 PNG 프로필: " + if (caps?.raster != null) "지원 회신 확인" else "미확인",
-            "기기 초기 조회: $nativeNavCoreReadbackFinished · 녹음 상태=${deviceSettings.state.initialization.recorder}",
+            "서비스 준비: 순정 메뉴=" + initialization.readiness(ServiceSurface.EARLY_MENU_START).reason +
+                " · 순정 내비=" + initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).reason +
+                " · 기기 설정=" + initialization.readiness(ServiceSurface.DEVICE_SETUP).reason +
+                " · 녹음 상태=" + deviceSettings.state.initialization.recorder.label,
             "화면/음성 사용 중: " + (state.intent != DisplayIntent.Idle || state.session != null || conversations.state.running || conversations.state.stopping || translator.active || voiceTransport.nativeActive || prompterReserved) + " · 화면 권한=" + state.ownership
         ).joinToString("\n")
     }
@@ -871,7 +878,7 @@ internal class BridgeService : Service() {
         nativeNavQueryAttempts = 0
         nativeNavQuerySettled = false
         nativeNavRetryAt = 0L
-        nativeNavCoreReadbackFinished = false
+        initialization.reset()
         nativeNavCapabilityStatus = "순정 내비 기능 조회 미실행"
     }
     /** Capability query is read-only. Stock 1.0.6.11 0x105C96A6
@@ -1505,6 +1512,15 @@ internal class BridgeService : Service() {
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
         requests.diagnostic = { detail -> diagnosticEvent(if (detail.startsWith("weather-rx ") || detail.contains("weatherCmd=")) "weather-wire" else "request-wire", detail) }
         deviceSettings = GlassesDeviceSettings(requests, ::notifyUI)
+        // Each initialization fact settles for this connection on its own, so a held stock menu
+        // start is decided as soon as the fact it waits for exists instead of after every
+        // optional read (A01 · A03).
+        deviceSettings.factObserver = { fact, outcome ->
+            if (!destroyed) {
+                initialization.settle(fact, outcome)
+                if (fact == InitializationFact.SETTINGS) deliverEarlyNativeMenu()
+            }
+        }
         content = CompanionContent(this, requests, { connection.resolvedClassicAddress?.takeIf { state.link.phase == LinkPhase.FULL && !state.disconnecting } }, ::notifyUI) {
             !destroyed && !state.disconnecting && state.intent == DisplayIntent.Idle && state.session == null &&
                 !conversations.state.running && !translator.active && !voiceTransport.nativeActive
@@ -1771,6 +1787,9 @@ internal class BridgeService : Service() {
                     // or always-on recovery delays the glasses' menu request.
                     negotiateNativeNavigation()
                     content.connected()
+                    // Readiness is per surface, so the connection starts its fact reads together
+                    // and each surfaces' gate opens on its own facts (A01).
+                    initialization.beginAll()
                     runCatching { deviceSettings.refresh(initialize = true) {
                         if (reconnectCapture.pending) tryResumeAlwaysOn()
                         // Core readback and capture recovery take precedence over
@@ -1779,12 +1798,14 @@ internal class BridgeService : Service() {
                         // Negotiate the real stock navigation profile without
                         // making the user run a diagnostic command. A queued
                         // callback must not cross an authenticated link change.
-                        nativeNavCoreReadbackFinished = true
                         negotiateNativeNavigation()
                         // Initialization is over: a held menu start must be decided now,
                         // not left until its window ends.
                         main.post { deliverEarlyNativeMenu() }
-                    } }.onFailure { onLog("연결 초기화 시작 실패") }
+                    } }.onFailure {
+                        initialization.abandon()
+                        onLog("연결 초기화 시작 실패")
+                    }
                     deliverInitialAssistantWake()
                     main.post { deliverEarlyNativeMenu() }
                 }
@@ -3284,7 +3305,7 @@ internal class BridgeService : Service() {
             linkFull = state.link.phase == LinkPhase.FULL,
             mic = pendingMicFlag(),
             busy = nativeMenuBusy(),
-            initializationSettled = deviceSettings.state.readback !in setOf(DeviceReadback.NONE, DeviceReadback.PENDING),
+            initializationSettled = initialization.isSettled(InitializationFact.SETTINGS),
             now = SystemClock.elapsedRealtime()))
         if (step !is EarlyMenuStep.Hold) earlyNativeMenu = null
         when (step) {
@@ -4404,7 +4425,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation", "queryAttempts=$nativeNavQueryAttempts settled=$nativeNavQuerySettled raster=${nativeNavCapabilities?.raster != null} hostWrite=$nativeHostCapabilitySent hostPending=$nativeHostCapabilityPending prepared=${preparedNativeRoute != null} calculating=${offlinePreparation != null} waiting=$nativeRouteWaiting phase=${probe?.session?.phase} accepted=${probe?.session?.startAccepted} ready=${probe?.session?.glassReady} reject=${probe?.session?.rejectionCode} rasterState=${probe?.session?.rasterState} closing=${probe?.closing}", true)
             diagnosticEvent("navigation-status", nativeStartTestStatus, true)
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
-            diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} coreRead=${nativeNavCoreReadbackFinished} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
+            diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
             diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} media=${mediaCaptionState.phase} mediaPCM=${mediaCaptionState.samples > 0} mediaFinal=${translator.mediaFinalCount > 0}", true)
             if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
