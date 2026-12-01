@@ -26,6 +26,9 @@ internal class GlassesRequests(private val main: Handler,
     }
     private var sequence = 0x6200
     private var diagnosticSequence = 0L
+    // A05: replies carry no request id, so an attempt that timed out after its frame was
+    // dispatched may still answer while the next attempt waits. Held on the main thread.
+    private val correlation = RequestCorrelation()
     var diagnostic: (String) -> Unit = {}
     // The worker's wait and main-thread send share one monotonic deadline.
     private class RequestWindow(val generation: Int, val allowed: () -> Boolean) {
@@ -50,7 +53,8 @@ internal class GlassesRequests(private val main: Handler,
     }
     private data class Pending(val protocol: Int, val type: Int, val route: String, val id: Long, val generation: Int,
         val matches: (Int, JSONObject) -> Boolean, val latch: CountDownLatch, val window: RequestWindow, val weatherCommand: String?,
-        var result: JSONObject? = null, var error: Throwable? = null)
+        val correlationKey: RequestCorrelation.Key,
+        var result: JSONObject? = null, var error: Throwable? = null, var sawReply: Boolean = false)
     private fun trace(op: Pending, event: String, detail: String = "") {
         runCatching { diagnostic("op=${op.id} requestGeneration=${op.generation} protocol=${op.protocol} type=${op.type} txRoute=${op.route} event=$event " + (op.weatherCommand?.let { "weatherCmd=$it " } ?: "") + detail) }
     }
@@ -76,7 +80,8 @@ internal class GlassesRequests(private val main: Handler,
         val weatherCommand = if (protocol == 15 && type == 18) body?.optString("cmd")?.takeIf {
             it in setOf("dashboard_config", "current_weather_update", "weather_update")
         } else null
-        val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1), window, weatherCommand)
+        val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1), window, weatherCommand,
+            RequestCorrelation.Key(protocol, type))
         check(main.post {
             if (!window.valid(generation)) {
                 trace(operation, "cancel-before-send", "reason=expired-or-link-or-permission")
@@ -94,7 +99,18 @@ internal class GlassesRequests(private val main: Handler,
                     operation.latch.countDown()
                     return@post
                 }
-                if (wait) pending = operation
+                if (wait) {
+                    // One device operation queue serves every caller: a waiting attempt is never
+                    // overlapped. Refuse instead of silently orphaning the earlier request.
+                    if (pending != null) {
+                        trace(operation, "cancel-overlap", "reason=previous-attempt-waiting")
+                        operation.error = IllegalStateException("이전 기기 요청의 응답을 아직 기다리는 중입니다. 재조회로 확인한 뒤 다시 시도하세요")
+                        operation.latch.countDown()
+                        return@post
+                    }
+                    pending = operation
+                    correlation.begin(operation.correlationKey)
+                }
                 trace(operation, "transport-enqueue", "wait=$wait")
                 sender(frame, { window.claimTransport(generation) }) { result ->
                     trace(operation, "write-result", "success=${result.isSuccess}")
@@ -114,7 +130,13 @@ internal class GlassesRequests(private val main: Handler,
             }
         }
         if (!replied) {
-            main.post { trace(operation, "timeout", "dispatchAttempted=${window.dispatched}") }
+            main.post {
+                trace(operation, "timeout", "dispatchAttempted=${window.dispatched}")
+                // A dispatched request may be answered later; the next attempt of the same
+                // request must not treat that reply as its own (A05). An attempt whose reply
+                // arrived but could not be attributed already consumed that possibility.
+                if (window.dispatched && !operation.sawReply) correlation.unanswered(operation.correlationKey, SystemClock.elapsedRealtime())
+            }
             throw IllegalStateException(if (window.dispatched) "기기가 제때 응답하지 않았습니다. 변경 결과는 재조회 확인 대기"
                 else "기기 요청 대기 시간이 초과되었습니다. 전송이 시작되지 않았습니다")
         }
@@ -170,11 +192,39 @@ internal class GlassesRequests(private val main: Handler,
         }
         if (current.protocol == frame.protocol) {
             if (current.matches(message.type, body)) {
-                trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=existing-matcher-only")
-                current.result = body; pending = null; current.latch.countDown()
+                // The matcher alone cannot say which attempt a reply belongs to; the
+                // correlation decides whether this value can be attributed (A05).
+                when (correlation.onReply(current.correlationKey, SystemClock.elapsedRealtime(), body.toString())) {
+                    RequestCorrelation.Decision.CURRENT -> {
+                        trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=current-attempt")
+                        correlation.accepted(current.correlationKey)
+                        current.result = body; pending = null; current.latch.countDown()
+                    }
+                    RequestCorrelation.Decision.HELD -> {
+                        current.sawReply = true
+                        trace(current, "reply-held-unattributed",
+                            "rxRoute=$source replyType=${message.type} reason=earlier-attempt-unanswered")
+                    }
+                    RequestCorrelation.Decision.CONFIRMED -> {
+                        trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=repeated-value")
+                        correlation.accepted(current.correlationKey)
+                        current.result = body; pending = null; current.latch.countDown()
+                    }
+                    RequestCorrelation.Decision.CONFLICTED -> {
+                        trace(current, "reply-conflict", "rxRoute=$source replyType=${message.type} reason=late-and-current-values-differ")
+                        correlation.accepted(current.correlationKey)
+                        current.error = IllegalStateException("이전 요청의 늦은 응답과 현재 응답이 달라 기기 값을 확정할 수 없습니다. 재조회가 필요합니다")
+                        pending = null; current.latch.countDown()
+                    }
+                }
             } else trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
         }
     }
-    fun disconnected() { generation++; pending?.let { trace(it, "link-cancel"); it.error = IllegalStateException("안경 연결이 끊김"); it.latch.countDown() }; pending = null }
+    fun disconnected() {
+        generation++
+        pending?.let { trace(it, "link-cancel"); it.error = IllegalStateException("안경 연결이 끊김"); it.latch.countDown() }
+        pending = null
+        correlation.clear()
+    }
     fun close() { disconnected(); worker.shutdownNow() }
 }

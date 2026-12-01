@@ -74,6 +74,7 @@ CRC16-XMODEM 覆盖从 sequence 到 payload 末尾的整个 body。
 入站 AA55 且 bit 0 置位时，发送同 sequence/business 的空 55AA：body 长度 4、flags 0、正确 CRC。
 不对 ACK 再 ACK。官方 ACK 等待约 5 秒；超时是本次发送失败，不授权自动重放控制操作。
 sequence 是每设备的 16 位序号；等待者至少按设备和序号关联，不能跨重连接收迟到结果。
+JSON 命令（0x0f、0x0e、0x09）的 `TransportMessage` 没有请求 ID，入站业务回复的 16 位帧 sequence 也没有证据表明重复请求的 sequence，因此不要求设备回显 sequence，也不为此新增字段。等待者只按 protocol 与正文匹配，并且不把已经超时的请求的迟到回复当成下一次请求的结果：帧已实际发送的请求最多期待一次回复，它在有界的 lease 内保持“未答复”，其间到达的匹配回复只有在同一值再次出现时才可使用；两个不同的值说明回复无法归属，结果记为未确认并要求重新读取（A05，`RequestCorrelation`）。内部 sequence 已恢复的 0x20 系列继续按内部 sequence 关联。
 transport ACK 只证明传输层确认，业务回复和实际执行仍须各自确认。
 
 BLE 与 SPP 各自持有接收缓冲和半帧状态，但均接受业务帧。

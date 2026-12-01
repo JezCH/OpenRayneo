@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * A05: a reply to a request that already timed out must never be returned as the next attempt's
+ * answer. The stock JSON commands carry no request id, so an unattributable reply is held until the
+ * same value repeats, and two different values leave the read unconfirmed instead of guessed.
+ */
+class RequestCorrelationTest {
+    private val key = RequestCorrelation.Key(0x0f, 4)
+    private val other = RequestCorrelation.Key(0x0e, 5)
+    private fun ledger() = RequestCorrelation(leaseMs = 6_000L)
+
+    @Test fun aReplyWithNoEarlierAttemptBelongsToTheWaitingAttempt() {
+        val correlation = ledger()
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 1_000L, "settings-a"))
+    }
+
+    @Test fun aReplyAfterATimedOutDispatchIsNotUsedImmediately() {
+        val correlation = ledger()
+        correlation.begin(key)
+        correlation.unanswered(key, 1_000L)
+        correlation.begin(key) // the retry
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 1_100L, "stale"))
+        // Nothing was accepted, so the retry is still waiting for its own evidence.
+        assertEquals(1, correlation.unansweredCount(key, 1_100L))
+    }
+
+    @Test fun aHeldValueThatRepeatsIsUsed() {
+        val correlation = ledger()
+        correlation.begin(key)
+        correlation.unanswered(key, 0L)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 100L, "same"))
+        assertEquals(RequestCorrelation.Decision.CONFIRMED, correlation.onReply(key, 200L, "same"))
+        assertEquals(0, correlation.unansweredCount(key, 200L))
+    }
+
+    @Test fun twoDifferentValuesCannotBeAttributed() {
+        val correlation = ledger()
+        correlation.begin(key)
+        correlation.unanswered(key, 0L)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 100L, "stale"))
+        assertEquals(RequestCorrelation.Decision.CONFLICTED, correlation.onReply(key, 200L, "current"))
+        // The earliest unanswered attempt is accounted for, so a plain retry is unambiguous.
+        assertEquals(0, correlation.unansweredCount(key, 200L))
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 300L, "current"))
+    }
+
+    @Test fun oneRepeatOnlyAccountsForOneUnansweredAttempt() {
+        val correlation = ledger()
+        correlation.begin(key)
+        correlation.unanswered(key, 0L)
+        correlation.unanswered(key, 0L)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 100L, "v"))
+        assertEquals(RequestCorrelation.Decision.CONFIRMED, correlation.onReply(key, 200L, "v"))
+        assertEquals(1, correlation.unansweredCount(key, 200L))
+        // A second unanswered attempt still makes the next reply unattributable.
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 300L, "v"))
+    }
+
+    @Test fun aLostReplyStopsBlockingAfterTheLease() {
+        val correlation = ledger()
+        correlation.begin(key)
+        correlation.unanswered(key, 0L)
+        correlation.begin(key)
+        // The documented request window has passed twice: no reply is expected any more.
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 6_000L, "fresh"))
+        assertEquals(0, correlation.unansweredCount(key, 6_000L))
+    }
+
+    @Test fun theLeaseIsMeasuredFromTheTimeoutNotTheSend() {
+        val correlation = ledger()
+        correlation.begin(key)
+        correlation.unanswered(key, 5_000L) // timeout at 5s after a 6s window
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 10_500L, "late"))
+        assertEquals(RequestCorrelation.Decision.CONFIRMED, correlation.onReply(key, 10_999L, "late"))
+    }
+
+    @Test fun aNewAttemptDoesNotInheritAHeldValue() {
+        val correlation = ledger()
+        correlation.begin(key)
+        correlation.unanswered(key, 0L)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 100L, "stale"))
+        // The attempt ended without an answer; the next attempt starts clean.
+        correlation.unanswered(key, 200L)
+        correlation.begin(key)
+        assertEquals(2, correlation.unansweredCount(key, 300L))
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 300L, "other"))
+    }
+
+    @Test fun anAcceptedAnswerLeavesNothingHeld() {
+        val correlation = ledger()
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 100L, "v"))
+        correlation.accepted(key)
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 200L, "v"))
+    }
+
+    @Test fun differentRequestsAreCorrelatedSeparately() {
+        val correlation = ledger()
+        correlation.begin(other)
+        correlation.unanswered(other, 0L)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 100L, "settings"))
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(other, 100L, "recorder"))
+    }
+
+    @Test fun aDuplicateReportWithNoUnansweredAttemptIsJustTheNextAnswer() {
+        val correlation = ledger()
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 100L, "v"))
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 200L, "v"))
+    }
+
+    @Test fun aNewConnectionClearsEveryAttempt() {
+        val correlation = ledger()
+        correlation.begin(key)
+        correlation.unanswered(key, 0L)
+        correlation.begin(key)
+        correlation.clear()
+        assertEquals(0, correlation.unansweredCount(key, 0L))
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 100L, "v"))
+    }
+
+    @Test fun aHeldValueDoesNotSurviveTheLease() {
+        val correlation = ledger()
+        correlation.begin(key)
+        correlation.unanswered(key, 0L)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 100L, "stale"))
+        // After the lease the next reply is the waiting attempt's own, even if it differs.
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 6_000L, "current"))
+    }
+}
