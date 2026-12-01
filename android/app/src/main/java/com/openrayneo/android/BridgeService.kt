@@ -3250,7 +3250,7 @@ internal class BridgeService : Service() {
                     "현재 기록·화면·AI 작업을 먼저 종료하세요"
                 }
                 if (request == RealtimeCaptionRequest.AmbientKorean) {
-                    translator.mediaCaptionConfig(MediaTranslationRoute.AUTO)
+                    translator.mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = settings.read())
                     if (requirePrepared) check(translator.mediaTranslation.state.readyFor(MediaTranslationRoute.AUTO)) { "내장 한국어 번역 모델을 먼저 준비하세요" }
                 } else translator.captionConfig(settings.read())
             }
@@ -3548,7 +3548,7 @@ internal class BridgeService : Service() {
             "현재 기록·안경 화면·AI 작업을 먼저 종료하세요"
         }
         check(!translator.mediaTranslation.state.preparing) { "번역 모델 준비가 끝난 후 시작하세요" }
-        translator.mediaCaptionConfig(options.language, options.koreanModel, options.twoPass)
+        translator.mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, settings.read())
         if (requirePrepared && MediaTranslationRoute.required(options.language, options.translateToKorean))
             check(translator.mediaTranslation.state.readyFor(options.language)) { "내장 한국어 번역 모델을 먼저 준비하세요" }
         if (options.backend == MediaCaptionBackend.SHIZUKU) {
@@ -3565,7 +3565,7 @@ internal class BridgeService : Service() {
         val id = java.util.UUID.randomUUID().toString()
         mediaCaptionState = MediaCaptionState(MediaCapturePhase.STARTING, id, options, "미디어 캡처 준비 중")
         try {
-            translator.startMediaCaption(id, options)
+            translator.startMediaCaption(id, options, settings.read())
             // Media is the same native subtitle display, but never consumes the glasses microphone.
             val language = when (options.language) {
                 "en" -> "en-US"; "ja" -> "ja-JP"; "zh" -> "zh-CN"; else -> "ko-KR"
@@ -3664,7 +3664,7 @@ internal class BridgeService : Service() {
             !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy && !prompterReserved &&
             !agent.running && !codex.running) { "진행 중인 기록·화면·AI 작업을 먼저 종료하세요" }
         val config = settings.read()
-        if (autoKorean) translator.mediaCaptionConfig(MediaTranslationRoute.AUTO) else translator.captionConfig(config)
+        if (autoKorean) translator.mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = settings.read()) else translator.captionConfig(config)
         if (wake && allowAI) check(aiConfigured()) { "먼저 모델 선택에서 AI 연결을 설정하세요" }
         cancelKoreanWake()
         cancelVoiceAlwaysOnStart()
@@ -3674,7 +3674,7 @@ internal class BridgeService : Service() {
             val options = KoreanWakeOptions.from(config.optString("wakePhrases"), config.optString("wakeSeconds"), config.optString("wakeFollowSeconds"))
             wakeResult = "호출 대기 · ${options.listenSeconds}초 · " + options.phrases.joinToString(" / ")
             translator.startWake(config, keyword) { question -> handleKoreanWake(question, allowAI) }
-        } else if (autoKorean) translator.startAmbientKorean() else translator.start(config, captions = true)
+        } else if (autoKorean) translator.startAmbientKorean(settings.read()) else translator.start(config, captions = true)
         if (wake) dispatch(GlassesEvent.StartCaption)
         else {
             dispatch(GlassesEvent.StartNativeSubtitle(NativeSubtitleStart.phone(if (autoKorean) "ko-KR" else NativeSpeechLanguage.source(config))))

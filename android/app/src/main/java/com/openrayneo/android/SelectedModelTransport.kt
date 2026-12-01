@@ -12,8 +12,7 @@ import org.json.JSONObject
 
 /** Single transport contract for all app-owned remote text inference.
  * The immutable profile belongs to the caller's selected model. No fallback. */
-internal object SelectedModelTransport {
-    data class Answer(val text: String, val reportedModel: String?, val usage: FreeModelAdmission.Usage? = null)
+internal object SelectedModelTransport : LlmPort {
     private const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
     // A free route has no output cap of its own yet, so the reservation carries an expected
     // answer size. It is a budget guard, not a request parameter: unsupported provider
@@ -40,7 +39,7 @@ internal object SelectedModelTransport {
     fun budget(provider: String): FreeModelAdmission.Snapshot? =
         runCatching { admission.snapshot(provider) }.getOrNull()
 
-    fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request {
+    override fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request {
         if (profile.id == AiModelSelection.CHATGPT_PLAN) {
             require(profile.url == AiModelSelection.GPT_URL && profile.key.isEmpty())
             val body = subscriptionBody(profile.model, messages)
@@ -65,7 +64,7 @@ internal object SelectedModelTransport {
         return builder.post(body.toString().toRequestBody("application/json".toMediaType())).build()
     }
 
-    fun read(response: Response): Answer {
+    override fun read(response: Response): LlmPort.Answer {
         if (response.request.url.toString() == AiModelSelection.GPT_URL + "/responses") {
             check(response.isSuccessful) { "ChatGPT 구독 응답 실패 (HTTP ${response.code})" }
             return readSubscription(checkNotNull(response.body).source())
@@ -90,7 +89,7 @@ internal object SelectedModelTransport {
         admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), usage)
         val choice = body.getJSONArray("choices").getJSONObject(0)
         check(choice.optString("finish_reason") == "stop") { "AI 답변 미완료" }
-        return Answer(choice.getJSONObject("message").getString("content").trim().ifBlank { error("빈 AI 답변") },
+        return LlmPort.Answer(choice.getJSONObject("message").getString("content").trim().ifBlank { error("빈 AI 답변") },
             body.optString("model").takeIf { it.isNotBlank() }, usage)
     }
 
@@ -118,11 +117,11 @@ internal object SelectedModelTransport {
 
     /** Accept only a terminal completed event. A partial response must not be
      * displayed as a finished answer or committed to attributed memory. */
-    fun readSubscription(source: okio.BufferedSource): Answer {
+    fun readSubscription(source: okio.BufferedSource): LlmPort.Answer {
         var remaining = MAX_RESPONSE_BYTES
         val data = StringBuilder()
         val delta = StringBuilder()
-        fun finishEvent(): Answer? {
+        fun finishEvent(): LlmPort.Answer? {
             if (data.isEmpty()) return null
             val event = JSONObject(data.toString())
             data.setLength(0)
@@ -155,7 +154,7 @@ internal object SelectedModelTransport {
                     }
                     val answer = (if (texts.isNotEmpty()) texts.joinToString("\n") else delta.toString()).trim()
                     check(answer.isNotBlank()) { "빈 ChatGPT 구독 응답" }
-                    Answer(answer, response.optString("model").takeIf { it.isNotBlank() })
+                    LlmPort.Answer(answer, response.optString("model").takeIf { it.isNotBlank() })
                 }
                 else -> null
             }
