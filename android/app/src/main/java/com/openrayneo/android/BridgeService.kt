@@ -259,6 +259,7 @@ internal class BridgeService : Service() {
         val place = choice.places.getOrNull(number - 1) ?: return "목적지 후보 번호를 확인하세요."
         return chooseKakaoCandidate(choice.token, place.id)
     }
+    private class NativeRouteGpsUnavailable : IllegalStateException("정확한 GPS 위치 미확인")
     private class OfflinePreparation(val destination: String, val peerSid: String?, val epoch: String, val deadline: Long,
                                      val provider: String = "brouter") {
         var future: java.util.concurrent.Future<*>? = null
@@ -384,17 +385,25 @@ internal class BridgeService : Service() {
         if ((foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) == 0)
             return "앱에서 위치 전경 서비스를 먼저 시작하세요."
         if (!offlineProviderAvailable(provider)) return "선택한 경로 공급자 설정 및 정확한 GPS를 확인하세요."
-        val pending = OfflinePreparation(destination, peerSid, nativePresetConsentEpoch, SystemClock.elapsedRealtime() + 35_000L, provider)
+        val pending = OfflinePreparation(destination, peerSid, nativePresetConsentEpoch,
+            NativeRoutePreparationTiming.deadline(SystemClock.elapsedRealtime()), provider)
         kakaoChoice = null
         nativeVoiceNavigationWake = null; nativeVoiceNavigationEpoch = null
         offlinePreparation = pending
         diagnosticEvent("route-provider", "request=$provider")
-        nativeStartTestStatus = if (reroute != null) "현재 위치에서 원래 목적지까지 동일 공급자 재탐색 중"
-            else if (provider == "kakao") "카카오맵 실제 도보 경로 요청 중" else "실제 현재 위치와 BRouter 도보 경로 계산 중"
+        nativeStartTestStatus = "실제 출발 GPS 위치 확인 중"
         pending.future = nativeRouteWorker.submit {
             val result = runCatching {
-                val fix = checkNotNull(OfflineRouteLocation.current(this)) { "정확한 GPS 위치 미확인" }
-                check(fix.accuracyMeters <= 25.0) { "정확한 GPS 위치 미확인" }
+                val fix = OfflineRouteLocation.current(this)?.takeIf { it.accuracyMeters in 0.0..25.0 }
+                    ?: throw NativeRouteGpsUnavailable()
+                main.post {
+                    if (offlinePreparation === pending) {
+                        diagnosticEvent("route-provider", "gps-ready provider=$provider")
+                        nativeStartTestStatus = if (reroute != null) "현재 위치에서 원래 목적지까지 동일 공급자 재탐색 중"
+                            else if (provider == "kakao") "카카오맵 실제 도보 경로 요청 중" else "실제 현재 위치와 BRouter 도보 경로 계산 중"
+                        notifyUI()
+                    }
+                }
                 if (provider == "kakao") {
                     val key = checkNotNull(kakao).key
                     if (selectedKakao != null) KakaoWalkingRoute.calculateTo(key, fix.point, selectedKakao.point)
@@ -433,7 +442,9 @@ internal class BridgeService : Service() {
                     }
                     diagnosticFailure("navigation-calculate", it)
                     diagnosticEvent("route-provider", "failure=$provider" + if (it is KakaoWalkingRoute.Failure) " ${it.message}" else "")
-                    nativeStartTestStatus = if (provider == "kakao") "카카오 도보 경로 실패 · " +
+                    nativeStartTestStatus = if (it is NativeRouteGpsUnavailable)
+                        "정확한 GPS 위치 미확인 · 실외에서 위치 수신 확인 후 다시 요청하세요"
+                    else if (provider == "kakao") "카카오 도보 경로 실패 · " +
                         ((it as? KakaoWalkingRoute.Failure)?.message ?: "GPS 또는 연결 상태 확인")
                         else "오프라인 경로 계산 실패 · BRouter 설치·데이터·GPS 확인"
                     pending.peerSid?.let { rejectNativePresetStart(it, nativeStartTestStatus) }
@@ -571,7 +582,8 @@ internal class BridgeService : Service() {
         val expired = offlinePreparation?.takeIf { SystemClock.elapsedRealtime() >= it.deadline }
         if (expired != null) {
             clearPreparedNativeRoute()
-            nativeStartTestStatus = "오프라인 경로 계산 대기 만료"
+            diagnosticEvent("route-provider", "request-deadline provider=${expired.provider}")
+            nativeStartTestStatus = "실제 도보 경로 요청 시간 초과 · GPS 또는 경로 공급자 응답 확인"
             expired.peerSid?.let { rejectNativePresetStart(it, nativeStartTestStatus) }
             notifyUI()
         }

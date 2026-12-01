@@ -45,6 +45,10 @@ internal object OfflineRouteLocation {
         if(context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) return null
         val manager=context.getSystemService(LocationManager::class.java) ?: return null
         if(!manager.isLocationEnabled || !manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) return null
+        // Reuse only a real GPS fix that satisfies the same freshness,
+        // accuracy and mock-location checks. Never use a weather/network fix.
+        runCatching { manager.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
+            ?.let(::toFix)?.takeIf { it.accuracyMeters in 0.0..25.0 }?.let { return it }
         val received=AtomicReference<OfflineRouteProgress.Fix?>()
         val latch=CountDownLatch(1)
         // The first GNSS result may still be coarse while the receiver acquires
@@ -62,7 +66,7 @@ internal object OfflineRouteLocation {
         try {
             manager.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000L,0f,listener,android.os.Looper.getMainLooper())
             registered=true
-            if(!latch.await(12,TimeUnit.SECONDS)) return null
+            if(!latch.await(NativeRoutePreparationTiming.GPS_WAIT_MS,TimeUnit.MILLISECONDS)) return null
             val fix=received.get() ?: return null
             val now=SystemClock.elapsedRealtime()
             return fix.takeIf { now>=it.observedAtMs && now-it.observedAtMs<NativePhoneGuidance.VALID_FOR_MS }

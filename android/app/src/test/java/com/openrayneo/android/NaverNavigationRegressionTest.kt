@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NaverNavigationRegressionTest {
+    @Test fun routePreparationDeadlineCoversSequentialProviderStages() {
+        val timing = NativeRoutePreparationTiming
+        val brouter = timing.GPS_WAIT_MS + timing.BIND_WAIT_MS + timing.BROUTER_SECONDS * 1000L
+        val kakao = timing.GPS_WAIT_MS + 4L * timing.HTTP_TIMEOUT_MS
+        assertTrue(timing.TOTAL_MS > brouter)
+        assertTrue(timing.TOTAL_MS > kakao)
+        assertEquals(55_000L, timing.TOTAL_MS)
+        assertEquals(55_100L, timing.deadline(100L))
+    }
+
     @Test fun nativeStartWaitsForRealCurrentHostRegistry() {
         val startup = NativeNavigationStartup
         assertTrue(startup.hostRegistered(true, true, false, false))
@@ -596,7 +606,17 @@ class NaverNavigationRegressionTest {
         assertEquals(7,guidance.maneuver)
         assertEquals(123,guidance.speedMpsX100)
         assertEquals("우회전",guidance.instruction)
-        assertNull(OfflineNativeRoute.snapshot(progress.copy(nextTurn=progress.nextTurn?.copy(sourceCode=15)),wire))
+        for ((code, label) in listOf(15 to "유턴", 17 to "왼쪽 출구", 18 to "오른쪽 출구")) {
+            val textOnly = checkNotNull(OfflineNativeRoute.snapshot(
+                progress.copy(nextTurn=progress.nextTurn?.copy(sourceCode=code)),wire))
+            assertEquals(0,textOnly.maneuver)
+            assertEquals(label,textOnly.instruction)
+            assertEquals(progress.nextTurnMeters,textOnly.nextActionDistanceM)
+            assertEquals(progress.remainingMeters,textOnly.routeRemainDistanceM)
+            assertFalse(textOnly.arrival)
+        }
+        assertNull(OfflineNativeRoute.snapshot(progress.copy(nextTurn=progress.nextTurn?.copy(sourceCode=99)),wire))
+        assertNull(OfflineNativeRoute.snapshot(progress.copy(nextTurn=progress.nextTurn?.copy(sourceCode=15,exit=2)),wire))
         val circle=progress.copy(nextTurn=OfflineWalkingRoute.Turn(1,13,2,89.0,90))
         assertEquals(2,checkNotNull(OfflineNativeRoute.snapshot(circle,wire)).roundaboutExit)
         assertNull(OfflineNativeRoute.snapshot(circle.copy(nextTurn=circle.nextTurn?.copy(exit=0)),wire))
