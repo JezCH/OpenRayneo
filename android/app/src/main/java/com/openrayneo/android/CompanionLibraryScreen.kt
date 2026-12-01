@@ -24,6 +24,7 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
     val state = model.state.agentServer
     var confirmAgentToken by remember { mutableStateOf(false) }
     var confirmSyncToken by remember { mutableStateOf(false) }
+    var confirmLanExposure by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         OpticalPanel {
             SectionLabel("외부 AI 연결")
@@ -58,25 +59,31 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
         }
         HorizontalDivider()
         SectionLabel("휴대폰-컴퓨터 근거리 동기화")
-        Note("같은 네트워크 또는 USB 포워딩 상태에서 컴퓨터가 기록, 전사, 인물, 요약을 보충하고 분석과 메모는 휴대폰으로 돌아옵니다. 원본 오디오는 필요할 때만 가져옵니다. 오프라인 동안 각 기기는 데이터와 동기화 대기 변경을 보관합니다.")
+        Note("USB 포워딩 상태에서 컴퓨터가 기록, 전사, 인물, 요약을 보충하고 분석과 메모는 휴대폰으로 돌아옵니다. 원본 오디오는 필요할 때만 가져옵니다. 오프라인 동안 각 기기는 데이터와 동기화 대기 변경을 보관합니다.")
         if (model.state.available) {
             val sync = model.service().recordSync
             val syncState = model.state.recordSync
             Note(syncState.notice)
             ToolButton(onClick = { model.attempt { if (syncState.enabled) sync.stop() else sync.start() } }) {
-                Text(if (syncState.enabled) "기록 동기화 끄기" else "기록 동기화 켜기")
+                Text(if (syncState.enabled) "기록 동기화 끄기" else "기록 동기화 켜기 (USB·로컬 전용)")
             }
             if (syncState.enabled) {
+                if (syncState.lanExposed) {
+                    Note("지금 같은 Wi-Fi의 다른 기기가 이 휴대폰의 동기화 주소에 접근할 수 있습니다. 전송 구간은 암호화되지 않습니다.")
+                    ToolOutlinedButton(onClick = { model.attempt { sync.dropLan() } }) { Text("LAN 노출 지금 끄기") }
+                } else {
+                    ToolOutlinedButton(onClick = { confirmLanExposure = true }) { Text("같은 Wi-Fi에 30분간 평문으로 열기") }
+                }
                 val addresses = sync.addresses()
                 addresses.forEach { Note(it) }
-                if (addresses.isEmpty()) Note("현재 LAN 주소가 없습니다. USB 포워딩으로 연결할 수 있습니다.")
+                if (addresses.isEmpty()) Note("현재 주소가 없습니다. USB 포워딩으로 연결할 수 있습니다.")
                 ToolOutlinedButton(onClick = {
                     val address = addresses.firstOrNull() ?: "http://127.0.0.1:${syncState.port}"
                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("OpenRayneo 기록 동기화", "$address\nAuthorization: Bearer ${sync.tokenForUser()}"))
                     model.notice = "동기화 주소와 전용 토큰이 복사됨"
                 }) { Text("동기화 주소와 전용 토큰 복사") }
                 TextButton(onClick = { confirmSyncToken = true }) { Text("동기화 토큰 재설정") }
-                Note("Mac의 기록 동기화 설정에 주소와 토큰을 입력하세요. USB 연결 시 adb forward tcp:8767 tcp:${syncState.port} 실행 후 Mac에 입력: http://127.0.0.1:8767.")
+                Note("Mac의 기록 동기화 설정에 주소와 토큰을 입력하세요. USB 연결 시 adb forward tcp:8767 tcp:${syncState.port} 실행 후 Mac에 입력: http://127.0.0.1:8767. 동기화는 앱을 다시 켜도 USB·로컬 전용으로만 복구되며, LAN은 이 화면에서 매번 직접 열어야 합니다.")
             }
         } else Note("기기 서비스가 준비되면 기록 동기화를 켤 수 있습니다.")
     }
@@ -89,6 +96,16 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
             model.attempt { model.service().agentServer.rotate() }
         }) { Text("재설정") } },
         dismissButton = { TextButton(onClick = { confirmAgentToken = false }) { Text("취소") } },
+    )
+    if (confirmLanExposure) AlertDialog(
+        onDismissRequest = { confirmLanExposure = false },
+        title = { Text("같은 Wi-Fi에 동기화를 열까요?") },
+        text = { Text("기록·전사·원본 오디오가 암호화 없이 같은 네트워크의 다른 기기에 전송될 수 있습니다. 30분 뒤 자동으로 닫히고, 닫힐 때 동기화 토큰이 새로 발급되어 컴퓨터에 다시 입력해야 합니다. 카페·공용 Wi-Fi에서는 열지 마세요.") },
+        confirmButton = { TextButton(enabled = model.state.available && model.state.recordSync.enabled, onClick = {
+            confirmLanExposure = false
+            model.attempt { model.service().recordSync.allowLan() }
+        }) { Text("30분 열기") } },
+        dismissButton = { TextButton(onClick = { confirmLanExposure = false }) { Text("취소") } },
     )
     if (confirmSyncToken) AlertDialog(
         onDismissRequest = { confirmSyncToken = false },

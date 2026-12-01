@@ -19,7 +19,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 internal data class AgentServerState(val enabled: Boolean = false, val port: Int = 0,
-    val notice: String = "로컬 Agent 엔드포인트 꺼짐", val pollSeen: Boolean = false, val pollRecent: Boolean = false) {
+    val notice: String = "로컬 Agent 엔드포인트 꺼짐", val pollSeen: Boolean = false, val pollRecent: Boolean = false,
+    /** Record sync only: this session has the plaintext LAN listener open (A08). */
+    val lanExposed: Boolean = false) {
     val receiverStatus: String get() = when {
         !enabled -> "연결 설정 필요"
         pollRecent -> "외부 Agent 수신 요청 확인 · 모델 응답 별도 확인"
