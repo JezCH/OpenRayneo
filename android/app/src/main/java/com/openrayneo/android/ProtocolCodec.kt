@@ -53,6 +53,18 @@ internal object ProtocolCodec {
 
     fun pairingStatus(payload: ByteArray): Int? = pairingStatusBytes(payload)?.firstOrNull()
 
+    /** Official APK 1.0.30 sc/b.k 488..520 -> sc/d.e: empty or
+     * nonzero first byte is rejection; zero is positive. Only the known
+     * raw cmd22 shapes are interpreted. cmd23 registration is independent. */
+    fun initialPairingAccepted(payload: ByteArray): Boolean? {
+        if (payload.firstOrNull()?.toInt() != 22) return null
+        if (payload.contentEquals(byteArrayOf(22, 0, 0))) return false
+        return pairingStatusBytes(payload)?.firstOrNull()?.let { it == 0 }
+    }
+
+    fun shouldRejectInitialPairing(accepted: Boolean?, ble: Boolean, pairingStarted: Boolean, ready: Boolean) =
+        accepted == false && ble && pairingStarted && !ready
+
     fun isCapabilityRequest(frame: Frame): Boolean =
         frame.protocol == 6 && !frame.acknowledgement && frame.payload.size in 1..8192 &&
             runCatching { org.json.JSONObject(frame.payload.toString(Charsets.UTF_8)).opt("type") == 1 }.getOrDefault(false)

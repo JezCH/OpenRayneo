@@ -63,6 +63,7 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var notificationSequence = 0
     private var bleDecoder = ProtocolCodec.StreamDecoder()
     private var authenticationHandled = false
+    private var pairingStarted = false
     private var connectionPairValue: Byte = 1
     // Keep a bounded request until this connection's authentication succeeds.
     private var pendingCapability: ProtocolCodec.Frame? = null
@@ -399,6 +400,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             guarded {
                 check(status == BluetoothGatt.GATT_SUCCESS) { "BLE 알림 구독 실패: $status" }
                 state("기기 정보 교환 중…", busy = true)
+                pairingStarted = true
                 writePairing(17, listOf(
                     16 to byteArrayOf(1), 17 to identity,
                     18 to (adapter.name ?: "OpenRayneo Android").toByteArray(),
@@ -532,9 +534,15 @@ internal class RayneoConnection(private val context: Context, private val listen
     private fun observePairingStatus(frame: ProtocolCodec.Frame, source: String) {
         when (frame.payload.firstOrNull()?.toInt()?.and(255)) {
             22 -> {
-                peerConnectionStatus = ProtocolCodec.pairingStatusBytes(frame.payload)?.joinToString(",")?.let { "$source [$it]" } ?: "$source 형식 미확인"
-                evidence("link-peer", "event=cmd22 source=$source bytes=${frame.payload.size} status=${ProtocolCodec.pairingStatusBytes(frame.payload)?.joinToString(",") ?: "unparsed"}")
+                val status = ProtocolCodec.pairingStatusBytes(frame.payload)
+                val accepted = ProtocolCodec.initialPairingAccepted(frame.payload)
+                val outcome = when (accepted) { true -> "accepted"; false -> "rejected"; null -> "unknown" }
+                peerConnectionStatus = "$source [${status?.joinToString(",") ?: if (accepted == false) "empty" else "unparsed"}] $outcome"
+                evidence("link-peer", "event=cmd22 source=$source bytes=${frame.payload.size} status=${status?.joinToString(",") ?: "unparsed"} outcome=$outcome")
                 log("안경 연결 상태 cmd22=$peerConnectionStatus")
+                if (ProtocolCodec.shouldRejectInitialPairing(accepted, source == "BLE", pairingStarted, ready)) {
+                    fail("안경이 연결 인증 결과를 거부했습니다 (cmd22)", "peer-pair-rejected")
+                }
             }
             23 -> {
                 peerRegistrationStatus = ProtocolCodec.pairingStatusBytes(frame.payload)?.joinToString(",")?.let { "$source [$it]" } ?: "$source 형식 미확인"
@@ -575,6 +583,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                     if (bleOnly) {
                         main.removeCallbacks(timeout)
                         ready = true
+                        pairingStarted = false
                         state("BLE  인증됨, 알림 시도 가능 (완전한 페어링은 미검증)", ready = true)
                     } else {
                         replyBleCapability()
@@ -769,6 +778,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                     if (session != generation || socket !== pending) return@post
                     sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
                     ready = true
+                    pairingStarted = false
                     sppReadyAt = android.os.SystemClock.elapsedRealtime()
                     evidence("link-spp", "event=connect-success")
                     startReader(pending, session)
@@ -942,6 +952,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         sppReadyAt = 0L
         sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
         authenticationHandled = false
+        pairingStarted = false
         connectionPairValue = 1
         pendingCapability = null
         pendingCapabilityAt = 0L

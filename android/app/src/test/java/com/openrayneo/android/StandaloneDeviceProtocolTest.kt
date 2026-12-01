@@ -20,6 +20,22 @@ class StandaloneDeviceProtocolTest {
         assertFalse(p.acceptAudio(false, "wake2", null, "answer1", "answer1"))
         assertFalse(p.acceptAudio(true, null, null, null, null))
     }
+    @Test fun explicitPeerPairingResultIsNotRegistrationOrMalformedTraffic() {
+        assertEquals(true, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 1, 0)))
+        assertEquals(true, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 2, 0, 1)))
+        assertEquals(false, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 1, 1)))
+        assertEquals(false, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 0)))
+        assertEquals(false, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 2, -1, 0)))
+        assertNull(ProtocolCodec.initialPairingAccepted(byteArrayOf(23, 0, 1, 2)))
+        assertNull(ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 2, 1)))
+        assertNull(ProtocolCodec.initialPairingAccepted(byteArrayOf()))
+    }
+    @Test fun onlyCurrentInitialBleRejectionStopsTheConnection() {
+        for (accepted in listOf(null, true, false)) for (ble in listOf(false, true))
+            for (started in listOf(false, true)) for (ready in listOf(false, true))
+                assertEquals(accepted == false && ble && started && !ready,
+                    ProtocolCodec.shouldRejectInitialPairing(accepted, ble, started, ready))
+    }
     @Test fun nativeRecorderStateIsNotLifeLogOrSocketState() {
         assertEquals(NativeRecorderState.RECORDING, NativeRecorderState.from(1))
         assertEquals(NativeRecorderState.PAUSED, NativeRecorderState.from(2))
