@@ -103,19 +103,50 @@ internal data class CompanionState(
     val notificationSnapshotAt: Long = 0,
     val notificationReadPhase: NotificationReadPhase = NotificationReadPhase.DISCONNECTED,
 ) {
+    // Derived UI facts: no new persisted or independently mutable state.
+    val hasFullLink get() = available && glasses.link.phase == LinkPhase.FULL && !glasses.disconnecting
+    val linkRecoveryInProgress get() = available && (glasses.link.reconnectWaiting || glasses.disconnecting ||
+        glasses.link.phase in setOf(LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING))
+    val recordingActive get() = conversation.running || conversation.stopping || alwaysOnResumePending
     val realtimeCaptionActive get() = translationActive && !wakeActive
+    val playbackObservation get() = SystemStatusPolicy.playback(mediaCaption.phase.name, mediaCaption.samples.toLong(), mediaCaption.heardNonzero)
+    val captionNeedsAudioCheck get() = available && realtimeCaptionActive && mediaCaption.busy &&
+        SystemStatusPolicy.playbackNeedsCheck(playbackObservation, mediaCaption.samples.toLong())
+    val captionStopEnabled get() = available && realtimeCaptionActive && mediaCaption.phase != MediaCapturePhase.STOPPING
+    val captionStopLabel get() = if (mediaCaption.phase == MediaCapturePhase.STOPPING) "자막 종료 중…" else "실시간 자막 종료"
     val realtimeCaptionLabel get() = "실시간 자막 · " + when {
-        mediaCaption.busy -> when {
-            mediaCaption.phase == MediaCapturePhase.STOPPING -> "재생음 종료 중"
-            mediaCaption.phase == MediaCapturePhase.STARTING -> "재생음 시작 중"
-            mediaCaption.heardNonzero -> "재생음 감지됨"
-            mediaCaption.samples > 0 -> "재생음 PCM 수신 · 무음"
-            else -> "재생음 수신 대기"
-        }
+        mediaCaption.busy -> playbackObservation.status.label
         glasses.session?.nativePaused == true -> "일시정지"
         automaticKoreanCaptions -> "주변 대화 한국어 자동 번역"
         captionActive -> "주변 대화 원문"
         else -> "주변 대화 번역"
+    }
+    val realtimeCaptionStatus: SystemStatusPolicy.Status get() {
+        return when {
+            !available -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.UNKNOWN, "미확인")
+            realtimeCaptionActive && mediaCaption.busy -> playbackObservation.status
+            realtimeCaptionActive && glasses.session?.nativePaused == true -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.WAITING, "일시정지")
+            realtimeCaptionActive -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.ACTIVE, "자막 세션 작동 중")
+            mediaTranslation.preparing || offlinePreparing -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.BUSY, "준비 중")
+            mediaCaption.phase == MediaCapturePhase.ERROR -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.ERROR, "최근 재생음 오류")
+            else -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.OFF, "꺼짐")
+        }
+    }
+    val captionWorkspace get() = if (mediaCaption.busy || realtimeCaptionStatus.phase == SystemStatusPolicy.Phase.ERROR) "caption-media-start" else "captions"
+
+    // Existing conservative Home recording guards, paired with the actual
+    // workspace that can resolve them instead of sending every conflict to Memory.
+    val recordingConflictRoute: String? get() = when {
+        recordingActive -> "records"
+        wakeActive || wakePending || nativeWakeAvailable -> "korean-wake"
+        translationActive || captionActive || mediaCaption.busy -> captionWorkspace
+        teleprompter.active != null || teleprompter.busy -> "teleprompter"
+        glasses.navigation.enabled -> "navigation"
+        phoneRunning || computerRunning -> "ai"
+        migration.busy -> "record-migration"
+        mediaTranslation.preparing || offlinePreparing -> "captions"
+        speechPlaying || glasses.session != null || glasses.intent != DisplayIntent.Idle -> "display-controls"
+        else -> null
     }
 }
 
