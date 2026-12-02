@@ -68,6 +68,10 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val draft = if (mobile) model.phoneDraft else model.computerDraft
     val inputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running
     val pendingHere = if (mobile) s.agentReviews.size else s.approvals.size
+    val pendingTotal = s.agentReviews.size + s.approvals.size
+    val activeTools = s.agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
+    val unresolvedTools = s.agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
+    val hasWorkQueue = pendingTotal > 0 || s.agentReceipts.isNotEmpty()
     // Enlarged text or a short screen must have a scrollable header and composer.
     val constrained = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f ||
         androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
@@ -106,14 +110,22 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             .distinctUntilChanged()
             .collect { (scrolling, forward) -> if (scrolling) followLatest = !forward }
     }
-    // Approval cards are the final items before the end spacer. Keep them in
-    // view instead of following the answer past an actionable approval.
-    LaunchedEffect(source, answer, question, s.approvals.map { it.id }, s.agentReviews.map { it.id }, scrollWorkspace, keyboardVisible) {
-        withFrameNanos {}
-        val count = list.layoutInfo.totalItemsCount
-        // Do not scroll an empty thread's connection or welcome screen away.
-        if (!keyboardVisible && followLatest && count > 0 && (question.isNotBlank() || history.isNotEmpty() || pendingHere > 0))
-            list.scrollToItem((count - 1 - pendingHere - (if (scrollWorkspace && pendingHere > 0) 1 else 0)).coerceAtLeast(0))
+    // Both executors share one work queue ahead of the conversation. Its anchor
+    // has a fixed index (after the optional scrollable header), not a guessed
+    // offset from the changing number of conversation and approval items.
+    val workQueueIndex = if (scrollWorkspace) 1 else 0
+    LaunchedEffect(source, s.approvals.map { it.id }, s.agentReviews.map { it.id }, scrollWorkspace, keyboardVisible) {
+        if (pendingTotal > 0 && !keyboardVisible && followLatest) {
+            withFrameNanos {}
+            if (list.layoutInfo.totalItemsCount > workQueueIndex) list.scrollToItem(workQueueIndex)
+        }
+    }
+    LaunchedEffect(source, answer, question, pendingTotal, scrollWorkspace, keyboardVisible) {
+        if (pendingTotal == 0 && !keyboardVisible && followLatest && (question.isNotBlank() || history.isNotEmpty())) {
+            withFrameNanos {}
+            val count = list.layoutInfo.totalItemsCount
+            if (count > 0) list.scrollToItem(count - 1)
+        }
     }
     if (memoryQuestion) MemoryQuestionDialog(model, model.phoneDraft, autoMemory) { memoryQuestion = false; autoMemory = false }
     if (continuityDialog) AlertDialog(
@@ -166,7 +178,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     bottomStart = 8.dp,
                 ),
             ) {
-                Text(if (s.phoneRunning) "AI · 처리 중" else "AI 비서")
+                Text(if (s.agentReviews.isNotEmpty()) "AI · 승인 대기" else if (s.phoneRunning) "AI · 처리 중" else "AI 비서")
             }
             SegmentedButton(
                 !mobile,
@@ -200,14 +212,18 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 Icon(Icons.Outlined.AddComment, "새 대화")
             }
         }
-        if (pendingHere > 0) TextButton(onClick = {
+        if (hasWorkQueue) TextButton(onClick = {
             scrollScope.launch {
-                val count = list.layoutInfo.totalItemsCount
-                if (count > 0) list.scrollToItem((count - 1 - pendingHere - (if (scrollWorkspace) 1 else 0)).coerceAtLeast(0))
+                if (list.layoutInfo.totalItemsCount > workQueueIndex) list.scrollToItem(workQueueIndex)
             }
-        }, modifier = Modifier.fillMaxWidth()) { Text("확인이 필요한 요청 ${pendingHere}건 보기") }
-        if (mobile && s.approvals.isNotEmpty()) TextButton(onClick = { mobile = false }) { Text("PC 작업 승인 ${s.approvals.size}건 확인") }
-        if (!mobile && s.agentReviews.isNotEmpty()) TextButton(onClick = { mobile = true }) { Text("AI 작업 승인 ${s.agentReviews.size}건 확인") }
+        }, modifier = Modifier.fillMaxWidth()) {
+            Text(when {
+                pendingTotal > 0 -> "확인이 필요한 요청 ${pendingTotal}건 보기"
+                activeTools > 0 -> "실행 중인 도구 작업 ${activeTools}건 보기"
+                unresolvedTools > 0 -> "결과 재확인 ${unresolvedTools}건 보기"
+                else -> "외부 작업 결과 보기"
+            })
+        }
         }
     }
     val assistantComposer: @Composable () -> Unit = {
@@ -340,6 +356,25 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 assistantHeader()
                 if (configured && statusDetail.isNotBlank() && !keyboardVisible) Note(statusDetail)
             }
+            if (hasWorkQueue) {
+                item(key = "assistant-work-queue") {
+                    OpticalPanel {
+                        Text("AI 작업", style = MaterialTheme.typography.titleMedium)
+                        Note("대화와 별개로 AI·PC 승인 및 도구 작업 결과를 확인합니다. 승인과 취소는 표시된 요청에만 적용됩니다.")
+                        if (pendingTotal > 0) Note("확인 대기: AI ${s.agentReviews.size}건 · PC ${s.approvals.size}건")
+                        if (activeTools > 0 || unresolvedTools > 0) Note("도구 실행 ${activeTools}건 · 재확인 필요 ${unresolvedTools}건")
+                    }
+                }
+                s.agentReviews.forEach { review ->
+                    item(key = "agent-review:${review.id}") { AgentWriteReviewCard(model, review) }
+                }
+                s.approvals.forEach { request ->
+                    item(key = "approval:${request.id}") { ApprovalCard(model, request) }
+                }
+                if (s.agentReceipts.isNotEmpty()) item(key = "agent-receipts") {
+                    AgentReceiptCard(model, s.agentReceipts)
+                }
+            }
             if (!mobile && !model.aiLegacy)
                 item {
                     OpticalPanel {
@@ -396,10 +431,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         Note(if (mobile) "질문을 입력하거나 기억을 첨부해 대화를 시작하세요." else "작업을 입력하면 컴퓨터의 Codex가 처리합니다.")
                     }
                 }
-            if (s.agentReceipts.isNotEmpty()) item(key = "agent-receipts") {
-                AgentReceiptCard(model, s.agentReceipts)
-            }
-            if (AppUpdate.supported && mobile) item(key = "external-hud") {
+             if (AppUpdate.supported && mobile) item(key = "external-hud") {
                 FeatureLink("외부 AI 답변 표시", "공유·붙여넣기 · 추가 AI 요청 없음", Icons.Outlined.Visibility) { configure("external-hud") }
             }
             if (configured) item(key = "assistant-controls") {
@@ -483,14 +515,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                     }
                 }
-            if (mobile) s.agentReviews.forEach { review ->
-                item(key = "agent-review:${review.id}") { AgentWriteReviewCard(model, review) }
-            }
-            if (!mobile)
-                s.approvals.forEach { request ->
-                    item(key = "approval:${request.id}") { ApprovalCard(model, request) }
-                }
-            if (scrollWorkspace) item(key = "assistant-composer") { assistantComposer() }
+             if (scrollWorkspace) item(key = "assistant-composer") { assistantComposer() }
             item(key = "conversation-end") { Spacer(Modifier.height(1.dp)) }
         }
         if (!scrollWorkspace) assistantComposer()
@@ -647,28 +672,48 @@ private fun ConversationTurn(question: String, answer: String) {
 
 @Composable
 private fun AgentReceiptCard(model: AppModel, receipts: List<LocalAgentServer.Receipt>) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var historyExpanded by rememberSaveable { mutableStateOf(false) }
+    var attentionExpanded by rememberSaveable { mutableStateOf(false) }
+    val active = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
+    val attention = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
+    val history = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.HISTORY }
     ContentCard {
-        TextButton(onClick = { expanded = !expanded }) { Text("최근 외부 작업 결과 (${receipts.size})") }
-        if (expanded) {
-            Note("앱을 다시 시작해도 남는 작업 영수증입니다. 같은 요청은 두 번 실행하지 않고, 결과를 모르는 작업은 재조회 대상으로 남깁니다. 도구 응답과 실제 안경 상태를 구별합니다.")
-            receipts.forEach { receipt ->
-                Text(receipt.name + " · " + receipt.status, fontWeight = FontWeight.Medium)
-                if (receipt.detail.isNotBlank()) Note(receipt.detail)
-                if (receipt.status == "실행 중") TextButton(onClick = {
-                    model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) }
-                }) { Text("남은 실행 취소") }
-            }
-        } else {
-            Note(receipts.first().name + " · " + receipts.first().status)
-            val runningReceipts = receipts.filter { it.status == "실행 중" }
-            runningReceipts.forEach { receipt ->
-                TextButton(onClick = { model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) } }) {
-                    Text(receipt.name + " · 남은 실행 취소")
+        Text("도구 작업 영수증", style = MaterialTheme.typography.titleMedium)
+        Note("기존 작업 영수증을 조회합니다. 도구 응답과 실제 기기 상태는 구별하며, 결과 미확인 작업을 자동 재실행하지 않습니다.")
+        if (active.isNotEmpty()) {
+            Text("실행 중 ${active.size}건", fontWeight = FontWeight.Medium)
+            active.forEach { receipt ->
+                key(receipt.id) {
+                    AgentReceiptLine(receipt)
+                    if (receipt.canCancelRemaining) ToolOutlinedButton(onClick = {
+                        model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) }
+                    }, enabled = model.state.available) { Text("이 작업의 남은 실행 취소") }
+                    HorizontalDivider()
                 }
             }
+            Note("취소 전에 이미 실행된 변경은 되돌리지 않습니다.")
+        }
+        if (attention.isNotEmpty()) {
+            TextButton(onClick = { attentionExpanded = !attentionExpanded }) {
+                Text("재확인 필요 ${attention.size}건 · " + if (attentionExpanded) "접기" else "보기")
+            }
+            if (attentionExpanded) attention.forEach { receipt -> key(receipt.id) { AgentReceiptLine(receipt) } }
+            else AgentReceiptLine(attention.first())
+        }
+        if (history.isNotEmpty()) {
+            TextButton(onClick = { historyExpanded = !historyExpanded }) {
+                Text("최근 작업 결과 ${history.size}건 · " + if (historyExpanded) "접기" else "보기")
+            }
+            if (historyExpanded) history.forEach { receipt -> key(receipt.id) { AgentReceiptLine(receipt) } }
+            else if (active.isEmpty() && attention.isEmpty()) AgentReceiptLine(history.first())
         }
     }
+}
+
+@Composable
+private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt) {
+    Text(receipt.name + " · " + receipt.status, fontWeight = FontWeight.Medium)
+    if (receipt.detail.isNotBlank()) Note(receipt.detail)
 }
 
 @Composable
