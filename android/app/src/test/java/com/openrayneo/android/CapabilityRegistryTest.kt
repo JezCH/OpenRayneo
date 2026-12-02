@@ -109,11 +109,13 @@ class CapabilityRegistryTest {
         }
     }
 
-    @Test fun chineseSpeechEngineIsBlockedAndNeverTheDefault() {
+    @Test fun chineseSpeechEngineIsRetiredAndNeverTheDefault() {
         val senseVoice = requireNotNull(registry.speech("sensevoice"))
         assertEquals(CapabilityRegistry.SupplyChain.BLOCKED, senseVoice.supplyChain)
-        assertEquals(CapabilityRegistry.Status.DEPRECATED, senseVoice.status)
+        // A blocked engine is out of service, not merely "discouraged": no lane may route to it.
+        assertEquals(CapabilityRegistry.Status.RETIRED, senseVoice.status)
         assertFalse(senseVoice.routable)
+        assertFalse(registry.speech(CapabilityRegistry.Lane.REALTIME).any { it.supplyChain == CapabilityRegistry.SupplyChain.BLOCKED })
         for (language in listOf("ko", "en", "ja", "zh", "auto")) {
             assertTrue("no Chinese default for $language",
                 registry.defaultSpeech(language, setOf("sensevoice"))?.supplyChain != CapabilityRegistry.SupplyChain.BLOCKED)
