@@ -284,7 +284,7 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
         remaining.groupBy { it.group }.forEach { (group, entries) -> add(group to entries) }
     }
     fun go(route: String) { when(route) {
-        "device" -> if(model.state.glasses.link.phase == LinkPhase.DISCONNECTED) connect() else navigate(4)
+        "device" -> if(model.state.hasFullLink || model.state.linkRecoveryInProgress) navigate(4) else connect()
         "ai" -> navigate(1)
         "records" -> navigate(2)
         else -> open(route)
