@@ -32,7 +32,8 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
 internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
     private data class Trial(val condition: String, val started: Long, val context: String,
         val rows: MutableList<String> = mutableListOf(), var omitted: Int = 0,
-        var ended: Long? = null, val last: MutableMap<String, String> = mutableMapOf())
+        var ended: Long? = null, var endBoundary: String? = null,
+        val last: MutableMap<String, String> = mutableMapOf())
     private val trials = mutableListOf<Trial>()
     init {
         for (i in maxOf(0, saved.length() - 3) until saved.length()) {
@@ -41,7 +42,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
             val values = (0 until minOf(rows.length(), 180)).map { rows.optString(it) }.toMutableList()
             trials.add(Trial(item.optString("condition"), item.optLong("started"),
                 item.optString("context"), values, item.optInt("omitted"),
-                item.optLong("ended").takeIf { it > 0 }))
+                item.optLong("ended").takeIf { it > 0 }, item.optString("endBoundary").takeIf { it.isNotBlank() }))
         }
     }
     fun begin(condition: String, at: Long, context: String) {
@@ -50,6 +51,15 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         while (trials.size > 3) trials.removeAt(0)
     }
     fun end(at: Long) { trials.lastOrNull()?.let { if (it.ended == null) it.ended = at } }
+    /** A restored journal is historical evidence, not a new consent/condition.
+     * Do not silently label a new service instance with an old active trial.
+     * The last retained timestamp is an evidence boundary, not a user stop time. */
+    fun closeRestoredActive(): Boolean {
+        val trial = trials.lastOrNull()?.takeIf { it.ended == null } ?: return false
+        trial.ended = maxOf(trial.started, trial.rows.lastOrNull()?.substringBefore(" | ")?.toLongOrNull() ?: trial.started)
+        trial.endBoundary = "service-recreated-last-retained-event"
+        return true
+    }
     val activeCondition: String? get() = trials.lastOrNull()?.takeIf { it.ended == null }?.condition
     fun add(at: Long, category: String, detail: String, scope: String, snapshot: Boolean): Boolean {
         val trial = trials.lastOrNull()?.takeIf { it.ended == null } ?: return false
@@ -58,9 +68,17 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         if (category == "link-user-observation" && detail.startsWith("event=test-")) trial.last.clear()
         val value = ("$scope $detail").replace('\n', ' ').replace('\r', ' ').take(500)
         if (snapshot && trial.last[category] == value) return false
+        // READY caption writes repeatedly toggle written=true/false. Preserve the
+        // first positive write and real state transitions, not every pending tick.
+        // Feature markers clear this cache so an explicit new test gets evidence.
+        if (snapshot && category == "display" && "phase=READY" in value && "written=false" in value &&
+            trial.last[category] == value.replace("written=false", "written=true")) return false
         if (snapshot) trial.last[category] = value
         if (trial.rows.size >= 180) {
-            val remove = (60 until trial.rows.size).firstOrNull { " | link-user-observation | " !in trial.rows[it] } ?: 60
+            val candidates = 60 until trial.rows.size
+            val remove = candidates.firstOrNull {
+                trial.rows[it].substringAfter(" | ").substringBefore(" | ") in noisyStateCategories
+            } ?: candidates.firstOrNull { " | link-user-observation | " !in trial.rows[it] } ?: 60
             trial.rows.removeAt(remove); trial.omitted++
         }
         trial.rows.add("$at | $category | $value")
@@ -69,11 +87,12 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
     fun json(): JSONArray = JSONArray().also { array -> trials.forEach { trial ->
         array.put(JSONObject().put("condition", trial.condition).put("started", trial.started)
             .put("context", trial.context).put("ended", trial.ended ?: 0L)
-            .put("omitted", trial.omitted).put("rows", JSONArray(trial.rows)))
+            .put("omitted", trial.omitted).put("endBoundary", trial.endBoundary ?: "").put("rows", JSONArray(trial.rows)))
     } }
     fun export(): String = if (trials.isEmpty()) "No labelled trial. Select a condition before connecting." else
         trials.joinToString("\n\n") { trial ->
-            "condition=${trial.condition} userReported=true started=${trial.started} ended=${trial.ended ?: "active"} omitted=${trial.omitted} ${trial.context}\n" +
+            "condition=${trial.condition} userReported=true started=${trial.started} ended=${trial.ended ?: "active"} omitted=${trial.omitted} ${trial.context}" +
+                (trial.endBoundary?.let { " endBoundary=$it" } ?: "") + "\n" +
                 summarize(trial) + "\n" + trial.rows.joinToString("\n")
         }
     /** Classify only the observed boundary within explicitly marked windows.
@@ -98,7 +117,8 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
                 val window = trial.rows.subList(start + 1, index)
                 val scope = scopePattern.find(first)?.value
                 val changed = scope == null || scope != scopePattern.find(row)?.value ||
-                    window.any { " | link-phase | " in it && "to=FULL" !in it }
+                    window.any { (" | link-phase | " in it && "to=FULL" !in it) ||
+                        scopePattern.find(it)?.value?.let { observed -> observed != scope } == true }
                 val ingress = window.any { " | wire-0x$protocol | " in it && " type=1 " in it }
                 val gate = window.lastOrNull { " | native-gate | " in it && "protocol=0x$protocol " in it }
                     ?.substringAfter("blockedAt=")?.substringBefore(' ')
@@ -127,6 +147,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
     }
     fun clear() { trials.clear() }
     companion object {
+        private val noisyStateCategories = setOf("display", "caption", "audio", "navigation", "navigation-setup", "connection")
         fun relevant(category: String): Boolean = category.startsWith("link-") ||
             category.startsWith("native-menu-") || category.startsWith("wire-") ||
             category in setOf("service", "firmware", "connection", "host-capability", "display-wire",
@@ -145,6 +166,7 @@ internal class DiagnosticTrace(context: Context) {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var pending = false
     private val write = Runnable { pending = false; save() }
+    init { if (trials.closeRestoredActive()) save() }
     private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString())
         .putString("link-trials", trials.json().toString()).apply() }
     // Coalesce bursts of state changes into one private metadata write.
