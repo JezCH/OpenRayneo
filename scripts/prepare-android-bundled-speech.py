@@ -14,9 +14,6 @@ import urllib.request
 import zipfile
 
 MODELS = [
-    ("asr/sense-voice-2024-07-17", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
-     ["model.int8.onnx", "tokens.txt"], "FunASR Model Open Source License Agreement v1.1",
-     "https://raw.githubusercontent.com/modelscope/FunASR/58830eca4012644aac0c3218c3ccc7d98f003fda/MODEL_LICENSE"),
     ("asr/zipformer-ko-2024-06-16", "k2-fsa/sherpa-onnx-streaming-zipformer-korean-2024-06-16",
      ["encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx", "tokens.txt"],
      "Apache-2.0; original checkpoint johnBamma/icefall-asr-ksponspeech-pruned-transducer-stateless7-streaming-2024-06-12", None),
