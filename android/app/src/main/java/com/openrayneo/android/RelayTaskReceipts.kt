@@ -14,9 +14,11 @@ import org.json.JSONObject
  * same task in the shared three-axis receipt so the outcome is `OUTCOME_UNKNOWN`, is never
  * retried, and can still be settled when the Agent finally reports the end of that task id.
  *
- * The receipt is an audit layer here, not a gate: the outbox row is written before an Agent can
- * claim it, so an unreadable receipt file must not stop the phone from talking to its Agent.
- * Every call is therefore safe to ignore when a receipt is missing.
+ * A new durable task and its claim now require a saved receipt as well as the encrypted outbox.
+ * If the claim is committed but the outbox write fails, no payload is returned. On restart the
+ * receipt prevents replay from a stale queued outbox snapshot. Older queued rows can acquire
+ * their first receipt before handoff; late reports and non-durable questions keep their existing
+ * paths. Missing receipts remain tolerated for retrospective reports of older tasks.
  *
  * Nothing private is stored. The question enters only as a SHA-256 digest; the receipt keeps the
  * task kind, the executor and the three axes.
@@ -25,6 +27,9 @@ internal class RelayTaskReceipts(
     private val book: TaskReceiptBook,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
+    /** A process that failed to initialize its file-backed book must not admit durable work. */
+    val durable: Boolean get() = book.durable
+
     sealed class Admission {
         data class New(val id: String) : Admission()
         data class Existing(val execution: TaskReceiptBook.Execution) : Admission()
