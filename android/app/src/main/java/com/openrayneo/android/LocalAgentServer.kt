@@ -37,7 +37,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private val recordAPI: (String, String, JSONObject) -> JSONObject?,
     private val taskReceipts: ToolTaskReceipts) {
     data class Review(val id: String, val name: String, val arguments: String, val expiresAt: Long)
-    data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long)
+    data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long,
+        val kind: AiWorkQueuePolicy.Kind = AiWorkQueuePolicy.Kind.HISTORY, val canCancelRemaining: Boolean = false)
     private data class Task(val name: String, val args: JSONObject, val approval: Boolean,
         /** The id the caller was answered with; equal to [receiptId] whenever the call is recorded. */
         val id: String = UUID.randomUUID().toString(), val createdAt: Long = System.currentTimeMillis(),
@@ -59,7 +60,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     // receipt, so a restart does not hide work that may already have happened.
     val receipts: List<Receipt> get() {
         val live = tasks.values.filter { it.approval && it.phase != "awaiting_approval" }
-            .takeLast(8).asReversed().map { task ->
+            .map { task ->
                 val result = task.result
                 val status = when {
                     task.phase == "executing" -> "실행 중"
@@ -72,11 +73,25 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     result?.has("queued") == true -> if (result.optBoolean("queued")) "전송 대기열 등록 · 표시 미확인" else "전송 안 됨"
                     else -> "도구 응답 반환 · 결과 별도 확인"
                 }
-                Receipt(task.id, task.name, status, if (task.phase == "outcome_unknown") "이미 실행된 변경이 있을 수 있습니다. 재조회하세요." else "", task.createdAt)
+                val cancel = AiWorkQueuePolicy.canCancel(task.approval, task.state == "running", task.phase == "executing")
+                val attention = task.phase == "outcome_unknown" || result?.optBoolean("duplicate") == true ||
+                    (result?.has("readBack") == true && !result.optBoolean("readBack"))
+                Receipt(task.id, task.name, status, if (task.phase == "outcome_unknown") "이미 실행된 변경이 있을 수 있습니다. 재조회하세요." else "", task.createdAt,
+                    when { cancel -> AiWorkQueuePolicy.Kind.ACTIVE; attention -> AiWorkQueuePolicy.Kind.ATTENTION; else -> AiWorkQueuePolicy.Kind.HISTORY }, cancel)
             }
-        val durable = taskReceipts.rows().filter { row -> tasks.values.none { it.id == row.id || it.receiptId == row.id } }
-            .map { row -> Receipt(row.id, row.name, statusOf(row.screen), row.detail, row.createdAt) }
-        return (live + durable).sortedByDescending { it.createdAt }.take(8)
+        // The existing book is bounded. Do not discard an older unknown outcome
+        // merely because more recent completed calls were made.
+        val durable = taskReceipts.rows(Int.MAX_VALUE).filter { row -> tasks.values.none { it.id == row.id || it.receiptId == row.id } }
+            .map { row ->
+                val unresolved = row.screen in setOf(TaskReceiptBook.Screen.SUBMITTED, TaskReceiptBook.Screen.WORKING,
+                    TaskReceiptBook.Screen.NEEDS_INPUT, TaskReceiptBook.Screen.APPROVAL_REQUIRED)
+                val kind = if (unresolved || row.screen == TaskReceiptBook.Screen.OUTCOME_UNKNOWN)
+                    AiWorkQueuePolicy.Kind.ATTENTION else AiWorkQueuePolicy.Kind.HISTORY
+                Receipt(row.id, row.name, statusOf(row.screen),
+                    if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
+                    else row.detail, row.createdAt, kind)
+            }
+        return AiWorkQueuePolicy.visible(live + durable, { it.kind }, { it.createdAt })
     }
     private fun statusOf(screen: TaskReceiptBook.Screen) = when (screen) {
         TaskReceiptBook.Screen.SUBMITTED -> "접수"
@@ -101,7 +116,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     }
     fun cancelReviewExecution(id: String) {
         val task = tasks[id] ?: throw IllegalStateException(expiredReviewMessage(id))
-        check(task.approval) { "외부 승인 작업이 아닙니다" }
+        expire(task)
+        check(AiWorkQueuePolicy.canCancel(task.approval, task.state == "running", task.phase == "executing")) {
+            "현재 취소할 수 있는 실행 중 작업이 아닙니다. 작업 결과를 확인하세요."
+        }
         end(task, "사용자가 남은 실행을 취소함")
     }
     /**
