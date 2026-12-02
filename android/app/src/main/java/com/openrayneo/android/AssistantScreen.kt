@@ -447,6 +447,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         else Box(art, contentAlignment = Alignment.Center) {
                             Icon(Icons.Outlined.Computer, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
                         }
+                    }
                 }
             if (AppUpdate.supported && mobile) item(key = "external-hud") {
                 FeatureLink("외부 AI 답변 표시", "공유·붙여넣기 · 추가 AI 요청 없음", Icons.Outlined.Visibility) { configure("external-hud") }
