@@ -1505,6 +1505,7 @@ internal class BridgeService : Service() {
             // Reflect actual source availability on the stock reciprocal
             // feature registry, not merely the peer's navigation profile.
             syncNativeHostCapability()
+            content.pollPeerWeather()
             pollNavigationVoiceHandoff()
             pollEndedNavigation()
             // A missed read-only negotiation gets at most one correlated
@@ -1601,6 +1602,7 @@ internal class BridgeService : Service() {
             when (protocol) {
                 15 -> {
                     deviceSettings.observe(type, body)
+                    content.observeWeatherRequest(type, body)
                     // Fresh current-link mic permission may arrive after a real
                     // glasses-originated menu start. Never substitute a cached flag.
                     if (earlyNativeMenu != null) main.post { deliverEarlyNativeMenu() }
@@ -1843,6 +1845,10 @@ internal class BridgeService : Service() {
                     }
                     nativeWakeStatus = "현재 연결에서 아직 안경 깨우기 이벤트 없음"
                     capabilityStatus = "현재 연결의 SPP 협상 요청 미수신"
+                    // A configured real phone navigation capability must be
+                    // registered on the authenticated link before optional queries.
+                    // Do not wait for the 1s tick or a completed route.
+                    syncNativeHostCapability()
                     syncHostVisibility()
                     queryPeerCapabilities()
                     // Establish the navigation protocol before optional readback
