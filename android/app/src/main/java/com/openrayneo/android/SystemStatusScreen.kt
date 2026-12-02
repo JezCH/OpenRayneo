@@ -47,29 +47,9 @@ internal fun recording(s: CompanionState) = if (!s.available) status(Phase.UNKNO
 internal fun selectedAiStatus(model: AppModel) = SystemStatusPolicy.selectedAi(
     model.state.available, model.aiLegacy, model.aiConfigured, model.state.agentServer.pollRecent,
 )
-// Project the existing capture observations; starting a capture is not evidence
-// that audio, transcription, or a physical HUD frame has arrived.
-private fun realtimeCaptionStatus(s: CompanionState): Status = when {
-    !s.available -> status(Phase.UNKNOWN, "미확인")
-    s.mediaCaption.phase == MediaCapturePhase.STARTING -> status(Phase.BUSY, "시작 중")
-    s.mediaCaption.phase == MediaCapturePhase.STOPPING -> status(Phase.BUSY, "종료 중")
-    s.realtimeCaptionActive && s.mediaCaption.busy -> when {
-        s.mediaCaption.heardNonzero -> status(Phase.ACTIVE, "재생음 감지됨")
-        // The capture session still owns resources and must remain visible in
-        // the running filter, even when it has not received audible samples.
-        s.mediaCaption.samples > 0 -> status(Phase.BUSY, "PCM 수신 · 무음")
-        else -> status(Phase.BUSY, "재생음 수신 대기")
-    }
-    s.realtimeCaptionActive && s.glasses.session?.nativePaused == true -> status(Phase.WAITING, "일시정지")
-    s.realtimeCaptionActive -> status(Phase.ACTIVE, "자막 세션 작동 중")
-    s.mediaTranslation.preparing || s.offlinePreparing -> status(Phase.BUSY, "준비 중")
-    s.mediaCaption.phase == MediaCapturePhase.ERROR -> status(Phase.ERROR, "최근 재생음 오류")
-    else -> status(Phase.OFF, "꺼짐")
-}
-
 private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
     val s = model.state; val c = s.conversation; val cfg = model.config
-    val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
+    val linked = s.hasFullLink
     val audio = s.audioLevels.coordinatorState()
     val rec = recording(s)
     val live = c.running && !c.reprocessing && !c.stopping
@@ -161,18 +141,20 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         if (s.outboxRecovery.needsAttention) addRow("AI·기억", "AI 작업 대기열", SystemStatusPolicy.outbox(s.outboxRecovery), s.outboxRecovery.notice(), "ai")
         addRow("업무", "PC 연결", if(s.computerConnected) status(Phase.READY,"연결됨") else status(Phase.OFF,"미연결"), "Codex 연결", "computer")
         addRow("업무", "PC 작업", active(s.computerRunning), "PC 작업 처리", "ai")
-        val pending = s.approvals.size + s.agentReviews.size
-        addRow("업무", "작업 승인", if(pending > 0) status(Phase.WAITING,"${pending}건 대기") else off, "명시적 확인 필요", "ai", needsAction = pending > 0)
-        val caption = realtimeCaptionStatus(s)
+        val pending = s.aiApprovalCount
+        addRow("업무", "작업 승인", if(pending > 0) status(Phase.WAITING,"${pending}건 대기") else off, "명시적 확인 필요", "ai-work", needsAction = pending > 0)
+        if (s.aiActiveToolCount > 0 || s.aiAttentionCount > 0)
+            addRow("업무", "AI 작업 관리", if (s.aiActiveToolCount > 0) status(Phase.ACTIVE, "${s.aiActiveToolCount}건 실행 중")
+                else status(Phase.WAITING, "${s.aiAttentionCount}건 대기·재확인"),
+                "실행 ${s.aiActiveToolCount}건 · 대기·재확인 ${s.aiAttentionCount}건 · 실제 효과 별도 확인",
+                "ai-work", needsAction = s.aiAttentionCount > 0)
+        val caption = s.realtimeCaptionStatus
         addRow("번역·도구", "실시간 자막", caption, when {
             s.realtimeCaptionActive && s.mediaCaption.busy -> s.mediaCaption.detail + " · 확정 인식 및 실제 안경 표시 별도 확인"
             s.realtimeCaptionActive -> s.realtimeCaptionLabel
             caption.phase == Phase.ERROR -> s.mediaCaption.detail
             else -> "안경 마이크·YouTube·재생음 / 원문·번역"
-        }, if (caption.phase == Phase.ERROR || s.mediaCaption.busy) "caption-media-start" else "captions",
-            needsAction = s.realtimeCaptionActive && s.mediaCaption.busy &&
-                s.mediaCaption.phase != MediaCapturePhase.STOPPING && !s.mediaCaption.heardNonzero &&
-                s.mediaCaption.samples >= 80_000)
+        }, s.captionWorkspace, needsAction = s.captionNeedsAudioCheck)
         val selectedNav = s.navigationEntries.firstOrNull { it.key == s.glasses.navigation.key }
         addRow("번역·도구", "길 안내", when {
             s.navigationSwitchPending -> status(Phase.BUSY, "기록 종료·전환 대기")
@@ -225,7 +207,7 @@ private fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
 @Composable internal fun SystemStatusStrip(model: AppModel, phoneInput: String?, compact: Boolean = false, open: () -> Unit) {
     val s = model.state
     val rec = recording(s)
-    val caption = realtimeCaptionStatus(s)
+    val caption = s.realtimeCaptionStatus
     val capture = when {
         phoneInput != null -> phoneInput
         !s.available -> "기록 미확인"
@@ -233,7 +215,7 @@ private fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
         s.wakeActive || s.wakePending -> "호출 대기"
         s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending -> rec.label
         s.audioLevels.active -> "음성 수신 세션"
-        caption.phase == Phase.BUSY -> "자막 준비 중"
+        caption.phase == Phase.BUSY -> caption.label
         caption.phase == Phase.ERROR -> "최근 재생음 오류"
         else -> "기록 꺼짐"
     }
@@ -249,7 +231,7 @@ private fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
     }
     val link = deviceConnectionStatus(s)
     val ai = selectedAiStatus(model)
-    val pending = s.approvals.size + s.agentReviews.size
+    val pending = s.aiApprovalCount
     Surface(onClick = open, color = MaterialTheme.colorScheme.background) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 6.dp),
@@ -307,8 +289,9 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
         remaining.groupBy { it.group }.forEach { (group, entries) -> add(group to entries) }
     }
     fun go(route: String) { when(route) {
-        "device" -> if(model.state.glasses.link.phase == LinkPhase.DISCONNECTED) connect() else navigate(4)
+        "device" -> if(model.state.hasFullLink || model.state.linkRecoveryInProgress) navigate(4) else connect()
         "ai" -> navigate(1)
+        "ai-work" -> { model.aiWorkOpenRequested = true; navigate(1) }
         "records" -> navigate(2)
         else -> open(route)
     } }
@@ -335,7 +318,7 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
                 val s = model.state
                 if(s.conversation.running || s.alwaysOnResumePending)
                     ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !s.conversation.stopping) { Text(if(s.conversation.reprocessing) "재전사 중지" else "기록 중지") }
-                if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.mediaCaption.phase != MediaCapturePhase.STOPPING) { Text(if (s.mediaCaption.phase == MediaCapturePhase.STOPPING) "자막 종료 중…" else "실시간 자막 종료") }
+                if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.captionStopEnabled) { Text(s.captionStopLabel) }
                 if(s.wakeActive || s.wakePending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("호출 중지") }
                 if(s.speechPlaying) ToolOutlinedButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 출력 중지") }
             }

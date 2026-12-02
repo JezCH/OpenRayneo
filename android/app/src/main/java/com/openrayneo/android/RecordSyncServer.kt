@@ -46,7 +46,20 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         val config = settings.read()
         token = config.optString("recordSyncToken").ifBlank { newToken() }
         val server = open(exposure, config.optInt("recordSyncPort", 8767))
-        config.put("recordSyncToken", token).put("recordSyncEnabled", true); settings.save(config)
+        try {
+            settings.editStored { current ->
+                check(current.optInt("recordSyncPort", 8767) == config.optInt("recordSyncPort", 8767) &&
+                    current.optString("recordSyncToken") == config.optString("recordSyncToken")) {
+                    "동기화 설정이 변경되었습니다 · 다시 연결하세요"
+                }
+                current.put("recordSyncToken", token).put("recordSyncEnabled", true)
+            }
+        } catch (error: Exception) {
+            closeListener()
+            token = ""
+            lanGrant.revoke(); lanExpiresAt = null
+            throw error
+        }
         if (exposure == RecordSyncExposure.LAN) armLease()
         publish(server.localPort, RecordSyncExposurePolicy.notice(exposure, server.localPort, lanExpiresAt))
     }
@@ -97,9 +110,10 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         main.removeCallbacks(closeLanAt); lanGrant.revoke(); lanExpiresAt = null
         closeSocket()
         exposure = RecordSyncExposure.LOOPBACK
-        val config = settings.read(); config.put("recordSyncEnabled", false)
-        if (wasLan) config.put("recordSyncToken", newToken())
-        settings.save(config)
+        settings.editStored { current ->
+            current.put("recordSyncEnabled", false)
+            if (wasLan) current.put("recordSyncToken", newToken())
+        }
         state = AgentServerState(notice = "근거리 동기화가 꺼져 있음"); changed()
     }
 
@@ -108,7 +122,7 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         val previous = exposure
         val remaining = if (previous == RecordSyncExposure.LAN) lanGrant.remainingMs(now()) else 0L
         stop()
-        val config = settings.read(); config.remove("recordSyncToken"); settings.save(config)
+        settings.editStored { it.remove("recordSyncToken") }
         if (RecordSyncExposurePolicy.exposureAfterRotation(previous, remaining) == RecordSyncExposure.LAN) {
             lanGrant.grantRemaining(now(), remaining)
             start(RecordSyncExposure.LAN)
@@ -145,8 +159,8 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
     private fun rotateCredential() { installCredential(newToken()) }
 
     private fun installCredential(value: String) {
+        settings.editStored { it.put("recordSyncToken", value) }
         token = value
-        val config = settings.read(); config.put("recordSyncToken", value); settings.save(config)
     }
 
     private fun newToken() = Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP or Base64.URL_SAFE)

@@ -26,6 +26,7 @@
 | 人物修正 | Android37显式绑定归并来源匿名，历史ID保留；候选仅过滤与已命名人物同model、完全相同的匿名重复参考。短段保留、重叠仅标实际交集。 |
 | Mac分析 | 离线连续PCM整段SDK聚类，保持SDK成员关系；实时仍用原8秒VAD批次。最新原生会话流式WAV＋latest索引，导出含只读`matchingDiagnostics`标量，无原始向量。 |
 | 当前产物 | Mac `.build/speaker-match-diagnostics/OpenRayneoBridge.app`（同签名Debug）；Android CI构建versionCode=1000+GITHUB_RUN_NUMBER（本地37）、BuildConfig.GIT_COMMIT显示于设置、versionName=1.(run-23).0逐次递增并用于Nextcloud文件名（本地1.2.0-beta.4），DSH0.1.8。上一Mac自动保存候选、Android36 release作回退，路径见[运行指南](../docs/runbook.md)。 |
+| 加密设置并发 | `AppSettings`同一命名空间在本进程共享`SettingsTransaction`锁；读／替换／读改写在同一锁内，未变更不重写。共享设置的UI、原生会话标识、Codex线程、Agent和记录同步令牌只改自己拥有的键；UI在锁外校验服务状态，再在锁内检查相关键是否变化，避免过时全量覆盖。Codex连接结果只接受相同端点／令牌／工作目录。独立命名空间保留整表替换与原有AES-GCM/Keystore格式，默认值仍只在读取时补齐。进程内事务，不宣称跨进程或SharedPreferences写失败后的断电回滚。 |
 | 验证范围 | 构建／签名、存储／API／同步及定点生产类检查完成，独立审查已闭环。声音模型、真实持续吞吐、功耗及各固件硬件行为按实际输入继续验收。 |
 | Fork Android 安装路径（2026-11-26） | 用户选择 #144 为新的 validation 签名基线，applicationId=com.openrayneo.android.validation，versionCode=1144，证书SHA-256 ed9341632021ba4129608624a86309155b8373f01ec9b16dff2e5863eb440965。PR48/49/50 已合入 main，#144 APK构建通过，但与旧validation安装冲突，实际新安装和数据保留尚未验收。旧包不可擅自卸载或清数据；正式包com.openrayneo.android保持原签名策略。更新仅允许同证书且更高versionCode；应用内下载和PackageInstaller已实现，公开Releases和连续真机更新未验收。普通main/PR仅编译，显式main dispatch或当前main的validation-package分支生成artifact；公开范围获准后才使用validation-publish或dispatch的发布开关。 |
 

@@ -14,6 +14,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -40,7 +41,8 @@ import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisible: Boolean = false, configure: (String) -> Unit) {
+internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisible: Boolean = false,
+    openMemory: (MemoryAttachmentTrace.Source) -> Unit, configure: (String) -> Unit) {
     var mobile by rememberSaveable { mutableStateOf(true) }
     var executeTask by remember(model.aiLegacy) { mutableStateOf(false) }
     var memoryQuestion by remember { mutableStateOf(false) }
@@ -50,6 +52,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showContextOptions by rememberSaveable { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
+    var receiptHistoryExpanded by rememberSaveable { mutableStateOf(false) }
+    var receiptAttentionExpanded by rememberSaveable { mutableStateOf(false) }
     val suggestMemory = model.config.optBoolean("memorySuggestOnSend")
     val s = model.state
     val pcAccessible = model.aiLegacy || s.computerRunning || s.approvals.isNotEmpty() ||
@@ -68,6 +72,10 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val draft = if (mobile) model.phoneDraft else model.computerDraft
     val inputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running
     val pendingHere = if (mobile) s.agentReviews.size else s.approvals.size
+    val pendingTotal = s.aiApprovalCount
+    val activeTools = s.aiActiveToolCount
+    val unresolvedTools = s.aiAttentionCount
+    val hasWorkQueue = pendingTotal > 0 || s.agentReceipts.isNotEmpty()
     // Enlarged text or a short screen must have a scrollable header and composer.
     val constrained = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f ||
         androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
@@ -106,14 +114,34 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             .distinctUntilChanged()
             .collect { (scrolling, forward) -> if (scrolling) followLatest = !forward }
     }
-    // Approval cards are the final items before the end spacer. Keep them in
-    // view instead of following the answer past an actionable approval.
-    LaunchedEffect(source, answer, question, s.approvals.map { it.id }, s.agentReviews.map { it.id }, scrollWorkspace, keyboardVisible) {
-        withFrameNanos {}
-        val count = list.layoutInfo.totalItemsCount
-        // Do not scroll an empty thread's connection or welcome screen away.
-        if (!keyboardVisible && followLatest && count > 0 && (question.isNotBlank() || history.isNotEmpty() || pendingHere > 0))
-            list.scrollToItem((count - 1 - pendingHere - (if (scrollWorkspace && pendingHere > 0) 1 else 0)).coerceAtLeast(0))
+    // Both executors share one work queue ahead of the conversation. Its anchor
+    // has a fixed index (after the optional scrollable header), not a guessed
+    // offset from the changing number of conversation and approval items.
+    val workQueueIndex = if (scrollWorkspace) 1 else 0
+    LaunchedEffect(model.aiWorkOpenRequested, source, hasWorkQueue, scrollWorkspace) {
+        if (model.aiWorkOpenRequested) {
+            if (hasWorkQueue) {
+                withFrameNanos {}
+                if (list.layoutInfo.totalItemsCount > workQueueIndex) {
+                    list.scrollToItem(workQueueIndex)
+                    followLatest = false
+                }
+            }
+            model.aiWorkOpenRequested = false
+        }
+    }
+    LaunchedEffect(source, s.approvals.map { it.id }, s.agentReviews.map { it.id }, scrollWorkspace, keyboardVisible) {
+        if (!model.aiWorkOpenRequested && pendingTotal > 0 && !keyboardVisible && followLatest) {
+            withFrameNanos {}
+            if (list.layoutInfo.totalItemsCount > workQueueIndex) list.scrollToItem(workQueueIndex)
+        }
+    }
+    LaunchedEffect(source, answer, question, pendingTotal, scrollWorkspace, keyboardVisible) {
+        if (!model.aiWorkOpenRequested && pendingTotal == 0 && !keyboardVisible && followLatest && (question.isNotBlank() || history.isNotEmpty())) {
+            withFrameNanos {}
+            val count = list.layoutInfo.totalItemsCount
+            if (count > 0) list.scrollToItem(count - 1)
+        }
     }
     if (memoryQuestion) MemoryQuestionDialog(model, model.phoneDraft, autoMemory) { memoryQuestion = false; autoMemory = false }
     if (continuityDialog) AlertDialog(
@@ -166,7 +194,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     bottomStart = 8.dp,
                 ),
             ) {
-                Text(if (s.phoneRunning) "AI · 처리 중" else "AI 비서")
+                Text(if (s.agentReviews.isNotEmpty()) "AI · 승인 대기" else if (s.phoneRunning) "AI · 처리 중" else "AI 비서")
             }
             SegmentedButton(
                 !mobile,
@@ -200,14 +228,21 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 Icon(Icons.Outlined.AddComment, "새 대화")
             }
         }
-        if (pendingHere > 0) TextButton(onClick = {
+        if (hasWorkQueue) TextButton(onClick = {
             scrollScope.launch {
-                val count = list.layoutInfo.totalItemsCount
-                if (count > 0) list.scrollToItem((count - 1 - pendingHere - (if (scrollWorkspace) 1 else 0)).coerceAtLeast(0))
+                if (list.layoutInfo.totalItemsCount > workQueueIndex) {
+                    list.scrollToItem(workQueueIndex)
+                    followLatest = false
+                }
             }
-        }, modifier = Modifier.fillMaxWidth()) { Text("확인이 필요한 요청 ${pendingHere}건 보기") }
-        if (mobile && s.approvals.isNotEmpty()) TextButton(onClick = { mobile = false }) { Text("PC 작업 승인 ${s.approvals.size}건 확인") }
-        if (!mobile && s.agentReviews.isNotEmpty()) TextButton(onClick = { mobile = true }) { Text("AI 작업 승인 ${s.agentReviews.size}건 확인") }
+        }, modifier = Modifier.fillMaxWidth()) {
+            Text(when {
+                pendingTotal > 0 -> "확인이 필요한 요청 ${pendingTotal}건 보기"
+                activeTools > 0 -> "실행 중인 도구 작업 ${activeTools}건 보기"
+                unresolvedTools > 0 -> "대기·재확인 ${unresolvedTools}건 보기"
+                else -> "외부 작업 결과 보기"
+            })
+        }
         }
     }
     val assistantComposer: @Composable () -> Unit = {
@@ -340,6 +375,25 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 assistantHeader()
                 if (configured && statusDetail.isNotBlank() && !keyboardVisible) Note(statusDetail)
             }
+            if (hasWorkQueue) {
+                item(key = "assistant-work-queue") {
+                    OpticalPanel {
+                        Text("AI 작업", style = MaterialTheme.typography.titleMedium)
+                        Note("대화와 별개로 AI·PC 승인, 기기 도구 및 외부 Agent 요청 기록을 확인합니다. 승인과 취소는 표시된 요청에만 적용됩니다.")
+                        if (pendingTotal > 0) Note("확인 대기: AI ${s.agentReviews.size}건 · PC ${s.approvals.size}건")
+                        if (activeTools > 0 || unresolvedTools > 0) Note("도구 실행 ${activeTools}건 · 대기·재확인 ${unresolvedTools}건")
+                    }
+                }
+                s.agentReviews.forEach { review ->
+                    item(key = "agent-review:${review.id}") { AgentWriteReviewCard(model, review) }
+                }
+                s.approvals.forEach { request ->
+                    item(key = "approval:${request.id}") { ApprovalCard(model, request) }
+                }
+                if (s.agentReceipts.isNotEmpty()) agentReceiptItems(model, s.agentReceipts,
+                    receiptHistoryExpanded, { receiptHistoryExpanded = !receiptHistoryExpanded },
+                    receiptAttentionExpanded, { receiptAttentionExpanded = !receiptAttentionExpanded })
+            }
             if (!mobile && !model.aiLegacy)
                 item {
                     OpticalPanel {
@@ -396,9 +450,6 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         Note(if (mobile) "질문을 입력하거나 기억을 첨부해 대화를 시작하세요." else "작업을 입력하면 컴퓨터의 Codex가 처리합니다.")
                     }
                 }
-            if (s.agentReceipts.isNotEmpty()) item(key = "agent-receipts") {
-                AgentReceiptCard(model, s.agentReceipts)
-            }
             if (AppUpdate.supported && mobile) item(key = "external-hud") {
                 FeatureLink("외부 AI 답변 표시", "공유·붙여넣기 · 추가 AI 요청 없음", Icons.Outlined.Visibility) { configure("external-hud") }
             }
@@ -417,6 +468,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             if (question.isNotBlank())
                 item {
                     ConversationTurn(question, answer)
+                    if (mobile) s.phoneMemoryAttachment?.let { trace ->
+                        MemoryAttachmentPanel(trace, s, openMemory)
+                    }
                     if (running) {
                         Row(
                             Modifier.padding(top = 12.dp),
@@ -483,17 +537,35 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                     }
                 }
-            if (mobile) s.agentReviews.forEach { review ->
-                item(key = "agent-review:${review.id}") { AgentWriteReviewCard(model, review) }
-            }
-            if (!mobile)
-                s.approvals.forEach { request ->
-                    item(key = "approval:${request.id}") { ApprovalCard(model, request) }
-                }
             if (scrollWorkspace) item(key = "assistant-composer") { assistantComposer() }
             item(key = "conversation-end") { Spacer(Modifier.height(1.dp)) }
         }
         if (!scrollWorkspace) assistantComposer()
+    }
+}
+
+@Composable
+private fun MemoryAttachmentPanel(trace: MemoryAttachmentTrace, state: CompanionState,
+    openMemory: (MemoryAttachmentTrace.Source) -> Unit) {
+    OpticalPanel {
+        Text("이번 질문에 첨부한 자료", style = MaterialTheme.typography.titleMedium)
+        Note(trace.targetLabel + " · 전사 ${trace.sources.size}개 · 개인화 ${trace.profileCount}개")
+        Note("요청에 포함하도록 구성한 자료입니다. 실제 전달 또는 AI가 인용한 근거임을 증명하지 않습니다. 이 첨부 정보는 현재 질문에만 표시됩니다.")
+        trace.sources.forEach { source ->
+            val record = state.conversation.records.firstOrNull { it.id == source.recordId }
+            val freshness = source.state(record?.revision, record?.segments?.any { it.id == source.segmentId } == true)
+            val time = java.text.SimpleDateFormat("yyyy.MM.dd HH:mm", java.util.Locale.KOREA).format(java.util.Date(source.start))
+            Text(record?.title ?: "기록 원문", fontWeight = FontWeight.Medium)
+            Note(time + " · " + when {
+                !state.available || state.migration.busy -> "현재 원문 상태 미확인"
+                freshness == MemoryAttachmentTrace.SourceState.CURRENT -> "첨부 당시 기록 버전과 일치"
+                freshness == MemoryAttachmentTrace.SourceState.CHANGED -> "기록이 변경됨 · 이전 답변의 출처와 다를 수 있음"
+                else -> "현재 기기에서 원문을 찾지 못함"
+            })
+            if (state.available && !state.migration.busy && freshness == MemoryAttachmentTrace.SourceState.CURRENT)
+                ToolOutlinedButton(onClick = { openMemory(source) }) { Text("이 원문 확인") }
+        }
+        if (trace.profileCount > 0) Note("개인화 정보의 값은 여기 별도로 복제하거나 저장하지 않습니다.")
     }
 }
 
@@ -645,30 +717,58 @@ private fun ConversationTurn(question: String, answer: String) {
     }
 }
 
-@Composable
-private fun AgentReceiptCard(model: AppModel, receipts: List<LocalAgentServer.Receipt>) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    ContentCard {
-        TextButton(onClick = { expanded = !expanded }) { Text("최근 외부 작업 결과 (${receipts.size})") }
-        if (expanded) {
-            Note("앱을 다시 시작해도 남는 작업 영수증입니다. 같은 요청은 두 번 실행하지 않고, 결과를 모르는 작업은 재조회 대상으로 남깁니다. 도구 응답과 실제 안경 상태를 구별합니다.")
-            receipts.forEach { receipt ->
-                Text(receipt.name + " · " + receipt.status, fontWeight = FontWeight.Medium)
-                if (receipt.detail.isNotBlank()) Note(receipt.detail)
-                if (receipt.status == "실행 중") TextButton(onClick = {
-                    model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) }
-                }) { Text("남은 실행 취소") }
-            }
-        } else {
-            Note(receipts.first().name + " · " + receipts.first().status)
-            val runningReceipts = receipts.filter { it.status == "실행 중" }
-            runningReceipts.forEach { receipt ->
-                TextButton(onClick = { model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) } }) {
-                    Text(receipt.name + " · 남은 실행 취소")
-                }
+private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<LocalAgentServer.Receipt>,
+    historyExpanded: Boolean, toggleHistory: () -> Unit, attentionExpanded: Boolean, toggleAttention: () -> Unit) {
+    val active = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
+    val attention = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
+    val history = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.HISTORY }
+    item(key = "agent-receipts") {
+        ContentCard {
+            Text("작업 영수증", style = MaterialTheme.typography.titleMedium)
+            Note("기존 작업 기록을 조회합니다. 요청 접수·도구 응답과 실제 기기 상태를 구별하며, 결과 미확인 작업을 자동 재실행하지 않습니다.")
+            if (active.isNotEmpty()) {
+                Text("실행 중 ${active.size}건", fontWeight = FontWeight.Medium)
+                Note("남은 실행 취소는 이미 실행된 변경을 되돌리지 않습니다.")
             }
         }
     }
+    active.forEach { receipt ->
+        item(key = "receipt:${receipt.origin}:${receipt.id}") {
+            ContentCard {
+                AgentReceiptLine(receipt)
+                if (receipt.canCancelRemaining) ToolOutlinedButton(onClick = {
+                    model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) }
+                }, enabled = model.state.available) { Text("이 작업의 남은 실행 취소") }
+            }
+        }
+    }
+    if (attention.isNotEmpty()) {
+        item(key = "receipt-attention-toggle") {
+            TextButton(onClick = toggleAttention, modifier = Modifier.fillMaxWidth()) {
+                Text("대기·재확인 ${attention.size}건 · " + if (attentionExpanded) "접기" else "보기")
+            }
+        }
+        (if (attentionExpanded) attention else attention.take(1)).forEach { receipt ->
+            item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+        }
+    }
+    if (history.isNotEmpty()) {
+        item(key = "receipt-history-toggle") {
+            TextButton(onClick = toggleHistory, modifier = Modifier.fillMaxWidth()) {
+                Text("최근 작업 결과 ${history.size}건 · " + if (historyExpanded) "접기" else "보기")
+            }
+        }
+        (if (historyExpanded) history else if (active.isEmpty() && attention.isEmpty()) history.take(1) else emptyList()).forEach { receipt ->
+            item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+        }
+    }
+}
+
+@Composable
+private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt) {
+    Text(receipt.name + " · " + receipt.status, fontWeight = FontWeight.Medium)
+    Note(receipt.origin + " · " + java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(receipt.createdAt)))
+    if (receipt.detail.isNotBlank()) Note(receipt.detail)
 }
 
 @Composable

@@ -56,9 +56,16 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
     }
     fun backRoute() { changeRoutes(CompanionRoutePolicy.back(routeStack)) }
     fun closeRoutes() { changeRoutes(emptyList()) }
-    var pendingNavigation by remember { mutableStateOf<String?>(null) }
+    // Consent is deliberately not saveable: it belongs to one live service/capture.
+    var pendingNavigation by remember { mutableStateOf<NavigationEntryPolicy.Consent?>(null) }
     var devices by rememberSaveable { mutableStateOf(false) }
     var sources by rememberSaveable { mutableStateOf(false) }
+    fun selectNavigation(key: String?) {
+        model.attempt {
+            pendingNavigation = model.service().prepareNavigationSelection(key)
+            sources = false
+        }
+    }
     LaunchedEffect(statusOpenRequest) {
         if (statusOpenRequest > 0) {
             devices = false
@@ -153,10 +160,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission)
                 "teleprompter" -> TeleprompterScreen(model, manuscript)
                 "agent-api" -> AgentServerScreen(model, actions.bluetoothPermission)
-                "navigation" -> NavigationScreen(model, actions, { sources = true }, { key ->
-                    if (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending) pendingNavigation = key
-                    else model.attempt { model.service().followNavigation(key) }
-                }, { devices = true })
+                "navigation" -> NavigationScreen(model, actions, { sources = true }, { selectNavigation(it) }, { devices = true })
                 "translation", "media-captions", "captions", "caption-media-start", "caption-ambient-start", "caption-bilingual-start" -> RealtimeCaptionScreen(
                     model, actions.mediaCaption, { openRoute("voice-asr") }, { devices = true },
                     initialInput = if (route == "caption-media-start") "media" else "ambient",
@@ -178,7 +182,10 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 pages.SaveableStateProvider(tab) {
                     when (tab) {
                         0 -> HomeScreen(model, { tab = it }, { openRoute(it) }, { devices = true })
-                        1 -> AssistantScreen(model, actions, keyboardVisible) { openRoute(it) }
+                        1 -> AssistantScreen(model, actions, keyboardVisible, openMemory = { source ->
+                            model.memorySourceOpenRequested = source
+                            tab = 2
+                        }) { openRoute(it) }
                         2 -> ConversationScreen(model, actions, { openRoute(it) })
                         3 -> ToolsScreen(model, { openRoute(it) }, { tab = it })
                         else -> DeviceOverview(model, { devices = true }, { openRoute(it) })
@@ -207,15 +214,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                         val current = entry.safeInstruction != null && entry.freshAt(sourceTime)
                         OutlinedCard(
                             enabled = current && s.notificationConnected,
-                            onClick = {
-                                if (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending) {
-                                    pendingNavigation = entry.key
-                                    sources = false
-                                } else model.attempt {
-                                    model.service().followNavigation(entry.key)
-                                    sources = false
-                                }
-                            }
+                            onClick = { selectNavigation(entry.key) }
                         ) {
                             Column(
                                 Modifier.fillMaxWidth().padding(16.dp),
@@ -241,15 +240,23 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 }
             }
         }
-    pendingNavigation?.let { key ->
+    pendingNavigation?.let { consent ->
         AlertDialog(
             onDismissRequest = { pendingNavigation = null },
-            title = { Text("기록을 종료하고 길 안내를 시작할까요?") },
-            text = { Text("현재 기록과 자동 재개를 중단합니다. 기록을 마친 뒤 같은 알림의 최신 방향·거리가 확인될 때만 30초 이내에 전환합니다. 전환에 실패해도 종료한 기록은 자동 재시작하지 않습니다.") },
+            title = { Text(if (consent.snapshot.recording) "기록을 종료하고 길 안내를 시작할까요?" else "자동 기록 재개를 취소하고 길 안내를 시작할까요?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("선택한 안내: " + consent.title)
+                    Text(if (consent.snapshot.recording)
+                        "확인 당시의 기록과 자동 재개를 중단합니다. 기록을 마친 뒤 같은 알림의 최신 방향·거리가 확인될 때만 30초 이내에 전환합니다."
+                    else "대기 중인 자동 기록 재개를 취소하고 최신 방향·거리가 확인된 안내를 시작합니다.")
+                    Note("연결이나 기록이 바뀌면 다시 선택해야 합니다. 실패하더라도 종료한 기록은 자동 재시작하지 않습니다.")
+                }
+            },
             confirmButton = { TextButton(onClick = {
                 pendingNavigation = null
-                model.attempt { model.service().requestNavigationSwitch(key) }
-            }) { Text("기록 종료 및 전환") } },
+                model.attempt { model.service().requestNavigationSwitch(consent) }
+            }) { Text(if (consent.snapshot.recording) "기록 종료 및 전환" else "자동 재개 취소 및 전환") } },
             dismissButton = { TextButton(onClick = { pendingNavigation = null }) { Text("취소") } }
         )
     }
@@ -523,7 +530,7 @@ private fun NavigationScreen(
     model: AppModel,
     actions: UiActions,
     sources: () -> Unit,
-    follow: (String) -> Unit,
+    follow: (String?) -> Unit,
     connect: () -> Unit,
 ) {
     val s = model.state
@@ -664,7 +671,7 @@ private fun NavigationScreen(
                                 s.glasses.error != null
                         )
                             ToolButton(
-                                onClick = { model.attempt { model.service().reopenNavigation() } },
+                                onClick = { follow(null) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("안경 내비게이션 재개")

@@ -74,9 +74,22 @@ internal class CodexClient(private val settings: AppSettings, private val change
         if (saved != null) params.put("threadId", saved)
         rpc(if (saved == null) "thread/start" else "thread/resume", params) { result ->
             val thread = result.getJSONObject("thread")
-            threadID = thread.getString("id")
-            val updated = settings.read().put("codexThread", threadID)
-            settings.save(updated)
+            val id = thread.getString("id")
+            var accepted = false
+            settings.editStored { current ->
+                // Do not attach a reply from an earlier endpoint/token/workspace to a new one.
+                if (listOf("codexUrl", "codexToken", "codexCwd").all { current.optString(it) == config.optString(it) }) {
+                    current.put("codexThread", id)
+                    accepted = true
+                }
+            }
+            if (!accepted) {
+                close()
+                status = "컴퓨터 연결 설정이 변경되었습니다 · 다시 연결하세요"
+                changed()
+                return@rpc
+            }
+            threadID = id
             connected = true
             val turns = thread.optJSONArray("turns")
             val last = turns?.optJSONObject(turns.length() - 1)
@@ -103,7 +116,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
     }
     fun newConversation() {
         check(!running) { "먼저 현재 컴퓨터 작업을 종료하세요" }
-        close(); settings.save(settings.read().apply { remove("codexThread") }); connect()
+        close(); settings.editStored { it.remove("codexThread") }; connect()
     }
     fun reply(request: Request, result: JSONObject) {
         check(connected && requests.contains(request)) { "해당 요청은 만료되었습니다" }
