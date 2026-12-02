@@ -353,7 +353,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                     Text("연결 시 및 30분마다 자동 갱신")
                 }
                 Note(state.weatherStatus)
-                Note("Open-Meteo 제공 · 자동 갱신은 안경에 등록된 도시만 갱신합니다. 새 도시는 검색 결과에서 직접 선택한 뒤 등록하며, 실패한 등록은 전체 동기화로 다시 시도할 수 있습니다. 기존 도시 목록을 읽지 못하면 상세 카드 변경을 보류합니다.")
+                Note("Open-Meteo 제공 · 자동 갱신은 안경에 등록된 도시와 직접 선택해 등록 대기 중인 도시만 처리합니다. 실패한 등록은 자동 갱신 또는 전체 동기화로 다시 시도합니다. 기존 도시 목록을 읽지 못하면 상세 카드 변경을 보류합니다.")
             }
         }
     }
