@@ -18,10 +18,19 @@ class SpeechEnginePolicyTest {
         assertEquals("stream", SpeechEnginePolicy.engine("   "))
     }
 
-    @Test fun anExplicitlySavedEngineIsPreserved() {
-        assertEquals("cloud", SpeechEnginePolicy.engine("cloud"))
+    @Test fun anExplicitlySavedDeviceEngineIsPreserved() {
         assertEquals("local", SpeechEnginePolicy.engine("local"))
         assertEquals("gemini", SpeechEnginePolicy.engine("gemini"))
+        assertEquals("nemotron", SpeechEnginePolicy.engine("nemotron"))
+    }
+
+    @Test fun aStoredCloudEngineNeverRunsAndIsReportedAsReplaced() {
+        // The Bailian/DashScope endpoint is gone; a stored id cannot start any network ASR.
+        assertEquals("stream", SpeechEnginePolicy.engine("cloud"))
+        assertEquals("cloud", SpeechEnginePolicy.replaced("cloud"))
+        assertNull(SpeechEnginePolicy.replaced("stream"))
+        assertNull(SpeechEnginePolicy.replaced(""))
+        assertEquals("stream", SpeechEnginePolicy.engine("something-unknown"))
     }
 
     @Test fun bilingualPrefersNemotronThenGeminiThenADownload() {
@@ -80,7 +89,8 @@ class SpeechEnginePolicyTest {
 
     @Test fun theSettingsListOffersTheNonChineseEnginesFirst() {
         val options = SpeechEnginePolicy.options().map { it.first }
-        assertEquals(listOf("stream", "nemotron", "gemini", "local", "cloud"), options)
+        assertEquals(listOf("stream", "nemotron", "gemini", "local"), options)
+        assertEquals(false, "cloud" in options)
         assertEquals("zipformer-ko", SpeechEnginePolicy.deviceEngineId("stream"))
         assertNull(SpeechEnginePolicy.deviceEngineId("gemini"))
     }

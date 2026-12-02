@@ -10,9 +10,9 @@ import org.json.JSONObject
  *  - Korean streaming zipformer is the everyday engine and the only default,
  *  - NVIDIA Nemotron is the multilingual on-device engine for Korean/English,
  *  - Gemini 3.5 transcribe-live is the cloud lane when the user has entered a free API key,
- *  - SenseVoice (Alibaba) and Bailian/DashScope (Alibaba) are **never chosen automatically**.
- *    They stay reachable only when the user has explicitly saved that engine, because removing a
- *    capability is not the same as removing it from the default path.
+ *  - SenseVoice (Alibaba) is **never chosen automatically**, only kept when the user saved it,
+ *  - the old Bailian/DashScope cloud lane is gone: its id no longer reaches any endpoint and a
+ *    stored `cloud` resolves to the Korean on-device engine.
  *
  * A language that no non-Chinese engine covers (Japanese, Chinese captions without Nemotron or
  * Gemini) fails closed with the requirement instead of silently using a Chinese model.
@@ -24,7 +24,9 @@ internal object SpeechEnginePolicy {
     const val NEMOTRON = "nemotron"
     const val GEMINI = "gemini"
     const val SENSEVOICE_LEGACY = "local"
-    const val BAILIAN_LEGACY = "cloud"
+
+    /** Engines this app can run. Anything else (including the removed `cloud`) resolves to Korean. */
+    private val KNOWN = setOf(KOREAN_STREAM, KOREAN_STREAM_72, KOREAN_STREAM_174, NEMOTRON, GEMINI, SENSEVOICE_LEGACY)
 
     /** On-device engines the user can pick, mapped to the registry speech ids. */
     private val DEVICE_ENGINES = mapOf(
@@ -39,8 +41,14 @@ internal object SpeechEnginePolicy {
         fun installed(engine: String) = DEVICE_ENGINES[engine]?.let { it in installed } == true
     }
 
-    /** A blank setting is Korean streaming. A saved engine, including a legacy one, is kept. */
-    fun engine(saved: String): String = saved.trim().ifBlank { KOREAN_STREAM }
+    /** A blank setting is Korean streaming, a runnable saved engine is kept, anything else is Korean. */
+    fun engine(saved: String): String {
+        val trimmed = saved.trim()
+        return if (trimmed in KNOWN) trimmed else KOREAN_STREAM
+    }
+
+    /** A stored value that is not an engine this app runs (the removed `cloud` id), or null. */
+    fun replaced(saved: String): String? = saved.trim().takeIf { it.isNotEmpty() && it !in KNOWN }
 
     fun deviceEngineId(engine: String): String? = DEVICE_ENGINES[engine.trim()]
 
@@ -90,11 +98,8 @@ internal object SpeechEnginePolicy {
     }
 
     /** Why [engine] cannot run yet, or null when it can. Kept next to the decision it explains. */
-    fun requirement(engine: String, available: Availability): String? = when (engine) {
-        GEMINI -> if (available.geminiKey) null else "먼저 음성 설정에서 Gemini API Key를 입력하세요"
-        BAILIAN_LEGACY -> null // the legacy cloud engine reports its own key requirement
-        else -> null
-    }
+    fun requirement(engine: String, available: Availability): String? =
+        if (engine == GEMINI && !available.geminiKey) "먼저 음성 설정에서 Gemini API Key를 입력하세요" else null
 
     /** The stored hints, unchanged: `"ko,en"`. A missing setting means Korean. */
     fun languageHints(config: JSONObject): String =
@@ -117,7 +122,6 @@ internal object SpeechEnginePolicy {
         KOREAN_STREAM to "기기 내장 · 실시간 한국어 (zipformer)",
         NEMOTRON to "기기 내장 · 실시간 다국어 (Nemotron)",
         GEMINI to "클라우드 · Gemini 실시간 (무료 API 키)",
-        SENSEVOICE_LEGACY to "기기 내장 · 문장 단위 (SenseVoice · 중국계 레거시)",
-        BAILIAN_LEGACY to "클라우드 · Bailian Qwen (중국계 레거시)"
+        SENSEVOICE_LEGACY to "기기 내장 · 문장 단위 (SenseVoice · 중국계 레거시)"
     )
 }

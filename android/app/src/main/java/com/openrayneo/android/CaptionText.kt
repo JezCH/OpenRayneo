@@ -83,4 +83,49 @@ internal object CaptionText {
         val words = prefix.lowercase().split(Regex("[^a-z']+")).filter { it.isNotEmpty() }
         return words.any { w -> w in AUX || w in IRREGULAR || w.endsWith("ed") || w.endsWith("ing") }
     }
+
+    /**
+     * Removes the leading part of [current] that repeats the tail of [previous].
+     *
+     * A streaming segment starts with the last 0.5 s of the previous one (the overlap that keeps the
+     * boundary syllable), so the first hypothesis of the new segment begins with words the listener
+     * already read. Only a whole-word repetition, or a character run that ends exactly on a word
+     * boundary, is removed: a word genuinely repeated inside a sentence stays.
+     */
+    fun stripRepeatedPrefix(previous: String, current: String): String {
+        val prev = previous.trim()
+        val next = current.trim()
+        if (prev.isEmpty() || next.isEmpty()) return next
+        val prevWords = prev.split(Regex("\\s+"))
+        val nextWords = next.split(Regex("\\s+"))
+        var words = 0
+        for (count in minOf(prevWords.size, nextWords.size) downTo 1) {
+            if ((0 until count).all { i -> content(prevWords[prevWords.size - count + i]) == content(nextWords[i]) }) {
+                words = count; break
+            }
+        }
+        if (words > 0) {
+            if (words == nextWords.size) return ""
+            return nextWords.drop(words).joinToString(" ")
+        }
+        // A script written without spaces: the overlap can only be cut where no word is split.
+        val left = content(prev)
+        val right = content(next)
+        val spaced = next.any { it.isWhitespace() }
+        if (left.isEmpty() || right.isEmpty()) return next
+        for (length in minOf(left.length, right.length, MAX_OVERLAP_CHARS) downTo MIN_OVERLAP_CHARS) {
+            if (!left.regionMatches(left.length - length, right, 0, length)) continue
+            var count = 0
+            var cut = 0
+            while (cut < next.length && count < length) { if (next[cut].isLetterOrDigit()) count++; cut++ }
+            if (spaced && cut < next.length && next[cut].isLetterOrDigit()) return next
+            return next.substring(cut).trimStart(' ', ',', '.')
+        }
+        return next
+    }
+
+    private fun content(text: String): String = text.lowercase().filter { it.isLetterOrDigit() }
+
+    private const val MIN_OVERLAP_CHARS = 2
+    private const val MAX_OVERLAP_CHARS = 24
 }

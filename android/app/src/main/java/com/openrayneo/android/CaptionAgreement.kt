@@ -37,12 +37,30 @@ internal class SourceAgreement {
         return newly
     }
 
-    fun confirmedText(): String = committed.joinToString(" ")
+    fun confirmedText(separator: String = " "): String = committed.joinToString(separator)
 
     fun reset() { committed.clear(); pending = emptyList(); last = null }
 }
 
+/**
+ * 가설을 비교할 단위. 띄어쓰기가 있는 글은 어절, 없는 글(일본어·중국어)은 3글자 조각으로 나눈다.
+ * 조각으로 나누지 않으면 CJK 가설 전체가 한 덩어리가 되어 확정이 영원히 일어나지 않는다.
+ */
+internal fun captionWords(text: String): List<String> {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    if (trimmed.any { it.isWhitespace() }) return trimmed.split(Regex("\\s+"))
+    return trimmed.chunked(3)
+}
+
 internal object TargetAgreement {
+    /** 확정분을 뺀 꼬리만 갱신할 때 쓰는 이어붙이기 규칙. */
+    fun join(confirmed: String, tail: String): String = when {
+        confirmed.isEmpty() -> tail
+        tail.isEmpty() -> confirmed
+        else -> confirmed + " " + tail
+    }
+
     /**
      * 두 번역 결과의 공통 접두를 어절 경계까지 확정한다.
      * 어절 중간에서 자르면 "싶/" 같은 조각이 남으므로 마지막 공백까지만 쓴다.
@@ -78,4 +96,90 @@ internal class AdaptiveSilence(
     }
 
     fun delay(): Float = ema?.let { (it * margin).coerceIn(low, high) } ?: 0.80f
+}
+
+/**
+ * 번역 초안의 확정 접두와 미확정 꼬리(SimulStreaming의 confirmed/unconfirmed).
+ *
+ * 확정 접두는 줄어들지 않으므로 HUD의 앞부분이 다시 흔들리지 않고, 새 번역에서는 꼬리만 바뀐다.
+ * 두 번역의 공통 접두를 어절 경계까지만 확정하는 [TargetAgreement] 규칙을 그대로 쓴다.
+ */
+internal class TargetDraft {
+    var confirmed = ""
+        private set
+    var display = ""
+        private set
+
+    /** @return 지금 화면에 보여 줄 문장(확정 접두 + 새 꼬리). */
+    fun merge(current: String): String {
+        val next = current.trim()
+        if (next.isEmpty()) return display
+        if (confirmed.isNotEmpty() && !next.startsWith(confirmed)) {
+            // 새 번역이 확정분을 다시 썼다. 이미 보여 준 단어는 되돌리지 않고 한 번만 이어 붙인다.
+            display = TargetAgreement.join(confirmed, next)
+            return display
+        }
+        val (common, _) = TargetAgreement.split(display, next)
+        if (common.length > confirmed.length) confirmed = common
+        display = TargetAgreement.join(confirmed, next.removePrefix(confirmed).trimStart(' ', ','))
+        return display
+    }
+
+    fun reset() { confirmed = ""; display = "" }
+}
+
+/**
+ * 3중 적응형 문장 종료 판정. 미디어 스트리밍 자막([StreamASR])에서만 쓴다.
+ *
+ * - 모델의 blank-run 종료는 **힌트**로만 쓴다. VAD가 확인한 침묵과 문장 종결이 함께 맞을 때 닫는다.
+ * - 종결 어미/구두점 + 침묵이면 모델 힌트가 없어도 닫는다(BGM에서 blank가 쌓이지 않는 경우).
+ * - 같은 가설이 여러 디코드 단계 동안 그대로면 디코더가 멈춘 것으로 보고, 문장이 끝났을 때 닫는다.
+ * - 종결 어미가 없으면 힌트 뒤 1.5배까지 기다리고, 그래도 안 끝나면 상한에서 자른다.
+ */
+internal class CaptionEndpoint(private val silence: AdaptiveSilence = AdaptiveSilence(low = 0.6f, high = 1.3f)) {
+    enum class Reason { ENDPOINT, SENTENCE, STABILITY, LIMIT }
+
+    private var segmentAt = 0L
+    private var lastSpeech = 0L
+    private var silentSince = -1L
+    private var text = ""
+    private var stable = 0
+
+    /** 새 문장 구간을 [atSamples]에서 시작한다. */
+    fun reset(atSamples: Long) {
+        segmentAt = atSamples; lastSpeech = atSamples; silentSince = -1L; text = ""; stable = 0
+    }
+
+    /** VAD 한 창의 결과. [atSamples]는 그 창이 끝난 샘플 위치. */
+    fun voice(speaking: Boolean, atSamples: Long) {
+        if (speaking) {
+            if (silentSince >= 0) {
+                // 문장이 이어진 휴지라야 학습한다. 문장을 닫는 침묵은 여기 들어오지 않는다.
+                val pause = (atSamples - silentSince) / SAMPLE_RATE
+                if (pause >= MIN_LEARNED_PAUSE) silence.observePause(pause)
+                silentSince = -1L
+            }
+            lastSpeech = atSamples
+        } else if (silentSince < 0) silentSince = atSamples
+    }
+
+    /** 지금 닫아야 하면 그 이유, 아니면 null. */
+    fun decide(atSamples: Long, endpoint: Boolean, hypothesis: String): Reason? {
+        if (hypothesis.isNotEmpty() && hypothesis == text) stable++ else { text = hypothesis; stable = 0 }
+        val quiet = if (silentSince >= 0) (atSamples - silentSince) / SAMPLE_RATE else 0f
+        val finished = CaptionText.endsSentence(hypothesis)
+        if (finished && quiet >= silence.delay()) return if (endpoint) Reason.ENDPOINT else Reason.SENTENCE
+        if (finished && stable >= STABLE_DECODES) return Reason.STABILITY
+        if (endpoint && quiet >= silence.delay() * FORCE_FACTOR) return Reason.LIMIT
+        if ((atSamples - segmentAt) / SAMPLE_RATE >= MAX_SEGMENT) return Reason.LIMIT
+        return null
+    }
+
+    private companion object {
+        const val SAMPLE_RATE = 16_000f
+        const val MIN_LEARNED_PAUSE = 0.3f
+        const val STABLE_DECODES = 6
+        const val FORCE_FACTOR = 1.5f
+        const val MAX_SEGMENT = 18f
+    }
 }

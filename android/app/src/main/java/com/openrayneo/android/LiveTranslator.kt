@@ -59,8 +59,10 @@ internal class LiveTranslator(
     private var autoDraftLanguage = ""
     private var autoDraftText = ""
     private var autoDraftSubmitted = ""
-    private var autoDraftAt = 0L
     private var autoDraftShownFor = 0L
+    /** 원문 확정 접두(LocalAgreement-2)와 번역 확정 접두(SimulStreaming)를 이어 붙이는 초안 상태. */
+    private val draftSource = SourceAgreement()
+    private val draftTarget = TargetDraft()
     private var mediaTranslate = false
     private var mediaLanguage = "en"
     private var mediaFinalSource = ""
@@ -136,10 +138,10 @@ internal class LiveTranslator(
             .put("asrLanguage", SpeechRounds.languageHints(settings))
             // A remote engine reads its key from the same saved settings the user edited.
             .put("geminiKey", settings.optString("geminiKey"))
-        // Captions run on the device or on the Gemini transcription lane. A legacy cloud engine is
-        // kept for an explicitly saved setting only.
+        // Captions run on the device or on the Gemini transcription lane. The old Chinese cloud
+        // lane is no longer an ASR endpoint at all.
         val engine = SpeechRounds.engine(speech)
-        require(SpeechRounds.model(speech) != null || engine in setOf(SpeechEnginePolicy.GEMINI, SpeechEnginePolicy.BAILIAN_LEGACY)) {
+        require(SpeechRounds.model(speech) != null || engine == SpeechEnginePolicy.GEMINI) {
             "자막은 기기 내장 음성 인식 모델 또는 Gemini 실시간 전사를 지원합니다. 음성 설정에서 엔진을 선택하세요."
         }
         require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
@@ -227,7 +229,7 @@ internal class LiveTranslator(
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
         autoKoreanSession = if (autoKorean) mediaId ?: java.util.UUID.randomUUID().toString() else null
         autoKoreanPartial = false
-        resetAutoDraft(); autoDraftAt = 0L; autoDraftShownFor = 0L
+        resetAutoDraft(); autoDraftShownFor = 0L
         mediaTranslate = translateMedia && !autoKorean
         mediaLanguage = mediaSourceLanguage
         mediaFinalSource = ""; mediaFinalTarget = ""; mediaRenderedSequence = 0
@@ -290,7 +292,7 @@ internal class LiveTranslator(
         autoKoreanSession?.let(mediaTranslation::end)
         autoKoreanSession = null
         autoKoreanPartial = false
-        resetAutoDraft(); autoDraftAt = 0L; autoDraftShownFor = 0L
+        resetAutoDraft(); autoDraftShownFor = 0L
         if (oldMedia != null) mediaTranslation.end(oldMedia)
         conversationTranslationId?.let(mediaTranslation::end)
         conversationTranslationId = null
@@ -463,35 +465,30 @@ internal class LiveTranslator(
 
     private fun resetAutoDraft() {
         autoDraftLanguage = ""; autoDraftText = ""; autoDraftSubmitted = ""
+        draftSource.reset(); draftTarget.reset()
     }
 
-    /** Use only a prefix agreed by successive hypotheses, never the provisional last word.
-     * CJK drafts require a punctuation boundary to avoid cutting a word/phrase arbitrarily.
-     * SenseVoice uses a rolling window: if the prefix shifts, start agreement again. */
+    /**
+     * Translates only the prefix that two successive hypotheses agree on (LocalAgreement-2), and keeps
+     * the part of the translation that two drafts agree on fixed (SimulStreaming). The glasses show the
+     * confirmed prefix plus the newest tail, so an already-read phrase does not flip back and forth.
+     * CJK drafts still need a boundary in the agreed prefix to avoid cutting a word arbitrarily.
+     */
     private fun offerAutoDraft(token: Int, epoch: Int, text: String, language: String) {
         val automatic = autoKoreanSession != null
         val id = autoKoreanSession ?: mediaSessionId?.takeIf { mediaTranslate } ?: return
         val route = if (automatic) MediaTranslationRoute.AUTO else mediaLanguage
         val current = text.trim()
-        val previous = autoDraftText.takeIf { autoDraftLanguage == language }.orEmpty()
-        if (autoDraftLanguage != language || !current.startsWith(autoDraftSubmitted)) autoDraftSubmitted = ""
+        if (autoDraftLanguage != language) { draftSource.reset(); draftTarget.reset(); autoDraftSubmitted = "" }
         autoDraftLanguage = language
         autoDraftText = current
-        val shared = previous.commonPrefixWith(current)
-        // Do not cut an agreed prefix at decimal punctuation (3.14, 1,000) or at an
-        // unconfirmed trailing punctuation mark. The following character must also agree.
-        val boundary = shared.indices.lastOrNull { i ->
-            val c = shared[i]
-            if (language == "en" && c.isWhitespace()) true
-            else if (c !in ".,!?;:，。！？；、" || i + 1 >= shared.length) false
-            else !(c in ".,:，" && i > 0 && shared[i - 1].isDigit() && shared[i + 1].isDigit())
-        } ?: -1
-        if (boundary < 0) return
-        val prefix = shared.take(boundary + 1).trim()
+        // A rewrite of the agreed prefix restarts agreement inside [SourceAgreement].
+        draftSource.push(captionWords(current))
+        val prefix = draftSource.confirmedText(if (current.any { it.isWhitespace() }) " " else "")
+        // A hypothesis that rewrote the agreed prefix is not translated against the old one.
+        if (!current.startsWith(prefix)) return
         if (prefix.length < (if (language == "en") 24 else 12) || prefix == autoDraftSubmitted) return
         if (language == "en" && !CaptionText.hasClauseVerb(prefix) && !prefix.endsWith(",")) return
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - autoDraftAt < 800L) return
         val utterance = latestFinal + 1
         if (mediaTranslation.submitDraft(id, route, language, prefix) { result ->
                 val sameSession = if (automatic) autoKoreanSession == id else mediaTranslate && mediaSessionId == id && mediaLanguage == route
@@ -500,10 +497,10 @@ internal class LiveTranslator(
                     !autoDraftText.startsWith(prefix) || autoDraftSubmitted != prefix) return@submitDraft
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() } ?: return@submitDraft
                 autoDraftShownFor = utterance
-                emit(if (automatic) "한국어 자막 · 임시" else clip(prefix, SOURCE_LIMIT), clip(translated, TARGET_LIMIT), false)
+                emit(if (automatic) "한국어 자막 · 임시" else clip(prefix, SOURCE_LIMIT),
+                    clip(draftTarget.merge(translated), TARGET_LIMIT), false)
             }) {
             autoDraftSubmitted = prefix
-            autoDraftAt = now
         }
     }
 
