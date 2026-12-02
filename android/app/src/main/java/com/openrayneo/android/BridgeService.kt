@@ -145,7 +145,7 @@ internal class BridgeService : Service() {
     val nativePresetPending get() = pendingNativePreset != null
     val nativePresetConsentEpoch get() = "$nativePresetServiceId:$navProbeRevision"
     val nativePresetCanSync get() = nativeNavCoreReadbackReady &&
-        nativeNavCapabilities?.let { it.phoneGuidance && it.guidance } == true &&
+        verifiedNativeNavCapabilities?.let { it.phoneGuidance && it.guidance } == true &&
         nativeNavigationMutationIdle() && state.ownership == DisplayOwnership.APP &&
         // A read-only readback of the current settings does not hold navigation back; only an
         // actual setting write does (A01 · 서비스별 readiness).
@@ -160,6 +160,14 @@ internal class BridgeService : Service() {
     /** Per-surface readiness of the facts this connection actually reported (A01). */
     private val initialization = InitializationLedger()
     private val nativeNavCoreReadbackReady get() = initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).ready
+    /** A07: attempted / verified / feature-ready evidence for the stock navigation feature. */
+    private val navigationEvidence = NavigationEvidenceLatch()
+    /** True while a capability re-query is in flight; the last reported reply stays on record but
+     * no mutation gate may act on it until this connection's reply arrives (A07). */
+    private var nativeNavCapabilitiesQuerying = false
+    /** Only evidence from a *reported* reply may open a mutation gate; never while re-querying. */
+    private val verifiedNativeNavCapabilities: NativeNavigationCapabilities?
+        get() = nativeNavCapabilities?.takeIf { !nativeNavCapabilitiesQuerying }
     private var nativeNavCapabilityStatus = "순정 내비 기능 조회 미실행"
     // One explicitly consented, stationary START/READY/END round trip. It is
     // a real stock session, but never sends 0x34/0x35/0x3F or a fabricated route.
@@ -169,6 +177,8 @@ internal class BridgeService : Service() {
         var reroute: OfflineReroute? = null
         var closing = false
         var readyObserved = false
+        /** A07: the START/preset-reply frame completed its socket write; not a peer reply. */
+        var startWriteCompleted = false
         val startDeadline = NativeNavigationStartup.WriteDeadline()
         var closeWriteCompleted = false
         var closeReason = ""
@@ -177,7 +187,7 @@ internal class BridgeService : Service() {
     var nativeStartTestStatus = "순정 시작·종료 시험 미실행"; private set
     val nativeStartTestPending get() = nativeStartProbe != null || nativeRouteWaiting
     private val nativeSessionCanStart get() = nativePresetCanSync &&
-        nativeNavCapabilities?.raster != null && nativeStartProbe == null &&
+        verifiedNativeNavCapabilities?.raster != null && nativeStartProbe == null &&
         state.error == null && pendingNativeHint == null && audioOwner == null &&
         voiceTransport.source == null && !reconnectCapture.pending && !voiceAlwaysOnStart.pending &&
         !migration.state.busy && voiceNavigation == null &&
@@ -313,9 +323,35 @@ internal class BridgeService : Service() {
     private fun offlineProviderAvailable(provider: String? = selectedNativeProvider()): Boolean =
         configuredNativeProvider(provider) && offlineLocationAvailable()
 
+    /** A07: one snapshot of what this connection actually did and what the peer actually
+     * reported. Nothing here is inferred from another field. */
+    private fun navigationEvidenceNow(): NavigationEvidence {
+        val probe = nativeStartProbe
+        val session = probe?.session
+        return NavigationEvidence(
+            providerRoutePrepared = preparedNativeRoute != null || probe?.live != null,
+            hostRegistryWriteCompleted = nativeHostCapabilitySent &&
+                !nativeHostCapabilityPending && !nativeHostCapabilityDirty,
+            startWriteCompleted = probe?.startWriteCompleted == true,
+            peerCapabilitiesReported = nativeNavCapabilities != null,
+            startReplyAccepted = session?.startAccepted == true,
+            glassReady = session?.glassReady == true,
+            guidanceWriteCompleted = probe?.live?.guidanceWriteCompleted == true,
+            hudFirstFrameReported = session?.hudFirstFrameMs != null,
+            mapCommitReported = session?.mapCommitObserved == true,
+        )
+    }
+
+    /** Latch the current evidence. Levels only rise within one connection (A07). */
+    private fun recordNavigationEvidence() {
+        navigationEvidence.record(navigationEvidenceNow())
+    }
+
     /** No addresses, keys or identifiers. Show exactly which admission and
      * runtime gates are missing instead of telling the user to upgrade firmware. */
     val nativeNavigationReadiness: String get() {
+        // Refresh the evidence snapshot so the status screen never reports a stale level.
+        recordNavigationEvidence()
         val provider = selectedNativeProvider()
         val configured = configuredNativeProvider(provider)
         val precise = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -341,6 +377,7 @@ internal class BridgeService : Service() {
                 " · 순정 내비=" + initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).reason +
                 " · 기기 설정=" + initialization.readiness(ServiceSurface.DEVICE_SETUP).reason +
                 " · 녹음 상태=" + deviceSettings.state.initialization.recorder.label,
+            "순정 내비 증거: " + navigationEvidence.reported().summary,
             "화면/음성 사용 중: " + (state.intent != DisplayIntent.Idle || state.session != null || conversations.state.running || conversations.state.stopping || translator.active || voiceTransport.nativeActive || prompterReserved) + " · 화면 권한=" + state.ownership
         ).joinToString("\n")
     }
@@ -401,7 +438,7 @@ internal class BridgeService : Service() {
         if (provider == "kakao" && kakao?.configured != true) return "카카오맵 REST API 키를 설정하세요."
         val wire = OfflineNativeRoute.verifiedWire() ?: return "순정 도보 통신 규격 검증 필요 · 전송하지 않음"
         if (destroyed || !foreground || state.link.phase != LinkPhase.FULL || state.disconnecting ||
-            nativeStartProbe != null || nativeRouteWaiting || nativeNavCapabilities?.raster == null)
+            nativeStartProbe != null || nativeRouteWaiting || verifiedNativeNavCapabilities?.raster == null)
             return "순정 내비 연결과 기존 세션 상태를 확인하세요."
         if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED) return "정확한 위치 권한이 필요합니다."
@@ -559,7 +596,7 @@ internal class BridgeService : Service() {
             rejectNativePresetStart(peerSid, "최신 경로 또는 화면 사용 상태 확인 필요")
             return "순정 내비 시작 보류 · 최신 경로/안경 화면 사용 상태 확인"
         }
-        val caps = checkNotNull(nativeNavCapabilities)
+        val caps = checkNotNull(verifiedNativeNavCapabilities)
         val session = if (peerSid == null) NativeNavigationStartup.Session(route.parameters)
             else NativeNavigationStartup.Session(route.parameters, peerSid)
         session.configureRaster(caps)
@@ -676,6 +713,7 @@ internal class BridgeService : Service() {
                 main.post {
                     if (nativeStartProbe === probe && !probe.closing) {
                         live.written(write, result.isSuccess, SystemClock.elapsedRealtime())
+                        recordNavigationEvidence()
                         pumpNativeNavigation()
                     }
                 }
@@ -687,7 +725,7 @@ internal class BridgeService : Service() {
         check(expectedEpoch == nativePresetConsentEpoch && nativeStartTestCanRun && !nativeRouteWaiting) {
             "현재 연결의 PNG 프로파일 회신, 휴대폰 내비 기능 등록 및 유휴 상태를 확인하세요."
         }
-        val capabilities = checkNotNull(nativeNavCapabilities)
+        val capabilities = checkNotNull(verifiedNativeNavCapabilities)
         val session = NativeNavigationStartup.Session(NativeNavigationStartup.Parameters(
             NativeNavigationStartup.Profile.RASTER_FRAME, OfflineNativeRoute.VERIFIED_WALKING_MODE,
             "ko-KR", "KR", OfflineNativeRoute.VERIFIED_KR_UNIT_SYSTEM,
@@ -731,6 +769,8 @@ internal class BridgeService : Service() {
                 if (result.isFailure) closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence)
                 else {
                     probe.startDeadline.written(SystemClock.elapsedRealtime())
+                    probe.startWriteCompleted = true
+                    recordNavigationEvidence()
                     main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.REPLY_MS)
                 }
             }
@@ -775,6 +815,7 @@ internal class BridgeService : Service() {
         val before = probe.session.startupEvidence
         val displayBefore = probe.session.displayEvidence
         probe.session.receive(message)
+        recordNavigationEvidence()
         if (probe.session.startupEvidence != before) {
             diagnosticEvent("navigation-start-wire", "rx type=${message.type}; " + probe.session.startupEvidence)
         }
@@ -850,6 +891,8 @@ internal class BridgeService : Service() {
     }
     private fun finishNativeStartTest(probe: NativeStartProbe, status: String, yield: Boolean) {
         if (nativeStartProbe !== probe) return
+        // Latch what this session proved before its evidence is released with the probe (A07).
+        recordNavigationEvidence()
         probe.live?.close()
         nativeStartProbe = null
         nativeStartTestStatus = if (probe.live != null) "$status · " + probe.session.displayEvidence else status
@@ -875,10 +918,12 @@ internal class BridgeService : Service() {
         nativePresetSyncedRevision = null
         nativePresetStatus = "안경 목적지 동기화 미실행"
         nativeNavCapabilities = null
+        nativeNavCapabilitiesQuerying = false
         nativeNavQueryAttempts = 0
         nativeNavQuerySettled = false
         nativeNavRetryAt = 0L
         initialization.reset()
+        navigationEvidence.reset()
         nativeNavCapabilityStatus = "순정 내비 기능 조회 미실행"
     }
     /** Capability query is read-only. Stock 1.0.6.11 0x105C96A6
@@ -916,7 +961,10 @@ internal class BridgeService : Service() {
     }
     private fun sendNativeNavigationProbe() {
         ++nativeNavQueryAttempts
-        nativeNavCapabilities = null
+        // A07: an attempt does not erase what the peer already reported on this connection. The
+        // previous reply stays as evidence for the status screen; no gate acts on it while the
+        // re-query is in flight, so a stale profile can never open a mutation.
+        nativeNavCapabilitiesQuerying = true
         val sequence = navProbeSequence
         navProbeSequence = if (sequence == Int.MAX_VALUE) 1 else sequence + 1
         val revision = ++navProbeRevision
@@ -928,10 +976,13 @@ internal class BridgeService : Service() {
         fun finishWithoutReply(reason: String, retry: Boolean) {
             if (!current()) return
             pendingNavProbe = null
+            nativeNavCapabilitiesQuerying = false
             nativeNavQuerySettled = !retry || nativeNavQueryAttempts >= 2
             nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
             nativeNavCapabilityStatus = reason + if (nativeNavQuerySettled)
                 " · 수동 조회 가능" else " · 1회 재시도 대기"
+            if (nativeNavCapabilities != null) nativeNavCapabilityStatus +=
+                " · 이전 회신은 이번 연결의 증거로만 보관"
             notifyUI()
         }
         var writeCompleted = false
@@ -1053,6 +1104,7 @@ internal class BridgeService : Service() {
         if (message.type == 0x40) {
             val code = NativeNavigationCapabilities.queryError(message, expected.requestId) ?: return
             pendingNavProbe = null
+            nativeNavCapabilitiesQuerying = false
             nativeNavQuerySettled = true
             nativeNavCapabilityStatus = when (code) {
                 20 -> "순정 내비 조회 거부 · 요청 규격 오류(20)"
@@ -1064,6 +1116,7 @@ internal class BridgeService : Service() {
                 return
             }
             pendingNavProbe = null
+            nativeNavCapabilitiesQuerying = false
             nativeNavQuerySettled = true
             val code = reply.opt("code")
             val actual = NativeNavigationCapabilities.parse(message, expected.requestId)
@@ -1075,6 +1128,7 @@ internal class BridgeService : Service() {
                 actual == null -> "순정 내비 기능 회신 · 지원 범위 외 형식"
                 else -> "순정 내비 요청 일치 기능 회신 · " + actual.summary + " · 실제 시작/표시 미검증"
             }
+            recordNavigationEvidence()
         }
         notifyUI()
     }
@@ -1196,7 +1250,7 @@ internal class BridgeService : Service() {
         // A configured routing handler is a versioned host capability.
         // GPS/foreground-location is checked at START and throughout guidance.
         if (configuredNativeProvider()) return true
-        if (nativeNavCapabilities?.raster == null) return false
+        if (verifiedNativeNavCapabilities?.raster == null) return false
         nativeStartProbe?.takeIf { !it.closing }?.live?.let { return liveNativeSourceMatches(it.route) }
         val route = preparedNativeRoute ?: return false
         if (!liveNativeSourceMatches(route)) return false
@@ -1232,6 +1286,7 @@ internal class BridgeService : Service() {
                 nativeHostCapabilityRetryAt = SystemClock.elapsedRealtime() + 5_000L
                 capabilityStatus = "휴대폰 기능 협상 전송 실패"
             }
+            recordNavigationEvidence()
             notifyUI()
         }
         runCatching {
@@ -2092,7 +2147,7 @@ internal class BridgeService : Service() {
             missing.add("정확한 위치 권한 허용")
         else if (!offlineLocationAvailable()) missing.add("GPS와 위치 서비스 시작")
         if (missing.isNotEmpty()) return "안경 연결 정상. " + missing.joinToString(", ") + " 필요. 펌웨어 업데이트는 필요하다고 확인되지 않았습니다."
-        if (nativeNavCapabilities?.raster == null) return "순정 지도 지원 회신 미확인. " + nativeNavCapabilityStatus
+        if (verifiedNativeNavCapabilities?.raster == null) return "순정 지도 지원 회신 미확인. " + nativeNavCapabilityStatus
         return "순정 지도 지원 및 공급자 설정 확인. " + nativeStartTestStatus
     }
 
@@ -4430,7 +4485,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("display", "intent=${state.intent.javaClass.simpleName} owner=${state.ownership} mode=${page?.mode} phase=${page?.phase} written=${page != null && page.writtenContent == page.content} error=${state.error != null}", true)
             diagnosticEvent("audio", "phase=${a.coordinatorState().phase} channels=${a.channels} firstPacket=${a.firstPacketAt > 0} firstPCM=${a.firstPcmAt > 0} dropped=${a.dropped > 0} error=${a.error != null}", true)
             val probe = nativeStartProbe
-            diagnosticEvent("navigation", "queryAttempts=$nativeNavQueryAttempts settled=$nativeNavQuerySettled raster=${nativeNavCapabilities?.raster != null} hostWrite=$nativeHostCapabilitySent hostPending=$nativeHostCapabilityPending prepared=${preparedNativeRoute != null} calculating=${offlinePreparation != null} waiting=$nativeRouteWaiting phase=${probe?.session?.phase} accepted=${probe?.session?.startAccepted} ready=${probe?.session?.glassReady} reject=${probe?.session?.rejectionCode} rasterState=${probe?.session?.rasterState} closing=${probe?.closing}", true)
+            diagnosticEvent("navigation", "queryAttempts=$nativeNavQueryAttempts settled=$nativeNavQuerySettled querying=$nativeNavCapabilitiesQuerying raster=${nativeNavCapabilities?.raster != null} hostWrite=$nativeHostCapabilitySent hostPending=$nativeHostCapabilityPending prepared=${preparedNativeRoute != null} calculating=${offlinePreparation != null} waiting=$nativeRouteWaiting phase=${probe?.session?.phase} accepted=${probe?.session?.startAccepted} ready=${probe?.session?.glassReady} reject=${probe?.session?.rejectionCode} rasterState=${probe?.session?.rasterState} closing=${probe?.closing} evidence=${navigationEvidence.reported().level.name} guidanceWrite=${probe?.live?.guidanceWriteCompleted == true} hudFrame=${probe?.session?.hudFirstFrameMs != null} mapCommit=${probe?.session?.mapCommitObserved == true}", true)
             diagnosticEvent("navigation-status", nativeStartTestStatus, true)
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)

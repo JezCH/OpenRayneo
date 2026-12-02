@@ -76,7 +76,7 @@ internal enum class ServiceSurface(val label: String, val ready: String) {
     EARLY_MENU_START("순정 메뉴", "순정 메뉴 시작 가능"),
 
     /** Preparing and starting a real stock navigation session. */
-    NATIVE_NAVIGATION("순정 내비", "순정 내비 시작 조건 확인됨"),
+    NATIVE_NAVIGATION("순정 내비", "순정 내비 시작 조건 확인됨 · 기능 동작은 별도 증거"),
 
     /** The device settings / status presentation (state and settings snapshot, status, version). */
     DEVICE_SETUP("기기 설정", "상태·설정·펌웨어 회신 확인"),

@@ -34,6 +34,9 @@ internal class NativeLiveNavigation(
     private var lastFreshAt = -1L
     private var arrivalSent = false
     private var preferRaster = false
+    /** A07: a route-registering guidance frame completed its socket write on this session. */
+    var guidanceWriteCompleted = false
+        private set
     var failure: String? = null
         private set
 
@@ -104,6 +107,9 @@ internal class NativeLiveNavigation(
         if (closed || inFlight !== write) return
         inFlight = null
         write.raster?.let { session.rasterWritten(it, success, now) }
+        // A raster view/PNG write is display traffic, not the route registration a guidance
+        // frame performs; only the latter counts as guidance evidence (A07).
+        if (success && write.raster == null) guidanceWriteCompleted = true
         if (!success) failure = "순정 내비 전송 실패"
     }
     val arrived get() = arrivalSent && inFlight == null && failure == null
