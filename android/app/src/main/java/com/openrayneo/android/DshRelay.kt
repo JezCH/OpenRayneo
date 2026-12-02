@@ -144,6 +144,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             if (request.durableTask) {
                 check(!recovery.writeBlocked) { "AI 작업 대기열을 저장할 수 없어 업무를 시작하지 않습니다 · 기존 파일 보존" }
+                check(receipts().durable) { "AI 업무 영수증 저장소가 준비되지 않아 업무를 시작하지 않습니다" }
                 when (val admission = receipts().admit(id, kind, text, input)) {
                     is RelayTaskReceipts.Admission.New -> Unit
                     is RelayTaskReceipts.Admission.Existing -> error("이미 기록된 AI 업무 ID · 다시 실행하지 않음")
@@ -340,6 +341,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             if (request.durableTask) {
                 if (recovery.writeBlocked) return refuseHandoff(request,
                     "AI 작업 대기열을 저장할 수 없습니다", cancelReceipt = false)
+                if (!receipts().durable) return refuseHandoff(request,
+                    "AI 업무 영수증 저장소가 준비되지 않았습니다", cancelReceipt = false)
                 // Legacy queued rows may not have receipts. Admit the same stored request,
                 // then commit its claim BEFORE any payload can leave the phone.
                 when (val admission = receipts().admit(request.id, request.kind, request.text, request.input)) {
