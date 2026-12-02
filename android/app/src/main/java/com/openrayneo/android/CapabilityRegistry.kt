@@ -70,6 +70,24 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
                 sourceUrl != null && verifiedAt != null
     }
 
+    /**
+     * The chat-completions parameter that bounds an answer, when the provider publishes one.
+     * [maxAnswerTokens] is the largest answer the app will ever reserve and ask for on this
+     * provider; a caller that wants more is clamped, because an answer larger than its
+     * reservation would spend a free bucket it was never checked against.
+     */
+    data class OutputCap(
+        val param: String,
+        val maxAnswerTokens: Int,
+        val sourceUrl: String,
+        val verifiedAt: String
+    ) {
+        companion object {
+            /** The only parameter names this app may write. Nothing else is guessed at. */
+            val PARAMS = setOf("max_completion_tokens", "max_tokens")
+        }
+    }
+
     data class Provider(
         val id: String,
         val hosts: List<String>,
@@ -78,7 +96,8 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
         val freeModelRule: String,
         val note: String,
         val limits: Limits,
-        val models: List<Model>
+        val models: List<Model>,
+        val outputCap: OutputCap? = null
     ) {
         val routable: Boolean get() = supplyChain == SupplyChain.VERIFIED
         fun accepts(model: String): Boolean = when (freeModelRule) {
@@ -159,7 +178,9 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
                     provider.limits.requestsPerDay,
                     provider.limits.tokensPerDay),
                 provider.note,
-                provider::accepts)
+                provider::accepts,
+                provider.outputCap?.maxAnswerTokens ?: 0,
+                provider.outputCap?.param)
             for (host in provider.hosts) out[host] = row
         }
         return out
@@ -216,6 +237,8 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
       "freeModelRule": "any",
       "note": "Groq 공개 한도 기준 30 RPM·8,000 TPM·1,000 RPD·200,000 TPD · 계정별 실제 한도 우선",
       "limits": {"rpm": 30, "tpm": 8000, "rpd": 1000, "tpd": 200000},
+      "outputCap": {"param": "max_completion_tokens", "maxAnswerTokens": 2048,
+                    "sourceUrl": "https://console.groq.com/docs/api-reference", "verifiedAt": "2026-12-02"},
       "models": [
         {"id": "openai/gpt-oss-120b", "aliases": ["gpt-oss-120b"], "tier": "free", "status": "ACTIVE",
          "caps": {"tools": true, "stream": true, "json": true},
@@ -360,7 +383,8 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
                             caps(model.optJSONObject("caps")),
                             verifiedAt,
                             sourceUrl)
-                    })
+                    },
+                    outputCap(row.optJSONObject("outputCap")))
             }
             require(providerRows.map { it.id }.toSet().size == providerRows.size) { "공급자 id 중복" }
 
@@ -444,6 +468,24 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
             row.optInt("rpd", 0).coerceAtLeast(0),
             row.optInt("tpd", 0).coerceAtLeast(0),
             row.optLong("audioSecondsPerDay", 0L).coerceAtLeast(0L))
+
+        /**
+         * An output cap is only accepted with the same evidence a routable model needs: the
+         * published parameter name, its ceiling, a source and the day it was checked. An entry
+         * without them is a programming error, not a default.
+         */
+        private fun outputCap(row: JSONObject?): OutputCap? {
+            if (row == null) return null
+            val param = row.optString("param").trim()
+            require(param in OutputCap.PARAMS) { "출력 상한 파라미터 이름 오류: $param" }
+            val maxAnswerTokens = row.optInt("maxAnswerTokens", 0)
+            require(maxAnswerTokens in 64..8_192) { "출력 상한 토큰 수 오류: $maxAnswerTokens" }
+            val sourceUrl = row.optString("sourceUrl").trim()
+            require(sourceUrl.startsWith("https://")) { "출력 상한 근거 주소 형식 오류: $sourceUrl" }
+            val verifiedAt = row.optString("verifiedAt").trim()
+            require(verifiedAt.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))) { "출력 상한 기준일 형식 오류: $verifiedAt" }
+            return OutputCap(param, maxAnswerTokens, sourceUrl, verifiedAt)
+        }
 
         private fun caps(row: JSONObject?): Caps = if (row == null) Caps() else Caps(
             row.optBoolean("tools", false),

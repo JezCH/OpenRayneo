@@ -176,6 +176,41 @@ class CapabilityRegistryTest {
         assertFailsWithMessage("주소 형식") { CapabilityRegistry.parse(broken) }
     }
 
+    @Test fun aVerifiedOutputCapReachesAdmissionAndTransport() {
+        val groq = requireNotNull(registry.provider("groq"))
+        assertEquals("max_completion_tokens", groq.outputCap!!.param)
+        assertEquals(2048, groq.outputCap!!.maxAnswerTokens)
+        val admission = registry.admissionProviders().getValue("api.groq.com")
+        assertEquals(2048, admission.answerCeiling)
+        assertEquals("max_completion_tokens", admission.outputCapParam)
+        // A provider whose output parameter was not verified keeps the old body and estimate.
+        assertNull(requireNotNull(registry.provider("openrouter")).outputCap)
+        assertNull(registry.admissionProviders().getValue("openrouter.ai").outputCapParam)
+        assertEquals(0, registry.admissionProviders().getValue("openrouter.ai").answerCeiling)
+    }
+
+    @Test fun anOutputCapNeedsAKnownParameterItsCeilingAndItsEvidence() {
+        fun sheet(cap: String) = """
+{"schema": 2, "updatedAt": "2026-12-02", "providers": [
+ {"id": "groq", "hosts": ["api.groq.com"], "supplyChain": "verified", "freeModelRule": "any",
+  "note": "테스트", "limits": {"rpm": 30, "tpm": 8000}, "models": [], "outputCap": $cap}
+], "speech": [] }
+"""
+        fun cap(param: String = "max_completion_tokens", answer: Int = 1024,
+                source: String = "https://console.groq.com/docs/api-reference",
+                verified: String = "2026-12-02") = buildString {
+            append("{\"param\": \"").append(param).append("\", \"maxAnswerTokens\": ").append(answer)
+            if (source.isNotEmpty()) append(", \"sourceUrl\": \"").append(source).append('"')
+            append(", \"verifiedAt\": \"").append(verified).append("\"}")
+        }
+        val valid = CapabilityRegistry.parse(sheet(cap()))
+        assertEquals(1024, requireNotNull(requireNotNull(valid.provider("groq")).outputCap!!.maxAnswerTokens))
+        assertFailsWithMessage("출력 상한 파라미터") { CapabilityRegistry.parse(sheet(cap(param = "max_output"))) }
+        assertFailsWithMessage("출력 상한 토큰") { CapabilityRegistry.parse(sheet(cap(answer = 100_000))) }
+        assertFailsWithMessage("출력 상한 근거 주소") { CapabilityRegistry.parse(sheet(cap(source = ""))) }
+        assertFailsWithMessage("출력 상한 기준일") { CapabilityRegistry.parse(sheet(cap(verified = "02-12-2026"))) }
+    }
+
     private fun assertFailsWithMessage(fragment: String, block: () -> Unit) {
         val error = runCatching(block).exceptionOrNull()
         assertNotNull("expected a failure mentioning $fragment", error)
