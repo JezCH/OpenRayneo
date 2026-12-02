@@ -58,16 +58,16 @@ internal fun OpticalSignature(modifier: Modifier = Modifier) {
 internal fun OpticalActivityHeader(activity: String) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
-        val artSize = if (maxWidth >= 288.dp) 76.dp else 64.dp
+        val artSize = if (maxWidth >= 288.dp) 56.dp else 48.dp
         if (wide) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("현재 활동", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(activity, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+                Text(activity, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
             }
             OpticalSignature(Modifier.size(artSize))
         } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("현재 활동", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(activity, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+            Text(activity, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
         }
     }
 }
@@ -106,6 +106,29 @@ internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** Home command matrix: a single reading plane rather than nine unrelated
+ * cards. Individual controls remain explicit, with no clipped text or hidden
+ * status. Narrow/large-font layout is handled by OpticalQuickPair.
+ */
+@Composable
+internal fun OpticalLaunchTile(title: String, subtitle: String, icon: ImageVector,
+    modifier: Modifier, click: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(onClick = click, modifier = modifier.heightIn(min = 64.dp),
+        shape = MaterialTheme.shapes.small, color = colors.surfaceContainerLow,
+        contentColor = colors.onSurface) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(icon, null, tint = colors.primary, modifier = Modifier.size(22.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
     }

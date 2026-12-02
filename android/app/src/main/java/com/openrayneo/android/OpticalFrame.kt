@@ -44,21 +44,20 @@ internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boole
     val dense = compact || LocalDensity.current.fontScale > 1.3f
     Column(Modifier.fillMaxWidth().background(colors.background)
         .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-        Row(Modifier.fillMaxWidth().heightIn(min = if (dense) 48.dp else 56.dp)
-            .padding(horizontal = 16.dp, vertical = 3.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (isDetail) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "뒤로") }
             else Box(Modifier.size(if (dense) 28.dp else 36.dp), contentAlignment = Alignment.Center) {
                 OpticalFrameGlyph(FrameTabs.indexOf(title).coerceAtLeast(0), colors.primary,
                     Modifier.size(if (dense) 22.dp else 30.dp))
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                if (!dense && !isDetail) Text("OPENRAYNEO", style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant, letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium)
-                Text(title, style = if (dense || isDetail) MaterialTheme.typography.titleLarge
-                    else MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.semantics { heading() })
-            }
+            Text(title, style = if (dense || isDetail) MaterialTheme.typography.titleLarge
+                else MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f).semantics { heading() })
+            if (!dense && !isDetail && title == "홈")
+                Text("OPENRAYNEO", style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium)
             if (!isDetail) IconButton(onClick = settings) { Icon(Icons.Outlined.Settings, "설정") }
         }
         HorizontalDivider(color = colors.outlineVariant)

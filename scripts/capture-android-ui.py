@@ -95,8 +95,13 @@ def save_check(out, name, raw):
     (out / f"{name}.png").write_bytes(png)
 
 def check_home(root, size, scale, out, case):
-    targets = ("AI에게 질문", "회의 기록", "실시간 힌트", "한국어 호출", "영상 자막", "한영 통역")
-    seen = {target for target in targets if matching_nodes(root, target)}
+    targets = ("AI에게 질문", "회의 기록", "실시간 힌트", "한국어 호출",
+               "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내")
+    def visible_shortcuts(tree_root):
+        return {target for target in targets
+                if any(n.get("clickable") == "true" and n.get("enabled") == "true"
+                       for n in matching_nodes(tree_root, target))}
+    seen = visible_shortcuts(root)
     initial = sorted(seen)
     trace = [{"initial": initial}]
     try:
@@ -107,7 +112,7 @@ def check_home(root, size, scale, out, case):
                 return {"initial": initial, "reachable": sorted(seen)}
             gesture = scroll_content(root, size, 1 if step < 12 else -1)
             raw, root = tree()
-            visible = {target for target in targets if matching_nodes(root, target)}
+            visible = visible_shortcuts(root)
             seen.update(visible)
             trace.append({"step": step+1, "gesture": gesture, "visible": sorted(visible),
                           "labels": sorted(labels(root))[:45]})

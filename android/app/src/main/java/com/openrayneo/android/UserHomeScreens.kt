@@ -120,25 +120,33 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             add(HomeActivityAction("안경 기본 호출 처리 중", "호출 상태 확인") { open("korean-wake") })
     }
     val primaryAction = activityActions.firstOrNull()
-    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
+    val primaryLabel = primaryAction?.action ?: dailyLabel
+    val primaryEnabled = primaryAction?.let { it.enabled && s.available } ?: !c.stopping
+    val runPrimary: () -> Unit = primaryAction?.run ?: { enterRecording(ConversationMode.DAILY) }
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item(key = "current-activity") {
             OpticalHeroPanel {
-                OpticalActivityHeader(activity)
-                Note("음성 인식: " + when {
-                    !s.available -> "서비스 준비 중"
-                    !model.speechConfigured -> "선택한 인식 모델 설정 필요"
-                    SpeechRounds.model(model.config) == null -> "외부 음성 인식 설정됨"
-                    else -> "기기 내장 모델 확보됨"
-                })
-                if (!c.modelReady) Note("기록 엔진 초기화 대기")
-                if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
-                if (primaryAction != null) {
-                    ToolButton(onClick = primaryAction.run, enabled = primaryAction.enabled && s.available,
-                        modifier = Modifier.fillMaxWidth()) { Text(primaryAction.action) }
-                } else {
-                    ToolButton(onClick = { enterRecording(ConversationMode.DAILY) }, enabled = !c.stopping,
-                        modifier = Modifier.fillMaxWidth()) { Text(dailyLabel) }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // Short idle state + connection action can share one row; long
+                    // active/error states always reflow rather than hiding text.
+                    val compactIdle = primaryAction == null && activity == "대기 중" &&
+                        maxWidth >= 300.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f
+                    if (compactIdle) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OpticalSignature(Modifier.size(44.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("현재 활동", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(activity, style = MaterialTheme.typography.titleLarge)
+                        }
+                        ToolButton(onClick = runPrimary, enabled = primaryEnabled,
+                            modifier = Modifier.weight(1.35f)) { Text(primaryLabel) }
+                    } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OpticalActivityHeader(activity)
+                        ToolButton(onClick = runPrimary, enabled = primaryEnabled,
+                            modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
+                    }
                 }
+                if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -170,49 +178,62 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         if (s.captionNeedsAudioCheck) item {
             FeatureLink("재생음이 감지되지 않음", "실제 재생·앱의 캡처 제한·시스템 승인 범위 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
         }
-        item { SectionLabel("바로 사용") }
-        item {
-            ContentCard {
-                Text("실시간 자막 · 휴대폰에서 시작", style = MaterialTheme.typography.titleMedium)
-                ToolButton(onClick = { open("caption-media-start") }, modifier = Modifier.fillMaxWidth()) {
-                    Text("유튜브·휴대폰 재생음 자막")
-                }
-                OpticalQuickPair(first = { control ->
-                    ToolOutlinedButton(onClick = { open("caption-ambient-start") }, modifier = control) {
-                        Text("주변 대화 · 자동 한국어 자막")
-                    }
-                }, second = { control ->
-                    ToolOutlinedButton(onClick = { open("caption-bilingual-start") }, modifier = control) {
-                        Text("한영 양방향 통역")
-                    }
-                })
-                Note("안경 메뉴의 기존 마이크 자막과 별개입니다. 현재는 입력 하나씩 사용합니다.")
-            }
+        item(key = "core-launch-heading") {
+            Text("바로 사용", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
         }
-        item {
+        item(key = "core-launch-1") {
             OpticalQuickPair(first = { tileModifier ->
-                OpticalQuickTile("AI에게 질문", "질문 · PC 작업", Icons.AutoMirrored.Outlined.Chat, tileModifier) { navigate(1) }
+                OpticalLaunchTile("AI에게 질문", "질문 · PC 작업", Icons.AutoMirrored.Outlined.Chat, tileModifier) { navigate(1) }
             }, second = { tileModifier ->
-                OpticalQuickTile("회의 기록", entryHint(false, "전사 · 요약"), Icons.Outlined.GraphicEq, tileModifier) {
+                OpticalLaunchTile("회의 기록", entryHint(false, "전사 · 요약"), Icons.Outlined.GraphicEq, tileModifier) {
                     enterRecording(ConversationMode.MEETING)
                 }
             })
         }
-        item {
+        item(key = "core-launch-2") {
             OpticalQuickPair(first = { tileModifier ->
-                OpticalQuickTile("실시간 힌트", entryHint(true, "대화 중 짧은 도움"), Icons.Outlined.AutoAwesome, tileModifier) {
+                OpticalLaunchTile("실시간 힌트", entryHint(true, "대화 중 짧은 도움"), Icons.Outlined.AutoAwesome, tileModifier) {
                     enterRecording(ConversationMode.DAILY, hint = true)
                 }
             }, second = { tileModifier ->
-                OpticalQuickTile("한국어 호출", "말로 AI 호출", Icons.Outlined.Mic, tileModifier) { open("korean-wake") }
+                OpticalLaunchTile("한국어 호출", "말로 AI 호출", Icons.Outlined.Mic, tileModifier) { open("korean-wake") }
             })
         }
-        item {
+        item(key = "caption-launch-heading") {
+            SectionLabel("실시간 자막 · 휴대폰에서 시작")
+        }
+        item(key = "caption-launch-1") {
             OpticalQuickPair(first = { tileModifier ->
-                OpticalQuickTile("자막 설정·진단", "입력 선택 · 실행 상태", Icons.Outlined.GraphicEq, tileModifier) { open("captions") }
+                OpticalLaunchTile("영상 자막", "유튜브·휴대폰 재생음", Icons.Outlined.GraphicEq, tileModifier) { open("caption-media-start") }
             }, second = { tileModifier ->
-                OpticalQuickTile("길 안내", "도보 경로", Icons.Outlined.NearMe, tileModifier) { open("navigation") }
+                OpticalLaunchTile("한영 통역", "양방향 통역", Icons.Outlined.GraphicEq, tileModifier) { open("caption-bilingual-start") }
             })
+        }
+        item(key = "caption-launch-2") {
+            OpticalQuickPair(first = { tileModifier ->
+                OpticalLaunchTile("주변 대화 자막", "자동 한국어 자막", Icons.Outlined.Mic, tileModifier) { open("caption-ambient-start") }
+            }, second = { tileModifier ->
+                OpticalLaunchTile("자막 설정·진단", "입력 선택 · 실행 상태", Icons.Outlined.Tune, tileModifier) { open("captions") }
+            })
+        }
+        item(key = "caption-launch-note") {
+            Note("안경 메뉴의 기존 마이크 자막과 별개입니다. 현재는 입력 하나씩 사용합니다.")
+        }
+        item(key = "navigation-launch") {
+            OpticalLaunchTile("길 안내", "도보 경로", Icons.Outlined.NearMe, Modifier.fillMaxWidth()) { open("navigation") }
+        }
+        item(key = "speech-status") {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Note("음성 인식: " + when {
+                    !s.available -> "서비스 준비 중"
+                    !model.speechConfigured -> "선택한 인식 모델 설정 필요"
+                    SpeechRounds.model(model.config) == null -> "외부 음성 인식 설정됨"
+                    else -> "기기 내장 모델 확보됨"
+                })
+                if (!c.modelReady) Note("기록 엔진 초기화 대기")
+            }
         }
         item {
             OpticalPanel {
