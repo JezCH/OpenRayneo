@@ -62,7 +62,7 @@ JSON
 
 `kind` 为 `analysis/note/tags`。编辑时保留派生 `id`；省略 revision 自动取最大已知版本加一，显式旧版本不会覆盖新内容。`queued:true` 表示已在 Mac 持久保存并等待手机确认；离线仍可读取副本和新增派生项，重连自动补齐。原记录/人物由手机维护，Mac Agent 通过关联派生项补充；源版本变化会标记旧结果 `stale:true`，刷新分析时提交新 sourceRevision。
 
-手机独立同步端口默认 8767，**默认只绑定 loopback**，电脑经 USB 转发（`adb forward tcp:8767 tcp:8767`）以 `http://127.0.0.1:8767` 访问；仅提供记录交换和音频。明文 LAN 只在用户当次显式开启后绑定 `0.0.0.0`，30 分钟自动关闭，重启只恢复 loopback；开启与结束都轮换 sync token，其专用 token 与 Mac 本机 API token 分开。配置一次可达 peer 后每 15 秒自动尝试，无需云中转；默认同步时间、转写、总结、来源与人物关联，原音频按需获取。修改手机地址和凭据应通过用户提供的安全本地配置完成，不打印真实 token。
+手机独立同步端口默认 8767，**默认只绑定 loopback**，电脑经 USB 转发（`adb forward tcp:8767 tcp:8767`）以 `http://127.0.0.1:8767` 访问；仅提供记录交换和音频。明文 LAN 只在用户当次显式开启后绑定 `0.0.0.0`，30 分钟自动关闭，重启只恢复 loopback；开启与结束都轮换 sync token（轮换先于 bind，失败则恢复原 token），窗口内重设 token 不延长期限；切换监听面时在同一端口开启地址复用后重新 bind。其专用 token 与 Mac 本机 API token 分开。配置一次可达 peer 后每 15 秒自动尝试，无需云中转；默认同步时间、转写、总结、来源与人物关联，原音频按需获取。修改手机地址和凭据应通过用户提供的安全本地配置完成，不打印真实 token。
 
 新记录可带 `audioChannels`、`channelPolicy` 与分段 `sourceChannel/identityBasis`；手机旧记录或mono的sourceChannel=1仍需看身份依据。按需WAV使用实际单/双声道header，Mac原样缓存和播放，不强制转mono；分段时间定位使用同源帧游标，与交错样本数量分开。
 

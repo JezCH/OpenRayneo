@@ -33,6 +33,14 @@ internal object RecordSyncExposurePolicy {
     fun rotatesCredential(previous: RecordSyncExposure?, next: RecordSyncExposure): Boolean =
         previous != null && previous != next
 
+    /**
+     * The exposure an open window comes back as after its credential is reset. An open window keeps
+     * running until its original deadline — issuing a token is not a reason to hold the plaintext
+     * listener open longer — and a window that already ran out comes back on loopback only.
+     */
+    fun exposureAfterRotation(previous: RecordSyncExposure, remainingLanMs: Long): RecordSyncExposure =
+        if (previous == RecordSyncExposure.LAN && remainingLanMs > 0L) RecordSyncExposure.LAN else RecordSyncExposure.LOOPBACK
+
     fun notice(exposure: RecordSyncExposure, port: Int, expiresAt: String? = null): String = when (exposure) {
         RecordSyncExposure.LOOPBACK ->
             "기록 동기화 대기 중 · USB·로컬 전용 (127.0.0.1:$port) · LAN에 열려 있지 않음"
@@ -46,15 +54,23 @@ internal object RecordSyncExposurePolicy {
  * the grant starts inactive, ends at [RecordSyncExposurePolicy.LAN_LEASE_MS], and [revoke] clears it.
  */
 internal class RecordSyncLanGrant(private val leaseMs: Long = RecordSyncExposurePolicy.LAN_LEASE_MS) {
-    private var grantedAt: Long? = null
+    private var expiresAt: Long? = null
 
-    fun grant(now: Long) { grantedAt = now }
+    fun grant(now: Long) { expiresAt = now + leaseMs }
 
-    fun revoke() { grantedAt = null }
+    /**
+     * Carries the rest of an already open window over a credential reset. Nothing is added to the
+     * deadline, and an exhausted window stays closed instead of being reopened.
+     */
+    fun grantRemaining(now: Long, remainingMs: Long) {
+        expiresAt = if (remainingMs <= 0L) null else now + minOf(remainingMs, leaseMs)
+    }
 
-    fun remainingMs(now: Long): Long = grantedAt?.let { start -> (start + leaseMs - now).coerceAtLeast(0) } ?: 0
+    fun revoke() { expiresAt = null }
+
+    fun remainingMs(now: Long): Long = expiresAt?.let { end -> (end - now).coerceAtLeast(0) } ?: 0
 
     fun active(now: Long): Boolean = remainingMs(now) > 0
 
-    fun expiresAt(now: Long): Long? = grantedAt?.let { start -> start + leaseMs }
+    fun expiresAt(now: Long): Long? = expiresAt
 }
