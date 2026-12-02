@@ -24,7 +24,7 @@ import org.json.JSONObject
 @Composable
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", "asrKey", "asrUrl", "asrModel", "geminiKey", "asrLanguage", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", "geminiKey", "asrLanguage", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     var error by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableIntStateOf(initialCategory) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
@@ -109,7 +109,10 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(engine == key, { drafts["asrEngine"] = key }); Text(label) }
             }
         }
-        Note("기본은 기기 내장 한국어 Zipformer입니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice·Bailian은 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
+        Note("기본은 기기 내장 한국어 Zipformer입니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice는 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
+        SpeechEnginePolicy.replaced(drafts["asrEngine"].orEmpty())?.let {
+            Note("저장된 음성 엔진 '$it'은(는) 더 이상 실행되지 않습니다. 중국 클라우드로 음성을 보내던 경로를 없앴기 때문에 기기 내장 한국어 엔진으로 바뀝니다. 저장을 누르면 설정도 정리됩니다.")
+        }
         val context = LocalContext.current
         SpeechRounds.model(JSONObject().put("asrEngine", engine))?.let { local ->
             var access by remember { mutableStateOf(android.os.Environment.isExternalStorageManager()) }
@@ -160,13 +163,6 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Note("무료 API 키로 Gemini 3.5 전사 모델을 사용합니다. 이 엔진을 선택하면 음성이 Google로 전송되며 인터넷 연결이 필요합니다.")
             VoiceField(model, "geminiKey", "Gemini API Key", secret = true)
         }
-        if (engine == "cloud") {
-            SectionLabel("클라우드 음성 인식 (선택)")
-            Note("이 엔진을 선택하면 음성이 외부 ASR 서비스로 전송됩니다.")
-            VoiceField(model, "asrKey", "API Key", secret = true)
-            VoiceField(model, "asrUrl", "WSS 주소", "wss://dashscope.aliyuncs.com/api-ws/v1/inference")
-            VoiceField(model, "asrModel", "모델", "qwen-audio-3.1-asr-flash-message")
-        }
         val asrLanguages = drafts["asrLanguage"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         fun toggleLanguage(code: String, on: Boolean) {
             val selected = if (on) asrLanguages + code else asrLanguages - code
@@ -177,7 +173,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Checkbox("ko" in asrLanguages, { toggleLanguage("ko", it) }); Text("한국어")
             Checkbox("en" in asrLanguages, { toggleLanguage("en", it) }); Text("영어")
         }
-        Note("선택하지 않으면 자동 감지합니다. 클라우드는 language_hints로 전달하고, 기기 내장은 고른 언어 밖의 결과(예: 잡음을 중국어로 읽은 결과)를 버립니다.")
+        Note("선택하지 않으면 자동 감지합니다. Gemini는 language_hints로 전달하고, 기기 내장은 고른 언어 밖의 결과(예: 잡음을 중국어로 읽은 결과)를 버립니다.")
         }
         if (category == 2) {
         SectionLabel("기본 호출 및 알림")

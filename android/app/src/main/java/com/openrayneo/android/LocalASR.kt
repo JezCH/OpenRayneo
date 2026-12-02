@@ -45,10 +45,11 @@ internal class AsrWorkMeter(private val queued: AtomicInteger) {
 /**
  * Chooses the ASR engine from config key "asrEngine": "stream" (Korean streaming zipformer, the
  * default), "nemotron" (multilingual streaming), "gemini" (Gemini 3.5 transcribe-live over
- * WebSocket), "local" (SenseVoice, sentence by sentence) or "cloud" (Bailian).
+ * WebSocket) or "local" (SenseVoice, sentence by sentence).
  *
  * The automatic choices live in [SpeechEnginePolicy]: an unset configuration is on-device Korean and
- * never a Chinese engine. An explicitly saved engine — legacy included — is preserved.
+ * never a Chinese engine. An explicitly saved on-device engine is preserved; the old Bailian cloud
+ * id no longer reaches any network endpoint and resolves to the Korean on-device engine.
  */
 internal object SpeechRounds {
     fun engine(config: JSONObject): String = SpeechEnginePolicy.engine(config.optString("asrEngine"))
@@ -87,16 +88,15 @@ internal object SpeechRounds {
         return when (hints.singleOrNull()) { "ko" -> "ko-KR"; "en" -> "en-US"; else -> "auto" }
     }
 
-    /** Whether the configured engine can run now (key entered, or model downloaded). */
+    /** Whether the configured engine can run now: a Gemini key, or an installed on-device model. */
     fun ready(context: Context, config: JSONObject): Boolean = when (engine(config)) {
         SpeechEnginePolicy.GEMINI -> config.optString("geminiKey").isNotBlank()
-        else -> model(config)?.installed(context) ?: config.optString("asrKey").isNotBlank()
+        else -> model(config)?.installed(context) == true
     }
 
-    fun missing(config: JSONObject): String = when {
-        engine(config) == SpeechEnginePolicy.GEMINI -> "먼저 음성 설정에서 Gemini API Key를 입력하세요"
-        else -> model(config)?.let { "먼저 음성 설정에서 기기 ASR 모델(${it.title})을 내려받으세요" }
-            ?: "먼저 음성 설정에서 Bailian ASR API Key를 입력하세요"
+    fun missing(config: JSONObject): String = when (engine(config)) {
+        SpeechEnginePolicy.GEMINI -> "먼저 음성 설정에서 Gemini API Key를 입력하세요"
+        else -> "먼저 음성 설정에서 기기 ASR 모델(${model(config)?.title ?: LocalModels.zipformer.title})을 내려받으세요"
     }
 
     fun create(context: Context, config: JSONObject,
@@ -115,7 +115,9 @@ internal object SpeechRounds {
             SpeechEnginePolicy.KOREAN_STREAM_174 -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
             SpeechEnginePolicy.NEMOTRON -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
             SpeechEnginePolicy.GEMINI -> GeminiLiveAsr(config, sentence, failed, completed, interim)
-            else -> ConversationASR(config, sentence, failed, completed, interim)
+            // [engine] only returns a known id, so nothing reaches this branch; the non-Chinese
+            // on-device default is the only safe thing to run if it ever did.
+            else -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, nativeActivity)
         }
 }
 
@@ -469,6 +471,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var languageCheckedAt = 0
     private var streamingSuppressed = false
     private var nativeSpeaking = false
+    private var previousText = ""
+    private var boundary = FloatArray(0)
 
     override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
@@ -647,11 +651,18 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             val segment = detector.front(); detector.pop()
             liveSize = 0; liveDecodedAt = 0; lastInterim = null
             resetStreamingPass()
-            val (text, lang) = decode(segment.samples) ?: continue
+            // A caption segment starts with the last 0.5 s of the previous one, so a syllable cut at
+            // the VAD boundary is decoded again; the repeated words are removed below.
+            val overlap = if (interim != null) boundary else FloatArray(0)
+            val (text, lang) = decode(if (overlap.isEmpty()) segment.samples else overlap + segment.samples) ?: continue
+            val emitted = if (overlap.isEmpty()) text else CaptionText.stripRepeatedPrefix(previousText, text)
+            if (interim != null) boundary = segment.samples.takeLast(minOf(OVERLAP_SAMPLES, segment.samples.size)).toFloatArray()
+            if (emitted.isEmpty()) continue
+            previousText = emitted
             val begin = segment.start.toLong() * 1000 / 16000
             val callback = detectedSentence
-            if (callback != null) callback(text, lang)
-            else sentence(text, begin, begin + segment.samples.size * 1000L / 16000, "$task:${index++}", emptyList())
+            if (callback != null) callback(emitted, lang)
+            else sentence(emitted, begin, begin + segment.samples.size * 1000L / 16000, "$task:${index++}", emptyList())
         }
     }
 
@@ -687,6 +698,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         const val MAX_QUEUED = 16000 * 8
         const val MAX_BACKLOG = 16000 * 15
         const val MAX_INTERIM = 16000 * 6
+        const val OVERLAP_SAMPLES = 8000 // 0.5 s at 16 kHz
     }
 }
 
@@ -724,6 +736,15 @@ internal class StreamASR(private val context: Context, private val source: Local
     private var nativeActivityPublished = false
     private var partial = ""
     private var index = 0
+    // Caption segmentation: the model's blank-run endpoint is only a hint here.
+    private val endpointing = mediaPlayback
+    private val endpoint = CaptionEndpoint()
+    private val overlapChunks = ArrayDeque<FloatArray>()
+    private var overlapSamples = 0
+    private var dedupeTail = ""
+    private var dedupeFromOverlap = false
+    private var speechWindows = 0
+    private var allWindows = 0
 
     override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
@@ -753,7 +774,8 @@ internal class StreamASR(private val context: Context, private val source: Local
                 val current = checkNotNull(stream); val model = checkNotNull(recognizer)
                 current.inputFinished()
                 while (model.isReady(current)) model.decode(current)
-                close(mediaResultText(model.getResult(current)))
+                val result = model.getResult(current)
+                close(displayed(mediaResultText(result)), result.ysProbs)
                 ended = true; release(); completed()
             }
         }
@@ -769,7 +791,8 @@ internal class StreamASR(private val context: Context, private val source: Local
         if (stream != null) return
         val model = recognizer ?: source.acquire(context).also { recognizer = it }
         if (!(mediaPlayback && rawPlayback) && denoiser == null) denoiser = LocalModels.denoiser(context)
-        if (nativeActivity != null && nativeVad == null) nativeVad = Vad(context.assets, VadModelConfig(
+        // Playback captions measure silence on the same VAD windows, so it is created for media too.
+        if ((mediaPlayback || nativeActivity != null) && nativeVad == null) nativeVad = Vad(context.assets, VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig("voice-models/silero-vad.onnx", minSilenceDuration = 0.5f, maxSpeechDuration = 60f),
             sampleRate = 16000, numThreads = 1))
         stream = model.createStream().also(::configure)
@@ -781,7 +804,7 @@ internal class StreamASR(private val context: Context, private val source: Local
         if (recognizer != null) { recognizer = null; source.releaseUser() }
     }
 
-    private fun observeNativeActivity(samples: FloatArray) {
+    private fun observeVoice(samples: FloatArray) {
         val detector = nativeVad ?: return
         var first = 0
         while (first < samples.size) {
@@ -791,26 +814,78 @@ internal class StreamASR(private val context: Context, private val source: Local
             if (nativeWindowSize == nativeWindow.size) {
                 detector.acceptWaveform(nativeWindow); nativeWindowSize = 0
                 nativeSpeaking = detector.isSpeechDetected()
-                if (nativeSpeaking && !nativeActivityPublished) { nativeActivityPublished = true; nativeActivity?.invoke(true) }
                 while (!detector.empty()) detector.pop()
+                if (endpointing) {
+                    endpoint.voice(nativeSpeaking, fed + first)
+                    allWindows++
+                    if (nativeSpeaking) speechWindows++
+                }
+                if (nativeSpeaking && !nativeActivityPublished) { nativeActivityPublished = true; nativeActivity?.invoke(true) }
             }
         }
     }
 
     private fun accept(samples: FloatArray) {
         if (samples.isEmpty()) return
-        observeNativeActivity(samples)
+        observeVoice(samples)
         val current = checkNotNull(stream); val model = checkNotNull(recognizer)
         current.acceptWaveform(samples, 16000); fed += samples.size
+        rememberOverlap(samples)
         var decoded = false
         while (model.isReady(current)) { model.decode(current); decoded = true }
         // No new decoded frame means no new result/endpoint for these transducers.
         // Avoid JNI result conversion and repeated endpoint queries per playback PCM read.
         if (mediaPlayback && nativeActivity == null && !decoded) return
-        val text = mediaResultText(model.getResult(current))
+        val result = model.getResult(current)
+        val text = displayed(mediaResultText(result))
         if (text.isNotEmpty() && text != partial) { partial = text; interim?.invoke(text) }
-        if (model.isEndpoint(current)) { close(text); model.reset(current); configure(current) }
+        val hinted = model.isEndpoint(current)
+        // Dictation keeps the model's own endpoint; captions add the 3-fold judgment.
+        if (if (endpointing) endpoint.decide(fed, hinted, text) != null else hinted) {
+            val emitted = close(text, result.ysProbs)
+            startNextSegment(model, current, emitted)
+        }
         if (!nativeSpeaking && nativeActivityPublished) { nativeActivityPublished = false; nativeActivity?.invoke(false) }
+    }
+
+    /** Removes the part of this hypothesis that only repeats the previous segment's overlap tail. */
+    private fun displayed(text: String): String =
+        if (dedupeFromOverlap) CaptionText.stripRepeatedPrefix(dedupeTail, text) else text
+
+    /** Keeps the last 0.5 s fed to the stream so the next segment can start with it. */
+    private fun rememberOverlap(samples: FloatArray) {
+        if (!endpointing) return
+        overlapChunks.addLast(samples.copyOf())
+        overlapSamples += samples.size
+        while (overlapChunks.size > 1 && overlapSamples - overlapChunks.first().size >= OVERLAP) {
+            overlapSamples -= overlapChunks.removeFirst().size
+        }
+    }
+
+    private fun overlapAudio(): FloatArray {
+        val all = FloatArray(overlapSamples)
+        var at = 0
+        for (chunk in overlapChunks) { chunk.copyInto(all, at); at += chunk.size }
+        return if (all.size <= OVERLAP) all else all.copyOfRange(all.size - OVERLAP, all.size)
+    }
+
+    /** Opens the next segment, re-feeding the boundary overlap so its first syllable is not lost. */
+    private fun startNextSegment(model: OnlineRecognizer, current: OnlineStream, emitted: String) {
+        model.reset(current); configure(current)
+        partial = ""
+        var start = fed
+        if (endpointing && overlapSamples > 0) {
+            val audio = overlapAudio()
+            current.acceptWaveform(audio, 16000)
+            start = fed - audio.size
+            dedupeTail = emitted
+            dedupeFromOverlap = emitted.isNotEmpty()
+        } else {
+            dedupeFromOverlap = false
+        }
+        sentenceStart = start
+        endpoint.reset(start)
+        speechWindows = 0; allWindows = 0
     }
     /** Sherpa v2.0.1 removes spaces between Hangul in transducer result.text (#4128).
      * Restore only token-evidenced Hangul word boundaries, never change recognized letters,
@@ -825,14 +900,23 @@ internal class StreamASR(private val context: Context, private val source: Local
     }
     /** The language must be set before audio; set it again after each reset in case reset clears options. */
     private fun configure(stream: OnlineStream) { language?.let { stream.setOption("language", it) } }
-    private fun close(text: String) {
-        if (text.isNotEmpty()) sentence(text, sentenceStart * 1000 / 16000, fed * 1000 / 16000, "$task:${index++}", emptyList())
+
+    /** Ends the segment. @return the text the listener saw (empty when the noise gate dropped it). */
+    private fun close(text: String, probs: FloatArray): String {
+        // A BGM stretch the decoder read as words has low VAD coverage and low token confidence.
+        val speechRatio = if (allWindows > 0) speechWindows.toFloat() / allWindows else 1f
+        val emitted = if (text.isNotEmpty() && CaptionText.accept(text, probs, speechRatio)) text else ""
+        if (emitted.isNotEmpty())
+            sentence(emitted, sentenceStart * 1000 / 16000, fed * 1000 / 16000, "$task:${index++}", emptyList())
         sentenceStart = fed; partial = ""
+        speechWindows = 0; allWindows = 0
+        return emitted
     }
 
     private companion object {
         const val MAX_QUEUED = 16000 * 8
         const val MAX_BACKLOG = 16000 * 15
         const val TAIL = 16000 * 6 / 10
+        const val OVERLAP = 8000 // 0.5 s at 16 kHz
     }
 }
