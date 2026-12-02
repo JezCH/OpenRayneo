@@ -14,10 +14,10 @@ import org.json.JSONObject
  * The immutable profile belongs to the caller's selected model. No fallback. */
 internal object SelectedModelTransport : LlmPort {
     private const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
-    // A free route has no output cap of its own yet, so the reservation carries an expected
-    // answer size. It is a budget guard, not a request parameter: unsupported provider
-    // parameters would turn a working free route into HTTP 400.
-    private const val EXPECTED_ANSWER_TOKENS = 512
+    // Default answer size on an endpoint that declares no output parameter. It is reserved and,
+    // where the provider publishes one (CapabilityRegistry.outputCap), sent as that parameter, so
+    // the answer can never come back larger than the free bucket it was checked against.
+    private const val DEFAULT_ANSWER_TOKENS = 512
     private const val BUDGET_LEDGER_FILE = "free_budget_ledger.txt"
 
     /** Bound to the app's private storage once, before the first request. */
@@ -39,7 +39,15 @@ internal object SelectedModelTransport : LlmPort {
     fun budget(provider: String): FreeModelAdmission.Snapshot? =
         runCatching { admission.snapshot(provider) }.getOrNull()
 
-    override fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request {
+    override fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request =
+        request(profile, messages, DEFAULT_ANSWER_TOKENS)
+
+    /**
+     * [answerTokens] is what this call is allowed to produce. The default fits a spoken hint or a
+     * tool proposal; a call that legitimately needs a longer answer (a session summary) asks for
+     * it, so the reservation and the provider's own bound stay the same number.
+     */
+    fun request(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int): Request {
         if (profile.id == AiModelSelection.CHATGPT_PLAN) {
             require(profile.url == AiModelSelection.GPT_URL && profile.key.isEmpty())
             val body = subscriptionBody(profile.model, messages)
@@ -53,7 +61,12 @@ internal object SelectedModelTransport : LlmPort {
         // the request leaves the phone, and a blocked supply chain is refused here. Every other
         // endpoint returns Unmanaged and keeps the previous behaviour exactly.
         val route = admission.route(profile.id, profile.url, profile.model)
-        val reservation = when (val outcome = admission.admit(route, body.toString(), EXPECTED_ANSWER_TOKENS)) {
+        val answerBudget = route.answerBudget(answerTokens)
+        // Only a parameter the registry has verified for this provider is written, and with the
+        // exact amount that is reserved. An unverified provider gets a body identical to before.
+        if (route.kind == FreeModelAdmission.Kind.FREE && route.outputCapParam != null && answerBudget > 0)
+            body.put(route.outputCapParam, answerBudget)
+        val reservation = when (val outcome = admission.admit(route, body.toString(), answerTokens)) {
             is FreeModelAdmission.Outcome.Refused -> error(outcome.message)
             is FreeModelAdmission.Outcome.Managed -> outcome.reservation
             FreeModelAdmission.Outcome.Unmanaged -> null
@@ -88,7 +101,12 @@ internal object SelectedModelTransport : LlmPort {
         }
         admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), usage)
         val choice = body.getJSONArray("choices").getJSONObject(0)
-        check(choice.optString("finish_reason") == "stop") { "AI 답변 미완료" }
+        val finish = choice.optString("finish_reason")
+        check(finish == "stop") {
+            // A cut answer is reported as itself: it must never be shown as a finished one, and
+            // the reservation it was charged against stayed honest either way.
+            if (finish == "length") "답변이 상한에서 잘렸습니다 · 문맥을 줄여 다시 시도하세요" else "AI 답변 미완료"
+        }
         return LlmPort.Answer(choice.getJSONObject("message").getString("content").trim().ifBlank { error("빈 AI 답변") },
             body.optString("model").takeIf { it.isNotBlank() }, usage)
     }

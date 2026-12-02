@@ -39,17 +39,55 @@ internal class FreeModelAdmission(
         val tokensPerDay: Int = 0
     )
 
-    data class Provider(val id: String, val limit: Limit, val note: String, val accepts: (String) -> Boolean = { true })
+    /**
+     * [answerCeiling] is the largest answer this provider's request format lets the app ask for
+     * and enforce ([outputCapParam], from [CapabilityRegistry]). Zero means the provider declares
+     * no output parameter: the caller's estimate is reserved and nothing is enforced remotely.
+     */
+    data class Provider(
+        val id: String,
+        val limit: Limit,
+        val note: String,
+        val accepts: (String) -> Boolean = { true },
+        val answerCeiling: Int = 0,
+        val outputCapParam: String? = null
+    )
 
-    data class Route(val provider: String, val kind: Kind, val limit: Limit?, val note: String)
+    data class Route(
+        val provider: String,
+        val kind: Kind,
+        val limit: Limit?,
+        val note: String,
+        val answerCeiling: Int = 0,
+        val outputCapParam: String? = null
+    ) {
+        /**
+         * The answer size this route reserves and, when it names an output parameter, enforces.
+         * Never more than the ceiling, never a negative reservation.
+         */
+        fun answerBudget(requested: Int): Int =
+            if (answerCeiling > 0) requested.coerceIn(1, answerCeiling) else requested.coerceAtLeast(0)
+    }
 
     data class Usage(val promptTokens: Int?, val completionTokens: Int?) {
         val total: Int? get() = if (promptTokens == null && completionTokens == null) null
             else (promptTokens ?: 0) + (completionTokens ?: 0)
     }
 
-    /** Marks one admitted request so its reservation can be settled from the response. */
-    data class Reservation(val provider: String, val tokens: Int, val at: Long, val id: Long = 0L)
+    /**
+     * Marks one admitted request so its reservation can be settled from the response.
+     * [at] is the instant the spend is charged to: a correction belongs to that window, not to
+     * the window the answer happens to arrive in. [generation] ties it to the ledger that admitted
+     * it, so a settle after an explicit user reset cannot bring back forgotten spend.
+     */
+    data class Reservation(
+        val provider: String,
+        val tokens: Int,
+        val at: Long,
+        val id: Long = 0L,
+        val generation: Long = 0L,
+        val answerTokens: Int = 0
+    )
 
     data class Snapshot(val provider: String, val minuteTokens: Int, val minuteRequests: Int,
                         val dayTokens: Int, val dayRequests: Int, val unknownUsage: Int, val note: String,
@@ -61,7 +99,8 @@ internal class FreeModelAdmission(
         data class Refused(val code: String, val message: String) : Outcome()
     }
 
-    private data class Charge(val at: Long, val tokens: Int, val requests: Int)
+    /** One charge, tagged with the reservation that produced it so a settle can correct it. */
+    private data class Charge(val at: Long, val tokens: Int, val requests: Int, val reservation: Long = 0L)
     private val lock = Any()
     private val ledgers = mutableMapOf<String, ArrayDeque<Charge>>()
     private val coolingUntil = mutableMapOf<String, Long>()
@@ -70,6 +109,9 @@ internal class FreeModelAdmission(
     private val usageUnknown = mutableMapOf<String, Int>()
     private val settled = LinkedHashSet<Long>()
     private var nextReservationId = 1L
+
+    /** Bumped by [resetAfterUserAction]; a reservation from an older ledger is not re-applied. */
+    private var generation = 0L
 
     /**
      * True when the durable ledger can no longer be trusted or written. Free calls then fail
@@ -99,7 +141,8 @@ internal class FreeModelAdmission(
             if (modelSupplyChainBlocked(name)) return Route(provider.id, Kind.BLOCKED, null,
                 "비중국계 AI 공급망 원칙에 따라 이 모델은 실행하지 않습니다 · 비중국계 모델을 선택하세요")
             return if (provider.accepts(name))
-                Route(provider.id, Kind.FREE, provider.limit, provider.note)
+                Route(provider.id, Kind.FREE, provider.limit, provider.note,
+                    provider.answerCeiling, provider.outputCapParam)
             else Route(provider.id, Kind.BLOCKED, null,
                 "이 무료 공급자에서는 무료 모델만 실행합니다. 유료 모델은 0원 원칙상 호출하지 않습니다")
         }
@@ -123,7 +166,11 @@ internal class FreeModelAdmission(
         if (route.kind == Kind.UNMANAGED) return Outcome.Unmanaged
         val limit = route.limit ?: return Outcome.Unmanaged
         val input = estimateTokens(body)
-        val reserved = input + expectedAnswerTokens.coerceAtLeast(0)
+        // What the ledger reserves is exactly what the request may produce: the route's output
+        // cap and the reservation are the same number, so an answer can never come back larger
+        // than the window it was admitted against.
+        val answer = route.answerBudget(expectedAnswerTokens)
+        val reserved = input + answer
         val now = clock()
         synchronized(lock) {
             if (ledgerBroken) return Outcome.Refused("ledger", LEDGER_MESSAGE)
@@ -158,19 +205,31 @@ internal class FreeModelAdmission(
             if (limit.tokensPerDay > 0 && dayTokens + reserved > limit.tokensPerDay)
                 return Outcome.Refused("tokens-day",
                     "무료 일일 토큰 한도(${limit.tokensPerDay})에 도달했습니다. 한도가 회복될 때까지 기다립니다 · 유료 대체 호출 없음")
-            ledger.addLast(Charge(now, reserved, 1))
+            val id = nextReservationId++
+            ledger.addLast(Charge(now, reserved, 1, id))
             // The reservation is only allowed out after it is durable: a request that is not
             // written down would spend a free bucket invisibly once the process restarts.
             if (!persist(now)) {
                 ledger.removeLast()
                 return Outcome.Refused("ledger-write", LEDGER_WRITE_MESSAGE)
             }
-            return Outcome.Managed(Reservation(route.provider, reserved, now, nextReservationId++))
+            return Outcome.Managed(Reservation(route.provider, reserved, now, id, generation, answer))
         }
     }
 
-    /** Replaces the reservation with the provider's reported usage. Missing usage keeps the
-     * reservation, which errs towards a smaller remaining budget rather than a larger one. */
+    /**
+     * Replaces the reservation with the provider's reported usage, in the window the request was
+     * charged to. Missing usage keeps the reservation, which errs towards a smaller remaining
+     * budget rather than a larger one.
+     *
+     * The correction is made on the original charge instead of being added at settle time. A
+     * separate `actual - reserved` charge looks small in today's window but is wrong as soon as
+     * the request crosses a minute or day boundary: the reservation ages out of the window while
+     * a negative correction stays in it, which hands the new window capacity that was never
+     * there. A reservation whose charge is gone (a full ledger, or a request that ran longer
+     * than the day window) is recorded once at its own instant, and only while that instant is
+     * still inside the day.
+     */
     fun settle(reservation: Reservation?, usage: Usage?) {
         if (reservation == null) return
         val actual = usage?.total
@@ -187,9 +246,18 @@ internal class FreeModelAdmission(
                 persist(now)
                 return
             }
-            val delta = actual - reservation.tokens
-            if (delta != 0) ledger.addLast(Charge(now, delta, 0))
-            coolingUntil.remove(reservation.provider)
+            if (reservation.generation == generation) {
+                val index = if (reservation.id == 0L) -1 else ledger.indexOfFirst { it.reservation == reservation.id }
+                when {
+                    index >= 0 -> ledger[index] = ledger[index].copy(tokens = actual)
+                    reservation.at > now - DAY -> insert(ledger, Charge(reservation.at, actual, 0, reservation.id))
+                }
+            }
+            // A successful answer proves the provider is answering, not that a limit it reported
+            // after this request was reserved has lifted. A cooldown learned later stays: two
+            // requests in flight at once must not erase a 429 that the newer one earned.
+            val cooldown = coolingUntil[reservation.provider]
+            if (cooldown != null && cooldown <= reservation.at) coolingUntil.remove(reservation.provider)
             if (ineligible[reservation.provider] == "auth") ineligible.remove(reservation.provider)
             persist(now)
         }
@@ -242,6 +310,7 @@ internal class FreeModelAdmission(
     fun resetAfterUserAction() = synchronized(lock) {
         ledgers.clear(); coolingUntil.clear(); inputCeiling.clear(); ineligible.clear();
         usageUnknown.clear(); settled.clear()
+        generation++
         ledgerBroken = false
         persist(clock())
     }
@@ -290,9 +359,16 @@ internal class FreeModelAdmission(
     private fun hostOf(url: String): String? = runCatching { URI(url.trim()).host?.lowercase() }
         .getOrNull()?.takeIf { it.isNotBlank() }
 
+    /** Drops charges that no window can still see, then the oldest beyond the ledger size cap. */
     private fun prune(ledger: ArrayDeque<Charge>, now: Long) {
         while (ledger.isNotEmpty() && ledger.first().at <= now - DAY) ledger.removeFirst()
         while (ledger.size > MAX_CHARGES) ledger.removeFirst()
+    }
+
+    /** Keeps the (rare) correction of a charge the size cap dropped in time order. */
+    private fun insert(ledger: ArrayDeque<Charge>, charge: Charge) {
+        val position = ledger.indexOfFirst { it.at > charge.at }
+        if (position < 0) ledger.addLast(charge) else ledger.add(position, charge)
     }
 
     /**
@@ -317,6 +393,8 @@ internal class FreeModelAdmission(
                 val ledger = ledgers.getOrPut(provider) { ArrayDeque() }
                 rows.forEach { row ->
                     if (row.at > now) futureDated = true
+                    // A restored charge has no live reservation: nothing can settle it, because a
+                    // request does not survive the process that sent it.
                     ledger.addLast(Charge(minOf(row.at, now), row.tokens, row.requests))
                 }
                 prune(ledger, now)

@@ -21,7 +21,10 @@ internal class ConversationSummarizer {
                 .put(JSONObject().put("role", "user").put("content", JSONObject().put("mode", record.mode.name).put("transcriptIncomplete", record.transcriptIncomplete)
                     .put("people", JSONArray(people.map { JSONObject().put("id", it.id).put("name", it.name).put("self", it.self) }))
                     .put("segments", JSONArray(record.segments.map { it.json() })).toString()))
-        val request = SelectedModelTransport.request(profile, messages)
+        // The summary and its memories are the longest answer this app asks a model for. A budget
+        // that fits only a hint would cut the JSON, and a cut JSON is dropped as an unreadable
+        // memory write instead of being stored.
+        val request = SelectedModelTransport.request(profile, messages, SUMMARY_ANSWER_TOKENS)
         val current = http.newCall(request); call = current
         return current.execute().use { response ->
             val content = SelectedModelTransport.read(response).text
@@ -42,4 +45,8 @@ internal class ConversationSummarizer {
     }
     fun cancel() { call?.cancel() }
     fun close() { cancel(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }
+
+    private companion object {
+        const val SUMMARY_ANSWER_TOKENS = 2_048
+    }
 }
