@@ -8,7 +8,9 @@ internal object MemoryConsentPolicy {
                       val accountEpoch: Long = 0) {
         override fun toString() = "MemoryTarget"
     }
-    data class Consent(val owner: Any, val target: Target, val topicId: String?, val payloadDigest: String) {
+    class Consent(val owner: Any, val target: Target, val topicId: String?, val payloadDigest: String) {
+        private val consumed = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun consume(): Boolean = consumed.compareAndSet(false, true)
         override fun toString() = "MemoryConsent"
     }
     fun matches(consent: Consent, owner: Any, target: Target?, topicId: String?, payloadDigest: String): Boolean =

@@ -191,7 +191,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 main.post {
                     val accepted = synchronized(lock) {
                         if (requests[id] !== request || request.state != "running") false
-                        else if (!valid()) { cancelHint(request); false }
+                        else if (!valid()) {
+                            cancelHint(request, if (memoryAllowed != null)
+                                "기억 전송 동의 또는 원본 상태가 변경되었거나 요청이 만료되었습니다 · 이미 전송한 자료는 회수되지 않습니다"
+                                else "선제 힌트 만료 또는 대체")
+                            false
+                        }
                         else {
                             request.state = if (result.isSuccess) "completed" else "failed"
                             result.getOrNull()?.let { answer ->
@@ -393,7 +398,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val provider = request.automaticContext
             request.automaticContext = null
             if (provider == null) {
-                if (request.memoryAllowed?.invoke() == false || !authorized()) {
+                if (request.memoryAllowed != null && (request.memoryAllowed?.invoke() == false || !authorized())) {
                     cancelHint(request, "기억 전송 동의 또는 연결이 변경되어 전달하지 않았습니다")
                     return JSONObject().put("request", JSONObject.NULL)
                 }
