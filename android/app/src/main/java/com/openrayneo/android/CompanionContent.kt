@@ -40,8 +40,8 @@ internal class CompanionContent(private val context: Context, private val reques
     // Stock 1.0.7.15 DashboardRefreshCoordinator -> sendRefreshRequestMessage:
     // Launcher type 19, cmd weather_request/current_weather_request, value=0,
     // mode=0, data="". This is a request, not an update ACK.
-    private var peerHomeUntil = 0L
-    private var peerCitiesUntil = 0L
+    private var peerHomePending = false
+    private var peerCitiesPending = false
     private var peerWeatherLastStart = 0L
 
     fun observeWeatherRequest(type: Int, body: JSONObject) {
@@ -51,27 +51,28 @@ internal class CompanionContent(private val context: Context, private val reques
         val payload = body.optJSONObject("payload") ?: return
         if (payload.opt("value") != 0 || payload.opt("mode") != 0 || payload.opt("data") != "") return
         if (!state.automaticWeather) return // preserve the explicit automatic-refresh opt-out
-        val until = android.os.SystemClock.elapsedRealtime() + 30_000L
-        if (command == "weather_request") peerCitiesUntil = until else peerHomeUntil = until
+        if (command == "weather_request") peerCitiesPending = true else peerHomePending = true
         // Dispatch after the receive/matcher has finished, not inside it.
         weatherMain.post { pollPeerWeather() }
     }
 
-    /** Reuse BridgeService's existing 1s tick for bounded coalescing while busy.
-     * A peer refresh never adds new city IDs or overrides another display session. */
+    /** Coalesce one pending bit per stock request for this authenticated link.
+     * Fetch fresh data when permitted; do not discard a request merely because
+     * initialization or an interactive session lasts longer than 30 seconds. */
     fun pollPeerWeather() {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (peerHomeUntil <= now) peerHomeUntil = 0
-        if (peerCitiesUntil <= now) peerCitiesUntil = 0
-        if (peerHomeUntil == 0L && peerCitiesUntil == 0L) return
+        if (!peerHomePending && !peerCitiesPending) return
         if (address() == null || !state.automaticWeather) {
-            peerHomeUntil = 0; peerCitiesUntil = 0; return
+            peerHomePending = false; peerCitiesPending = false; return
         }
         if (!initialDeviceSyncFinished || state.busy || !weatherIdle() ||
             (peerWeatherLastStart != 0L && now - peerWeatherLastStart < 5_000L)) return
-        val home = peerHomeUntil != 0L
-        val cities = peerCitiesUntil != 0L
-        peerHomeUntil = 0; peerCitiesUntil = 0
+        // A detailed-card request must not wait for a GPS fix or a separate
+        // home forecast. Drain detail first; keep the independent home request.
+        val cities = peerCitiesPending
+        val home = !cities && peerHomePending
+        if (cities) peerCitiesPending = false
+        if (home) peerHomePending = false
         peerWeatherLastStart = now
         syncWeather(home = home, cities = cities, automatic = true, peerRequested = true)
     }
@@ -106,6 +107,7 @@ internal class CompanionContent(private val context: Context, private val reques
     fun setAutomaticWeather(enabled: Boolean) {
         check(local.edit().putBoolean("weatherAutomatic:" + device(), enabled).commit())
         weatherSettingsRevision.incrementAndGet()
+        if (!enabled) { peerHomePending = false; peerCitiesPending = false }
         state = state.copy(automaticWeather = enabled); changed(); if (enabled) automaticWeather(force = true)
     }
     fun onLocationPermissionGranted() {
@@ -123,7 +125,7 @@ internal class CompanionContent(private val context: Context, private val reques
     fun refresh() = run { dashboard(); events(1); events(0); JSONObject().put("readBack", true) }
     fun disconnected() {
         linkRevision++; weatherSettingsRevision.incrementAndGet(); initialDeviceSyncFinished = false; weatherAttemptAt = 0; weatherRetryDelay = 30 * 60_000L
-        peerHomeUntil = 0; peerCitiesUntil = 0; peerWeatherLastStart = 0
+        peerHomePending = false; peerCitiesPending = false; peerWeatherLastStart = 0
         state = CompanionContentState(); changed()
     }
     fun run(work: () -> JSONObject) = runWithResult(work) {}
@@ -393,13 +395,17 @@ internal class CompanionContent(private val context: Context, private val reques
                     return@post
                 }
                 if (automatic && !weatherIdle()) {
+                    if (peerRequested) {
+                        peerHomePending = peerHomePending || home
+                        peerCitiesPending = peerCitiesPending || cities
+                    }
                     weatherAttemptAt = 0L
                     state = state.copy(busy = false, notice = "안경 사용 중 · 날씨 자동 동기화 유예"); changed()
                     return@post
                 }
                 requests.perform({
                     checkWeatherSession(id, revision, settings)
-                    sendPreparedWeather(prepared, id, revision, settings, allowCityAddition = !automatic, cityRequested = cities)
+                    sendPreparedWeather(prepared, id, revision, settings, allowCityAddition = !peerRequested, cityRequested = cities)
                 }) { result ->
                     if (address() == id && revision == linkRevision) {
                         val message = result.fold({ it.optString("message") }, { it.message ?: "날씨 동기화 실패" })
@@ -472,15 +478,28 @@ internal class CompanionContent(private val context: Context, private val reques
             weatherAck("current_weather_update", wire.toString())
         }
         current()
-        val config = runCatching { dashboard() }
+        // A home-only response has no dependency on dashboard configuration.
+        // A city update still requires a fresh snapshot to protect existing IDs.
+        val config = if (cityRequested) runCatching { dashboard() } else null
+        val configuredCount = config?.getOrNull()?.let { snapshot ->
+            runCatching { cityIDs(snapshot).size }.getOrNull()
+        }
+        val weatherWidgetEnabled = config?.getOrNull()?.optJSONArray("widgets")?.ints()?.contains(1)
         var identityReadBack = false
         val cities = prepared.cities?.mapCatching { cards ->
             current()
-            val before = config.getOrThrow()
+            val before = checkNotNull(config).getOrThrow()
+            // Stock 1.0.7.15 DashboardManager 0x105daa14..0x105daa42
+            // ignores detail weather when widget 1 is disabled. Preserve pending
+            // user selections rather than transmitting data that cannot apply.
+            check(weatherWidgetEnabled != false) { "안경 상세 날씨 위젯이 꺼져 있습니다" }
             val byID = cards.toMap()
             val existing = cityIDs(before)
             val authorized = if (allowCityAddition) bindings(id).filter { it.optBoolean("pendingAdd") }
                 .map { it.getString("slot") }.toSet() else emptySet()
+            // Only explicit pending selections may be registered by a periodic
+            // retry; peer-triggered requests themselves never add new identities.
+            requests.diagnostic("weatherCmd=weather_update stage=plan existingCount=${existing.size} bindingCount=${cards.size} pendingAuthorizedCount=${authorized.size}")
             val expected = StockWeatherCityPlan.ordered(existing, cards.map { it.first }, authorized)
             // Still fail closed when any required card is missing or failed. Never
             // send a shortened identity vector; ignore failures only outside it.
@@ -489,6 +508,7 @@ internal class CompanionContent(private val context: Context, private val reques
             check(local.edit().putString("weatherCards:$id", JSONArray(ordered).toString()).commit())
             state = state.copy(weather = ordered.lastOrNull(), weatherCards = ordered)
             val wire = JSONArray(ordered.map { JSONObject(it.toString()).apply { remove("fetchedAt") } })
+            requests.diagnostic("weatherCmd=weather_update stage=prepared cityCount=${ordered.size}")
             val code = weatherAck("weather_update", wire.toString())
             current()
             identityReadBack = runCatching { cityIDs(dashboard()) == expected }.getOrDefault(false)
@@ -512,7 +532,7 @@ internal class CompanionContent(private val context: Context, private val reques
             { if (it == 0) "응답 0" else "응답 1(새 데이터 없음)" },
             { it.message ?: "실패" }) ?: absent
         val homeText = describe(home, if (PhoneLocation.allowed(context)) "요청 안 함" else "위치 권한 필요")
-        val cityText = describe(cities, if (!cityRequested) "요청 안 함" else config.fold({ snapshot ->
+        val cityText = describe(cities, if (!cityRequested) "요청 안 함" else if (weatherWidgetEnabled == false) "안경 상세 날씨 위젯이 꺼져 있습니다" else checkNotNull(config).fold({ snapshot ->
             runCatching { cityIDs(snapshot) }.fold({ ids ->
                 if (ids.isEmpty()) "등록된 도시 없음 · 날씨 탭에서 도시를 선택하세요"
                 else "안경 기존 도시 ${ids.size}개 미연결 · 날씨 탭에서 기존 도시와 지역을 연결하세요"
@@ -520,11 +540,10 @@ internal class CompanionContent(private val context: Context, private val reques
         }, { "Dashboard 조회 실패" }))
         val message = "홈: $homeText · 도시: $cityText" +
             (if (cities != null) " · 도시 ID ${if (identityReadBack) "재조회 일치" else "미확인"}" else "") +
-            (if (config.isFailure) " · Dashboard 조회 실패" else "") + " · 실제 안경 표시 확인 필요"
-        val noConfiguredCities = cityRequested && cities == null && config.getOrNull()?.let { snapshot ->
-            runCatching { cityIDs(snapshot).isEmpty() }.getOrDefault(false)
-        } == true
-        val complete = config.isSuccess && home?.isFailure != true && cities?.isFailure != true &&
+            (if (config?.isFailure == true) " · Dashboard 조회 실패" else "") + " · 실제 안경 표시 확인 필요"
+        val noConfiguredCities = cityRequested && cities == null && configuredCount == 0
+        requests.diagnostic("weatherCmd=weather_update stage=finished dashboardRead=${config?.isSuccess} widgetEnabled=$weatherWidgetEnabled configuredCount=$configuredCount cityRequested=$cityRequested cityPrepared=${prepared.cities != null} cityResult=${cities?.getOrNull() ?: "none"} identityReadBack=$identityReadBack")
+        val complete = config?.isFailure != true && home?.isFailure != true && cities?.isFailure != true &&
             (!cityRequested || noConfiguredCities || cities != null && identityReadBack)
         return JSONObject().put("sent", "weather").put("complete", complete)
             .put("homeResult", home?.getOrNull() ?: JSONObject.NULL)

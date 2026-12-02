@@ -20,6 +20,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var modelRoute: AgentProbePolicy.ModelRoute? = null,
         var automaticContext: (() -> JSONObject?)? = null,
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false) {
+        val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
+        val persistedRow: Boolean get() = hintDeadline == 0L && !direct
         val explicitHint: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("record_followup", "agent_probe", "korean_wake", "explicit_question")
         fun json() = JSONObject().put("id", id).put("text", text).put("context", context).put("kind", kind).put("input", input)
             .put("state", state).put("sessionId", session).put("claimedAt", claimedAt).put("answer", answer).put("delivered", delivered).put("createdAt", createdAt)
@@ -53,6 +55,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 request.state = "cancelled"; historicalCancelled = true
             }
             requests[request.id] = request
+            // A stale queued outbox snapshot may precede a durable receipt claim or cancellation.
+            // Never offer a task again merely because the earlier snapshot says queued.
+            if (request.durableTask && request.state == "queued") {
+                val savedState = receipts().outboxState(request.id)
+                if (savedState != null && savedState != RelayOutboxPolicy.QUEUED) {
+                    request.state = savedState
+                    claimsSettled = true
+                }
+            }
             if (request.state == "running") {
                 // The Agent had taken this task and the phone never heard the answer: it may
                 // already have run, so the outbox stops asserting an outcome instead of failing
@@ -62,7 +73,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 claimsSettled = true
             }
             if (request.state == "queued" && request.kind == "task") scheduleUnclaimed(request)
-            if (request.state == "completed" && !request.delivered && request.answer != null) deliver(request)
+            if (row.optString("state") == "completed" && request.state == "completed" && !request.delivered && request.answer != null) deliver(request)
         }
         synchronized(lock) {
             expireUnclaimedTasks()
@@ -71,14 +82,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             if ((historicalCancelled || claimsSettled) && !recovery.writeBlocked) runCatching { persist() }
         }
     }
-    private fun persist() {
+    private fun persist(writeOutbox: Boolean = true) {
         // B4: only a row whose answer reached the caller and whose outcome is settled may be
         // forgotten; a claim without an outcome always stays, because the Agent can still report
         // how it ended. Both windows are sized here, and a row that still holds an outcome or an
         // undelivered answer is trimmed from the larger one only (RelayOutboxPolicy).
-        val settled = requests.values.filter { RelayOutboxPolicy.forgettable(it.state, it.delivered) }
+        val retained = requests.values.filter { writeOutbox || !it.persistedRow }
+        val settled = retained.filter { RelayOutboxPolicy.forgettable(it.state, it.delivered) }
             .sortedBy { it.createdAt }
-        val unresolved = requests.values.filter { RelayOutboxPolicy.unresolved(it.state, it.delivered) }
+        val unresolved = retained.filter { RelayOutboxPolicy.unresolved(it.state, it.delivered) }
             .sortedBy { it.createdAt }
         val prune = (settled.filter { it.hintDeadline == 0L }.dropLast(RelayOutboxPolicy.KEEP_SETTLED) +
             settled.filter { it.hintDeadline > 0L }.dropLast(RelayOutboxPolicy.KEEP_HINT) +
@@ -88,8 +100,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val stage = "createdAt=${r.createdAt} kind=${r.kind} state=${r.state} direct=${r.direct} delivered=${r.delivered}"
             if (lastDiagnostic.put(r.id, stage) != stage) runCatching { diagnostic(stage) }
         }
+        // A transient question/hint has no durable outbox contract. It must not depend on
+        // the health or write latency of the unrelated encrypted task file.
+        if (!writeOutbox) return
         val items = JSONArray()
-        requests.values.filter { it.hintDeadline == 0L && !it.direct }.forEach { items.put(it.json()) }
+        requests.values.filter { it.persistedRow }.forEach { items.put(it.json()) }
         carried.forEach { items.put(it) }
         repository.saveAgentOutbox(items)
     }
@@ -117,12 +132,6 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         }
         require(toolPermission == null || (useDirect && ordinaryChat && input?.has("references") != true &&
             (input?.optString("source").orEmpty() in setOf("", "NATIVE")) && input?.optBoolean("backfill") != true)) { "명시적인 현재 대화만 도구를 사용할 수 있습니다" }
-        // A durable task is the one kind of request that outlives the screen and is handed to an
-        // external Agent, so it gets a receipt before the outbox row exists (B4/D08). The outbox
-        // row is still the authority for this direction: a rejected admission (an unreadable
-        // receipt file) does not stop the Agent from working, it only loses the audit trail.
-        if (!useDirect && kind == "task" && hintLifetimeMs == 0L)
-            receipts().admit(id, kind, text, input)
         val request = Request(id, text, context, complete, kind, input,
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
             automaticContext = automaticContext, direct = useDirect,
@@ -133,7 +142,25 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 // Ambient updates may coalesce, but must never replace an explicit review or diagnostic.
                 requests.values.filter { it.hintDeadline > 0L && !it.explicitHint && (it.state == "queued" || (it.direct && it.state == "running")) }.forEach { cancelHint(it) }
             }
-            requests[request.id] = request; persist(); lock.notifyAll()
+            if (request.durableTask) {
+                check(!recovery.writeBlocked) { "AI 작업 대기열을 저장할 수 없어 업무를 시작하지 않습니다 · 기존 파일 보존" }
+                check(receipts().durable) { "AI 업무 영수증 저장소가 준비되지 않아 업무를 시작하지 않습니다" }
+                when (val admission = receipts().admit(id, kind, text, input)) {
+                    is RelayTaskReceipts.Admission.New -> Unit
+                    is RelayTaskReceipts.Admission.Existing -> error("이미 기록된 AI 업무 ID · 다시 실행하지 않음")
+                    is RelayTaskReceipts.Admission.Rejected -> error(admission.message)
+                }
+            }
+            requests[request.id] = request
+            try {
+                persist(writeOutbox = request.persistedRow)
+            } catch (error: Exception) {
+                // No request may remain pollable after the submitting caller was refused.
+                requests.remove(request.id); lastDiagnostic.remove(request.id)
+                if (request.durableTask) receipts().ended(request.id, executed = false)
+                throw error
+            }
+            lock.notifyAll()
         }
         if (request.hintDeadline > 0L) main.postDelayed({
             synchronized(lock) { expireHints(); lock.notifyAll() }
@@ -172,7 +199,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                                 }
                             }
                             request.automaticContext = null
-                            persist()
+                            persist(writeOutbox = false)
                             true
                         }
                     }
@@ -202,7 +229,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         complete(result.map { it.text })
                         // Match the relay path: delivered means the completion callback
                         // returned, not that a physical HUD displayed the answer.
-                        if (result.isSuccess) synchronized(lock) { request.delivered = true; persist() }
+                        if (result.isSuccess) synchronized(lock) { request.delivered = true; persist(writeOutbox = false) }
                     }
                 }
             }
@@ -211,7 +238,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     }
     private fun deliver(request: Request) { main.post {
         request.complete(Result.success(request.answer.orEmpty()))
-        synchronized(lock) { request.delivered = true; receipts().noteDelivered(request.id); persist() }
+        synchronized(lock) { request.delivered = true; receipts().noteDelivered(request.id); persist(writeOutbox = request.persistedRow) }
     } }
     // Call only under lock. Transient hints never survive a service restart.
     private fun cancelHint(request: Request) {
@@ -238,7 +265,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             request.state = "cancelled"; request.automaticContext = null
             main.post { request.complete(Result.failure(IllegalStateException("외부 Agent가 2분 안에 업무를 수신하지 않아 취소했습니다. 다시 요청하세요."))) }
         }
-        persist(); lock.notifyAll()
+        // A failed cancellation save must not terminate the service during startup/timer
+        // processing. The receipt's cancellation still prevents re-offering a stale row.
+        runCatching { persist() }.onFailure { runCatching { diagnostic("outbox-expiry-save-failed") } }
+        lock.notifyAll()
     }
     private fun scheduleUnclaimed(request: Request) {
         main.postDelayed({ synchronized(lock) { expireUnclaimedTasks() } }, remainingUnclaimed(request))
@@ -259,13 +289,30 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                     // the task may have run, so it becomes an unknown outcome and is not retried.
                     if (request.hintDeadline == 0L) receipts().ended(request.id, executed = true)
                     request.state = RelayOutboxPolicy.stoppedState(claimed = true)
-                    persist(); true
+                    persist(writeOutbox = request.persistedRow); true
                 } else false
             }
             if (expired) request.complete(Result.failure(IllegalStateException(
                 "외부 Agent 처리 결과를 확인할 수 없습니다 · DSH에서 이번 작업을 확인하세요 · 자동으로 다시 실행하지 않습니다")))
         }, remaining)
     }
+    // A refused durable request must not sit at the front of every poll and starve
+    // unrelated questions. No payload was handed over. Keep a recorded claim unknown
+    // if the receipt could not be cancelled; otherwise close the unclaimed request.
+    private fun refuseHandoff(request: Request, reason: String, cancelReceipt: Boolean): JSONObject {
+        if (cancelReceipt) receipts().ended(request.id, executed = false)
+        request.state = if (cancelReceipt)
+            receipts().outboxState(request.id)?.takeUnless { it == RelayOutboxPolicy.QUEUED }
+                ?: RelayOutboxPolicy.CANCELLED
+        else RelayOutboxPolicy.CANCELLED
+        val saved = !recovery.writeBlocked && runCatching { persist() }.isSuccess
+        if (!saved) runCatching { diagnostic("outbox-handoff-refusal-save-failed") }
+        main.post { request.complete(Result.failure(IllegalStateException(reason +
+            if (saved) " · 외부 Agent에 전달하지 않았습니다" else " · 외부 Agent에 전달하지 않았습니다 · 저장 상태를 확인하세요"))) }
+        lock.notifyAll()
+        return JSONObject().put("request", JSONObject.NULL)
+    }
+
     fun next(authorized: () -> Boolean): JSONObject {
         if (!AiModelSelection.legacy(selectedConfig())) return JSONObject().put("request", JSONObject.NULL)
         val deadline = System.currentTimeMillis() + 20_000
@@ -291,9 +338,43 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 cancelHint(request)
                 return JSONObject().put("request", JSONObject.NULL)
             }
+            if (request.durableTask) {
+                if (recovery.writeBlocked) return refuseHandoff(request,
+                    "AI 작업 대기열을 저장할 수 없습니다", cancelReceipt = false)
+                if (!receipts().durable) return refuseHandoff(request,
+                    "AI 업무 영수증 저장소가 준비되지 않았습니다", cancelReceipt = false)
+                // Legacy queued rows may not have receipts. Admit the same stored request,
+                // then commit its claim BEFORE any payload can leave the phone.
+                when (val admission = receipts().admit(request.id, request.kind, request.text, request.input)) {
+                    is RelayTaskReceipts.Admission.New -> Unit
+                    is RelayTaskReceipts.Admission.Existing -> {
+                        if (admission.execution != TaskReceiptBook.Execution.QUEUED) {
+                            request.state = receipts().outboxState(request.id) ?: RelayOutboxPolicy.UNKNOWN
+                            main.post { request.complete(Result.failure(IllegalStateException("이미 인수되었거나 종료된 AI 업무 · 다시 실행하지 않음"))) }
+                            runCatching { persist() }
+                            return JSONObject().put("request", JSONObject.NULL)
+                        }
+                    }
+                    is RelayTaskReceipts.Admission.Rejected -> return refuseHandoff(request,
+                        admission.message, cancelReceipt = false)
+                }
+                if (receipts().claimed(request.id) != null) return refuseHandoff(request,
+                    "AI 업무 인수 상태를 저장할 수 없습니다", cancelReceipt = true)
+            }
             request.state = "running"; request.claimedAt = System.currentTimeMillis()
-            if (request.hintDeadline == 0L) receipts().claimed(request.id)
-            persist()
+            try {
+                persist(writeOutbox = request.persistedRow)
+            } catch (error: Exception) {
+                // A receipt claim is durable but the payload has NOT been returned. Fail
+                // closed; after restart even an older queued snapshot cannot be replayed.
+                if (request.durableTask) return refuseHandoff(request,
+                    "AI 업무 인수를 저장하지 못했습니다", cancelReceipt = true)
+                else {
+                    request.state = RelayOutboxPolicy.CANCELLED
+                    main.post { request.complete(Result.failure(error)) }
+                }
+                throw error
+            }
             if (request.hintDeadline == 0L) {
                 scheduleTimeout(request)
                 main.post { progress("로컬 외부 Agent가 수신함. 휴대폰 작업과 승인은 Agent 앱에서 확인하세요") }
@@ -386,16 +467,16 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 // An unknown outcome is settled here, by the Agent reporting the end of the
                 // same task, never by another attempt.
                 receipts().completed(request.id)
-                persist()
+                persist(writeOutbox = request.persistedRow)
                 deliver(request)
             }
             "failed" -> {
-                request.state = "failed"; receipts().failed(request.id); persist()
+                request.state = "failed"; receipts().failed(request.id); persist(writeOutbox = request.persistedRow)
                 main.post { request.complete(Result.failure(IllegalStateException(body.optString("error", "DSH 작업이 완료되지 않았습니다. DSH Go를 열어 확인하세요")))) }
             }
             else -> error("알 수 없는 DSH 작업 상태")
         }
-        if (request.state == "running") persist()
+        if (request.state == "running") persist(writeOutbox = request.persistedRow)
         status(id)
     }
     /**
@@ -449,13 +530,13 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         main.post { request.complete(Result.failure(IllegalStateException(message))) }
     }
     private fun cancelMatching(matches: (Request) -> Boolean) = synchronized(lock) {
-        requests.values.filter { it.state in setOf("queued", "running") && matches(it) }
-            .forEach { stop(it, "DSH 이번 요청이 취소됨. 이미 실행된 작업은 유지됨") }
-        persist(); lock.notifyAll()
+        val stopped = requests.values.filter { it.state in setOf("queued", "running") && matches(it) }
+        stopped.forEach { stop(it, "DSH 이번 요청이 취소됨. 이미 실행된 작업은 유지됨") }
+        persist(writeOutbox = stopped.any { it.persistedRow }); lock.notifyAll()
     }
     fun cancel(kind: String? = null) = synchronized(lock) {
-        requests.values.filter { it.state in setOf("queued", "running") && (kind == null || kind == it.kind) }
-            .forEach { stop(it, "DSH 작업이 취소됨. 이미 실행된 작업은 유지됨") }
-        persist(); lock.notifyAll()
+        val stopped = requests.values.filter { it.state in setOf("queued", "running") && (kind == null || kind == it.kind) }
+        stopped.forEach { stop(it, "DSH 작업이 취소됨. 이미 실행된 작업은 유지됨") }
+        persist(writeOutbox = stopped.any { it.persistedRow }); lock.notifyAll()
     }
 }
