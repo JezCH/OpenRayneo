@@ -1584,8 +1584,15 @@ internal class BridgeService : Service() {
             }
         }
         content = CompanionContent(this, requests, { connection.resolvedClassicAddress?.takeIf { state.link.phase == LinkPhase.FULL && !state.disconnecting } }, ::notifyUI) {
+            // Launcher weather data does not acquire the display or change the
+            // audio session. Passive life logging must not starve it all day.
+            // Retain the interactive-display, native wake and transition gates.
+            val capture = conversations.state
+            val passive = capture.running && !capture.stopping && !capture.reprocessing &&
+                capture.mode == ConversationMode.DAILY && capture.source == ConversationSource.ALWAYS_ON &&
+                voiceTransport.source == ConversationSource.ALWAYS_ON
             !destroyed && !state.disconnecting && state.intent == DisplayIntent.Idle && state.session == null &&
-                !conversations.state.running && !translator.active && !voiceTransport.nativeActive
+                (!capture.running && !capture.stopping || passive) && !translator.active && !voiceTransport.nativeActive
         }
         teleprompter = TeleprompterLibrary(this, requests, ::notifyUI) {
             !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting && state.intent == DisplayIntent.Idle &&

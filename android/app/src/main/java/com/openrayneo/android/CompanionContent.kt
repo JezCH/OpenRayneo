@@ -40,8 +40,8 @@ internal class CompanionContent(private val context: Context, private val reques
     // Stock 1.0.7.15 DashboardRefreshCoordinator -> sendRefreshRequestMessage:
     // Launcher type 19, cmd weather_request/current_weather_request, value=0,
     // mode=0, data="". This is a request, not an update ACK.
-    private var peerHomeUntil = 0L
-    private var peerCitiesUntil = 0L
+    private var peerHomePending = false
+    private var peerCitiesPending = false
     private var peerWeatherLastStart = 0L
 
     fun observeWeatherRequest(type: Int, body: JSONObject) {
@@ -51,27 +51,25 @@ internal class CompanionContent(private val context: Context, private val reques
         val payload = body.optJSONObject("payload") ?: return
         if (payload.opt("value") != 0 || payload.opt("mode") != 0 || payload.opt("data") != "") return
         if (!state.automaticWeather) return // preserve the explicit automatic-refresh opt-out
-        val until = android.os.SystemClock.elapsedRealtime() + 30_000L
-        if (command == "weather_request") peerCitiesUntil = until else peerHomeUntil = until
+        if (command == "weather_request") peerCitiesPending = true else peerHomePending = true
         // Dispatch after the receive/matcher has finished, not inside it.
         weatherMain.post { pollPeerWeather() }
     }
 
-    /** Reuse BridgeService's existing 1s tick for bounded coalescing while busy.
-     * A peer refresh never adds new city IDs or overrides another display session. */
+    /** Coalesce one pending bit per stock request for this authenticated link.
+     * Fetch fresh data when permitted; do not discard a request merely because
+     * initialization or an interactive session lasts longer than 30 seconds. */
     fun pollPeerWeather() {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (peerHomeUntil <= now) peerHomeUntil = 0
-        if (peerCitiesUntil <= now) peerCitiesUntil = 0
-        if (peerHomeUntil == 0L && peerCitiesUntil == 0L) return
+        if (!peerHomePending && !peerCitiesPending) return
         if (address() == null || !state.automaticWeather) {
-            peerHomeUntil = 0; peerCitiesUntil = 0; return
+            peerHomePending = false; peerCitiesPending = false; return
         }
         if (!initialDeviceSyncFinished || state.busy || !weatherIdle() ||
             (peerWeatherLastStart != 0L && now - peerWeatherLastStart < 5_000L)) return
-        val home = peerHomeUntil != 0L
-        val cities = peerCitiesUntil != 0L
-        peerHomeUntil = 0; peerCitiesUntil = 0
+        val home = peerHomePending
+        val cities = peerCitiesPending
+        peerHomePending = false; peerCitiesPending = false
         peerWeatherLastStart = now
         syncWeather(home = home, cities = cities, automatic = true, peerRequested = true)
     }
@@ -106,6 +104,7 @@ internal class CompanionContent(private val context: Context, private val reques
     fun setAutomaticWeather(enabled: Boolean) {
         check(local.edit().putBoolean("weatherAutomatic:" + device(), enabled).commit())
         weatherSettingsRevision.incrementAndGet()
+        if (!enabled) { peerHomePending = false; peerCitiesPending = false }
         state = state.copy(automaticWeather = enabled); changed(); if (enabled) automaticWeather(force = true)
     }
     fun onLocationPermissionGranted() {
@@ -123,7 +122,7 @@ internal class CompanionContent(private val context: Context, private val reques
     fun refresh() = run { dashboard(); events(1); events(0); JSONObject().put("readBack", true) }
     fun disconnected() {
         linkRevision++; weatherSettingsRevision.incrementAndGet(); initialDeviceSyncFinished = false; weatherAttemptAt = 0; weatherRetryDelay = 30 * 60_000L
-        peerHomeUntil = 0; peerCitiesUntil = 0; peerWeatherLastStart = 0
+        peerHomePending = false; peerCitiesPending = false; peerWeatherLastStart = 0
         state = CompanionContentState(); changed()
     }
     fun run(work: () -> JSONObject) = runWithResult(work) {}
@@ -393,13 +392,17 @@ internal class CompanionContent(private val context: Context, private val reques
                     return@post
                 }
                 if (automatic && !weatherIdle()) {
+                    if (peerRequested) {
+                        peerHomePending = peerHomePending || home
+                        peerCitiesPending = peerCitiesPending || cities
+                    }
                     weatherAttemptAt = 0L
                     state = state.copy(busy = false, notice = "안경 사용 중 · 날씨 자동 동기화 유예"); changed()
                     return@post
                 }
                 requests.perform({
                     checkWeatherSession(id, revision, settings)
-                    sendPreparedWeather(prepared, id, revision, settings, allowCityAddition = !automatic, cityRequested = cities)
+                    sendPreparedWeather(prepared, id, revision, settings, allowCityAddition = !peerRequested, cityRequested = cities)
                 }) { result ->
                     if (address() == id && revision == linkRevision) {
                         val message = result.fold({ it.optString("message") }, { it.message ?: "날씨 동기화 실패" })
@@ -481,6 +484,9 @@ internal class CompanionContent(private val context: Context, private val reques
             val existing = cityIDs(before)
             val authorized = if (allowCityAddition) bindings(id).filter { it.optBoolean("pendingAdd") }
                 .map { it.getString("slot") }.toSet() else emptySet()
+            // Only explicit pending selections may be registered by a periodic
+            // retry; peer-triggered requests themselves never add new identities.
+            requests.diagnostic("weatherCmd=weather_update stage=plan existingCount=${existing.size} bindingCount=${cards.size} pendingAuthorizedCount=${authorized.size}")
             val expected = StockWeatherCityPlan.ordered(existing, cards.map { it.first }, authorized)
             // Still fail closed when any required card is missing or failed. Never
             // send a shortened identity vector; ignore failures only outside it.
@@ -489,6 +495,7 @@ internal class CompanionContent(private val context: Context, private val reques
             check(local.edit().putString("weatherCards:$id", JSONArray(ordered).toString()).commit())
             state = state.copy(weather = ordered.lastOrNull(), weatherCards = ordered)
             val wire = JSONArray(ordered.map { JSONObject(it.toString()).apply { remove("fetchedAt") } })
+            requests.diagnostic("weatherCmd=weather_update stage=prepared cityCount=${ordered.size}")
             val code = weatherAck("weather_update", wire.toString())
             current()
             identityReadBack = runCatching { cityIDs(dashboard()) == expected }.getOrDefault(false)
@@ -524,6 +531,7 @@ internal class CompanionContent(private val context: Context, private val reques
         val noConfiguredCities = cityRequested && cities == null && config.getOrNull()?.let { snapshot ->
             runCatching { cityIDs(snapshot).isEmpty() }.getOrDefault(false)
         } == true
+        requests.diagnostic("weatherCmd=weather_update stage=finished dashboardRead=${config.isSuccess} cityRequested=$cityRequested cityPrepared=${prepared.cities != null} cityResult=${cities?.getOrNull() ?: "none"} identityReadBack=$identityReadBack")
         val complete = config.isSuccess && home?.isFailure != true && cities?.isFailure != true &&
             (!cityRequested || noConfiguredCities || cities != null && identityReadBack)
         return JSONObject().put("sent", "weather").put("complete", complete)
