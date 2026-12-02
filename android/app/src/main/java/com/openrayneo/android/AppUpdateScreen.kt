@@ -50,7 +50,7 @@ internal fun AppUpdateScreen(model: AppModel) {
             !s.agentServer.enabled && !s.recordSync.enabled && !s.glasses.navigation.enabled &&
             !s.glasses.disconnecting && !s.glasses.link.reconnectWaiting && !s.conversation.summarizing &&
             s.glasses.link.phase == LinkPhase.DISCONNECTED &&
-            !LocalModels.zipformer.downloading && !LocalModels.nemotron.downloading &&
+            !LocalModels.zipformer.downloading && !LocalModels.senseVoice.downloading && !LocalModels.nemotron.downloading &&
             !KoreanKeywordModels.model.downloading
     }
 
@@ -62,8 +62,8 @@ internal fun AppUpdateScreen(model: AppModel) {
             !s.phoneRunning && !s.computerRunning && !s.chatContinuityBusy &&
             s.approvals.isEmpty() && s.agentReviews.isEmpty() &&
             !s.agentServer.enabled && !s.recordSync.enabled &&
-            !LocalModels.zipformer.downloading && !LocalModels.nemotron.downloading &&
-            !KoreanKeywordModels.model.downloading)
+            !LocalModels.zipformer.downloading && !LocalModels.senseVoice.downloading &&
+            !LocalModels.nemotron.downloading && !KoreanKeywordModels.model.downloading)
     }
 
     suspend fun prepareInstall(item: AppUpdate.Candidate): Boolean {
@@ -277,7 +277,7 @@ internal fun AppUpdateScreen(model: AppModel) {
                 if (s.recordSync.enabled) add("기록 동기화 서버")
                 if (s.glasses.intent != DisplayIntent.Idle || s.glasses.session != null || s.glasses.navigation.enabled || s.teleprompter.busy || s.teleprompter.active != null) add("안경 화면·길 안내·프롬프터")
                 if (s.migration.busy) add("기록 이전")
-                if (LocalModels.zipformer.downloading || LocalModels.nemotron.downloading || KoreanKeywordModels.model.downloading) add("음성 모델 다운로드")
+                if (LocalModels.zipformer.downloading || LocalModels.senseVoice.downloading || LocalModels.nemotron.downloading || KoreanKeywordModels.model.downloading) add("음성 모델 다운로드")
             }.joinToString(" · ").ifBlank { "현재 작업 상태 확인 필요" })
         }
         SectionLabel("설치 인증서")

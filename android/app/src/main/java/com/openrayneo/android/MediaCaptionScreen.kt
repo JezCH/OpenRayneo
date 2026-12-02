@@ -176,6 +176,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         " · " + labels.first { it.first == capture.options.language }.second +
                         if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
                     if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
+                    if (capture.options.twoPass) Note("고속 2단계 인식 · Nemotron 중간 + SenseVoice 최종")
                     Note(if (capture.options.enhancePlayback) "재생음 전처리: 배경음 감소" else "재생음 전처리: 원본 PCM")
                     Note("재생음: " + when {
                         capture.phase == MediaCapturePhase.STARTING -> "첫 PCM 수신 대기"
@@ -260,7 +261,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 Note(if (!translated) "언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다." else if (sourceLanguage == "auto") "혼합 언어를 자동 감지합니다." else "선택한 원문 언어의 인식과 한국어 번역 경로만 사용합니다. 다른 언어가 섞이면 자동 감지로 변경하세요.")
                 if (translated && sourceLanguage == "en") {
                     val english = LocalModels.nemotron
-                    Note(if (english.installed(context)) "영어 Nemotron 스트리밍 사용" else "영어 Nemotron 스트리밍을 사용합니다. 모델을 받으면 바로 시작됩니다.")
+                    Note(if (english.installed(context)) "영어 Nemotron 스트리밍 사용" else "영어 SenseVoice 사용 · Nemotron을 받으면 스트리밍 인식 사용")
                     if (!english.installed(context) || english.downloading) ToolOutlinedButton(onClick = { english.download(context.applicationContext) }, enabled = editable && !english.downloading) {
                         Text(if (english.downloading) "모델 받는 중 ${(english.progress * 100).toInt()}%" else "영어 스트리밍 모델 받기 (${english.size})")
                     }
@@ -286,9 +287,18 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 }
             }
             if ((ambient && output == "korean") || (!ambient && translated)) {
-                if (ambient || sourceLanguage == "auto") Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. 기기 내장 다국어 엔진(Nemotron) 또는 Gemini 실시간 전사와 내장 번역을 사용합니다.")
+                if (ambient || sourceLanguage == "auto") Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
                 if (!ambient && sourceLanguage == "auto") {
-                    Note("고속 2단계 인식은 중국계 최종 엔진(SenseVoice)을 쓰므로 제공하지 않습니다. 자동 감지는 Nemotron 또는 Gemini 실시간 전사를 사용합니다.")
+                    CaptionCheckboxRow("고속 2단계 인식 (실험)", twoPass, editable) { twoPass = it }
+                    if (twoPass) {
+                        val local = LocalModels.nemotron
+                        if (!local.installed(context) || local.downloading) ToolOutlinedButton(
+                            onClick = { local.download(context.applicationContext) }, enabled = editable && !local.downloading) {
+                            Text(if (local.downloading) "모델 받는 중 ${(local.progress * 100).toInt()}%" else "Nemotron 모델 받기 (${local.size})")
+                        }
+                        local.message?.let { Note(it) }
+                        Note("언어 확인 뒤 Nemotron 스트리밍 중간 결과를 표시하고 SenseVoice가 전체 문장을 다시 인식합니다. 추가 모델 메모리와 연산으로 느려질 수도 있습니다. 자동 언어/최종 정확도 비교 전 기본값은 끔.")
+                    }
                 }
 
             } else if (ambient && translated) {

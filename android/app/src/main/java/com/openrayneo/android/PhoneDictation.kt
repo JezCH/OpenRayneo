@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class PhoneDictation(private val context: Context, language: String,
                              private val completed: (Result<String>) -> Unit) {
     private val main = Handler(Looper.getMainLooper())
-    private val config = JSONObject().put("asrEngine", if (language == "ko") "stream" else "nemotron").put("asrLanguage", language)
+    private val config = JSONObject().put("asrEngine", if (language == "ko") "stream" else "local").put("asrLanguage", language)
     private val closed = AtomicBoolean(false)
     @Volatile private var stopRequested = false
     @Volatile private var round: SpeechRound? = null
