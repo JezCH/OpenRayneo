@@ -71,9 +71,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val draft = if (mobile) model.phoneDraft else model.computerDraft
     val inputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running
     val pendingHere = if (mobile) s.agentReviews.size else s.approvals.size
-    val pendingTotal = s.agentReviews.size + s.approvals.size
-    val activeTools = s.agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
-    val unresolvedTools = s.agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
+    val pendingTotal = s.aiApprovalCount
+    val activeTools = s.aiActiveToolCount
+    val unresolvedTools = s.aiAttentionCount
     val hasWorkQueue = pendingTotal > 0 || s.agentReceipts.isNotEmpty()
     // Enlarged text or a short screen must have a scrollable header and composer.
     val constrained = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f ||
@@ -117,14 +117,26 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // has a fixed index (after the optional scrollable header), not a guessed
     // offset from the changing number of conversation and approval items.
     val workQueueIndex = if (scrollWorkspace) 1 else 0
+    LaunchedEffect(model.aiWorkOpenRequested, source, hasWorkQueue, scrollWorkspace) {
+        if (model.aiWorkOpenRequested) {
+            if (hasWorkQueue) {
+                withFrameNanos {}
+                if (list.layoutInfo.totalItemsCount > workQueueIndex) {
+                    list.scrollToItem(workQueueIndex)
+                    followLatest = false
+                }
+            }
+            model.aiWorkOpenRequested = false
+        }
+    }
     LaunchedEffect(source, s.approvals.map { it.id }, s.agentReviews.map { it.id }, scrollWorkspace, keyboardVisible) {
-        if (pendingTotal > 0 && !keyboardVisible && followLatest) {
+        if (!model.aiWorkOpenRequested && pendingTotal > 0 && !keyboardVisible && followLatest) {
             withFrameNanos {}
             if (list.layoutInfo.totalItemsCount > workQueueIndex) list.scrollToItem(workQueueIndex)
         }
     }
     LaunchedEffect(source, answer, question, pendingTotal, scrollWorkspace, keyboardVisible) {
-        if (pendingTotal == 0 && !keyboardVisible && followLatest && (question.isNotBlank() || history.isNotEmpty())) {
+        if (!model.aiWorkOpenRequested && pendingTotal == 0 && !keyboardVisible && followLatest && (question.isNotBlank() || history.isNotEmpty())) {
             withFrameNanos {}
             val count = list.layoutInfo.totalItemsCount
             if (count > 0) list.scrollToItem(count - 1)
@@ -217,7 +229,10 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
         }
         if (hasWorkQueue) TextButton(onClick = {
             scrollScope.launch {
-                if (list.layoutInfo.totalItemsCount > workQueueIndex) list.scrollToItem(workQueueIndex)
+                if (list.layoutInfo.totalItemsCount > workQueueIndex) {
+                    list.scrollToItem(workQueueIndex)
+                    followLatest = false
+                }
             }
         }, modifier = Modifier.fillMaxWidth()) {
             Text(when {
@@ -434,7 +449,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         Note(if (mobile) "질문을 입력하거나 기억을 첨부해 대화를 시작하세요." else "작업을 입력하면 컴퓨터의 Codex가 처리합니다.")
                     }
                 }
-             if (AppUpdate.supported && mobile) item(key = "external-hud") {
+            if (AppUpdate.supported && mobile) item(key = "external-hud") {
                 FeatureLink("외부 AI 답변 표시", "공유·붙여넣기 · 추가 AI 요청 없음", Icons.Outlined.Visibility) { configure("external-hud") }
             }
             if (configured) item(key = "assistant-controls") {
@@ -518,7 +533,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                     }
                 }
-             if (scrollWorkspace) item(key = "assistant-composer") { assistantComposer() }
+            if (scrollWorkspace) item(key = "assistant-composer") { assistantComposer() }
             item(key = "conversation-end") { Spacer(Modifier.height(1.dp)) }
         }
         if (!scrollWorkspace) assistantComposer()
