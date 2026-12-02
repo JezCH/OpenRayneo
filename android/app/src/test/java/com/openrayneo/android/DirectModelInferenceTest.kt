@@ -235,4 +235,88 @@ class DirectModelInferenceTest {
         return messages.getJSONObject(messages.length() - 1).getString("content")
             .substringBefore("\n참고 데이터:")
     }
+
+    // ---- B4: a write's id names the intent, so a re-plan of the same task is answered, not repeated
+
+    @Test fun rePlanOfTheSameTaskHandsTheSameWriteIdToTheToolRunner() {
+        val server = MockWebServer()
+        fun toolCall(label: String) = MockResponse().setBody(JSONObject().put("model", "m").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+                .put("message", JSONObject().put("content",
+                    """{"tool":"todo_add","arguments":{"title":"$label","important":false}}""")))).toString())
+        fun answer(text: String) = MockResponse().setBody(JSONObject().put("model", "m").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+                .put("message", JSONObject().put("content", """{"answer":"$text"}""")))).toString())
+        repeat(2) {
+            server.enqueue(toolCall("우유 사기"))
+            server.enqueue(answer("추가했습니다"))
+        }
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val ids = mutableListOf<String>()
+            val executor: SelectedToolExecutor = { _, args, allowed, completion ->
+                assertTrue(allowed())
+                ids.add(args.getString("request_id"))
+                completion(Result.success(JSONObject().put("persisted", true)))
+                val cancel: () -> Unit = {}
+                cancel
+            }
+            // The same user task, planned twice (a re-plan after the round came back empty).
+            repeat(2) { attempt ->
+                val done = CountDownLatch(1)
+                inference.submit("turn-stable-0001", profile, "할 일에 우유 사기 추가해줘", "", null, null, { true },
+                    toolExecutor = executor) { done.countDown() }
+                assertTrue(done.await(10, TimeUnit.SECONDS))
+                assertEquals("도구는 계획마다 한 번씩 실제 실행된다", attempt + 1, ids.size)
+            }
+            assertEquals(2, ids.size)
+            assertEquals("같은 업무의 재계획은 같은 쓰기 ID여야 한다", ids[0], ids[1])
+            assertEquals(64, ids[0].length)
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
+
+    @Test fun aDifferentTaskKeepsTheSameWordingButGetsItsOwnWriteId() {
+        val server = MockWebServer()
+        fun toolCall() = MockResponse().setBody(JSONObject().put("model", "m").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+                .put("message", JSONObject().put("content",
+                    """{"tool":"todo_add","arguments":{"title":"우유 사기","important":false}}""")))).toString())
+        fun answer() = MockResponse().setBody(JSONObject().put("model", "m").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+                .put("message", JSONObject().put("content", """{"answer":"추가했습니다"}""")))).toString())
+        repeat(2) {
+            server.enqueue(toolCall())
+            server.enqueue(answer())
+        }
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val ids = mutableListOf<String>()
+            val executor: SelectedToolExecutor = { _, args, allowed, completion ->
+                ids.add(args.getString("request_id"))
+                completion(Result.success(JSONObject().put("persisted", true)))
+                val cancel: () -> Unit = {}
+                cancel
+            }
+            listOf("turn-today-0001", "turn-tomorrow-0002").forEach { taskId ->
+                val done = CountDownLatch(1)
+                inference.submit(taskId, profile, "할 일에 우유 사기 추가해줘", "", null, null, { true },
+                    toolExecutor = executor) { done.countDown() }
+                assertTrue(done.await(10, TimeUnit.SECONDS))
+            }
+            assertEquals(2, ids.size)
+            assertNotEquals("다른 업무의 같은 말은 새 쓰기다", ids[0], ids[1])
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
 }

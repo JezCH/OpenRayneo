@@ -57,9 +57,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         synchronized(lock) { expireUnclaimedTasks(); if (historicalCancelled || claimsSettled) persist() }
     }
     private fun persist() {
-        val finished = requests.values.filter { it.state !in setOf("queued", "running") }
-        val prune = finished.filter { it.hintDeadline == 0L }.dropLast(64) +
-            finished.filter { it.hintDeadline > 0L }.dropLast(16)
+        // B4: only a row whose answer reached the caller and whose outcome is settled may be
+        // forgotten. A claim without an outcome is kept, because the Agent can still report how it
+        // ended; trimming it is what made a real completion answer "cancelled" once the row was gone.
+        val forgettable = requests.values.filter { RelayOutboxPolicy.forgettable(it.state, it.delivered) }
+        val prune = forgettable.filter { it.hintDeadline == 0L }.dropLast(64) +
+            forgettable.filter { it.hintDeadline > 0L }.dropLast(16)
         prune.forEach { requests.remove(it.id); lastDiagnostic.remove(it.id) }
         requests.values.forEach { r ->
             val stage = "createdAt=${r.createdAt} kind=${r.kind} state=${r.state} direct=${r.direct} delivered=${r.delivered}"
@@ -315,11 +318,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     fun status(id: String): JSONObject = synchronized(lock) {
         expireHints()
         val request = requests[id]
-        JSONObject().put("id", id).put("state", request?.state ?: "cancelled").put("sessionId", request?.session.orEmpty())
+        // B4: a row this process no longer holds is answered from its durable receipt. The task may
+        // have finished after the outbox forgot it, so "cancelled" would claim the phone knows it
+        // never ran; an id with no record at all is unknown, not cancelled either.
+        val state = request?.state ?: receipts().outboxState(id) ?: RelayOutboxPolicy.UNKNOWN
+        JSONObject().put("id", id).put("state", state).put("sessionId", request?.session.orEmpty())
     }
     fun update(id: String, body: JSONObject): JSONObject = synchronized(lock) {
         expireHints()
-        val request = checkNotNull(requests[id]) { "DSH 요청이 만료됨" }
+        val request = requests[id] ?: return lateReport(id, body)
         check(!request.direct) { "직접 모델 요청은 외부 Agent가 갱신할 수 없습니다" }
         if (request.hintDeadline > 0L && request.state == "cancelled") return status(id)
         if (body.optString("state") == "partial") {
@@ -367,6 +374,26 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         }
         if (request.state == "running") persist()
         status(id)
+    }
+    /**
+     * The Agent reported on a task whose outbox row this process no longer holds: the row was
+     * written by an earlier process and trimmed, or the finished-64 trim of an older build forgot
+     * it. The report can still be true and the durable receipt can still hold the claim, so an end
+     * report settles it there. Nothing is created, re-queued or executed: this is the end of the
+     * same task, recorded where the claim was recorded.
+     */
+    private fun lateReport(id: String, body: JSONObject): JSONObject {
+        val reported = body.optString("state")
+        // A heartbeat or a preview says nothing about the end: there is no row to update.
+        if (reported == "partial" || reported == "running") return status(id)
+        check(reported == "completed" || reported == "failed") { "알 수 없는 DSH 작업 상태" }
+        // The same contract as a live report: a completion carries the answer it produced.
+        if (reported == "completed") require(body.has("answer")) { "완료 보고에 답이 없습니다" }
+        // Ownership: only a claim this relay recorded, on this device, with no outcome yet.
+        check(receipts().settleLate(id, completed = reported == "completed") == null) {
+            "DSH 요청이 종료되었거나 취소됨"
+        }
+        return status(id)
     }
     /** Explicit export only. Never include input/context, IDs, references,
      * automatic/passive hints or no-retention questions. Does not mutate outbox. */

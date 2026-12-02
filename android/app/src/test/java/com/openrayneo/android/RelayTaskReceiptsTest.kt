@@ -214,4 +214,80 @@ class RelayTaskReceiptsTest {
         assertEquals(listOf("relay-2", "relay-1", "relay-0"), relay.rows().map { it.taskId })
         assertEquals(1, relay.rows(limit = 1).size)
     }
+
+    // ---- B4: what the outbox may say when its own row is gone
+
+    @Test fun aRecordedTaskIsAnsweredFromItsReceiptInTheOutboxWords() {
+        val receipts = receipts()
+        admitted(receipts)
+        assertEquals(RelayOutboxPolicy.QUEUED, receipts.outboxState(taskId))
+        receipts.claimed(taskId)
+        assertEquals("인수는 있었지만 답은 없는 상태다", RelayOutboxPolicy.UNKNOWN, receipts.outboxState(taskId))
+        receipts.completed(taskId)
+        assertEquals(RelayOutboxPolicy.COMPLETED, receipts.outboxState(taskId))
+
+        val failed = receipts()
+        failed.admit("relay-failed-0001", "task", "질문", null)
+        failed.claimed("relay-failed-0001")
+        failed.failed("relay-failed-0001")
+        assertEquals(RelayOutboxPolicy.FAILED, failed.outboxState("relay-failed-0001"))
+
+        val cancelled = receipts()
+        cancelled.admit("relay-cancel-0001", "task", "질문", null)
+        cancelled.ended("relay-cancel-0001", executed = false)
+        assertEquals(RelayOutboxPolicy.CANCELLED, cancelled.outboxState("relay-cancel-0001"))
+    }
+
+    @Test fun aClaimWithoutAnAnswerIsUnknownAndNotCancelled() {
+        val store = MemoryStore()
+        val before = receipts(store)
+        admitted(before)
+        before.claimed(taskId)
+        val after = receipts(store)
+        after.reconcileAfterRestart()
+        assertEquals("영수증이 남아 있으면 취소가 아니다", RelayOutboxPolicy.UNKNOWN, after.outboxState(taskId))
+        assertNull("기록되지 않은 ID는 아무 말도 하지 않는다", after.outboxState("기록-없는-작업"))
+    }
+
+    @Test fun anotherExecutorsReceiptIsNeverAnsweredAsThisRelaysTask() {
+        val book = TaskReceiptBook(clock = { now })
+        val relay = RelayTaskReceipts(book) { now }
+        ToolTaskReceipts(book) { now }.admit("req-tool-0003", ToolTaskReceipts.Channel.EXTERNAL_AGENT,
+            "todo_add", JSONObject().put("t", 1), null)
+        assertNull(relay.outboxState("req-tool-0003"))
+        assertEquals("unknown-task", relay.settleLate("req-tool-0003", completed = true))
+    }
+
+    @Test fun aLateEndSettlesAClaimTheOutboxNoLongerHolds() {
+        val store = MemoryStore()
+        val before = receipts(store)
+        admitted(before)
+        before.claimed(taskId)
+        val after = receipts(store)
+        after.reconcileAfterRestart()
+
+        assertNull(after.settleLate(taskId, completed = true))
+        assertEquals(TaskReceiptBook.Execution.COMPLETED, after.execution(taskId))
+        assertEquals(TaskReceiptBook.Delivery.ACCEPTED, after.rows().single().delivery)
+        // A second end for the same task is refused, and an end for a task never handed over is
+        // refused too: only a claim this relay recorded can be settled, and only once.
+        assertEquals("terminal", after.settleLate(taskId, completed = false))
+        assertEquals(TaskReceiptBook.Execution.COMPLETED, after.execution(taskId))
+    }
+
+    @Test fun aLateFailureSettlesAsFailedAndTheDeadlineCannotBeUndone() {
+        val receipts = receipts()
+        admitted(receipts)
+        receipts.claimed(taskId)
+        assertNull(receipts.settleLate(taskId, completed = false))
+        assertEquals(TaskReceiptBook.Execution.FAILED, receipts.execution(taskId))
+        assertEquals("terminal", receipts.settleLate(taskId, completed = true))
+
+        val queued = receipts()
+        queued.admit("relay-never-claimed-1", "task", "질문", null)
+        assertEquals("아직 인수되지 않은 작업의 종료 보고는 받지 않는다", "terminal",
+            queued.settleLate("relay-never-claimed-1", completed = true))
+        assertEquals(TaskReceiptBook.Execution.QUEUED, queued.execution("relay-never-claimed-1"))
+        assertEquals("unknown-task", queued.settleLate("기록-없는-작업", completed = true))
+    }
 }

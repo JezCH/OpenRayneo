@@ -39,6 +39,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     data class Review(val id: String, val name: String, val arguments: String, val expiresAt: Long)
     data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long)
     private data class Task(val name: String, val args: JSONObject, val approval: Boolean,
+        /** The id the caller was answered with; equal to [receiptId] whenever the call is recorded. */
         val id: String = UUID.randomUUID().toString(), val createdAt: Long = System.currentTimeMillis(),
         val startedAt: Long = SystemClock.elapsedRealtime(),
         @Volatile var cancelled: Boolean = false, var state: String = "running",
@@ -73,7 +74,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 }
                 Receipt(task.id, task.name, status, if (task.phase == "outcome_unknown") "이미 실행된 변경이 있을 수 있습니다. 재조회하세요." else "", task.createdAt)
             }
-        val durable = taskReceipts.rows().filter { row -> tasks.values.none { it.receiptId == row.id } }
+        val durable = taskReceipts.rows().filter { row -> tasks.values.none { it.id == row.id || it.receiptId == row.id } }
             .map { row -> Receipt(row.id, row.name, statusOf(row.screen), row.detail, row.createdAt) }
         return (live + durable).sortedByDescending { it.createdAt }.take(8)
     }
@@ -99,10 +100,18 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         task.completion?.invoke(Result.failure(IllegalStateException(task.error ?: "업무 요청 취소")))
     }
     fun cancelReviewExecution(id: String) {
-        val task = checkNotNull(tasks[id]) { "요청이 없거나 만료되었습니다" }
+        val task = tasks[id] ?: throw IllegalStateException(expiredReviewMessage(id))
         check(task.approval) { "외부 승인 작업이 아닙니다" }
         end(task, "사용자가 남은 실행을 취소함")
     }
+    /**
+     * B4: an approval is bound to the process it was granted in. When the id only resolves to a
+     * receipt, the review is gone and the record is what says so — the durable word is reported,
+     * not a generic "no such request".
+     */
+    private fun expiredReviewMessage(id: String): String =
+        if (taskReceipts.row(id) != null) "재시작으로 승인이 만료되었습니다 · 다시 요청하세요"
+        else "요청이 없거나 만료되었습니다"
     fun cancelOutstanding(reason: String) {
         tasks.values.toList().forEach { end(it, reason) }
     }
@@ -112,7 +121,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         if (!task.ownerAllowed() || age >= taskMs || (task.phase == "awaiting_approval" && age >= reviewMs)) end(task, "요청 시간 만료 또는 취소")
     }
     fun review(id: String, approve: Boolean) {
-        val task = checkNotNull(tasks[id]) { "요청이 없거나 만료되었습니다" }
+        val task = tasks[id] ?: throw IllegalStateException(expiredReviewMessage(id))
         expire(task)
         check(task.state == "running" && task.phase == "awaiting_approval") { "이미 처리되었거나 만료된 요청입니다" }
         if (!approve) { end(task, "사용자가 거절함"); return }
@@ -176,9 +185,14 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         // so a retry after a restart answers with what happened instead of acting twice. Only work
         // that can change something, or that the caller gave a stable ID to, is recorded: a plain
         // read is repeatable by definition and would only fill the book.
-        val receiptId = requestId.ifBlank { UUID.randomUUID().toString() }
-        val recorded = requestId.isNotBlank() || CompanionTools.requiresReview(name)
-        if (recorded) {
+        val identity = ToolTaskIdentity.of(requestId,
+            recorded = requestId.isNotBlank() || CompanionTools.requiresReview(name),
+            fresh = UUID.randomUUID().toString())
+        val receiptId = identity.receiptId
+        // B4: a recorded call is answered under the key it is stored under. The id in this answer
+        // is the only handle the caller keeps, so it must be the receipt's own id: after a restart
+        // the live map is empty and only that id can find what the receipt says happened.
+        if (receiptId != null) {
             val admission = taskReceipts.admit(receiptId, channel, name, args,
                 if (approval) System.currentTimeMillis() + reviewMs else null)
             when (admission) {
@@ -193,8 +207,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 is ToolTaskReceipts.Admission.New -> Unit
             }
         }
-        val task = Task(name, JSONObject(args.toString()), approval, ownerAllowed = ownerAllowed,
-            completion = completion, receiptId = receiptId.takeIf { recorded })
+        val task = Task(name, JSONObject(args.toString()), approval, id = identity.id,
+            ownerAllowed = ownerAllowed, completion = completion, receiptId = receiptId)
         tasks[task.id] = task
         main.postDelayed({ expire(task) }, reviewMs)
         main.postDelayed({ expire(task) }, taskMs)
@@ -289,6 +303,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private fun handle(client: Socket, owner: ServerSocket) = client.use { connection ->
         connection.soTimeout = 5_000
         var code = 200
+        // The receipt whose finished answer this response carries, if any. It is marked delivered
+        // only once the bytes were written: a GET that built a body the caller never received, or a
+        // readback of a task that has not finished, is not a delivery.
+        var handedOver: String? = null
         val response: JSONObject = try {
             val input = BufferedInputStream(connection.getInputStream())
             fun line(): String {
@@ -325,7 +343,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                         request[0] == "GET" && path == "/v1/harness/requests" -> JSONObject().put("items", harness().list())
                         request[0] == "GET" && path == "/v1/tasks" -> JSONObject().put("items", JSONArray(
                             tasks.values.map { taskJSON(it).put("createdAt", it.createdAt) } +
-                                taskReceipts.rows().filter { row -> tasks.values.none { it.receiptId == row.id } }
+                                taskReceipts.rows().filter { row -> tasks.values.none { it.id == row.id || it.receiptId == row.id } }
                                     .map { receiptJSON(it).put("createdAt", it.createdAt) }))
                         request[0] == "GET" && path.startsWith("/v1/harness/requests/") -> harness().status(path.substringAfterLast('/'))
                         request[0] == "POST" && path.startsWith("/v1/harness/requests/") -> harness().update(path.substringAfterLast('/'), body)
@@ -333,11 +351,15 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                             val id = path.substringAfterLast('/')
                             val live = tasks[id]
                             if (live != null) {
-                                // The caller has now fetched the answer: the delivery axis can say so.
-                                if (live.state == "completed" || live.state == "failed")
-                                    live.receiptId?.let { taskReceipts.noteDelivered(it) }
+                                // Only a finished task's answer is what the caller came for. A readback
+                                // of a running task says nothing about delivery, so it is not marked.
+                                if (live.state == "completed" || live.state == "failed") handedOver = live.receiptId
                                 taskJSON(live)
-                            } else receiptJSON(taskReceipts.noteDelivered(id) ?: error("작업이 없거나 만료됨"))
+                            } else {
+                                val row = taskReceipts.row(id) ?: error("작업이 없거나 만료됨")
+                                if (row.state in ANSWERED_STATES) handedOver = id
+                                receiptJSON(row)
+                            }
                         }
                         request[0] == "POST" && path.startsWith("/v1/tasks/") && path.endsWith("/cancel") -> {
                             val id = path.removeSuffix("/cancel").substringAfterLast('/')
@@ -358,7 +380,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val bytes = response.toString().toByteArray(Charsets.UTF_8)
         try { connection.getOutputStream().apply {
             write("HTTP/1.1 $code ${if (code == 200) "OK" else "Error"}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII)); write(bytes); flush()
-        } } catch (_: java.io.IOException) { /* Client closed its own request. */ }
+            // The answer left the app: the delivery axis can now say the caller has it.
+            handedOver?.let { taskReceipts.noteDelivered(it) }
+        } } catch (_: java.io.IOException) { /* Client closed its own request: nothing was delivered. */ }
     }
     private fun mainResult(action: () -> JSONObject): JSONObject {
         val latch = CountDownLatch(1); var result: Result<JSONObject>? = null
@@ -375,4 +399,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         .put("phase", task.phase).put("result", task.result).put("error", task.error)
         .apply { if (task.phase == "awaiting_approval") put("approvalRequired", true).put("approvalExpiresAt", task.createdAt + reviewMs) }
     fun close() { stop(false); network.shutdownNow() }
+
+    private companion object {
+        /** The four states in which a receipt is an answer to the caller rather than an interim note. */
+        val ANSWERED_STATES = setOf("completed", "failed", "outcome_unknown", "cancelled")
+    }
 }
