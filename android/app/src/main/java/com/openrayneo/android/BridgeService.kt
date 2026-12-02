@@ -2270,7 +2270,7 @@ internal class BridgeService : Service() {
             }
         }
     }
-    private data class NavigationSwitch(val key: String, val recordGeneration: Int, val deadline: Long)
+    private data class NavigationSwitch(val key: String, val recordGeneration: Int, val linkScope: String, val deadline: Long)
     private var navigationSwitch: NavigationSwitch? = null
     val navigationSwitchPending get() = navigationSwitch != null
     var navigationSwitchStatus = ""; private set
@@ -2297,16 +2297,46 @@ internal class BridgeService : Service() {
         val frame = NavigationFrame.render(instruction.direction, instruction.meters, NavigationFeed.SOURCE_NAME)
         dispatch(GlassesEvent.SelectNavigation(NavigationState(true, key, frame)))
     }
-    // Only an explicitly confirmed request can end an existing recording.
-    fun requestNavigationSwitch(key: String) {
-        navigationCandidate(key)
+    private fun navigationEntrySnapshot(): NavigationEntryPolicy.Snapshot {
+        val c = conversations.state
+        return NavigationEntryPolicy.Snapshot(this, connection.diagnosticScope, conversations.activityGeneration,
+            c.running || c.stopping, reconnectCapture.pending)
+    }
+    private fun validateNavigationSwitch(key: String): NavigationFeed.Entry {
+        check(!destroyed && !navigationSwitchPending) { "기존 길 안내 전환을 먼저 마치거나 취소하세요." }
+        val entry = navigationCandidate(key)
         check(foreground && state.link.phase == LinkPhase.FULL && state.ownership == DisplayOwnership.APP) { "안경 연결과 화면 상태를 먼저 확인하세요." }
         check(!migration.state.busy && !translator.active && !mediaCaptionState.busy && !voiceTransport.nativeActive && !wakePending) { "다른 음성·기록 기능을 먼저 종료하세요." }
         val c = conversations.state
         check(!c.reprocessing && c.mode != ConversationMode.ENROLL || !c.running && !c.stopping) { "재전사 또는 목소리 등록을 먼저 마치세요." }
-        if (!c.running && !c.stopping) { followNavigation(key); return }
+        requireNativeRecorderFree()
+        return entry
+    }
+    // All phone navigation selection paths consult the live service before opening
+    // consent. A null key means explicitly reopen the existing selected source.
+    fun prepareNavigationSelection(key: String?): NavigationEntryPolicy.Consent? {
+        check(!destroyed && !navigationSwitchPending) { "기존 길 안내 전환을 먼저 마치거나 취소하세요." }
+        val selected = key ?: navigation.selectedKey ?: error("먼저 따라갈 길 안내 알림을 선택하세요")
+        val snapshot = navigationEntrySnapshot()
+        if (!snapshot.needsConsent) {
+            followNavigation(selected)
+            return null
+        }
+        val entry = validateNavigationSwitch(selected)
+        return NavigationEntryPolicy.Consent(selected, entry.title.ifBlank { entry.sourceName }, snapshot)
+    }
+    // No UI snapshot can authorize stopping a later recording, a different link
+    // or a new service. Revalidate all live prerequisites before any stop.
+    fun requestNavigationSwitch(consent: NavigationEntryPolicy.Consent) {
+        check(!destroyed && NavigationEntryPolicy.matches(consent, navigationEntrySnapshot())) {
+            "확인 중 연결 또는 기록 상태가 바뀌었습니다. 길 안내를 다시 선택하세요."
+        }
+        validateNavigationSwitch(consent.key)
+        val c = conversations.state
+        if (!c.running && !c.stopping) { followNavigation(consent.key); return }
         stopConversation()
-        navigationSwitch = NavigationSwitch(key, conversations.activityGeneration, SystemClock.elapsedRealtime() + 30_000)
+        navigationSwitch = NavigationSwitch(consent.key, conversations.activityGeneration, consent.snapshot.linkScope,
+            SystemClock.elapsedRealtime() + 30_000)
         navigationSwitchStatus = "기록 마무리 후 최신 길 안내 대기 중"
         notifyUI()
     }
@@ -2321,7 +2351,8 @@ internal class BridgeService : Service() {
         val c = conversations.state
         val failure = when {
             SystemClock.elapsedRealtime() >= pending.deadline -> "전환 시간 초과 · 최신 안내를 다시 선택하세요."
-            !foreground || state.disconnecting || state.link.phase != LinkPhase.FULL || state.ownership != DisplayOwnership.APP -> "안경 상태가 바뀌어 전환 취소됨"
+            !foreground || state.disconnecting || state.link.phase != LinkPhase.FULL || state.ownership != DisplayOwnership.APP ||
+                connection.diagnosticScope != pending.linkScope -> "안경 상태가 바뀌어 전환 취소됨"
             !navigation.connected -> "알림 리스너 연결이 끊겨 전환 취소됨"
             conversations.activityGeneration != pending.recordGeneration -> "다른 기록이 시작되어 전환 취소됨"
             migration.state.busy || translator.active || mediaCaptionState.busy || voiceTransport.nativeActive || wakePending || prompterReserved -> "다른 기능이 시작되어 전환 취소됨"
