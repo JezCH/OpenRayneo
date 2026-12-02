@@ -37,7 +37,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private val recordAPI: (String, String, JSONObject) -> JSONObject?,
     private val taskReceipts: ToolTaskReceipts) {
     data class Review(val id: String, val name: String, val arguments: String, val expiresAt: Long)
-    data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long)
+    data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long,
+        val kind: AiWorkQueuePolicy.Kind = AiWorkQueuePolicy.Kind.HISTORY, val canCancelRemaining: Boolean = false,
+        val origin: String = "기기 도구")
     private data class Task(val name: String, val args: JSONObject, val approval: Boolean,
         /** The id the caller was answered with; equal to [receiptId] whenever the call is recorded. */
         val id: String = UUID.randomUUID().toString(), val createdAt: Long = System.currentTimeMillis(),
@@ -59,7 +61,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     // receipt, so a restart does not hide work that may already have happened.
     val receipts: List<Receipt> get() {
         val live = tasks.values.filter { it.approval && it.phase != "awaiting_approval" }
-            .takeLast(8).asReversed().map { task ->
+            .map { task ->
                 val result = task.result
                 val status = when {
                     task.phase == "executing" -> "실행 중"
@@ -72,11 +74,50 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     result?.has("queued") == true -> if (result.optBoolean("queued")) "전송 대기열 등록 · 표시 미확인" else "전송 안 됨"
                     else -> "도구 응답 반환 · 결과 별도 확인"
                 }
-                Receipt(task.id, task.name, status, if (task.phase == "outcome_unknown") "이미 실행된 변경이 있을 수 있습니다. 재조회하세요." else "", task.createdAt)
+                val cancel = AiWorkQueuePolicy.canCancel(task.approval, task.state == "running", task.phase == "executing")
+                val attention = task.phase == "outcome_unknown" || result?.optBoolean("duplicate") == true ||
+                    (result?.has("readBack") == true && !result.optBoolean("readBack"))
+                Receipt(task.id, task.name, status, if (task.phase == "outcome_unknown") "이미 실행된 변경이 있을 수 있습니다. 재조회하세요." else "", task.createdAt,
+                    when { cancel -> AiWorkQueuePolicy.Kind.ACTIVE; attention -> AiWorkQueuePolicy.Kind.ATTENTION; else -> AiWorkQueuePolicy.Kind.HISTORY }, cancel)
             }
-        val durable = taskReceipts.rows().filter { row -> tasks.values.none { it.id == row.id || it.receiptId == row.id } }
-            .map { row -> Receipt(row.id, row.name, statusOf(row.screen), row.detail, row.createdAt) }
-        return (live + durable).sortedByDescending { it.createdAt }.take(8)
+        // The existing book is bounded. Do not discard an older unknown outcome
+        // merely because more recent completed calls were made.
+        val durable = taskReceipts.rows(Int.MAX_VALUE).filter { row -> tasks.values.none { it.id == row.id || it.receiptId == row.id } }
+            .map { row ->
+                val unresolved = row.screen in setOf(TaskReceiptBook.Screen.SUBMITTED, TaskReceiptBook.Screen.WORKING,
+                    TaskReceiptBook.Screen.NEEDS_INPUT, TaskReceiptBook.Screen.APPROVAL_REQUIRED)
+                val kind = if (unresolved || row.screen == TaskReceiptBook.Screen.OUTCOME_UNKNOWN)
+                    AiWorkQueuePolicy.Kind.ATTENTION else AiWorkQueuePolicy.Kind.HISTORY
+                Receipt(row.id, row.name, statusOf(row.screen),
+                    if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
+                    else row.detail, row.createdAt, kind)
+            }
+        // Read the separate relay book too, without exposing its fingerprint,
+        // question, result, or an unverified per-task remote cancel action.
+        val relay = AgentRelayReceipts.current().rows(Int.MAX_VALUE).map { row ->
+            val execution = row.execution
+            val status = when (execution) {
+                TaskReceiptBook.Execution.QUEUED -> "접수 기록 · Agent 수신 미확인"
+                TaskReceiptBook.Execution.LEASED, TaskReceiptBook.Execution.RUNNING -> "Agent 수신 기록 · 완료 미확인"
+                TaskReceiptBook.Execution.WAITING_APPROVAL -> "승인 대기 기록"
+                TaskReceiptBook.Execution.WAITING_DEVICE, TaskReceiptBook.Execution.WAITING_QUOTA -> "대기 기록"
+                TaskReceiptBook.Execution.COMPLETED -> "Agent 완료 보고 · 실제 효과 별도 확인"
+                TaskReceiptBook.Execution.FAILED -> "Agent 실패 보고"
+                TaskReceiptBook.Execution.CANCELLED -> "취소 기록 · 미실행"
+                TaskReceiptBook.Execution.OUTCOME_UNKNOWN -> "결과 미확인"
+            }
+            val attention = !execution.terminal
+            val detail = when {
+                execution == TaskReceiptBook.Execution.OUTCOME_UNKNOWN -> "이미 실행된 작업일 수 있습니다. 결과를 재조회하세요. 자동 재실행하지 않습니다."
+                attention -> "요청 영수증 기준 · 현재 원격 실행 제어는 확인되지 않았습니다."
+                row.delivery != TaskReceiptBook.Delivery.DELIVERED && execution == TaskReceiptBook.Execution.COMPLETED -> "완료 보고 기록 · 답변 전달 미확인"
+                else -> ""
+            }
+            Receipt(row.taskId, "외부 Agent 요청", status, detail, row.createdAt,
+                if (attention) AiWorkQueuePolicy.Kind.ATTENTION else AiWorkQueuePolicy.Kind.HISTORY,
+                origin = "외부 Agent")
+        }
+        return AiWorkQueuePolicy.visible(live + durable + relay, { it.kind }, { it.createdAt })
     }
     private fun statusOf(screen: TaskReceiptBook.Screen) = when (screen) {
         TaskReceiptBook.Screen.SUBMITTED -> "접수"
@@ -101,7 +142,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     }
     fun cancelReviewExecution(id: String) {
         val task = tasks[id] ?: throw IllegalStateException(expiredReviewMessage(id))
-        check(task.approval) { "외부 승인 작업이 아닙니다" }
+        expire(task)
+        check(AiWorkQueuePolicy.canCancel(task.approval, task.state == "running", task.phase == "executing")) {
+            "현재 취소할 수 있는 실행 중 작업이 아닙니다. 작업 결과를 확인하세요."
+        }
         end(task, "사용자가 남은 실행을 취소함")
     }
     /**
@@ -259,17 +303,19 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         }
     }
     fun hasOutstanding(): Boolean = tasks.values.any { it.state == "running" }
+    // The listener instance is an opaque identity, not the remote Agent account.
+    fun memoryReceiverIdentity(): Any? = socket?.takeUnless { it.isClosed }
     fun tokenForUser(): String = token
     fun start() {
         check(Looper.myLooper() == Looper.getMainLooper())
         if (socket != null) return
-        val config = settings.read()
-        check(AiModelSelection.legacy(config)) { "현재 모델은 직접 연결 방식입니다" }
-        token = config.optString("localAgentToken").ifBlank {
-            Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP or Base64.URL_SAFE).also {
-                config.put("localAgentToken", it); settings.save(config)
-            }
+        val config = settings.editStored { current ->
+            check(AiModelSelection.legacy(current)) { "현재 모델은 직접 연결 방식입니다" }
+            if (current.optString("localAgentToken").isBlank())
+                current.put("localAgentToken", Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) },
+                    Base64.NO_WRAP or Base64.URL_SAFE))
         }
+        token = config.getString("localAgentToken")
         val port = config.optInt("localAgentPort", 8766)
         val server = try {
             require(port in 1024..65535) { "로컬 포트 범위 오류" }
@@ -280,8 +326,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             changed()
             throw error
         }
-        try { config.put("localAgentEnabled", true); settings.save(config) }
-        catch (error: Exception) { server.close(); token = ""; throw error }
+        try {
+            settings.editStored { current ->
+                check(AiModelSelection.legacy(current) && current.optString("localAgentToken") == token &&
+                    current.optInt("localAgentPort", 8766) == port) { "AI 연결 설정이 변경되었습니다 · 다시 연결하세요" }
+                current.put("localAgentEnabled", true)
+            }
+        } catch (error: Exception) { server.close(); token = ""; throw error }
         socket = server
         state = AgentServerState(true, server.localPort, "로컬에서만 수신 · 요청에는 전용 Bearer 토큰 필요"); changed()
         network.execute {
@@ -292,14 +343,14 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         }
     }
     fun stop(persistSetting: Boolean = true) {
-        if (persistSetting) { val config = settings.read(); config.put("localAgentEnabled", false); settings.save(config) }
+        if (persistSetting) settings.editStored { it.put("localAgentEnabled", false) }
         socket?.close(); socket = null; token = ""
         main.removeCallbacks(pollExpiry)
         clients.forEach { it.close() }; clients.clear()
         cancelOutstanding("Agent 연결 종료 또는 토큰 변경"); tasks.clear()
         state = AgentServerState(); changed()
     }
-    fun rotate() { stop(); val config = settings.read(); config.remove("localAgentToken"); settings.save(config); start() }
+    fun rotate() { stop(); settings.editStored { it.remove("localAgentToken") }; start() }
     private fun handle(client: Socket, owner: ServerSocket) = client.use { connection ->
         connection.soTimeout = 5_000
         var code = 200

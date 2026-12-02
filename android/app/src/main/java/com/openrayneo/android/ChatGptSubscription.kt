@@ -34,6 +34,8 @@ internal object ChatGptSubscription {
     private val lock = Any()
     @Volatile private var store: AppSettings? = null
     private val mutation = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val consentEpoch = java.util.concurrent.atomic.AtomicLong(0)
+    fun memoryConsentEpoch(): Long = consentEpoch.get()
     @Volatile private var saved = JSONObject()
     @Volatile private var listener: ServerSocket? = null
     @Volatile private var cancelling = false
@@ -43,7 +45,11 @@ internal object ChatGptSubscription {
     data class Model(val id: String, val name: String)
     data class Status(val registered: Boolean, val connected: Boolean, val models: List<Model>, val email: String? = null)
     private data class Identity(val subject: String, val email: String?)
-    fun beginMutation(): Boolean = mutation.compareAndSet(false, true)
+    fun beginMutation(): Boolean {
+        if (!mutation.compareAndSet(false, true)) return false
+        consentEpoch.incrementAndGet()
+        return true
+    }
     fun endMutation() { mutation.set(false) }
 
     fun initialize(context: Context) {
@@ -63,6 +69,10 @@ internal object ChatGptSubscription {
     }
     private fun persist(value: JSONObject) {
         checkNotNull(store) { "ChatGPT 인증 저장소 초기화 실패" }.save(value)
+        val before = saved
+        if (before.optString("subject") != value.optString("subject") ||
+            before.optString("client") != value.optString("client") ||
+            before.optString("refresh").isBlank() != value.optString("refresh").isBlank()) consentEpoch.incrementAndGet()
         saved = value
     }
     private fun copy() = JSONObject(saved.toString())

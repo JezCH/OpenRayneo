@@ -19,6 +19,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val preview: ((String) -> Unit)? = null, val previewGate: HintStreamPolicy.Gate = HintStreamPolicy.Gate(),
         var modelRoute: AgentProbePolicy.ModelRoute? = null,
         var automaticContext: (() -> JSONObject?)? = null,
+        var memoryAllowed: (() -> Boolean)? = null,
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false) {
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
         val persistedRow: Boolean get() = hintDeadline == 0L && !direct
@@ -111,12 +112,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     fun submit(text: String, context: String, kind: String = "task", input: JSONObject? = null,
                hintLifetimeMs: Long = 0L, preview: ((String) -> Unit)? = null,
                automaticContext: (() -> JSONObject?)? = null, toolPermission: (() -> Boolean)? = null,
+               memoryAllowed: (() -> Boolean)? = null,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
         // Ordinary explicit chat may need a longer reasoning window; passive hints still expire in 60s.
         val ordinaryChat = kind == "hint" && input?.optString("purpose") == "explicit_question" && input.optJSONArray("history") != null
         require(automaticContext == null || OrdinaryContextPolicy.eligible(kind, input?.optString("purpose").orEmpty(),
             input?.optJSONArray("history") != null, input?.has("references") == true, input?.optBoolean("backfill") == true, hintLifetimeMs))
+        require(memoryAllowed == null || (kind == "hint" && hintLifetimeMs > 0L && input?.has("references") == true && toolPermission == null))
+        check(memoryAllowed == null || memoryAllowed()) { "기억 전송 동의 또는 원본 상태가 변경되었습니다" }
         val maxLifetime = if (ordinaryChat) MobileAgent.CHAT_TIMEOUT_MS else ProactiveHintPolicy.MAX_AGE_MS
         require(hintLifetimeMs in 0L..maxLifetime && (hintLifetimeMs == 0L || kind == "hint"))
         require(preview == null || (hintLifetimeMs > 0L && input?.optBoolean("streamHint") == true))
@@ -134,7 +138,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             (input?.optString("source").orEmpty() in setOf("", "NATIVE")) && input?.optBoolean("backfill") != true)) { "명시적인 현재 대화만 도구를 사용할 수 있습니다" }
         val request = Request(id, text, context, complete, kind, input,
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
-            automaticContext = automaticContext, direct = useDirect,
+            automaticContext = automaticContext, memoryAllowed = memoryAllowed, direct = useDirect,
             state = if (useDirect) "running" else "queued")
         synchronized(lock) {
             expireHints()
@@ -171,7 +175,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val valid = {
                 synchronized(lock) { requests[id] === request && request.state == "running" &&
                     SystemClock.elapsedRealtime() < request.hintDeadline } &&
-                    runCatching { AiModelSelection.direct(selectedConfig()) == profile }.getOrDefault(false)
+                    runCatching { AiModelSelection.direct(selectedConfig()) == profile &&
+                        (memoryAllowed == null || memoryAllowed()) }.getOrDefault(false)
             }
             val executor: SelectedToolExecutor? = toolPermission?.let { owner ->
                 { name, args, allowed, completion -> selectedTool(name, args, { allowed() && owner() }, completion) }
@@ -186,7 +191,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 main.post {
                     val accepted = synchronized(lock) {
                         if (requests[id] !== request || request.state != "running") false
-                        else if (!valid()) { cancelHint(request); false }
+                        else if (!valid()) {
+                            cancelHint(request, if (memoryAllowed != null)
+                                "기억 전송 동의 또는 원본 상태가 변경되었거나 요청이 만료되었습니다 · 이미 전송한 자료는 회수되지 않습니다"
+                                else "선제 힌트 만료 또는 대체")
+                            false
+                        }
                         else {
                             request.state = if (result.isSuccess) "completed" else "failed"
                             result.getOrNull()?.let { answer ->
@@ -199,6 +209,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                                 }
                             }
                             request.automaticContext = null
+                            request.memoryAllowed = null
                             persist(writeOutbox = false)
                             true
                         }
@@ -241,11 +252,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         synchronized(lock) { request.delivered = true; receipts().noteDelivered(request.id); persist(writeOutbox = request.persistedRow) }
     } }
     // Call only under lock. Transient hints never survive a service restart.
-    private fun cancelHint(request: Request) {
+    private fun cancelHint(request: Request, reason: String = "선제 힌트 만료 또는 대체") {
         if (request.direct) directInference.cancel(request.id)
         request.state = "cancelled"
         request.automaticContext = null
-        main.post { request.complete(Result.failure(IllegalStateException("선제 힌트 만료 또는 대체"))) }
+        request.memoryAllowed = null
+        main.post { request.complete(Result.failure(IllegalStateException(reason))) }
     }
     // Do not replay a durable task that was never claimed in a reasonable time. A task that was
     // claimed is not replayed either; its claim is followed by the timeout below, which records
@@ -338,6 +350,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 cancelHint(request)
                 return JSONObject().put("request", JSONObject.NULL)
             }
+            if (request.memoryAllowed?.invoke() == false) {
+                cancelHint(request, "기억 전송 대상 또는 원본이 변경되어 전달하지 않았습니다")
+                return JSONObject().put("request", JSONObject.NULL)
+            }
             if (request.durableTask) {
                 if (recovery.writeBlocked) return refuseHandoff(request,
                     "AI 작업 대기열을 저장할 수 없습니다", cancelReceipt = false)
@@ -381,7 +397,14 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             val provider = request.automaticContext
             request.automaticContext = null
-            if (provider == null) return response(request, hintRemaining)
+            if (provider == null) {
+                if (request.memoryAllowed != null && (request.memoryAllowed?.invoke() == false || !authorized())) {
+                    cancelHint(request, "기억 전송 동의 또는 연결이 변경되어 전달하지 않았습니다")
+                    return JSONObject().put("request", JSONObject.NULL)
+                }
+                request.memoryAllowed = null
+                return response(request, hintRemaining)
+            }
             request to provider
         }
         // Search only after an authenticated client claims the explicit question. No expensive
@@ -527,6 +550,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             receipts().ended(request.id, executed = claimed)
         request.state = RelayOutboxPolicy.stoppedState(claimed)
         request.automaticContext = null
+        request.memoryAllowed = null
         main.post { request.complete(Result.failure(IllegalStateException(message))) }
     }
     private fun cancelMatching(matches: (Request) -> Boolean) = synchronized(lock) {

@@ -53,7 +53,7 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
     val s = model.state
     val c = s.conversation
     val cfg = model.config
-    val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
+    val linked = s.hasFullLink
     // Do not present cached device flags from a disconnected or not-yet-read device.
     val mic = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") else null
     val firmwareWake = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("voiceWakeup") else null
@@ -62,8 +62,7 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
     val receiver = model.aiReady
     val aiSetup = model.aiStatus
     val aiRoute = if (model.aiLegacy) "agent-api" else "model"
-    val connectionInProgress = s.available && (s.glasses.link.reconnectWaiting || s.glasses.disconnecting ||
-        s.glasses.link.phase in setOf(LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING))
+    val connectionInProgress = s.linkRecoveryInProgress
     val connectionAction = if (connectionInProgress) "연결 상태·복구 확인" else "안경 연결"
     fun resolveConnection() { if (connectionInProgress) navigate(4) else connect() }
     val ambient = cfg.optBoolean("ambientWakeEnabled")
@@ -72,11 +71,8 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
     val receiving = s.audioLevels.coordinatorState().phase == AudioPhase.RECEIVING
     val capturesAmbient = c.running && !c.reprocessing && !c.stopping && c.mode != ConversationMode.ENROLL &&
         (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && fast))
-    val captureBusy = c.running || c.stopping || s.alwaysOnResumePending || s.wakeActive || s.wakePending ||
-        s.nativeWakeAvailable || s.translationActive || s.captionActive || s.mediaCaption.busy || s.teleprompter.busy || s.teleprompter.active != null ||
-        s.glasses.intent != DisplayIntent.Idle || s.glasses.session != null || s.glasses.navigation.enabled ||
-        s.phoneRunning || s.computerRunning
-    val editing = s.available && !captureBusy && !s.migration.busy
+    val captureBusy = s.recordingConflictRoute != null
+    val editing = s.available && !captureBusy
     var pending by remember { mutableStateOf<Pair<String, String>?>(null) }
     fun toggle(key: String, label: String, value: Boolean, external: Boolean = false) {
         if (value && external) pending = key to label
@@ -106,7 +102,7 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
         Text("기능 제어판", style = MaterialTheme.typography.titleMedium)
         Note("스위치는 사용 허용 설정입니다. 실제 실행 여부와 필요한 준비는 아래 상태에서 확인하세요.")
         Note("선택 AI: " + AiModelSelection.label(cfg) + " · " + selectedAiStatus(model).label)
-        if (!editing && captureBusy) Note("음성 기능을 사용 중입니다. 호출·힌트 설정을 바꾸려면 먼저 종료하세요.")
+        if (!editing && captureBusy) Note("다른 기능을 사용 중입니다. 호출·힌트 설정을 바꾸려면 먼저 해당 기능을 종료하세요.")
         FeatureStateRow("기본 AI 호출", nativeStatus,
             when { !linked -> connectionAction; mic != true || firmwareWake != true -> "안경 마이크·기본 호출 설정"; !speechReady -> "음성 설정"; !ai || !receiver -> "AI 연결 상태"; else -> "호출 설정" },
             { when { !linked -> resolveConnection(); mic != true || firmwareWake != true -> open("device-settings"); !speechReady -> open("voice-asr"); !ai || !receiver -> open(aiRoute); else -> open("korean-wake") } },

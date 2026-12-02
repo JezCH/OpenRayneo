@@ -219,9 +219,19 @@ private fun SettingsSection(title: String, content: @Composable ColumnScope.() -
 @Composable
 private fun SettingsValue(title: String, draft: String, reported: String) {
     Text(title, style = MaterialTheme.typography.titleSmall)
-    Text(draft, style = MaterialTheme.typography.titleLarge,
-        color = if (draft != reported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-    Note("기기 보고값 · $reported" + if (draft != reported) " · 편집값과 다름" else "")
+    OpticalQuickPair(first = { field ->
+        Column(field, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Note("편집값")
+            Text(draft, style = MaterialTheme.typography.headlineSmall,
+                color = if (draft != reported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        }
+    }, second = { field ->
+        Column(field, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Note("기기 보고값")
+            Text(reported, style = MaterialTheme.typography.titleMedium)
+        }
+    })
+    if (draft != reported) Note("편집값과 다름 · 적용 후 기기 응답을 확인하세요.")
 }
 
 @Composable
