@@ -139,6 +139,7 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         addRow("음성·기록", "음성 인식 설정", if(model.speechConfigured) status(Phase.READY,"설정됨") else status(Phase.BLOCKED,"설정 필요"), "모델 확보 또는 외부 설정 · 인식 성공과 별도", "voice-asr", needsAction = !model.speechConfigured)
         addRow("음성·기록", "기록·화자 엔진", if(c.modelReady) status(Phase.READY,"초기화 완료") else if(c.error != null) status(Phase.ERROR,"초기화 실패") else status(Phase.WAITING,"초기화 대기"), "실제 화자 식별 품질은 별도", "voice-profiles")
         addRow("음성·기록", "기록 요약", if(c.summarizing) status(Phase.ACTIVE,"요약 중") else off, "저장된 기록 처리", "records")
+        if (c.recovery.needsAttention) addRow("음성·기록", "기록 보관", SystemStatusPolicy.archive(c.recovery), c.recovery.notice(), "records")
         addRow("음성·기록", "음성 출력", active(s.speechPlaying), "휴대폰 오디오 경로", "voice-settings")
         addRow("AI·기억", "AI 연결", selectedAiStatus(model), model.aiStatus, "model", model.aiConfigured, !ai)
         addRow("AI·기억", "AI 질문·업무", active(s.phoneRunning || s.voiceAiPending), if(s.voiceAiPending) "안경 호출 질문 응답 대기" else "휴대폰 AI 처리", "ai")

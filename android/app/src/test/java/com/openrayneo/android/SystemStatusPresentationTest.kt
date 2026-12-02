@@ -21,6 +21,17 @@ class SystemStatusPresentationTest {
         }
     }
 
+    @Test fun archiveRowReportsWhatHappenedToTheFiles() {
+        assertEquals(SystemStatusPolicy.Status(Phase.READY, "정상"), SystemStatusPolicy.archive(ConversationRecovery()))
+        assertEquals(Phase.ERROR, SystemStatusPolicy.archive(ConversationRecovery(keyUnavailable = true)).phase)
+        assertEquals(SystemStatusPolicy.Status(Phase.BLOCKED, "손상 2개 격리"),
+            SystemStatusPolicy.archive(ConversationRecovery(quarantined = listOf("a", "b"))))
+        assertEquals(SystemStatusPolicy.Status(Phase.WAITING, "이전 저장본 1개 복구"),
+            SystemStatusPolicy.archive(ConversationRecovery(recovered = listOf("a"))))
+        assertEquals(SystemStatusPolicy.Status(Phase.WAITING, "읽기 재시도 3개"),
+            SystemStatusPolicy.archive(ConversationRecovery(unreadable = listOf("a", "b", "c"))))
+    }
+
     @Test fun legacyReceiverRetainsObservedReadiness() {
         assertEquals(Phase.OFF, SystemStatusPolicy.selectedAi(true, true, false, true).phase)
         assertEquals(Phase.WAITING, SystemStatusPolicy.selectedAi(true, true, true, false).phase)

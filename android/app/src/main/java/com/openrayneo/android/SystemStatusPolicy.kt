@@ -41,6 +41,14 @@ internal object SystemStatusPolicy {
         !configured -> Status(Phase.BLOCKED, "설정 필요")
         else -> Status(Phase.READY, "설정됨 · 응답 미확인")
     }
+    /** A11: what the last open of the encrypted record archive had to set aside or retry. */
+    fun archive(recovery: ConversationRecovery): Status = when {
+        recovery.keyUnavailable -> Status(Phase.ERROR, "키 불일치 · 파일 보존")
+        recovery.quarantined.isNotEmpty() -> Status(Phase.BLOCKED, "손상 " + recovery.quarantined.size + "개 격리")
+        recovery.recovered.isNotEmpty() -> Status(Phase.WAITING, "이전 저장본 " + recovery.recovered.size + "개 복구")
+        recovery.unreadable.isNotEmpty() -> Status(Phase.WAITING, "읽기 재시도 " + recovery.unreadable.size + "개")
+        else -> Status(Phase.READY, "정상")
+    }
     fun activity(active: Boolean, allowed: Boolean = active): Status =
         if (active) Status(Phase.ACTIVE, "작동 중") else if (allowed) Status(Phase.READY, "켜짐") else Status(Phase.OFF, "꺼짐")
 }
