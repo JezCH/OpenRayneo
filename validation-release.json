@@ -1,71 +1,71 @@
 {
-  "tag_name": "validation-v1728",
+  "tag_name": "validation-v1740",
   "draft": false,
   "prerelease": true,
-  "body": "## What's Changed\n* Bound record sync connections and recover stalled transfers (A09) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/216\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v1724...validation-v1728",
+  "body": "## What's Changed\n* Gate external Agent handoff on durable claim and isolate transient questions (B4) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/219\n* Keep stock weather requests alive during passive capture and retry authorized city registration by @JezCH in https://github.com/JezCH/OpenRayneo/pull/217\n* Integrate current wearable development for one Android validation release by @JezCH in https://github.com/JezCH/OpenRayneo/pull/226\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v1728...validation-v1740",
   "assets": [
     {
-      "name": "delta-1708-to-1728.orp",
+      "name": "delta-1718-to-1740.orp",
       "state": "uploaded",
-      "size": 11668526,
-      "digest": "sha256:62bd410ac636f9a89ff68a42677690e2ee9a912e64717343d29fd3253e94a45f",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1728/delta-1708-to-1728.orp"
+      "size": 11783214,
+      "digest": "sha256:2357f6a69cc27e628f60cab0fbd90e925fca61d3ef6c1fa805e8b0171787e36a",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1740/delta-1718-to-1740.orp"
     },
     {
-      "name": "delta-1713-to-1728.orp",
+      "name": "delta-1724-to-1740.orp",
       "state": "uploaded",
-      "size": 11668526,
-      "digest": "sha256:87607e529d9680e22dbf90c61ff87cc6dc995b45680010742177083d2027dc99",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1728/delta-1713-to-1728.orp"
+      "size": 11783214,
+      "digest": "sha256:5495732dfdbc22c45aff88afb2d891521ce371fc8b7f41d93e40b5cc21401048",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1740/delta-1724-to-1740.orp"
     },
     {
-      "name": "delta-1718-to-1728.orp",
+      "name": "delta-1728-to-1740.orp",
       "state": "uploaded",
-      "size": 11668526,
-      "digest": "sha256:658c54c3a43713d6842a1f8a5beca774363205cd8a368d9d08f73e34f27992a5",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1728/delta-1718-to-1728.orp"
+      "size": 11783214,
+      "digest": "sha256:64e71ed1b999817bff3130bd390e72625d56e19d3cc8233ff2e231b0456be8fe",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1740/delta-1728-to-1740.orp"
     },
     {
       "name": "mozilla-native-8eada038-r2.sources.tar.gz",
       "state": "uploaded",
       "size": 22653302,
       "digest": "sha256:befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1728/mozilla-native-8eada038-r2.sources.tar.gz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1740/mozilla-native-8eada038-r2.sources.tar.gz"
     },
     {
       "name": "openrayneo-badging.txt",
       "state": "uploaded",
       "size": 7390,
-      "digest": "sha256:1fc40311e39d9f0d9d21b0395b1089b947b20bd94de409844d1542d41e8660aa",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1728/openrayneo-badging.txt"
+      "digest": "sha256:27656664ddef8d639db6119b62f51c2230d754d9aa4ac0711c4c4c0fca03effd",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1740/openrayneo-badging.txt"
     },
     {
       "name": "openrayneo-certs.txt",
       "state": "uploaded",
       "size": 961,
       "digest": "sha256:502d49893d48652ce89b20428533ad5def8c99036be5624f65cef70b8562178d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1728/openrayneo-certs.txt"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1740/openrayneo-certs.txt"
     },
     {
       "name": "openrayneo-dsh-0.1.12.tgz",
       "state": "uploaded",
       "size": 19625,
       "digest": "sha256:a30b3983af0c16db2efa55f392fa983393464e4b8f97271cf5ef779d08effcec",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1728/openrayneo-dsh-0.1.12.tgz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1740/openrayneo-dsh-0.1.12.tgz"
     },
     {
       "name": "OpenRayneo-validation.apk",
       "state": "uploaded",
-      "size": 1341090660,
-      "digest": "sha256:2957166e78ad10bd0408af17c871ead51917cdd1b7d8af1e04b7a70ee38b2164",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1728/OpenRayneo-validation.apk"
+      "size": 1341205348,
+      "digest": "sha256:cf5a9c66b7751201065b4751b853dc8aa1c5e143c4a5f26c5dd2d9210d48df7d",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1740/OpenRayneo-validation.apk"
     },
     {
       "name": "update-manifest.json",
       "state": "uploaded",
       "size": 1642,
-      "digest": "sha256:16156b4e6bdcb30ea86ae9d82eeab5b0d2350458b01525421df6d4cced1b1dcc",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1728/update-manifest.json"
+      "digest": "sha256:90fbc63d83935ac4d78c6be7777ee550d0ba699966195779dc5551073b3033d7",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1740/update-manifest.json"
     }
   ]
 }
