@@ -322,11 +322,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     val contentEditorDrafts = ContentEditorDrafts()
     private val formBaseline = mutableMapOf<String, String>()
     val recommendedPending get() = FeatureDefaults.recommendedChanges { config.optString(it) }.isNotEmpty()
-    val recommendedEditable get() = state.available && !state.migration.busy &&
-        !state.conversation.running && !state.conversation.stopping && !state.alwaysOnResumePending &&
-        !state.nativeWakeAvailable && !state.wakeActive && !state.wakePending && !state.translationActive &&
-        !state.phoneRunning && !state.computerRunning && !state.teleprompter.busy && state.teleprompter.active == null &&
-        state.glasses.intent == DisplayIntent.Idle && state.glasses.session == null
+    val recommendedEditable get() = state.available && state.recordingConflictRoute == null
     fun applyRecommendedSettings() = attempt {
         check(recommendedEditable) { "다른 기능을 종료한 후 권장 설정을 적용하세요" }
         val stored = settings.readStored()
