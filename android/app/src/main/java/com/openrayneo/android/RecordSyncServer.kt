@@ -51,7 +51,7 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         val server = open(exposure, config.optInt("recordSyncPort", 8767))
         try {
             settings.editStored { current ->
-                check(current.optInt("recordSyncPort", 8767) == server.localPort &&
+                check(current.optInt("recordSyncPort", 8767) == config.optInt("recordSyncPort", 8767) &&
                     current.optString("recordSyncToken") == config.optString("recordSyncToken")) {
                     "동기화 설정이 변경되었습니다 · 다시 연결하세요"
                 }
