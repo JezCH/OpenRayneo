@@ -64,7 +64,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         if (s.wakeActive || s.wakePending)
             add(HomeActivityAction(if (s.wakePending) "한국어 호출 응답 대기" else "한국어 호출 대기", "한국어 호출 중지") { model.attempt { model.service().cancelKoreanWake() } })
         if (s.realtimeCaptionActive)
-            add(HomeActivityAction(s.realtimeCaptionLabel, "실시간 자막 종료", s.mediaCaption.phase != MediaCapturePhase.STOPPING) { model.attempt { model.service().stopRealtimeCaption() } })
+            add(HomeActivityAction(s.realtimeCaptionLabel, if (s.mediaCaption.phase == MediaCapturePhase.STOPPING) "자막 종료 중…" else "실시간 자막 종료", s.mediaCaption.phase != MediaCapturePhase.STOPPING) { model.attempt { model.service().stopRealtimeCaption() } })
         if (s.teleprompter.active != null || s.teleprompter.busy)
             add(HomeActivityAction(if (s.teleprompter.active != null) "프롬프터 사용 중" else "프롬프터 준비 중", "프롬프터 제어") { open("teleprompter") })
         if (s.glasses.navigation.enabled)
@@ -121,6 +121,17 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     OpticalActivityActionRow(entry.title, entry.action, entry.enabled, entry.run)
                 }
             }
+        }
+        // Keep the existing media capture state and route; do not restart or
+        // switch capture backends automatically when sound is absent or capture fails.
+        if (s.available && !s.realtimeCaptionActive && !s.mediaTranslation.preparing && !s.offlinePreparing &&
+            s.mediaCaption.phase == MediaCapturePhase.ERROR) item {
+            FeatureLink("최근 재생음 자막 오류", s.mediaCaption.detail.ifBlank { "자막 수집 방식과 권한을 확인하세요." }, Icons.Outlined.GraphicEq) { open("caption-media-start") }
+        }
+        if (s.available && s.realtimeCaptionActive && s.mediaCaption.busy &&
+            s.mediaCaption.phase != MediaCapturePhase.STOPPING && !s.mediaCaption.heardNonzero &&
+            s.mediaCaption.samples >= 80_000) item {
+            FeatureLink("재생음이 감지되지 않음", "실제 재생·앱의 캡처 제한·시스템 승인 범위 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
         }
         item { SectionLabel("바로 사용") }
         item {
