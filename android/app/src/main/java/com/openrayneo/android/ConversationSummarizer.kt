@@ -24,25 +24,42 @@ internal class ConversationSummarizer {
         // The summary and its memories are the longest answer this app asks a model for. A budget
         // that fits only a hint would cut the JSON, and a cut JSON is dropped as an unreadable
         // memory write instead of being stored.
-        val request = SelectedModelTransport.request(profile, messages, SUMMARY_ANSWER_TOKENS)
-        val current = http.newCall(request); call = current
-        return current.execute().use { response ->
-            val content = SelectedModelTransport.read(response).text
-                .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-            val result = JSONObject(content); val sources = record.segments.associateBy { it.id }
-            val memories = result.getJSONArray("memories")
-            val facts = (0 until memories.length()).map { index ->
-                val item = memories.getJSONObject(index)
-                val ids = item.getJSONArray("source_ids").let { list -> List(list.length()) { list.getString(it) } }
-                check(ids.isNotEmpty() && ids.all { it in sources }) { "모델의 기억이 존재하지 않는 원문을 참조해 저장하지 않음" }
-                val speakerIds = ids.map { sources[it]?.personId }.distinct()
-                val subjectId = item.optString("subject_id").takeIf { id -> people.any { it.id == id } }
-                AttributedMemory(sourceIds = ids, speakerId = speakerIds.singleOrNull(), subjectId = subjectId,
-                    subject = item.getString("subject"), text = item.getString("text"), kind = item.optString("kind", "陈述"))
+        val content = answer(profile, config, messages).text
+            .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val result = JSONObject(content); val sources = record.segments.associateBy { it.id }
+        val memories = result.getJSONArray("memories")
+        val facts = (0 until memories.length()).map { index ->
+            val item = memories.getJSONObject(index)
+            val ids = item.getJSONArray("source_ids").let { list -> List(list.length()) { list.getString(it) } }
+            check(ids.isNotEmpty() && ids.all { it in sources }) { "모델의 기억이 존재하지 않는 원문을 참조해 저장하지 않음" }
+            val speakerIds = ids.map { sources[it]?.personId }.distinct()
+            val subjectId = item.optString("subject_id").takeIf { id -> people.any { it.id == id } }
+            AttributedMemory(sourceIds = ids, speakerId = speakerIds.singleOrNull(), subjectId = subjectId,
+                subject = item.getString("subject"), text = item.getString("text"), kind = item.optString("kind", "陈述"))
+        }
+        return record.copy(memories = facts, summary = result.getString("summary"), summaryStale = false)
+    }
+
+    /**
+     * The summary is one read-only model answer, so moving it to the next free candidate costs
+     * nothing but a repeat of the same request. The route is recorded the same way as a hint's:
+     * a provider that refused on quota is left out, and no paid path is ever tried.
+     */
+    private fun answer(profile: AiModelSelection.Profile, config: JSONObject, messages: JSONArray): LlmPort.Answer {
+        val profiles = AiModelSelection.profiles(config).filter { it.configured }
+        var decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK, profiles,
+            SelectedModelTransport.estimate(messages))
+        while (true) {
+            try {
+                val request = SelectedModelTransport.request(decision.chosen.profile, messages, SUMMARY_ANSWER_TOKENS)
+                val current = http.newCall(request); call = current
+                return current.execute().use { response -> SelectedModelTransport.read(response) }
+            } catch (refusal: ModelCallRefusal) {
+                decision = ModelRouter.next(decision, refusal) ?: throw refusal
             }
-            record.copy(memories = facts, summary = result.getString("summary"), summaryStale = false)
         }
     }
+
     fun cancel() { call?.cancel() }
     fun close() { cancel(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }
 

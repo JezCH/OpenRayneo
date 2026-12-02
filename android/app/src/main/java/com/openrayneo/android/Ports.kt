@@ -111,3 +111,36 @@ internal enum class TransportFailure {
         }
     }
 }
+
+/**
+ * A refusal named by the closed vocabulary, carrying the free-budget code that produced it when
+ * there was one. The message is the same text the user saw before, so every existing caller keeps
+ * its behaviour; [quotaExhausted] is the only new thing a caller may act on, and the only move it
+ * allows is the next free candidate for the same turn ([ModelRouter.next]).
+ */
+internal class ModelCallRefusal(
+    val failure: TransportFailure,
+    val code: String,
+    message: String
+) : IllegalStateException(message) {
+    /** The provider's own limit (429) or this app's own free-budget guard ran out. */
+    val quotaExhausted: Boolean
+        get() = failure == TransportFailure.RATE_LIMITED || code in QUOTA_CODES
+
+    companion object {
+        /** The free-budget codes that mean "this provider has no room right now". */
+        val QUOTA_CODES = setOf("cooling-down", "requests-minute", "requests-day", "tokens-minute", "tokens-day")
+
+        /** Maps a [FreeModelAdmission] refusal code to the closed vocabulary. */
+        fun of(code: String): TransportFailure = when (code) {
+            "blocked" -> TransportFailure.BLOCKED
+            "payment" -> TransportFailure.PAYMENT_REQUIRED
+            "auth" -> TransportFailure.UNAUTHORIZED
+            "too-large" -> TransportFailure.PAYLOAD_TOO_LARGE
+            "cooling-down", "requests-minute", "requests-day", "tokens-minute", "tokens-day" ->
+                TransportFailure.RATE_LIMITED
+            "ledger", "ledger-write" -> TransportFailure.INELIGIBLE
+            else -> TransportFailure.INELIGIBLE
+        }
+    }
+}

@@ -59,7 +59,9 @@ internal class FreeModelAdmission(
         val limit: Limit?,
         val note: String,
         val answerCeiling: Int = 0,
-        val outputCapParam: String? = null
+        val outputCapParam: String? = null,
+        /** True when the refusal is the non-Chinese rule, not the free-model rule. */
+        val supplyChainBlocked: Boolean = false
     ) {
         /**
          * The answer size this route reserves and, when it names an output parameter, enforces.
@@ -92,6 +94,22 @@ internal class FreeModelAdmission(
     data class Snapshot(val provider: String, val minuteTokens: Int, val minuteRequests: Int,
                         val dayTokens: Int, val dayRequests: Int, val unknownUsage: Int, val note: String,
                         val ledgerBroken: Boolean = false)
+
+    /**
+     * What the router needs to judge one provider before a call: its published limit, the spend
+     * in both windows, and how much of a learned cooldown is left. Read-only; the ledger is
+     * pruned exactly as an admission would prune it.
+     */
+    data class Quota(
+        val provider: String,
+        val limit: Limit,
+        val minuteTokens: Int,
+        val minuteRequests: Int,
+        val dayTokens: Int,
+        val dayRequests: Int,
+        val coolingRemainingMillis: Long,
+        val ineligible: String? = null
+    )
 
     sealed class Outcome {
         data class Managed(val reservation: Reservation) : Outcome()
@@ -128,6 +146,9 @@ internal class FreeModelAdmission(
     val durable: Boolean get() = store !== DurableTextStore.None
 
     /** Resolves the provider a selected profile would talk to. Never mutates the profile. */
+    /** Resolves the provider a selected profile would talk to. Never mutates the profile. */
+    fun routeOf(profile: AiModelSelection.Profile): Route = route(profile.id, profile.url, profile.model)
+
     fun route(profileId: String, url: String, model: String): Route {
         if (profileId == AiModelSelection.LEGACY || profileId == AiModelSelection.CHATGPT_PLAN)
             return unmanaged(profileId)
@@ -139,7 +160,8 @@ internal class FreeModelAdmission(
             // Google models, so the `:free` suffix admits it, and a provider's own catalog can
             // add one at any time. The model itself is therefore checked before the provider.
             if (modelSupplyChainBlocked(name)) return Route(provider.id, Kind.BLOCKED, null,
-                "비중국계 AI 공급망 원칙에 따라 이 모델은 실행하지 않습니다 · 비중국계 모델을 선택하세요")
+                "비중국계 AI 공급망 원칙에 따라 이 모델은 실행하지 않습니다 · 비중국계 모델을 선택하세요",
+                supplyChainBlocked = true)
             return if (provider.accepts(name))
                 Route(provider.id, Kind.FREE, provider.limit, provider.note,
                     provider.answerCeiling, provider.outputCapParam)
@@ -147,7 +169,7 @@ internal class FreeModelAdmission(
                 "이 무료 공급자에서는 무료 모델만 실행합니다. 유료 모델은 0원 원칙상 호출하지 않습니다")
         }
         if (supplyChainBlocked(host)) return Route("blocked", Kind.BLOCKED, null,
-            "비중국계 AI 공급망 원칙에 따라 $host 주소는 실행하지 않습니다")
+            "비중국계 AI 공급망 원칙에 따라 $host 주소는 실행하지 않습니다", supplyChainBlocked = true)
         return unmanaged(host)
     }
 
@@ -331,6 +353,28 @@ internal class FreeModelAdmission(
         Snapshot(provider, minuteTokens, minuteRequests, dayTokens, dayRequests,
             usageUnknown[provider] ?: 0, providers.values.firstOrNull { it.id == provider }?.note.orEmpty(),
             ledgerBroken)
+    }
+
+    /**
+     * The free-budget state of [provider] before a call, or null when this policy does not manage
+     * it. A provider the ledger has failed closed on reports that state rather than an empty one.
+     */
+    fun quota(provider: String): Quota? = synchronized(lock) {
+        val row = providers.values.firstOrNull { it.id == provider } ?: return null
+        val now = clock()
+        val ledger = ledgers.getOrPut(provider) { ArrayDeque() }
+        prune(ledger, now)
+        var minuteTokens = 0
+        var minuteRequests = 0
+        var dayTokens = 0
+        var dayRequests = 0
+        for (charge in ledger) {
+            if (charge.at > now - MINUTE) { minuteTokens += charge.tokens; minuteRequests += charge.requests }
+            if (charge.at > now - DAY) { dayTokens += charge.tokens; dayRequests += charge.requests }
+        }
+        val cooling = (coolingUntil[provider] ?: 0L).let { if (it > now) it - now else 0L }
+        Quota(provider, row.limit, minuteTokens, minuteRequests, dayTokens, dayRequests, cooling,
+            if (ledgerBroken) "ledger" else ineligible[provider])
     }
 
     /**
