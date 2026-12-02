@@ -55,8 +55,10 @@ private fun realtimeCaptionStatus(s: CompanionState): Status = when {
     s.mediaCaption.phase == MediaCapturePhase.STOPPING -> status(Phase.BUSY, "종료 중")
     s.realtimeCaptionActive && s.mediaCaption.busy -> when {
         s.mediaCaption.heardNonzero -> status(Phase.ACTIVE, "재생음 감지됨")
-        s.mediaCaption.samples > 0 -> status(Phase.WAITING, "PCM 수신 · 무음")
-        else -> status(Phase.WAITING, "재생음 수신 대기")
+        // The capture session still owns resources and must remain visible in
+        // the running filter, even when it has not received audible samples.
+        s.mediaCaption.samples > 0 -> status(Phase.BUSY, "PCM 수신 · 무음")
+        else -> status(Phase.BUSY, "재생음 수신 대기")
     }
     s.realtimeCaptionActive && s.glasses.session?.nativePaused == true -> status(Phase.WAITING, "일시정지")
     s.realtimeCaptionActive -> status(Phase.ACTIVE, "자막 세션 작동 중")
@@ -165,7 +167,10 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
             s.realtimeCaptionActive -> s.realtimeCaptionLabel
             caption.phase == Phase.ERROR -> s.mediaCaption.detail
             else -> "안경 마이크·YouTube·재생음 / 원문·번역"
-        }, if (caption.phase == Phase.ERROR || s.mediaCaption.busy) "caption-media-start" else "captions")
+        }, if (caption.phase == Phase.ERROR || s.mediaCaption.busy) "caption-media-start" else "captions",
+            needsAction = s.realtimeCaptionActive && s.mediaCaption.busy &&
+                s.mediaCaption.phase != MediaCapturePhase.STOPPING && !s.mediaCaption.heardNonzero &&
+                s.mediaCaption.samples >= 80_000)
         val selectedNav = s.navigationEntries.firstOrNull { it.key == s.glasses.navigation.key }
         addRow("번역·도구", "길 안내", when {
             s.navigationSwitchPending -> status(Phase.BUSY, "기록 종료·전환 대기")
@@ -328,7 +333,7 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
                 val s = model.state
                 if(s.conversation.running || s.alwaysOnResumePending)
                     ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !s.conversation.stopping) { Text(if(s.conversation.reprocessing) "재전사 중지" else "기록 중지") }
-                if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.mediaCaption.phase != MediaCapturePhase.STOPPING) { Text("실시간 자막 종료") }
+                if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.mediaCaption.phase != MediaCapturePhase.STOPPING) { Text(if (s.mediaCaption.phase == MediaCapturePhase.STOPPING) "자막 종료 중…" else "실시간 자막 종료") }
                 if(s.wakeActive || s.wakePending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("호출 중지") }
                 if(s.speechPlaying) ToolOutlinedButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 출력 중지") }
             }
