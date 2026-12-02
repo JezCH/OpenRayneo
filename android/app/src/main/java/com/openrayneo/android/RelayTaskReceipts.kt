@@ -116,6 +116,44 @@ internal class RelayTaskReceipts(
     }
 
     /**
+     * What the outbox vocabulary may say about [id] from the receipt alone, or null when this relay
+     * never recorded it. Used when the outbox no longer holds the row: the receipt is the only
+     * record left, and "cancelled" would be a claim the phone cannot make about a claim it lost.
+     * A claim without an answer is `unknown`, exactly as after a restart.
+     */
+    fun outboxState(id: String): String? {
+        val receipt = book.receipt(id) ?: return null
+        if (receipt.executor != EXECUTOR) return null
+        return when (receipt.execution) {
+            TaskReceiptBook.Execution.QUEUED, TaskReceiptBook.Execution.WAITING_DEVICE,
+            TaskReceiptBook.Execution.WAITING_APPROVAL, TaskReceiptBook.Execution.WAITING_QUOTA ->
+                RelayOutboxPolicy.QUEUED
+            TaskReceiptBook.Execution.LEASED, TaskReceiptBook.Execution.RUNNING,
+            TaskReceiptBook.Execution.OUTCOME_UNKNOWN -> RelayOutboxPolicy.UNKNOWN
+            TaskReceiptBook.Execution.COMPLETED -> RelayOutboxPolicy.COMPLETED
+            TaskReceiptBook.Execution.FAILED -> RelayOutboxPolicy.FAILED
+            TaskReceiptBook.Execution.CANCELLED -> RelayOutboxPolicy.CANCELLED
+        }
+    }
+
+    /**
+     * Settles a report for a task the outbox no longer holds. Null when the receipt took it; a fixed
+     * code when it may not. Only a claim this relay recorded and that has no outcome yet can be
+     * ended, and nothing is executed or re-queued: the receipt records the end of the same task.
+     */
+    fun settleLate(id: String, completed: Boolean): String? {
+        val receipt = book.receipt(id) ?: return "unknown-task"
+        if (receipt.executor != EXECUTOR) return "unknown-task"
+        val current = outboxState(id) ?: return "unknown-task"
+        val reported = if (completed) RelayOutboxPolicy.COMPLETED else RelayOutboxPolicy.FAILED
+        if (!RelayOutboxPolicy.acceptsUpdate(current, reported)) return "terminal"
+        if (completed) this.completed(id) else failed(id)
+        val settled = book.receipt(id)?.execution
+        return if (settled == TaskReceiptBook.Execution.COMPLETED || settled == TaskReceiptBook.Execution.FAILED)
+            null else "order"
+    }
+
+    /**
      * Restart sweep, run once before the outbox is restored. A task the Agent had taken becomes
      * unknown; a task still queued stays queued because nothing has run yet and the outbox may
      * still offer it inside its short window. A finished or unknown receipt is left alone.

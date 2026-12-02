@@ -140,10 +140,20 @@ internal class ToolTaskReceipts(
         else TaskReceiptBook.Execution.CANCELLED)
     }
 
-    /** The caller fetched a finished receipt: the answer reached it. */
+    /**
+     * The answer actually left the app for the caller. Called after the response was written, not
+     * while it is being built: a response the client never received, or a state readback of a task
+     * that is still running, is not a delivery.
+     *
+     * A tool that answered was [TaskReceiptBook.Delivery.ACCEPTED] (accepted for delivery to the
+     * caller), which is not the same as the caller having it; that state settles here too. A
+     * delivery the device refused ([TaskReceiptBook.Delivery.FAILED]) still learns that the receipt
+     * was read back, so it settles as well; the refusal itself stays in the verification axis.
+     */
     fun noteDelivered(id: String): Row? {
         val current = book.receipt(id) ?: return null
-        if (current.delivery == TaskReceiptBook.Delivery.PENDING)
+        if (current.delivery != TaskReceiptBook.Delivery.DELIVERED &&
+            current.delivery != TaskReceiptBook.Delivery.EXPIRED)
             book.transition(id, delivery = TaskReceiptBook.Delivery.DELIVERED)
         return row(book.receipt(id) ?: current)
     }
@@ -225,6 +235,27 @@ internal class ToolTaskReceipts(
                 if (result.optBoolean("queued")) TaskReceiptBook.Delivery.ACCEPTED
                 else TaskReceiptBook.Delivery.FAILED
             else -> TaskReceiptBook.Delivery.ACCEPTED
+        }
+    }
+}
+
+/**
+ * B4: the two names one tool call has — the id the caller is answered with, and the key its
+ * durable receipt is stored under.
+ *
+ * They must be the same name. The caller keeps no other handle than the id in the first answer, so
+ * a lookup, a cancel, an approval review or a retry after a restart can only find the recorded task
+ * if that id is the receipt's key. A recorded call therefore answers to its key; only a call with
+ * no receipt at all — a repeatable read the caller gave no request id to — keeps a fresh id, because
+ * there is nothing to find later.
+ */
+internal data class ToolTaskIdentity(val id: String, val receiptId: String?) {
+    companion object {
+        /** [fresh] is minted once per submission and reused for both names when the call is recorded. */
+        fun of(requestId: String, recorded: Boolean, fresh: String): ToolTaskIdentity = when {
+            !recorded -> ToolTaskIdentity(fresh, null)
+            requestId.isBlank() -> ToolTaskIdentity(fresh, fresh)
+            else -> ToolTaskIdentity(requestId, requestId)
         }
     }
 }

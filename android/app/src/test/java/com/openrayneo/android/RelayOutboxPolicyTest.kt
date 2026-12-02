@@ -67,4 +67,21 @@ class RelayOutboxPolicyTest {
         assertFalse(RelayOutboxPolicy.outstanding(RelayOutboxPolicy.UNKNOWN))
         assertFalse(RelayOutboxPolicy.outstanding(RelayOutboxPolicy.CANCELLED))
     }
+
+    @Test fun theFinishedTrimNeverForgetsAnUnresolvedClaim() {
+        // The trim keeps the newest 64 finished rows. A claim the Agent took has no answer yet and
+        // must not be among what it may drop: that is how a real completion used to be lost.
+        assertFalse("미확정(unknown)은 정리 대상이 아니다",
+            RelayOutboxPolicy.forgettable(RelayOutboxPolicy.UNKNOWN, delivered = false))
+        assertFalse(RelayOutboxPolicy.forgettable(RelayOutboxPolicy.QUEUED, delivered = false))
+        assertFalse(RelayOutboxPolicy.forgettable(RelayOutboxPolicy.RUNNING, delivered = false))
+    }
+
+    @Test fun aCompletedRowIsForgottenOnlyAfterItsAnswerWasHandedOver() {
+        assertFalse("아직 전달되지 않은 답은 유일한 사본이다",
+            RelayOutboxPolicy.forgettable(RelayOutboxPolicy.COMPLETED, delivered = false))
+        assertTrue(RelayOutboxPolicy.forgettable(RelayOutboxPolicy.COMPLETED, delivered = true))
+        assertTrue(RelayOutboxPolicy.forgettable(RelayOutboxPolicy.FAILED, delivered = false))
+        assertTrue(RelayOutboxPolicy.forgettable(RelayOutboxPolicy.CANCELLED, delivered = false))
+    }
 }

@@ -53,4 +53,18 @@ internal object RelayOutboxPolicy {
 
     /** Work the phone is still waiting on. An unknown outcome is not outstanding work. */
     fun outstanding(state: String): Boolean = state == QUEUED || state == RUNNING
+
+    /**
+     * Whether a finished row may be forgotten to keep the outbox small.
+     *
+     * The outbox trims its oldest finished rows once it holds more than it keeps. A row whose
+     * answer never reached the caller is the only copy of that answer, so it stays. A claim without
+     * an outcome (`unknown`) always stays: the Agent can still report how it ended, and dropping the
+     * row is what made a real completion arrive as "cancelled" once it was gone.
+     */
+    fun forgettable(state: String, delivered: Boolean): Boolean = when (state) {
+        COMPLETED -> delivered
+        FAILED, CANCELLED -> true
+        else -> false
+    }
 }
