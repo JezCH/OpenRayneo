@@ -63,6 +63,9 @@ internal class GlassesDisplay(
     private var settled = false
     private var writing = false
     private var failed = false
+    // Keep the exact subtitle SID alive during a locally requested close. A
+    // successful socket write is not a peer terminal event.
+    private var closingSubtitle = false
     private var navigationFrameSent = false
     private var sequence = 0x4000
     private val pending = PendingDisplayContent()
@@ -123,7 +126,7 @@ internal class GlassesDisplay(
 
     fun update(id: Long, content: PageContent) {
         val active = session ?: return
-        if (active.id != id || failed) return
+        if (active.id != id || failed || closingSubtitle) return
         validate(active.mode, content)
         if (pending.offer(content, retainFinal = active.nativeSubtitle != null && !nativePaused))
             diagnostic("subtitle-final-retained")
@@ -141,14 +144,28 @@ internal class GlassesDisplay(
         }
         val active = session ?: return
         val receivingGeneration = generation
-        if (frame.protocol != protocol(active) || sid == null || failed) return
+        if (frame.protocol != protocol(active) || sid == null || (failed && !closingSubtitle)) return
         val message = ProtocolCodec.message(frame.payload)
         val json = message.json?.let(::JSONObject) ?: return
         if (json.optString("sid") != sid) {
+            if (message.type == 3) diagnostic("peer-control ignored: session mismatch source=$source")
             if (message.type == 4 && !unmatchedAudioReported) {
                 unmatchedAudioReported = true
                 report("수신: $source 오디오 패킷이지만 세션이 일치하지 않아 디코더로 보내지 않음")
                 diagnostic("audio discarded: session mismatch source=$source")
+            }
+            return
+        }
+        if (closingSubtitle) {
+            // Only a matching, terminal peer control confirms this close.
+            // Pause/resume, weak network, audio and text cannot complete it.
+            if (message.type == 3) {
+                val reason = json.optInt("reason_code", -1)
+                if (reason in 1..7 || reason in setOf(10, 11, 14)) {
+                    diagnostic("subtitle-close peer-terminal reason=$reason source=$source")
+                    reset()
+                    signal(active.id, PageSignal.Closed())
+                }
             }
             return
         }
@@ -272,7 +289,7 @@ internal class GlassesDisplay(
     }
 
     private fun flush() {
-        if (!accepted || !settled || writing || failed || nativePaused) return
+        if (!accepted || !settled || writing || failed || nativePaused || closingSubtitle) return
         val id = sid ?: return
         val active = session ?: return
         // A retained duplicate or blank must not strand a newer queued update.
@@ -304,6 +321,31 @@ internal class GlassesDisplay(
     fun stop(token: Long) {
         val active = session; val id = sid
         if (active == null || active.id != token || id == null) { signal(token, PageSignal.Closed()); return }
+        if (closingSubtitle) return
+        if (active.nativeSubtitle != null) {
+            // Invalidate old asynchronous writes immediately, but keep the SID
+            // for receive(). The coordinator already owns a bounded close timer.
+            // Its timeout resets this executor and blocks automatic continuation.
+            generation++
+            closingSubtitle = true
+            cancel(timeout); cancel(settle)
+            discardEarlyAudio()
+            pending.clear()
+            audioAccepted = false; accepted = false; settled = false; writing = false
+            val closingGeneration = generation
+            diagnostic("subtitle-close awaiting-peer")
+            send(0x13, 3, JSONObject().put("sid", id)
+                .put("reason_code", 10).put("text", "")) { result ->
+                if (generation != closingGeneration || sid != id || !closingSubtitle) return@send
+                if (result.isFailure) {
+                    reset()
+                    signal(token, PageSignal.Closed("닫기 명령 전송 실패: ${result.exceptionOrNull()?.message}"))
+                } else {
+                    diagnostic("subtitle-close write-only; peer-terminal pending")
+                }
+            }
+            return
+        }
         reset()
         val closingGeneration = generation
         send(protocol(active), 3, JSONObject().put("sid", id)
@@ -323,7 +365,7 @@ internal class GlassesDisplay(
         cancel(timeout); cancel(settle)
         session = null; sid = null; audioAccepted = false; accepted = false; settled = false; writing = false; failed = false
         navigationFrameSent = false; pending.clear(); lastWritten = null
-        nativePaused = false
+        nativePaused = false; closingSubtitle = false
         discardEarlyAudio()
         recentAudioSequences.clear(); audioReported = false; unmatchedAudioReported = false
     }
