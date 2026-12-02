@@ -27,6 +27,9 @@ internal class RelayTaskReceipts(
     private val book: TaskReceiptBook,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
+    /** A process that failed to initialize its file-backed book must not admit durable work. */
+    val durable: Boolean get() = book.durable
+
     sealed class Admission {
         data class New(val id: String) : Admission()
         data class Existing(val execution: TaskReceiptBook.Execution) : Admission()
