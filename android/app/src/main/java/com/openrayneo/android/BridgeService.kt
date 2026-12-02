@@ -4116,11 +4116,12 @@ internal class BridgeService : Service() {
         dispatch(GlassesEvent.CancelAnswer(source))
     }
     private fun nativeIdentity(reset: Boolean = false): JSONObject {
-        val config = settings.read()
-        var changed = false
-        if (config.optString("phoneInstanceId").isBlank()) { config.put("phoneInstanceId", java.util.UUID.randomUUID().toString()); changed = true }
-        if (reset || config.optString("nativeConversationKey").isBlank()) { config.put("nativeConversationKey", java.util.UUID.randomUUID().toString()); changed = true }
-        if (changed) settings.save(config)
+        val config = settings.editStored { current ->
+            if (current.optString("phoneInstanceId").isBlank())
+                current.put("phoneInstanceId", java.util.UUID.randomUUID().toString())
+            if (reset || current.optString("nativeConversationKey").isBlank())
+                current.put("nativeConversationKey", java.util.UUID.randomUUID().toString())
+        }
         return JSONObject().put("phoneId", config.getString("phoneInstanceId")).put("conversationKey", config.getString("nativeConversationKey"))
     }
     fun newMobileConversation() {

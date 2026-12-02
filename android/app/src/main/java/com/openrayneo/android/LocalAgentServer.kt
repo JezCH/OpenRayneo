@@ -263,13 +263,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     fun start() {
         check(Looper.myLooper() == Looper.getMainLooper())
         if (socket != null) return
-        val config = settings.read()
-        check(AiModelSelection.legacy(config)) { "현재 모델은 직접 연결 방식입니다" }
-        token = config.optString("localAgentToken").ifBlank {
-            Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP or Base64.URL_SAFE).also {
-                config.put("localAgentToken", it); settings.save(config)
-            }
+        val config = settings.editStored { current ->
+            check(AiModelSelection.legacy(current)) { "현재 모델은 직접 연결 방식입니다" }
+            if (current.optString("localAgentToken").isBlank())
+                current.put("localAgentToken", Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) },
+                    Base64.NO_WRAP or Base64.URL_SAFE))
         }
+        token = config.getString("localAgentToken")
         val port = config.optInt("localAgentPort", 8766)
         val server = try {
             require(port in 1024..65535) { "로컬 포트 범위 오류" }
@@ -280,8 +280,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             changed()
             throw error
         }
-        try { config.put("localAgentEnabled", true); settings.save(config) }
-        catch (error: Exception) { server.close(); token = ""; throw error }
+        try {
+            settings.editStored { current ->
+                check(AiModelSelection.legacy(current) && current.optString("localAgentToken") == token &&
+                    current.optInt("localAgentPort", 8766) == port) { "AI 연결 설정이 변경되었습니다 · 다시 연결하세요" }
+                current.put("localAgentEnabled", true)
+            }
+        } catch (error: Exception) { server.close(); token = ""; throw error }
         socket = server
         state = AgentServerState(true, server.localPort, "로컬에서만 수신 · 요청에는 전용 Bearer 토큰 필요"); changed()
         network.execute {
@@ -292,14 +297,14 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         }
     }
     fun stop(persistSetting: Boolean = true) {
-        if (persistSetting) { val config = settings.read(); config.put("localAgentEnabled", false); settings.save(config) }
+        if (persistSetting) settings.editStored { it.put("localAgentEnabled", false) }
         socket?.close(); socket = null; token = ""
         main.removeCallbacks(pollExpiry)
         clients.forEach { it.close() }; clients.clear()
         cancelOutstanding("Agent 연결 종료 또는 토큰 변경"); tasks.clear()
         state = AgentServerState(); changed()
     }
-    fun rotate() { stop(); val config = settings.read(); config.remove("localAgentToken"); settings.save(config); start() }
+    fun rotate() { stop(); settings.editStored { it.remove("localAgentToken") }; start() }
     private fun handle(client: Socket, owner: ServerSocket) = client.use { connection ->
         connection.soTimeout = 5_000
         var code = 200

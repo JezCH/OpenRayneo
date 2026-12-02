@@ -738,8 +738,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
 
     fun saveConfig(values: Map<String, String>) = attempt {
         check(!state.migration.busy || !values.containsKey("memoryAutoSummary") || !SummaryDispatchPolicy.autoEnabled(values.getValue("memoryAutoSummary"))) { "기록 이전 중에는 자동 요약을 켤 수 없습니다" }
-        val stored = settings.readStored()
-        val old = settings.effective(stored)
+        val baseline = settings.readStored()
+        val stored = JSONObject(baseline.toString())
+        val old = settings.effective(baseline)
         values.forEach { (key, value) -> stored.put(key, value.trim()) }
         val updated = settings.effective(stored)
         if (values.keys.any { it in setOf("wakePhrases", "wakeSeconds", "wakeFollowSeconds") }) {
@@ -772,10 +773,30 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         if (computerChanged) { updated.remove("codexThread"); stored.remove("codexThread") }
         updated.remove("amapKey"); stored.remove("amapKey")
         updated.remove("amapConsent"); stored.remove("amapConsent")
+        // Validation can consult service state, so keep it outside the settings lock.
+        // Commit just the requested keys against the latest stored document, never a stale
+        // whole snapshot. Refuse a concurrent change to the fields used by validation.
+        val checkedKeys = values.keys.toMutableSet()
+        if (checkedKeys.any { it in setOf("wakePhrases", "wakeSeconds", "wakeFollowSeconds") })
+            checkedKeys.addAll(setOf("wakePhrases", "wakeSeconds", "wakeFollowSeconds"))
+        if (checkedKeys.any { it in setOf(AiModelSelection.KEY, AiModelSelection.PROFILES) })
+            checkedKeys.addAll(setOf(AiModelSelection.KEY, AiModelSelection.PROFILES))
+        if (checkedKeys.any { it in setOf("codexUrl", "codexToken", "codexCwd") })
+            checkedKeys.addAll(setOf("codexUrl", "codexToken", "codexCwd"))
+        val committed = settings.effective(settings.editStored { current ->
+            check(checkedKeys.all { key ->
+                current.has(key) == baseline.has(key) &&
+                    current.opt(key)?.toString() == baseline.opt(key)?.toString()
+            }) { "설정이 다른 작업에서 변경되었습니다 · 다시 열어 확인하세요" }
+            values.forEach { (key, value) -> current.put(key, value.trim()) }
+            if (computerChanged) current.remove("codexThread")
+            current.remove("amapKey"); current.remove("amapConsent")
+        })
+        config = committed
+        // Only clear the old conversation after the configuration change is saved.
         if (mobileChanged) {
             if (bridge != null) service().clearAgent() else ChatContinuityStore.open(context).clear()
         }
-        settings.save(stored)
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
         if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
         if (old.optString("fastRealtimeHints") != updated.optString("fastRealtimeHints")) bridge?.cancelRealtimeStream()
@@ -785,10 +806,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             bridge?.closeCodex()
             computerHistory = emptyList()
         }
-        config = updated
         if (selectionChanged) bridge?.aiModelChanged()
         bridge?.conversations?.configurationChanged()
-        bridge?.let { LocalModels.keepResident(it, updated) }
+        bridge?.let { LocalModels.keepResident(it, committed) }
         resetFormDrafts()
         notice = "설정이 암호화되어 저장됨"
     }
