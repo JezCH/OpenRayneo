@@ -38,7 +38,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private val taskReceipts: ToolTaskReceipts) {
     data class Review(val id: String, val name: String, val arguments: String, val expiresAt: Long)
     data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long,
-        val kind: AiWorkQueuePolicy.Kind = AiWorkQueuePolicy.Kind.HISTORY, val canCancelRemaining: Boolean = false)
+        val kind: AiWorkQueuePolicy.Kind = AiWorkQueuePolicy.Kind.HISTORY, val canCancelRemaining: Boolean = false,
+        val origin: String = "기기 도구")
     private data class Task(val name: String, val args: JSONObject, val approval: Boolean,
         /** The id the caller was answered with; equal to [receiptId] whenever the call is recorded. */
         val id: String = UUID.randomUUID().toString(), val createdAt: Long = System.currentTimeMillis(),
@@ -91,7 +92,32 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
                     else row.detail, row.createdAt, kind)
             }
-        return AiWorkQueuePolicy.visible(live + durable, { it.kind }, { it.createdAt })
+        // Read the separate relay book too, without exposing its fingerprint,
+        // question, result, or an unverified per-task remote cancel action.
+        val relay = AgentRelayReceipts.current().rows(Int.MAX_VALUE).map { row ->
+            val execution = row.execution
+            val status = when (execution) {
+                TaskReceiptBook.Execution.QUEUED -> "접수 기록 · Agent 수신 미확인"
+                TaskReceiptBook.Execution.LEASED, TaskReceiptBook.Execution.RUNNING -> "Agent 수신 기록 · 완료 미확인"
+                TaskReceiptBook.Execution.WAITING_APPROVAL -> "승인 대기 기록"
+                TaskReceiptBook.Execution.WAITING_DEVICE, TaskReceiptBook.Execution.WAITING_QUOTA -> "대기 기록"
+                TaskReceiptBook.Execution.COMPLETED -> "Agent 완료 보고 · 실제 효과 별도 확인"
+                TaskReceiptBook.Execution.FAILED -> "Agent 실패 보고"
+                TaskReceiptBook.Execution.CANCELLED -> "취소 기록 · 미실행"
+                TaskReceiptBook.Execution.OUTCOME_UNKNOWN -> "결과 미확인"
+            }
+            val attention = !execution.terminal
+            val detail = when {
+                execution == TaskReceiptBook.Execution.OUTCOME_UNKNOWN -> "이미 실행된 작업일 수 있습니다. 결과를 재조회하세요. 자동 재실행하지 않습니다."
+                attention -> "요청 영수증 기준 · 현재 원격 실행 제어는 확인되지 않았습니다."
+                row.delivery != TaskReceiptBook.Delivery.DELIVERED && execution == TaskReceiptBook.Execution.COMPLETED -> "완료 보고 기록 · 답변 전달 미확인"
+                else -> ""
+            }
+            Receipt(row.taskId, "외부 Agent 요청", status, detail, row.createdAt,
+                if (attention) AiWorkQueuePolicy.Kind.ATTENTION else AiWorkQueuePolicy.Kind.HISTORY,
+                origin = "외부 Agent")
+        }
+        return AiWorkQueuePolicy.visible(live + durable + relay, { it.kind }, { it.createdAt })
     }
     private fun statusOf(screen: TaskReceiptBook.Screen) = when (screen) {
         TaskReceiptBook.Screen.SUBMITTED -> "접수"
