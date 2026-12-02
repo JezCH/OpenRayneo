@@ -92,7 +92,9 @@ internal class GlassesRequests(private val main: Handler,
             val sender = if (overBle) writeBle else write
             try {
                 val frame = ProtocolCodec.display(protocol, sequence++ and 65535, type, body?.toString().orEmpty(),
-                    if (protocol == 0x0e || protocol == 0x09) byteArrayOf() else null)
+                    // Official Launcher captures include protobuf field 4 as
+                    // an explicit empty binary value for these weather commands.
+                    if (protocol == 0x0e || protocol == 0x09 || weatherCommand != null) byteArrayOf() else null)
                 if (!window.valid(generation)) {
                     trace(operation, "cancel-before-send", "reason=expired-or-link-or-permission")
                     operation.error = IllegalStateException("기기 요청이 만료되거나 연결·권한이 변경되어 전송되지 않음")
