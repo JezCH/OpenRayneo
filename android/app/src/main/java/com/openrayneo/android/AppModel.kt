@@ -877,12 +877,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun sendMemoryQuestion(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String> = emptyMap()): Boolean {
+    fun sendMemoryQuestion(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String>,
+        topicId: String?, consent: MemoryConsentPolicy.Consent): Boolean {
         var submitted = false
         attempt {
             val old = ChatRecord(state.phoneQuestion, state.phoneAnswer)
             val oldWasEphemeral = state.phoneEphemeral
-            service().submitMemoryQuestion(question.trim(), selected, profile)
+            service().submitMemoryQuestion(question.trim(), selected, profile, topicId, consent)
             if (old.question.isNotBlank() && !oldWasEphemeral) phoneHistory = (phoneHistory + old).takeLast(30)
             phoneDraft = ""
             submitted = true

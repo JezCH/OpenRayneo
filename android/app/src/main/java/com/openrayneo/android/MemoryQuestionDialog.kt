@@ -21,7 +21,7 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
     var selected by remember { mutableStateOf(setOf<Int>()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var confirmed by remember { mutableStateOf(false) }
+    var consent by remember { mutableStateOf<MemoryConsentPolicy.Consent?>(null) }
     var suggested by remember { mutableStateOf(autoSuggest) }
     val context = LocalContext.current.applicationContext
     val topics = remember(context) { runCatching { TopicStore(context).read() } }
@@ -30,10 +30,13 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
     var profileKeys by remember { mutableStateOf(setOf<String>()) }
     val pickedProfile = profile.getOrDefault(emptyMap()).filterKeys { it in profileKeys }
     val config = model.config
+    val target = remember(config, model.subscriptionInfo, model.subscriptionBusy, model.state.available, model.state.agentServer) {
+        if (model.state.available && !model.subscriptionBusy) runCatching { model.service().memoryConsentTarget() }.getOrNull() else null
+    }
     val days = config.optString("memorySuggestionDays").toIntOrNull()?.takeIf { it in AutomaticMemoryPolicy.days } ?: 30
     val limit = config.optString("memorySuggestionLimit").toIntOrNull()?.takeIf { it in AutomaticMemoryPolicy.limits } ?: 3
     fun suggest() {
-        busy = true; error = ""; result = null; selected = emptySet(); confirmed = false; suggested = true
+        busy = true; error = ""; result = null; selected = emptySet(); consent = null; suggested = true
         try {
             model.service().suggestQuestionMemory(question, topicId) { value ->
                 busy = false
@@ -44,14 +47,16 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
     LaunchedEffect(autoSuggest) { if (autoSuggest && question.isNotBlank()) suggest() }
     val current = result
     val hits = current?.hits.orEmpty()
+    val chosen = MemoryReferencePolicy.Result(hits.filterIndexed { index, _ -> index in selected }, false)
+    val confirmed = consent?.target == target && consent != null && target != null
     val enabled = !busy && model.state.available && !model.state.phoneRunning && !model.state.migration.busy && model.aiReady
     AlertDialog(onDismissRequest = dismiss, title = { Text("기억을 참고한 질문") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OpticalPanel {
                     Text("이번 질문", style = MaterialTheme.typography.titleMedium)
-                    Note("전송 대상: " + AiModelSelection.label(config) + " · " + selectedAiStatus(model).label)
-                OutlinedTextField(question, { question = it.take(2000); confirmed = false; if (suggested) { result = null; selected = emptySet() } }, Modifier.fillMaxWidth(),
+                    Note("전송 대상: " + (target?.label ?: "연결 대상 확인 필요") + " · " + selectedAiStatus(model).label)
+                OutlinedTextField(question, { question = it.take(2000); consent = null; if (suggested) { result = null; selected = emptySet() } }, Modifier.fillMaxWidth(),
                     label = { Text("AI에게 할 질문") }, enabled = !busy, minLines = 2, maxLines = 5)
                 if (autoSuggest) TextButton(enabled = enabled && question.isNotBlank(), onClick = {
                     model.phoneDraft = question
@@ -69,17 +74,17 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         (listOf(null to "전체") + topics.getOrDefault(emptyList()).map { it.id to it.title }).forEach { (id, title) ->
                             FilterChip(selected = topicId == id, onClick = {
-                                topicId = id; result = null; selected = emptySet(); confirmed = false
+                                topicId = id; result = null; selected = emptySet(); consent = null
                             }, label = { Text(title) }, enabled = !busy)
                         }
                     }
                     Note("선택한 주제에 직접 연결된 기록만 검색합니다. 주제 이름은 자동 전송하지 않습니다.")
                 }
                 ToolOutlinedButton(onClick = { suggest() }, enabled = !busy && question.isNotBlank() && !model.state.migration.busy) { Text("질문에 맞는 기억 추천") }
-                OutlinedTextField(query, { query = it.take(160); result = null; selected = emptySet(); confirmed = false; error = "" },
+                OutlinedTextField(query, { query = it.take(160); result = null; selected = emptySet(); consent = null; error = "" },
                     Modifier.fillMaxWidth(), enabled = !busy, singleLine = true, label = { Text("기억 검색어") })
                 ToolOutlinedButton(onClick = {
-                    busy = true; error = ""; result = null; selected = emptySet(); confirmed = false; suggested = false
+                    busy = true; error = ""; result = null; selected = emptySet(); consent = null; suggested = false
                     try {
                         model.service().searchQuestionMemory(query, topicId) { value ->
                             busy = false
@@ -95,8 +100,8 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                     Row(verticalAlignment = Alignment.Top) {
                         Checkbox(index in selected, { checked ->
                             selected = if (checked) selected + index else selected - index
-                            confirmed = false
-                        })
+                            consent = null
+                        }, enabled = !busy)
                         Column(Modifier.weight(1f)) {
                             Text(java.text.SimpleDateFormat("yyyy.MM.dd HH:mm", java.util.Locale.KOREA).format(java.util.Date(hit.source.start)),
                                 style = MaterialTheme.typography.labelMedium)
@@ -116,7 +121,7 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                         Row(verticalAlignment = Alignment.Top) {
                             Checkbox(key in profileKeys, { checked ->
                                 profileKeys = if (checked) profileKeys + key else profileKeys - key
-                                confirmed = false
+                                consent = null
                             }, enabled = !busy)
                             Column(Modifier.weight(1f)) {
                                 Text(when (key) { "about" -> "소개"; "interests" -> "관심 주제"; else -> "답변 선호" })
@@ -129,13 +134,18 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                     OpticalPanel {
                         Text("전송 전 확인", style = MaterialTheme.typography.titleMedium)
                         Row(verticalAlignment = Alignment.Top) {
-                            Checkbox(confirmed, { confirmed = it })
+                            Checkbox(confirmed, { checked ->
+                                consent = null
+                                if (checked && target != null) model.attempt {
+                                    consent = model.service().prepareMemoryConsent(question.trim(), chosen, pickedProfile, topicId, target)
+                                }
+                            }, enabled = enabled && target != null && question.isNotBlank())
                             Column(Modifier.weight(1f)) {
                                 Text("전사 ${selected.size}개 · 개인화 ${pickedProfile.size}개")
-                                Note("선택한 자료 및 질문을 " + AiModelSelection.label(config) + "에 보내는 데 동의합니다.")
+                                Note("선택한 자료 및 질문을 " + (target?.label ?: "확인되지 않은 대상") + "에만 보내는 데 동의합니다.")
                             }
                         }
-                        Note("선택한 AI의 이용량 또는 비용이 발생할 수 있습니다. 휴대폰 일반 대화 목록에는 남기지 않지만 연결 서비스의 기록 정책은 별도입니다.")
+                        Note("선택한 AI의 이용량 또는 비용이 발생할 수 있습니다. 기억 첨부는 다른 저장된 모델로 자동 전환하지 않습니다. 휴대폰 일반 대화 목록에는 남기지 않지만 연결 서비스의 기록 정책은 별도입니다.")
                     }
                 }
             }
@@ -143,9 +153,9 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
         confirmButton = {
             TextButton(enabled = enabled && confirmed && (selected.isNotEmpty() || pickedProfile.isNotEmpty()) && question.isNotBlank(),
                 onClick = {
-                    val found = current ?: MemoryReferencePolicy.Result(emptyList(), false)
-                    val chosen = found.copy(hits = found.hits.filterIndexed { index, _ -> index in selected }, more = false)
-                    if (model.sendMemoryQuestion(question, chosen, pickedProfile)) dismiss()
+                    val approved = consent
+                    if (approved != null && model.sendMemoryQuestion(question, chosen, pickedProfile, topicId, approved)) dismiss()
+                    else consent = null
                 }) { Text("선택한 기억으로 질문") }
         },
         dismissButton = { TextButton(onClick = dismiss) { Text("취소") } })

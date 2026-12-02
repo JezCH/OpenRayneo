@@ -27,11 +27,13 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     var ephemeral = false; private set
     var memoryAttachmentTrace: MemoryAttachmentTrace? = null; private set
     val harness = DshRelay(main, repository, restored, settings::read, tool) { message -> if (running) { status = message; changed() } }
-    fun submit(text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = true, references: JSONObject? = null) {
+    fun submit(text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = true, references: JSONObject? = null,
+        memoryAllowed: (() -> Boolean)? = null) {
         check(!running) { "답변을 기다리거나 먼저 중지하세요" }
         // Restricted requests must not enter a durable tool-executing session.
         check(retainHistory || !allowTools) { "기록 없는 작업 실행은 지원하지 않습니다. 질문 전용을 사용하세요" }
-        check(references == null || (!allowTools && !retainHistory)) { "기억 첨부는 질문 전용 요청에서만 지원합니다" }
+        check(references == null || (!allowTools && !retainHistory && memoryAllowed != null)) { "기억 첨부는 현재 동의가 있는 질문 전용 요청에서만 지원합니다" }
+        check(memoryAllowed == null || memoryAllowed()) { "기억 전송 동의 또는 원본 상태가 변경되었습니다" }
         val directTools = allowTools && retainHistory && !AiModelSelection.legacy(settings.read())
         val ordinaryChat = (!allowTools || directTools) && retainHistory
         val continuityTicket = if (ordinaryChat) continuity.ticket(text) else null
@@ -63,7 +65,8 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         }
         try { requestId = harness.submit(text, policy, kind = kind, input = input,
             hintLifetimeMs = if (kind == "task") 0L else if (ordinaryChat) CHAT_TIMEOUT_MS else ProactiveHintPolicy.MAX_AGE_MS,
-            automaticContext = auto, toolPermission = if (directTools) ({ session == generation && running }) else null) { result ->
+            automaticContext = auto, toolPermission = if (directTools) ({ session == generation && running }) else null,
+            memoryAllowed = memoryAllowed) { result ->
             if (session == generation) {
                 requestId = null; running = false
                 result.fold({ reply ->

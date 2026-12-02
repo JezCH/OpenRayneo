@@ -303,6 +303,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         }
     }
     fun hasOutstanding(): Boolean = tasks.values.any { it.state == "running" }
+    // The listener instance is an opaque identity, not the remote Agent account.
+    fun memoryReceiverIdentity(): Any? = socket?.takeUnless { it.isClosed }
     fun tokenForUser(): String = token
     fun start() {
         check(Looper.myLooper() == Looper.getMainLooper())

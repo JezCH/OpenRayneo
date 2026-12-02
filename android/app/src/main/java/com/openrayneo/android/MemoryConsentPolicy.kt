@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+/** In-memory authorization for one explicit attachment, never a durable grant.
+ * The opaque digest is not a credential or a transport destination. */
+internal object MemoryConsentPolicy {
+    data class Target(val routeDigest: String, val label: String, val receiver: Any? = null,
+                      val accountEpoch: Long = 0) {
+        override fun toString() = "MemoryTarget"
+    }
+    data class Consent(val owner: Any, val target: Target, val topicId: String?, val payloadDigest: String) {
+        override fun toString() = "MemoryConsent"
+    }
+    fun matches(consent: Consent, owner: Any, target: Target?, topicId: String?, payloadDigest: String): Boolean =
+        consent.owner === owner && target != null && consent.target == target &&
+            consent.target.receiver === target.receiver && consent.topicId == topicId &&
+            consent.payloadDigest == payloadDigest
+    // An attachment is authorized for the selected destination, not every saved model.
+    fun allowAlternate(explicitReferences: Boolean, automaticReferences: Boolean): Boolean =
+        !explicitReferences && !automaticReferences
+}
