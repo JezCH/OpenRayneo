@@ -49,6 +49,15 @@ internal object SystemStatusPolicy {
         recovery.unreadable.isNotEmpty() -> Status(Phase.WAITING, "읽기 재시도 " + recovery.unreadable.size + "개")
         else -> Status(Phase.READY, "정상")
     }
+    /** A11 for the Agent outbox: the same one damaged file, on the queue side. */
+    fun outbox(recovery: RelayOutboxRecovery): Status = when {
+        recovery.keyUnavailable -> Status(Phase.ERROR, "키 불일치 · 파일 보존")
+        recovery.quarantined.isNotEmpty() -> Status(Phase.BLOCKED, "손상 " + recovery.quarantined.size + "개 격리")
+        recovery.recovered -> Status(Phase.WAITING, "이전 저장본 복구")
+        recovery.unreadable -> Status(Phase.WAITING, "읽기 재시도")
+        recovery.skippedRows > 0 -> Status(Phase.WAITING, "읽지 못한 작업 " + recovery.skippedRows + "건 보관")
+        else -> Status(Phase.READY, "정상")
+    }
     fun activity(active: Boolean, allowed: Boolean = active): Status =
         if (active) Status(Phase.ACTIVE, "작동 중") else if (allowed) Status(Phase.READY, "켜짐") else Status(Phase.OFF, "꺼짐")
 }

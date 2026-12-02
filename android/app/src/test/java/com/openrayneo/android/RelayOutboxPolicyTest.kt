@@ -77,6 +77,24 @@ class RelayOutboxPolicyTest {
         assertFalse(RelayOutboxPolicy.forgettable(RelayOutboxPolicy.RUNNING, delivered = false))
     }
 
+    @Test fun aRowThatStillHoldsAnOutcomeOrAnAnswerIsNotTrimmedWithTheSettledOnes() {
+        assertTrue(RelayOutboxPolicy.unresolved(RelayOutboxPolicy.UNKNOWN, delivered = false))
+        assertTrue("아직 전달되지 않은 답은 남는 쪽에 속한다",
+            RelayOutboxPolicy.unresolved(RelayOutboxPolicy.COMPLETED, delivered = false))
+        assertFalse(RelayOutboxPolicy.unresolved(RelayOutboxPolicy.COMPLETED, delivered = true))
+        assertFalse(RelayOutboxPolicy.unresolved(RelayOutboxPolicy.FAILED, delivered = false))
+        assertFalse(RelayOutboxPolicy.unresolved(RelayOutboxPolicy.CANCELLED, delivered = false))
+        assertFalse(RelayOutboxPolicy.unresolved(RelayOutboxPolicy.QUEUED, delivered = false))
+        assertFalse(RelayOutboxPolicy.unresolved(RelayOutboxPolicy.RUNNING, delivered = false))
+    }
+
+    @Test fun theUnresolvedWindowIsLargerThanTheSettledOne() {
+        // A lost claim can still come back with an answer, so its row outlives a finished one.
+        assertTrue(RelayOutboxPolicy.KEEP_UNRESOLVED > RelayOutboxPolicy.KEEP_SETTLED)
+        assertTrue(RelayOutboxPolicy.KEEP_SETTLED > 0)
+        assertTrue(RelayOutboxPolicy.KEEP_HINT > 0)
+    }
+
     @Test fun aCompletedRowIsForgottenOnlyAfterItsAnswerWasHandedOver() {
         assertFalse("아직 전달되지 않은 답은 유일한 사본이다",
             RelayOutboxPolicy.forgettable(RelayOutboxPolicy.COMPLETED, delivered = false))
