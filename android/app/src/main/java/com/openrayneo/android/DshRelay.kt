@@ -295,6 +295,23 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 "외부 Agent 처리 결과를 확인할 수 없습니다 · DSH에서 이번 작업을 확인하세요 · 자동으로 다시 실행하지 않습니다")))
         }, remaining)
     }
+    // A refused durable request must not sit at the front of every poll and starve
+    // unrelated questions. No payload was handed over. Keep a recorded claim unknown
+    // if the receipt could not be cancelled; otherwise close the unclaimed request.
+    private fun refuseHandoff(request: Request, reason: String, cancelReceipt: Boolean): JSONObject {
+        if (cancelReceipt) receipts().ended(request.id, executed = false)
+        request.state = if (cancelReceipt)
+            receipts().outboxState(request.id)?.takeUnless { it == RelayOutboxPolicy.QUEUED }
+                ?: RelayOutboxPolicy.CANCELLED
+        else RelayOutboxPolicy.CANCELLED
+        val saved = !recovery.writeBlocked && runCatching { persist() }.isSuccess
+        if (!saved) runCatching { diagnostic("outbox-handoff-refusal-save-failed") }
+        main.post { request.complete(Result.failure(IllegalStateException(reason +
+            if (saved) " · 외부 Agent에 전달하지 않았습니다" else " · 외부 Agent에 전달하지 않았습니다 · 저장 상태를 확인하세요"))) }
+        lock.notifyAll()
+        return JSONObject().put("request", JSONObject.NULL)
+    }
+
     fun next(authorized: () -> Boolean): JSONObject {
         if (!AiModelSelection.legacy(selectedConfig())) return JSONObject().put("request", JSONObject.NULL)
         val deadline = System.currentTimeMillis() + 20_000
@@ -321,7 +338,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 return JSONObject().put("request", JSONObject.NULL)
             }
             if (request.durableTask) {
-                check(!recovery.writeBlocked) { "AI 작업 대기열을 저장할 수 없어 업무를 전달하지 않습니다" }
+                if (recovery.writeBlocked) return refuseHandoff(request,
+                    "AI 작업 대기열을 저장할 수 없습니다", cancelReceipt = false)
                 // Legacy queued rows may not have receipts. Admit the same stored request,
                 // then commit its claim BEFORE any payload can leave the phone.
                 when (val admission = receipts().admit(request.id, request.kind, request.text, request.input)) {
@@ -334,11 +352,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             return JSONObject().put("request", JSONObject.NULL)
                         }
                     }
-                    is RelayTaskReceipts.Admission.Rejected -> error(admission.message)
+                    is RelayTaskReceipts.Admission.Rejected -> return refuseHandoff(request,
+                        admission.message, cancelReceipt = false)
                 }
-                check(receipts().claimed(request.id) == null) {
-                    "AI 업무 인수 상태를 저장할 수 없어 전달하지 않습니다"
-                }
+                if (receipts().claimed(request.id) != null) return refuseHandoff(request,
+                    "AI 업무 인수 상태를 저장할 수 없습니다", cancelReceipt = true)
             }
             request.state = "running"; request.claimedAt = System.currentTimeMillis()
             try {
@@ -346,12 +364,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             } catch (error: Exception) {
                 // A receipt claim is durable but the payload has NOT been returned. Fail
                 // closed; after restart even an older queued snapshot cannot be replayed.
-                if (request.durableTask) {
-                    receipts().ended(request.id, executed = false)
-                    request.state = receipts().outboxState(request.id) ?: RelayOutboxPolicy.UNKNOWN
-                    if (request.state == RelayOutboxPolicy.QUEUED) request.state = RelayOutboxPolicy.UNKNOWN
-                    main.post { request.complete(Result.failure(IllegalStateException("AI 업무 인수를 저장하지 못해 전달하지 않았습니다 · 작업 상태를 확인하세요"))) }
-                } else {
+                if (request.durableTask) return refuseHandoff(request,
+                    "AI 업무 인수를 저장하지 못했습니다", cancelReceipt = true)
+                else {
                     request.state = RelayOutboxPolicy.CANCELLED
                     main.post { request.complete(Result.failure(error)) }
                 }
