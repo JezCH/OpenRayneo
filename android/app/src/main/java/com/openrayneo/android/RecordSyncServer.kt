@@ -9,10 +9,8 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.net.NetworkInterface
 import java.net.ServerSocket
-import java.net.Socket
 import java.net.URLDecoder
 import java.security.SecureRandom
-import java.util.concurrent.Executors
 
 /**
  * Encounter transport adapter. Device tools remain exclusively on the loopback Agent API.
@@ -23,8 +21,7 @@ import java.util.concurrent.Executors
  */
 internal class RecordSyncServer(private val settings: AppSettings, private val repository: ConversationRepository,
     private val audio: MeetingAudioStore, private val main: Handler, private val changed: () -> Unit) {
-    private val network = Executors.newFixedThreadPool(4)
-    private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+    private val connections = RecordSyncConnections()
     private val lanGrant = RecordSyncLanGrant()
     @Volatile private var socket: ServerSocket? = null
     @Volatile private var exposure = RecordSyncExposure.LOOPBACK
@@ -121,12 +118,14 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
     private fun open(exposure: RecordSyncExposure, port: Int): ServerSocket {
         val server = RecordSyncListener.open(RecordSyncExposurePolicy.bindHost(exposure), port)
         socket = server; this.exposure = exposure
-        network.execute {
-            try { while (!server.isClosed) {
-                val client = server.accept(); clients.add(client)
-                network.execute { try { handle(client) } finally { clients.remove(client); client.close() } }
-            } } catch (error: java.io.IOException) {
-                if (!server.isClosed) main.post { state = state.copy(notice = "동기화 엔드포인트 중단: ${error.message}"); changed() }
+        connections.start(server, ::handle) { error ->
+            main.post {
+                if (socket === server) {
+                    closeListener()
+                    main.removeCallbacks(closeLanAt); lanGrant.revoke(); lanExpiresAt = null
+                    state = AgentServerState(notice = "동기화 엔드포인트 중단: ${error.message}")
+                    changed()
+                }
             }
         }
         return server
@@ -154,16 +153,17 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
 
     private fun now() = SystemClock.elapsedRealtime()
 
-    private fun closeListener() { socket?.close(); socket = null; clients.forEach { it.close() }; clients.clear() }
+    private fun closeListener() { socket = null; connections.stop() }
 
     private fun closeSocket() { closeListener(); token = "" }
 
-    fun close() { main.removeCallbacks(closeLanAt); lanGrant.revoke(); closeListener(); network.shutdownNow() }
+    fun close() { main.removeCallbacks(closeLanAt); lanGrant.revoke(); closeListener(); connections.close() }
 
-    private fun handle(client: Socket) {
+    private fun handle(lease: RecordSyncConnections.Lease) {
+        val client = lease.socket
         // A listener switch closes clients the previous listener accepted, so a handler can start on
         // an already closed socket; that is a replaced request, not a listener failure.
-        val output = try { client.soTimeout = 10_000; client.getOutputStream() } catch (error: Exception) { runCatching { client.close() }; return }
+        val output = try { client.soTimeout = 10_000; lease.output() } catch (error: Exception) { runCatching { client.close() }; return }
         fun json(code: Int, data: JSONObject) {
             val bytes = data.toString().toByteArray()
             output.write("HTTP/1.1 $code Result\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
@@ -187,12 +187,21 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
                 require(!headers.containsKey("transfer-encoding"))
                 val length = headers["content-length"]?.toInt() ?: 0; require(length in 1..2097152)
                 val bytes = input.readNBytes(length); require(bytes.size == length)
+                lease.requestRead()
                 val body = JSONObject(bytes.toString(Charsets.UTF_8)); require(body.getInt("protocolVersion") == 1)
                 val incoming = body.optJSONArray("derived")?.let { a -> List(a.length()) { RecordDerived.parse(a.getJSONObject(it)) } } ?: emptyList()
+                check(lease.isCurrent()) { "동기화 연결이 변경됨" }
                 val result = repository.exchange(body.optLong("cursor"), body.optInt("limit", 100), incoming)
                 json(200, result)
-                main.post { state = state.copy(notice = "마지막 동기화 ${java.time.LocalTime.now().withNano(0)} · 원본 기록은 휴대폰에 저장됨"); changed() }
+                // Capture the current listener before the worker closes the completed socket.
+                val completedOn = socket
+                if (lease.isCurrent()) main.post {
+                    if (socket === completedOn && completedOn != null) {
+                        state = state.copy(notice = "마지막 동기화 ${java.time.LocalTime.now().withNano(0)} · 원본 기록은 휴대폰에 저장됨"); changed()
+                    }
+                }
             } else if (request[0] == "GET" && path == "/v1/sync/audio") {
+                lease.requestRead()
                 val args = request[1].substringAfter('?', "").split('&').associate { row -> row.substringBefore('=') to URLDecoder.decode(row.substringAfter('=', ""), "UTF-8") }
                 val record = repository.records.firstOrNull { it.id == args["recordId"] }
                 if (record == null) { json(404, JSONObject().put("error", "사용 가능한 오디오 없음")); return }
