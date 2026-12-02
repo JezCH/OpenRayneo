@@ -227,6 +227,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             ContentCard {
                 Text("기록 및 기억", style = MaterialTheme.typography.titleMedium)
                 Note("저장된 기록 " + c.records.size + "개")
+                if (c.recovery.needsAttention) Note(c.recovery.notice())
                 TextButton(onClick = { navigate(2) }) { Text("기록 찾아보기") }
             }
         }

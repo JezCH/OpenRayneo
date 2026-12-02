@@ -54,7 +54,8 @@ internal class ConversationController(private val context: Context, private val 
     val repository = ConversationRepository(context)
     val recordings = MeetingAudioStore(context)
     val modePolicy = VoiceModePolicy(context)
-    @Volatile var state = ConversationState(people = repository.people, records = repository.records); private set
+    @Volatile var state = ConversationState(people = repository.people, records = repository.records,
+        recovery = repository.recovery); private set
     @Volatile private var generation = 0
     val activityGeneration get() = generation
     @Volatile private var closing = false

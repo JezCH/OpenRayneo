@@ -151,4 +151,6 @@ internal data class ConversationState(
     // Runtime purpose, not inferred from running or from the presence of an old record.
     val reprocessing: Boolean = false,
     val liveTranscriptOnly: Boolean = false,
+    // What the last open of the encrypted archive had to set aside; empty on a healthy folder.
+    val recovery: ConversationRecovery = ConversationRecovery(),
 )
