@@ -134,20 +134,22 @@ internal fun CompanionTheme(appearance: String, content: @Composable () -> Unit)
         shapes =
             Shapes(
                 extraSmall = RoundedCornerShape(6.dp),
-                small = RoundedCornerShape(8.dp),
-                medium = RoundedCornerShape(12.dp),
+                small = RoundedCornerShape(10.dp),
+                medium = RoundedCornerShape(14.dp),
                 large = RoundedCornerShape(16.dp),
                 extraLarge = RoundedCornerShape(24.dp),
             ),
         typography =
             Typography().let {
                 it.copy(
-                    headlineLarge = it.headlineLarge.copy(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.SemiBold),
-                    headlineMedium = it.headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold),
-                    headlineSmall = it.headlineSmall.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
-                    titleLarge = it.titleLarge.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
-                    titleMedium = it.titleMedium.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium),
-                    titleSmall = it.titleSmall.copy(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
+                    // Keep system Korean glyph coverage and scalable sp. Neutral tracking avoids
+                    // inherited decorative Latin spacing in Korean headings.
+                    headlineLarge = it.headlineLarge.copy(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+                    headlineMedium = it.headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+                    headlineSmall = it.headlineSmall.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+                    titleLarge = it.titleLarge.copy(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+                    titleMedium = it.titleMedium.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+                    titleSmall = it.titleSmall.copy(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
                     bodyLarge = it.bodyLarge.copy(fontSize = 16.sp, lineHeight = 25.sp),
                     bodyMedium = it.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp),
                     bodySmall = it.bodySmall.copy(fontSize = 13.sp, lineHeight = 20.sp),
@@ -164,8 +166,19 @@ internal fun GlassesArtwork(modifier: Modifier = Modifier, color: Color = Materi
     Canvas(modifier.semantics { contentDescription = "RayNeo 스마트 안경 윤곽" }) {
         val w = size.width
         val h = size.height
-        drawCircle(color.copy(alpha = .055f), minOf(w * .32f, h * .46f), Offset(w * .5f, h * .5f))
-        val stroke = Stroke(3.dp.toPx())
+        // Static product schematic, not a live sensor or a photorealistic hardware claim.
+        drawLine(color.copy(alpha = .16f), Offset(w*.04f,h*.81f), Offset(w*.96f,h*.81f), .8.dp.toPx())
+        drawCircle(color.copy(alpha = .045f), minOf(w * .32f, h * .46f), Offset(w * .5f, h * .5f))
+        for (left in listOf(.14f, .55f)) {
+            drawRoundRect(
+                brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(color.copy(alpha = .14f), color.copy(alpha = .025f)),
+                    startY = h*.4f, endY = h*.74f),
+                topLeft = Offset(w*left, h*.4f), size = Size(w*.31f,h*.34f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w*.05f),
+            )
+        }
+        val stroke = Stroke(1.7.dp.toPx())
         drawRoundRect(
             color,
             Offset(w * .14f, h * .4f),
@@ -200,13 +213,11 @@ internal fun GlassesArtwork(modifier: Modifier = Modifier, color: Color = Materi
 
 @Composable
 internal fun SectionLabel(text: String) {
-    Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.width(3.dp).height(18.dp).background(MaterialTheme.colorScheme.primary))
+    // Typography and whitespace carry the hierarchy; no repeating decorative rail.
+    Column(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(text, style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.weight(1f).semantics { heading() })
-        HorizontalDivider(Modifier.weight(.18f), color = MaterialTheme.colorScheme.outlineVariant)
+            modifier = Modifier.semantics { heading() })
     }
 }
 
@@ -225,11 +236,15 @@ internal fun ContentCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(modifier.fillMaxWidth(), shape = OpticalFrameShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    // Reading groups use a quiet information plane. The stronger frame is
+    // reserved for the focal panel and identifiable controls.
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentColor = MaterialTheme.colorScheme.onSurface) {
         Column {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
         }
     }
 }
@@ -238,7 +253,7 @@ internal fun ContentCard(
 internal fun StatusPill(text: String, modifier: Modifier = Modifier) {
     Surface(
         modifier,
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.secondaryContainer,
     ) {
         Text(
@@ -272,6 +287,8 @@ internal fun ToolOutlinedButton(
         modifier.heightIn(min = 48.dp),
         enabled,
         shape = OpticalControlShape,
+        border = androidx.compose.foundation.BorderStroke(1.dp,
+            if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface.copy(alpha = .12f)),
         content = content,
     )
 }

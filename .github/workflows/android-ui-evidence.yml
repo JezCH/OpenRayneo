@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   capture:
-    if: github.head_ref == 'wearable/ui-optical-frame' || github.head_ref == 'wearable/optical-v4-task-first' || github.head_ref == 'wearable/optical-v4-ai-workspace' || github.head_ref == 'wearable/optical-v4-settings-ux' || github.head_ref == 'wearable/optical-v4-integrated-tools' || github.head_ref == 'wearable/optical-v4-clock-ux' || github.head_ref == 'wearable/shared-ai-work-queue-20261203'
+    if: github.head_ref == 'wearable/ui-optical-frame' || github.head_ref == 'wearable/optical-v4-task-first' || github.head_ref == 'wearable/optical-v4-ai-workspace' || github.head_ref == 'wearable/optical-v4-settings-ux' || github.head_ref == 'wearable/optical-v4-integrated-tools' || github.head_ref == 'wearable/optical-v4-clock-ux' || github.head_ref == 'wearable/shared-ai-work-queue-20261203' || github.head_ref == 'wearable/optical-v5-native-20261203' || github.head_ref == 'wearable/integrated-validation-20261203'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

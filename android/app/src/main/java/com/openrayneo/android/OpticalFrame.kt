@@ -32,8 +32,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** A single optical frame language for the five real destinations. */
-internal val OpticalFrameShape = CutCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomEnd = 4.dp, bottomStart = 18.dp)
-internal val OpticalControlShape = CutCornerShape(topStart = 3.dp, topEnd = 12.dp, bottomEnd = 3.dp, bottomStart = 12.dp)
+// Keep optical geometry for the focal plane, not every button or content group.
+internal val OpticalFrameShape = RoundedCornerShape(topStart = 8.dp, topEnd = 18.dp, bottomEnd = 8.dp, bottomStart = 18.dp)
+internal val OpticalControlShape = RoundedCornerShape(10.dp)
+private val OpticalFocalShape = CutCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 6.dp, bottomStart = 18.dp)
 private val FrameTabs = listOf("홈", "AI", "기억", "도구", "기기")
 
 @Composable
@@ -46,11 +48,15 @@ internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boole
             .padding(horizontal = 16.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (isDetail) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "뒤로") }
-            else OpticalFrameGlyph(0, colors.primary, Modifier.size(if (dense) 22.dp else 28.dp))
+            else Box(Modifier.size(if (dense) 28.dp else 36.dp), contentAlignment = Alignment.Center) {
+                OpticalFrameGlyph(FrameTabs.indexOf(title).coerceAtLeast(0), colors.primary,
+                    Modifier.size(if (dense) 22.dp else 30.dp))
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                if (!dense) Text("OPENRAYNEO", style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant, letterSpacing = 2.sp)
-                Text(title, style = MaterialTheme.typography.titleLarge,
+                if (!dense && !isDetail) Text("OPENRAYNEO", style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant, letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium)
+                Text(title, style = if (dense || isDetail) MaterialTheme.typography.titleLarge
+                    else MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.semantics { heading() })
             }
             if (!isDetail) IconButton(onClick = settings) { Icon(Icons.Outlined.Settings, "설정") }
@@ -66,23 +72,30 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
     Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow)
         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
         HorizontalDivider(color = colors.outlineVariant)
-        Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp)) {
+        Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp)) {
             FrameTabs.forEachIndexed { index, label ->
                 val active = selected == index
                 val ink = if (active) colors.primary else colors.onSurfaceVariant
                 Column(Modifier.weight(1f).heightIn(min = 60.dp)
                     .selectable(selected = active, onClick = { select(index) }, role = Role.Tab),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(Modifier.width(34.dp).height(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Box(Modifier.width(24.dp).height(2.dp)
                         .background(if (active) colors.primary else Color.Transparent))
                     BadgedBox(badge = {
                         if (index == 1 && pending > 0) Badge { Text(pending.toString()) }
                     }) {
-                        OpticalFrameGlyph(index, ink, Modifier.padding(top = 3.dp).size(24.dp))
+                        Box(
+                            Modifier.padding(top = 3.dp).size(width = 42.dp, height = 30.dp)
+                                .background(if (active) colors.primaryContainer else Color.Transparent,
+                                    RoundedCornerShape(topStart = 6.dp, topEnd = 12.dp, bottomEnd = 6.dp, bottomStart = 12.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            OpticalFrameGlyph(index, if (active) colors.onPrimaryContainer else ink, Modifier.size(24.dp))
+                        }
                     }
                     Text(label, color = ink, style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         modifier = Modifier.padding(bottom = 6.dp))
                 }
             }
@@ -108,9 +121,16 @@ internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Mo
         }
         when (index) {
             0 -> {
-                outline(.5f to .08f,.92f to .5f,.5f to .92f,.08f to .5f,.5f to .08f)
-                drawCircle(color, w*.13f, center, style=Stroke(stroke))
-                line(.5f,.08f,.5f,.28f); line(.5f,.72f,.5f,.92f)
+                // Aperture: one optical axis, two opposing precision surfaces.
+                val lens = Path().apply {
+                    moveTo(w*.16f,h*.50f); quadraticTo(w*.33f,h*.08f,w*.64f,h*.13f)
+                    quadraticTo(w*.84f,h*.15f,w*.88f,h*.34f)
+                    moveTo(w*.84f,h*.50f); quadraticTo(w*.67f,h*.92f,w*.36f,h*.87f)
+                    quadraticTo(w*.16f,h*.85f,w*.12f,h*.66f)
+                }
+                drawPath(lens, color, style = Stroke(stroke, cap = StrokeCap.Round))
+                drawCircle(color, w*.16f, center, style = Stroke(stroke))
+                line(.09f,.50f,.24f,.50f); line(.76f,.50f,.91f,.50f)
             }
             1 -> {
                 drawArc(color, 120f, 120f, false, p(.08f,.10f), Size(w*.78f,h*.8f), style=Stroke(stroke, cap=StrokeCap.Round))
@@ -139,13 +159,16 @@ internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Mo
 @Composable
 internal fun OpticalHeroPanel(content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().clip(OpticalFrameShape)
-        .background(Brush.verticalGradient(listOf(colors.surfaceContainerHigh, colors.surfaceContainerLow)))) {
-        Row(Modifier.fillMaxWidth().height(3.dp)) {
-            Box(Modifier.weight(.28f).fillMaxHeight().background(colors.primary))
-            Box(Modifier.weight(.72f).fillMaxHeight().background(colors.outlineVariant))
-        }
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    // A restrained optical edge is isolated from the opaque reading plane.
+    // No dynamic light, blur or shader behind text.
+    Column(Modifier.fillMaxWidth().clip(OpticalFocalShape)
+        .background(colors.surfaceContainerLow)) {
+        Box(Modifier.fillMaxWidth().height(3.dp).background(
+            Brush.horizontalGradient(listOf(colors.primary, colors.primary, colors.outlineVariant,
+                colors.surfaceContainerLow))))
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        HorizontalDivider(color = colors.outlineVariant)
     }
 }
 
@@ -158,10 +181,12 @@ internal fun OpticalWorkspaceHeading(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(detail, style = MaterialTheme.typography.labelMedium, color = detailColor)
             Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = detailColor)
         }
         if (LocalDensity.current.fontScale <= 1.3f)
-            OpticalFrameGlyph(glyph, colors.primary, Modifier.size(36.dp))
+            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                OpticalFrameGlyph(glyph, colors.primary, Modifier.size(32.dp))
+            }
     }
 }
