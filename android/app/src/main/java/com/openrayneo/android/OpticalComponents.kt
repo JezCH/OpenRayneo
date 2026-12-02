@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -108,6 +107,53 @@ internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+    }
+}
+
+/** An idle workspace uses the existing artwork but puts the actual task first.
+ * The artwork never reports microphone, AI or hardware readiness.
+ */
+@Composable
+internal fun OpticalIdleWorkspace(title: String, detail: String, artwork: @Composable (Modifier) -> Unit) {
+    OpticalHeroPanel {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
+            if (wide) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+                        Note(detail)
+                    }
+                    artwork(Modifier.size(80.dp))
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+                    Note(detail)
+                }
+            }
+        }
+    }
+}
+
+/** The archive is a continuous reading surface, not a grid of floating cards.
+ * Existing entries remain one explicit navigation target each.
+ */
+@Composable
+internal fun OpticalArchiveEntry(onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentColor = MaterialTheme.colorScheme.onSurface) {
+        Column {
+            Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), content = content)
+                if (LocalDensity.current.fontScale <= 1.3f)
+                    Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp))
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }

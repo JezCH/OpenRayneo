@@ -385,15 +385,14 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 }
             else if (question.isBlank() && history.isEmpty())
                 item {
-                    Column(
-                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (mobile) OpticalSignature(Modifier.size(if (constrained) 64.dp else 108.dp))
-                        else Icon(Icons.Outlined.Computer, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text(if (mobile) "무엇을 도와드릴까요?" else "새 PC 작업", style = MaterialTheme.typography.headlineSmall)
-                        Note(if (mobile) "질문을 입력하거나 기억을 첨부해 대화를 시작하세요." else "작업을 입력하면 컴퓨터의 Codex가 처리합니다.")
+                    OpticalIdleWorkspace(
+                        title = if (mobile) "무엇을 도와드릴까요?" else "새 PC 작업",
+                        detail = if (mobile) "질문을 입력하거나 기억을 첨부해 대화를 시작하세요." else "작업을 입력하면 컴퓨터의 Codex가 처리합니다.",
+                    ) { art ->
+                        if (mobile) OpticalSignature(art)
+                        else Box(art, contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.Computer, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
+                        }
                     }
                 }
             if (s.agentReceipts.isNotEmpty()) item(key = "agent-receipts") {

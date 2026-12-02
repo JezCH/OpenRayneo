@@ -136,17 +136,20 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         item { SectionLabel("바로 사용") }
         item {
             ContentCard {
-                SectionLabel("실시간 자막 · 휴대폰에서 시작")
-                Note("안경 메뉴의 기존 마이크 자막과 별개입니다. 현재는 입력 하나씩 사용합니다.")
+                Text("실시간 자막 · 휴대폰에서 시작", style = MaterialTheme.typography.titleMedium)
                 ToolButton(onClick = { open("caption-media-start") }, modifier = Modifier.fillMaxWidth()) {
                     Text("유튜브·휴대폰 재생음 자막")
                 }
-                ToolOutlinedButton(onClick = { open("caption-ambient-start") }, modifier = Modifier.fillMaxWidth()) {
-                    Text("주변 대화 · 자동 한국어 자막")
-                }
-                ToolOutlinedButton(onClick = { open("caption-bilingual-start") }, modifier = Modifier.fillMaxWidth()) {
-                    Text("한영 양방향 통역")
-                }
+                OpticalQuickPair(first = { control ->
+                    ToolOutlinedButton(onClick = { open("caption-ambient-start") }, modifier = control) {
+                        Text("주변 대화 · 자동 한국어 자막")
+                    }
+                }, second = { control ->
+                    ToolOutlinedButton(onClick = { open("caption-bilingual-start") }, modifier = control) {
+                        Text("한영 양방향 통역")
+                    }
+                })
+                Note("안경 메뉴의 기존 마이크 자막과 별개입니다. 현재는 입력 하나씩 사용합니다.")
             }
         }
         item {
@@ -278,8 +281,8 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
                 .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = destination.open)
                 .padding(vertical = 8.dp, horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Surface(shape = OpticalControlShape, color = MaterialTheme.colorScheme.surfaceContainer) {
-                    Icon(destination.icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(9.dp).size(24.dp))
+                Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                    Icon(destination.icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(destination.title, style = MaterialTheme.typography.titleMedium)
@@ -402,6 +405,9 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                     if (androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f)
                         GlassesArtwork(Modifier.width(116.dp).height(66.dp), MaterialTheme.colorScheme.primary)
                 }
+                if (battery != null) {
+                    LinearProgressIndicator(progress = { battery / 100f }, modifier = Modifier.fillMaxWidth())
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("통신 및 기기 응답", style = MaterialTheme.typography.labelLarge)
                 Note(when {
@@ -409,9 +415,6 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                     linked -> "BLE·SPP 연결 · " + s.deviceSettings.readback.label
                     else -> s.glasses.link.detail
                 })
-                if (battery != null) {
-                    LinearProgressIndicator(progress = { battery / 100f }, modifier = Modifier.fillMaxWidth())
-                }
                 if (linked) Note("표시 세션: " + s.glasses.displayDescription)
                 if (linked) Note("통신 및 기기 응답 확인은 실제 안경 표시·음성 수신 성공과 별개입니다.")
                 ToolButton(onClick = { if (managing) open("display-controls") else connect() },
