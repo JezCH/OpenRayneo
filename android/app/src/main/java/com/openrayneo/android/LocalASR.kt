@@ -12,7 +12,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -154,52 +153,40 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
     fun installed(context: Context) = bundled(context) || location(context) != null
     fun shared(context: Context) = location(context) == sharedFolder
 
-    private fun fileDigest(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(65536)
-            while (true) { val count = input.read(buffer); if (count < 0) break; digest.update(buffer, 0, count) }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-    }
-
-    /** Worker only. Reuse matching prior files, otherwise copy signed APK assets into private
-     * non-backup storage. No network, permission request, or user action is needed. */
+    /** Worker only. Verify the signed manifest's bytes before native loading, even when
+     * the revision marker and lengths still match. Repair only the app-generated private
+     * cache from signed APK assets; never overwrite a copied/downloaded model. */
     fun resolveForUse(context: Context): File {
         val manifest = manifest(context) ?: return checkNotNull(location(context)) { "$title 모델이 없습니다. 설치 APK를 확인하세요." }
         val entries = manifest.getJSONObject("files")
         val revision = manifest.getString("revision")
+        val expected = files.associate { (name, _) ->
+            val entry = entries.getJSONObject(name)
+            name to ModelFileIntegrity.Expected(entry.getLong("size"), entry.getString("sha256"))
+        }
         val destination = File(context.noBackupFilesDir, "bundled-speech/$folderName")
         val marker = File(destination, ".revision")
-        fun matches(dir: File, verifyHash: Boolean): Boolean = files.all { (name, _) ->
-            val entry = entries.getJSONObject(name)
-            val file = File(dir, name)
-            file.isFile && file.length() == entry.getLong("size") &&
-                (!verifyHash || fileDigest(file) == entry.getString("sha256"))
-        }
-        if (marker.isFile && marker.readText() == revision && matches(destination, false)) return destination
-        // Prefer existing byte-identical downloaded files; never overwrite or delete them.
-        location(context)?.let { old ->
-            if (runCatching { matches(old, true) }.getOrDefault(false)) return old
-        }
+        fun valid(dir: File, name: String): Boolean =
+            runCatching { ModelFileIntegrity.matches(File(dir, name), expected.getValue(name)) }.getOrDefault(false)
+        // Hash only at model acquisition (not on every frame, readiness check or UI render).
+        // A marker is useful provenance, but never proves that the file's bytes survived.
+        val missing = expected.keys.filterNot { valid(destination, it) }
+        if (missing.isEmpty()) return destination
+        // Preserve all user-supplied files. Try both locations rather than trusting a
+        // nonempty shared folder ahead of a byte-identical internal download.
+        val existing = listOfNotNull(sharedFolder.takeIf { Environment.isExternalStorageManager() }, folder(context))
+        existing.firstOrNull { dir -> expected.keys.all { valid(dir, it) } }?.let { return it }
         check(destination.isDirectory || destination.mkdirs()) { "내장 음성 모델 저장 폴더를 만들 수 없습니다" }
-        val needed = files.sumOf { (name, _) ->
-            val entry = entries.getJSONObject(name)
-            if (runCatching { val file = File(destination, name); file.isFile && file.length() == entry.getLong("size") &&
-                    fileDigest(file) == entry.getString("sha256") }.getOrDefault(false)) 0L else entry.getLong("size")
-        }
-        check(needed == 0L || destination.usableSpace > needed + 16L * 1024 * 1024) { "내장 음성 모델을 준비할 저장 공간이 부족합니다" }
-        files.forEach { (name, _) ->
-            val entry = entries.getJSONObject(name)
+        val needed = missing.sumOf { expected.getValue(it).size }
+        check(destination.usableSpace > needed + 16L * 1024 * 1024) { "내장 음성 모델을 준비할 저장 공간이 부족합니다" }
+        for (name in missing) {
             val target = File(destination, name)
-            if (!target.isFile || target.length() != entry.getLong("size") || fileDigest(target) != entry.getString("sha256")) {
-                val part = File.createTempFile("voice-", ".part", destination)
-                try {
-                    context.assets.open("${assetRoot()}/$name").use { input -> part.outputStream().use { input.copyTo(it) } }
-                    check(part.length() == entry.getLong("size") && fileDigest(part) == entry.getString("sha256")) { "내장 음성 모델 무결성 오류: $name" }
-                    check(part.renameTo(target)) { "내장 음성 모델 저장 실패: $name" }
-                } finally { part.delete() }
-            }
+            val part = File.createTempFile("voice-", ".part", destination)
+            try {
+                context.assets.open("${assetRoot()}/$name").use { input -> part.outputStream().use { input.copyTo(it) } }
+                check(ModelFileIntegrity.matches(part, expected.getValue(name))) { "내장 음성 모델 무결성 오류: $name" }
+                check(part.renameTo(target)) { "내장 음성 모델 저장 실패: $name" }
+            } finally { part.delete() }
         }
         marker.writeText(revision)
         return destination
@@ -249,34 +236,43 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
         }.apply { isDaemon = true }.start()
     }
 
-    /** Copies an in-app download to the shared folder, checks every size, then frees the app copy. */
+    /** Explicit user move: preserve existing conflicting backups and verify every byte
+     * of the complete destination before releasing any internal original. */
     fun moveToShared(context: Context) {
         if (downloading) return
         downloading = true; progress = 0f; message = "공용 폴더로 옮기는 중…"
         Thread {
             try {
-                val source = folder(context); val target = sharedFolder.apply { mkdirs() }
-                val total = files.sumOf { (name, _) -> File(source, name).length() }.coerceAtLeast(1)
-                var done = 0L
-                files.forEach { (name, _) ->
-                    val from = File(source, name); val to = File(target, name)
-                    if (to.length() != from.length()) {
-                        val part = File(target, "$name.part")
-                        from.inputStream().use { input -> part.outputStream().use { output ->
-                            val buffer = ByteArray(1 shl 16)
-                            while (true) {
-                                val count = input.read(buffer); if (count < 0) break
-                                output.write(buffer, 0, count); done += count; progress = done.toFloat() / total
-                            }
-                        } }
-                        check(part.length() == from.length()) { "복사 크기가 다릅니다: $name" }
-                        check(part.renameTo(to)) { "파일 저장 실패: $name" }
-                    } else done += from.length()
+                val source = folder(context); val target = sharedFolder
+                check(Environment.isExternalStorageManager()) { "공용 폴더 접근 권한이 필요합니다" }
+                check(target.isDirectory || target.mkdirs()) { "공용 모델 폴더를 만들 수 없습니다" }
+                val expected = files.associate { (name, _) -> name to ModelFileIntegrity.describe(File(source, name)) }
+                // Detect conflicting existing targets before copying any files.
+                expected.forEach { (name, info) ->
+                    val to = File(target, name)
+                    check(!to.exists() || ModelFileIntegrity.matches(to, info)) {
+                        "공용 폴더의 기존 모델이 원본과 다릅니다: $name · 두 파일 모두 보존"
+                    }
                 }
-                check(complete(target))
-                files.forEach { (name, _) -> File(source, name).delete() }
+                val total = expected.values.sumOf { it.size }.coerceAtLeast(1L)
+                var done = 0L
+                expected.forEach { (name, info) ->
+                    val before = done
+                    ModelFileIntegrity.copyBackup(File(source, name), File(target, name), info) { count ->
+                        done += count; progress = done.toFloat() / total
+                    }
+                    done = before + info.size; progress = done.toFloat() / total
+                }
+                check(expected.all { (name, info) ->
+                    ModelFileIntegrity.matches(File(source, name), info) && ModelFileIntegrity.matches(File(target, name), info)
+                }) { "복사 검증 중 모델 파일이 변경되었습니다 · 내부 원본 보존" }
+                // This is the existing explicit move action, never an automatic cleanup.
+                var removed = true
+                files.forEach { (name, _) -> if (!File(source, name).delete()) removed = false }
                 source.delete()
-                progress = 1f; message = "$title 모델을 ${target.absolutePath}로 옮겼습니다"
+                progress = 1f
+                message = if (removed) "$title 모델을 ${target.absolutePath}로 옮겼습니다"
+                    else "$title 공용 복사 검증 완료 · 일부 내부 원본은 보존됨"
             } catch (error: Exception) {
                 message = "옮기기 실패: ${error.message ?: error.javaClass.simpleName}"
             } finally { downloading = false }
