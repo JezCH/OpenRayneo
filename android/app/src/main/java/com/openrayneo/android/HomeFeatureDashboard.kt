@@ -102,7 +102,7 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
         Text("기능 제어판", style = MaterialTheme.typography.titleMedium)
         Note("스위치는 사용 허용 설정입니다. 실제 실행 여부와 필요한 준비는 아래 상태에서 확인하세요.")
         Note("선택 AI: " + AiModelSelection.label(cfg) + " · " + selectedAiStatus(model).label)
-        if (!editing && captureBusy) Note("음성 기능을 사용 중입니다. 호출·힌트 설정을 바꾸려면 먼저 종료하세요.")
+        if (!editing && captureBusy) Note("다른 기능을 사용 중입니다. 호출·힌트 설정을 바꾸려면 먼저 해당 기능을 종료하세요.")
         FeatureStateRow("기본 AI 호출", nativeStatus,
             when { !linked -> connectionAction; mic != true || firmwareWake != true -> "안경 마이크·기본 호출 설정"; !speechReady -> "음성 설정"; !ai || !receiver -> "AI 연결 상태"; else -> "호출 설정" },
             { when { !linked -> resolveConnection(); mic != true || firmwareWake != true -> open("device-settings"); !speechReady -> open("voice-asr"); !ai || !receiver -> open(aiRoute); else -> open("korean-wake") } },
