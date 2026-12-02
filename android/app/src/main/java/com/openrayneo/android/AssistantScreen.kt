@@ -14,6 +14,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -50,6 +51,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showContextOptions by rememberSaveable { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
+    var receiptHistoryExpanded by rememberSaveable { mutableStateOf(false) }
+    var receiptAttentionExpanded by rememberSaveable { mutableStateOf(false) }
     val suggestMemory = model.config.optBoolean("memorySuggestOnSend")
     val s = model.state
     val pcAccessible = model.aiLegacy || s.computerRunning || s.approvals.isNotEmpty() ||
@@ -220,7 +223,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             Text(when {
                 pendingTotal > 0 -> "확인이 필요한 요청 ${pendingTotal}건 보기"
                 activeTools > 0 -> "실행 중인 도구 작업 ${activeTools}건 보기"
-                unresolvedTools > 0 -> "결과 재확인 ${unresolvedTools}건 보기"
+                unresolvedTools > 0 -> "대기·재확인 ${unresolvedTools}건 보기"
                 else -> "외부 작업 결과 보기"
             })
         }
@@ -360,9 +363,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 item(key = "assistant-work-queue") {
                     OpticalPanel {
                         Text("AI 작업", style = MaterialTheme.typography.titleMedium)
-                        Note("대화와 별개로 AI·PC 승인 및 도구 작업 결과를 확인합니다. 승인과 취소는 표시된 요청에만 적용됩니다.")
+                        Note("대화와 별개로 AI·PC 승인, 기기 도구 및 외부 Agent 요청 기록을 확인합니다. 승인과 취소는 표시된 요청에만 적용됩니다.")
                         if (pendingTotal > 0) Note("확인 대기: AI ${s.agentReviews.size}건 · PC ${s.approvals.size}건")
-                        if (activeTools > 0 || unresolvedTools > 0) Note("도구 실행 ${activeTools}건 · 재확인 필요 ${unresolvedTools}건")
+                        if (activeTools > 0 || unresolvedTools > 0) Note("도구 실행 ${activeTools}건 · 대기·재확인 ${unresolvedTools}건")
                     }
                 }
                 s.agentReviews.forEach { review ->
@@ -371,9 +374,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 s.approvals.forEach { request ->
                     item(key = "approval:${request.id}") { ApprovalCard(model, request) }
                 }
-                if (s.agentReceipts.isNotEmpty()) item(key = "agent-receipts") {
-                    AgentReceiptCard(model, s.agentReceipts)
-                }
+                if (s.agentReceipts.isNotEmpty()) agentReceiptItems(model, s.agentReceipts,
+                    receiptHistoryExpanded, { receiptHistoryExpanded = !receiptHistoryExpanded },
+                    receiptAttentionExpanded, { receiptAttentionExpanded = !receiptAttentionExpanded })
             }
             if (!mobile && !model.aiLegacy)
                 item {
@@ -670,42 +673,49 @@ private fun ConversationTurn(question: String, answer: String) {
     }
 }
 
-@Composable
-private fun AgentReceiptCard(model: AppModel, receipts: List<LocalAgentServer.Receipt>) {
-    var historyExpanded by rememberSaveable { mutableStateOf(false) }
-    var attentionExpanded by rememberSaveable { mutableStateOf(false) }
+private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<LocalAgentServer.Receipt>,
+    historyExpanded: Boolean, toggleHistory: () -> Unit, attentionExpanded: Boolean, toggleAttention: () -> Unit) {
     val active = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
     val attention = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
     val history = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.HISTORY }
-    ContentCard {
-        Text("도구 작업 영수증", style = MaterialTheme.typography.titleMedium)
-        Note("기존 작업 영수증을 조회합니다. 도구 응답과 실제 기기 상태는 구별하며, 결과 미확인 작업을 자동 재실행하지 않습니다.")
-        if (active.isNotEmpty()) {
-            Text("실행 중 ${active.size}건", fontWeight = FontWeight.Medium)
-            active.forEach { receipt ->
-                key(receipt.id) {
-                    AgentReceiptLine(receipt)
-                    if (receipt.canCancelRemaining) ToolOutlinedButton(onClick = {
-                        model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) }
-                    }, enabled = model.state.available) { Text("이 작업의 남은 실행 취소") }
-                    HorizontalDivider()
-                }
+    item(key = "agent-receipts") {
+        ContentCard {
+            Text("작업 영수증", style = MaterialTheme.typography.titleMedium)
+            Note("기존 작업 기록을 조회합니다. 요청 접수·도구 응답과 실제 기기 상태를 구별하며, 결과 미확인 작업을 자동 재실행하지 않습니다.")
+            if (active.isNotEmpty()) {
+                Text("실행 중 ${active.size}건", fontWeight = FontWeight.Medium)
+                Note("남은 실행 취소는 이미 실행된 변경을 되돌리지 않습니다.")
             }
-            Note("취소 전에 이미 실행된 변경은 되돌리지 않습니다.")
         }
-        if (attention.isNotEmpty()) {
-            TextButton(onClick = { attentionExpanded = !attentionExpanded }) {
-                Text("재확인 필요 ${attention.size}건 · " + if (attentionExpanded) "접기" else "보기")
+    }
+    active.forEach { receipt ->
+        item(key = "receipt:${receipt.origin}:${receipt.id}") {
+            ContentCard {
+                AgentReceiptLine(receipt)
+                if (receipt.canCancelRemaining) ToolOutlinedButton(onClick = {
+                    model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) }
+                }, enabled = model.state.available) { Text("이 작업의 남은 실행 취소") }
             }
-            if (attentionExpanded) attention.forEach { receipt -> key(receipt.id) { AgentReceiptLine(receipt) } }
-            else AgentReceiptLine(attention.first())
         }
-        if (history.isNotEmpty()) {
-            TextButton(onClick = { historyExpanded = !historyExpanded }) {
+    }
+    if (attention.isNotEmpty()) {
+        item(key = "receipt-attention-toggle") {
+            TextButton(onClick = toggleAttention, modifier = Modifier.fillMaxWidth()) {
+                Text("대기·재확인 ${attention.size}건 · " + if (attentionExpanded) "접기" else "보기")
+            }
+        }
+        (if (attentionExpanded) attention else attention.take(1)).forEach { receipt ->
+            item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+        }
+    }
+    if (history.isNotEmpty()) {
+        item(key = "receipt-history-toggle") {
+            TextButton(onClick = toggleHistory, modifier = Modifier.fillMaxWidth()) {
                 Text("최근 작업 결과 ${history.size}건 · " + if (historyExpanded) "접기" else "보기")
             }
-            if (historyExpanded) history.forEach { receipt -> key(receipt.id) { AgentReceiptLine(receipt) } }
-            else if (active.isEmpty() && attention.isEmpty()) AgentReceiptLine(history.first())
+        }
+        (if (historyExpanded) history else if (active.isEmpty() && attention.isEmpty()) history.take(1) else emptyList()).forEach { receipt ->
+            item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
         }
     }
 }
@@ -713,6 +723,7 @@ private fun AgentReceiptCard(model: AppModel, receipts: List<LocalAgentServer.Re
 @Composable
 private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt) {
     Text(receipt.name + " · " + receipt.status, fontWeight = FontWeight.Medium)
+    Note(receipt.origin + " · " + java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(receipt.createdAt)))
     if (receipt.detail.isNotBlank()) Note(receipt.detail)
 }
 
