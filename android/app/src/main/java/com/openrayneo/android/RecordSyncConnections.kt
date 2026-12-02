@@ -77,13 +77,16 @@ internal class RecordSyncConnections(
                                 // No application-side waiting queue: excess sockets
                                 // are closed immediately, before parsing or authentication.
                                 pool.execute {
-                                    val timeout = watchdog.scheduleWithFixedDelay({
-                                        if (!lease.isCurrent() || lease.expired()) closeSocket(client)
-                                    }, checkMillis, checkMillis, TimeUnit.MILLISECONDS)
+                                    var timeout: java.util.concurrent.ScheduledFuture<*>? = null
                                     try {
+                                        timeout = watchdog.scheduleWithFixedDelay({
+                                            if (!lease.isCurrent() || lease.expired()) closeSocket(client)
+                                        }, checkMillis, checkMillis, TimeUnit.MILLISECONDS)
                                         if (lease.isCurrent()) handle(lease)
+                                    } catch (_: RejectedExecutionException) {
+                                        // Service shutdown can race the first watchdog scheduling.
                                     } finally {
-                                        timeout.cancel(false)
+                                        timeout?.cancel(false)
                                         closeSocket(client)
                                         synchronized(lock) { active.remove(lease) }
                                     }
