@@ -158,11 +158,15 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
         val schema: Int,
         val updatedAt: String,
         val providers: List<Provider>,
-        val speech: List<Speech>
+        val speech: List<Speech>,
+        val routing: ProviderPlan = ProviderPlan.EMPTY
     )
 
     val schema: Int get() = doc.schema
     val updatedAt: String get() = doc.updatedAt
+
+    /** The versioned task-class order the L1 router reads (blueprint §5.1). Empty is fail-closed. */
+    val routing: ProviderPlan get() = doc.routing
 
     // ---- RegistryPort ------------------------------------------------------
 
@@ -219,6 +223,8 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
 
     companion object {
         const val SCHEMA = 2
+        /** The routing plan is additive data; a newer plan version is refused, not guessed at. */
+        const val ROUTING_SCHEMA = 1
 
         /**
          * The bundled sheet. It is the single source of truth for free-tier budgets
@@ -273,6 +279,18 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
       "models": []
     }
   ],
+  "routing": {
+    "version": 1,
+    "cascade": false,
+    "quotaFailover": true,
+    "plans": {
+      "REALTIME_HINT": ["groq:openai/gpt-oss-20b", "groq:openai/gpt-oss-120b"],
+      "CONVERSATION": ["groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b"],
+      "TOOL_TASK": ["groq:openai/gpt-oss-120b"],
+      "SUMMARY_MEMORY": ["groq:openai/gpt-oss-120b"],
+      "LONG_TEXT": ["groq:openai/gpt-oss-120b"]
+    }
+  },
   "speech": [
     {"id": "zipformer-ko", "label": "한국어 스트리밍", "kind": "ON_DEVICE", "lane": "REALTIME",
      "supplyChain": "verified", "status": "ACTIVE", "languages": ["ko"],
@@ -443,7 +461,43 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
                     device, remote, limits(row.optJSONObject("limits")), verifiedAt, sourceUrl)
             }
             require(speechRows.map { it.id }.toSet().size == speechRows.size) { "음성 엔진 id 중복" }
-            return CapabilityRegistry(Document(schema, updatedAt, providerRows, speechRows))
+            return CapabilityRegistry(Document(schema, updatedAt, providerRows, speechRows,
+                routing(root.optJSONObject("routing"), providerRows)))
+        }
+
+        /**
+         * The task-class order, parsed strictly. Every entry names a provider and model that the
+         * sheet already declares, so a plan cannot introduce a model the registry never checked;
+         * an absent section means "no failover" rather than an optimistic default.
+         */
+        private fun routing(row: JSONObject?, providerRows: List<Provider>): ProviderPlan {
+            if (row == null) return ProviderPlan.EMPTY
+            val version = row.optInt("version", 0)
+            require(version in 1..ROUTING_SCHEMA) { "알 수 없는 라우팅 계획 버전: $version" }
+            val plans = row.optJSONObject("plans") ?: JSONObject()
+            val out = LinkedHashMap<TaskClass, List<PlannedCandidate>>()
+            for (taskClass in TaskClass.values()) {
+                val list = plans.optJSONArray(taskClass.name) ?: continue
+                out[taskClass] = (0 until list.length()).map { index ->
+                    val entry = list.getString(index).trim()
+                    val separator = entry.indexOf(':')
+                    require(separator > 0 && separator < entry.length - 1) { "라우팅 후보 형식 오류: $entry" }
+                    val providerId = entry.substring(0, separator)
+                    val modelId = entry.substring(separator + 1)
+                    val provider = providerRows.firstOrNull { it.id == providerId }
+                        ?: throw IllegalArgumentException("라우팅 계획에 없는 공급자: $providerId")
+                    val model = provider.model(modelId)
+                        ?: throw IllegalArgumentException("라우팅 계획에 없는 모델: $providerId:$modelId")
+                    PlannedCandidate(
+                        provider.id, model.id, model.aliases, model.routable,
+                        provider.supplyChain == SupplyChain.BLOCKED, model.status, model.caps.tools, model.caps.json)
+                }
+            }
+            plans.keys().forEach { key ->
+                require(TaskClass.of(key) != null) { "알 수 없는 작업 유형: $key" }
+            }
+            return ProviderPlan(version, row.optBoolean("cascade", false),
+                row.optBoolean("quotaFailover", false), out)
         }
 
         private fun status(value: String) = when (value) {

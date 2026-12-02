@@ -123,7 +123,13 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val executor: SelectedToolExecutor? = toolPermission?.let { owner ->
                 { name, args, allowed, completion -> selectedTool(name, args, { allowed() && owner() }, completion) }
             }
-            directInference.submit(id, profile, text, context, input, automaticContext, valid, executor) { result ->
+            // Only connections the user saved can take over a free turn whose provider ran out of
+            // quota. The selected profile itself is never replaced while it still has room.
+            val alternates = runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
+                .getOrDefault(emptyList<AiModelSelection.Profile>())
+            directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
+                alternates = alternates,
+                taskClass = if (kind == "hint") TaskClass.REALTIME_HINT else null) { result ->
                 main.post {
                     val accepted = synchronized(lock) {
                         if (requests[id] !== request || request.state != "running") false
@@ -145,6 +151,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         }
                     }
                     if (accepted) {
+                        // Why this provider answered (and which free candidates were refused) stays
+                        // in the diagnostics line as fixed vocabulary: no text, URL or key.
+                        result.getOrNull()?.route?.let { route -> runCatching { diagnostic("route=" + route) } }
                         result.exceptionOrNull()?.let { error ->
                             // Fixed categories only: never copy a server body, URL,
                             // credentials, or conversation content into diagnostics.

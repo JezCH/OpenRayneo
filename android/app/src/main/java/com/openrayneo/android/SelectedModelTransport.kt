@@ -17,7 +17,7 @@ internal object SelectedModelTransport : LlmPort {
     // Default answer size on an endpoint that declares no output parameter. It is reserved and,
     // where the provider publishes one (CapabilityRegistry.outputCap), sent as that parameter, so
     // the answer can never come back larger than the free bucket it was checked against.
-    private const val DEFAULT_ANSWER_TOKENS = 512
+    const val DEFAULT_ANSWER_TOKENS = 512
     private const val BUDGET_LEDGER_FILE = "free_budget_ledger.txt"
 
     /** Bound to the app's private storage once, before the first request. */
@@ -38,6 +38,18 @@ internal object SelectedModelTransport : LlmPort {
     /** Diagnostics only: what the free budget remembers, including a ledger that failed closed. */
     fun budget(provider: String): FreeModelAdmission.Snapshot? =
         runCatching { admission.snapshot(provider) }.getOrNull()
+
+    /** The provider a profile resolves to, under the same rule the request path uses. */
+    fun routeOf(profile: AiModelSelection.Profile): FreeModelAdmission.Route = admission.routeOf(profile)
+
+    /** Free-budget state before a call ([ModelRouter] judges candidates with it), null if unmanaged. */
+    fun quota(provider: String): FreeModelAdmission.Quota? = runCatching { admission.quota(provider) }.getOrNull()
+
+    /**
+     * What the router measures a request against before choosing a provider: the same conservative
+     * estimate the admission will reserve, computed from the messages the call will send.
+     */
+    fun estimate(messages: JSONArray): Int = admission.estimateTokens(messages.toString())
 
     override fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request =
         request(profile, messages, DEFAULT_ANSWER_TOKENS)
@@ -67,7 +79,8 @@ internal object SelectedModelTransport : LlmPort {
         if (route.kind == FreeModelAdmission.Kind.FREE && route.outputCapParam != null && answerBudget > 0)
             body.put(route.outputCapParam, answerBudget)
         val reservation = when (val outcome = admission.admit(route, body.toString(), answerTokens)) {
-            is FreeModelAdmission.Outcome.Refused -> error(outcome.message)
+            is FreeModelAdmission.Outcome.Refused ->
+                throw ModelCallRefusal(ModelCallRefusal.of(outcome.code), outcome.code, outcome.message)
             is FreeModelAdmission.Outcome.Managed -> outcome.reservation
             FreeModelAdmission.Outcome.Unmanaged -> null
         }
@@ -88,7 +101,8 @@ internal object SelectedModelTransport : LlmPort {
                 runCatching { response.header("Retry-After")?.trim()?.toLong() }.getOrNull())
             // Keep the fixed prefix DshRelay maps to a diagnostic category, and add only the
             // operational next step - never a provider body, URL, key or conversation text.
-            check(false) { failureMessage(response.code, reason) }
+            throw ModelCallRefusal(TransportFailure.ofHttp(response.code) ?: TransportFailure.SERVER,
+                reason ?: "http-${response.code}", failureMessage(response.code, reason))
         }
         val source = checkNotNull(response.body).source()
         check(!source.request(MAX_RESPONSE_BYTES + 1)) { "AI 응답 길이 초과" }

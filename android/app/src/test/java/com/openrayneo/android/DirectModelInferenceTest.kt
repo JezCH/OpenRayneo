@@ -116,4 +116,123 @@ class DirectModelInferenceTest {
         assertTrue(runCatching { SelectedModelTransport.request(profile, org.json.JSONArray()) }.isFailure)
         assertTrue(runCatching { SelectedModelTransport.request(profile.copy(key = ""), org.json.JSONArray()) }.isFailure)
     }
+
+    // ---- L1 router: a quota refusal moves the same turn, a tool effect never repeats
+
+    /** Two connections the user saved, both free and routable in this test's own sheet. */
+    private fun freeRouter(): Pair<RouterPort, List<AiModelSelection.Profile>> {
+        fun profile(id: String, model: String, url: String) = AiModelSelection.Profile(id, model, url, model, "key")
+        val a = profile("custom-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "model-a", "https://a.examplefree.com/v1")
+        val b = profile("custom-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "model-b", "https://b.examplefree.com/v1")
+        val plan = ProviderPlan(1, cascade = false, quotaFailover = true, plans = mapOf(
+            TaskClass.CONVERSATION to listOf(
+                PlannedCandidate("a", "model-a", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true),
+                PlannedCandidate("b", "model-b", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true)),
+            TaskClass.TOOL_TASK to listOf(
+                PlannedCandidate("a", "model-a", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true),
+                PlannedCandidate("b", "model-b", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true))))
+        val port = object : RouterPort {
+            override fun plan() = plan
+            override fun route(profile: AiModelSelection.Profile) = FreeModelAdmission.Route(
+                if (profile.model == "model-a") "a" else "b", FreeModelAdmission.Kind.FREE,
+                FreeModelAdmission.Limit(requestsPerMinute = 10), "테스트")
+            override fun quota(providerId: String) = null
+        }
+        return port to listOf(a, b)
+    }
+
+    @Test fun aQuotaRefusalMovesTheSameTurnToTheNextFreeConnection() {
+        val (port, profiles) = freeRouter()
+        ModelRouter.usePortForTest(port)
+        val limited = MockWebServer().apply { enqueue(MockResponse().setResponseCode(429)) }
+        val free = MockWebServer().apply { enqueue(MockResponse().setBody(
+            """{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"두 번째 답"}}]}""")) }
+        val inference = DirectModelInference()
+        limited.start(); free.start()
+        try {
+            val done = CountDownLatch(1)
+            val answer = AtomicReference<DirectModelInference.Answer>()
+            val failure = AtomicReference<Throwable>()
+            inference.submit("route-1", profiles[0].copy(url = limited.url("/v1").toString()), "질문", "", null, null, { true },
+                alternates = listOf(profiles[1].copy(url = free.url("/v1").toString()))) {
+                it.onSuccess { value -> answer.set(value) }.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertNull(failure.get())
+            assertEquals("두 번째 답", answer.get()?.text)
+            assertEquals(1, limited.requestCount)
+            assertEquals(1, free.requestCount)
+            assertEquals("질문", receivedQuestion(limited))
+            assertEquals("질문", receivedQuestion(free))
+            assertTrue(answer.get()?.route.orEmpty().contains("QUOTA_FAILOVER"))
+            assertTrue(answer.get()?.route.orEmpty().contains("b:model-b"))
+        } finally {
+            inference.close(); ModelRouter.usePortForTest(null); limited.shutdown(); free.shutdown()
+        }
+    }
+
+    @Test fun aPaymentRefusalIsNotReplacedByAnotherProvider() {
+        val (port, profiles) = freeRouter()
+        ModelRouter.usePortForTest(port)
+        val limited = MockWebServer().apply { enqueue(MockResponse().setResponseCode(402)) }
+        val free = MockWebServer().apply { enqueue(MockResponse().setBody(
+            """{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"no"}}]}""")) }
+        val inference = DirectModelInference()
+        limited.start(); free.start()
+        try {
+            val done = CountDownLatch(1)
+            val failure = AtomicReference<Throwable>()
+            inference.submit("route-2", profiles[0].copy(url = limited.url("/v1").toString()), "질문", "", null, null, { true },
+                alternates = listOf(profiles[1].copy(url = free.url("/v1").toString()))) {
+                it.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertTrue(failure.get()?.message.orEmpty().contains("HTTP 402"))
+            assertEquals(0, free.requestCount)
+        } finally {
+            inference.close(); ModelRouter.usePortForTest(null); limited.shutdown(); free.shutdown()
+        }
+    }
+
+    @Test fun aQuotaRefusalAfterAToolRanDoesNotRepeatTheEffect() {
+        val (port, profiles) = freeRouter()
+        ModelRouter.usePortForTest(port)
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody(JSONObject().put("model", "m").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+                .put("message", JSONObject().put("content", """{"tool":"device_read","arguments":{}}""")))).toString()))
+        server.enqueue(MockResponse().setResponseCode(429))
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val done = CountDownLatch(1)
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            val failure = AtomicReference<Throwable>()
+            inference.submit("route-3", profiles[0].copy(url = server.url("/v1").toString()), "안경 상태 알려줘", "", null, null, { true },
+                toolExecutor = { name, args, allowed, completion ->
+                    calls.incrementAndGet()
+                    completion(Result.success(JSONObject().put("battery", 73)))
+                    val cancel: () -> Unit = {}
+                    cancel
+                },
+                alternates = listOf(profiles[1])) {
+                it.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertEquals("the tool effect happens once", 1, calls.get())
+            assertTrue(failure.get()?.message.orEmpty().contains("HTTP 429"))
+        } finally {
+            inference.close(); ModelRouter.usePortForTest(null); server.shutdown()
+        }
+    }
+
+    private fun receivedQuestion(server: MockWebServer): String {
+        val body = JSONObject(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
+        val messages = body.getJSONArray("messages")
+        return messages.getJSONObject(messages.length() - 1).getString("content")
+            .substringBefore("\n참고 데이터:")
+    }
 }
