@@ -175,6 +175,7 @@ internal class LiveTranslator(
         // the user saved it explicitly, never as a silent default.
         if (language in setOf("zh", "ja")) {
             val chosen = if (engine == SpeechEnginePolicy.SENSEVOICE_LEGACY) engine
+                else if (LocalModels.senseVoice.installed(context)) SpeechEnginePolicy.SENSEVOICE_LEGACY
                 else SpeechEnginePolicy.captionEngine(language, available)
             startSpeech(mediaCaptionConfig(language, credentials = settings).put("asrEngine", chosen).put("asrLanguage", language),
                 captions = true, local = false)
@@ -182,7 +183,12 @@ internal class LiveTranslator(
         }
         if (SpeechRounds.model(preferred) == null || !SpeechRounds.ready(context, preferred) ||
             (engine == SpeechEnginePolicy.KOREAN_STREAM && language != "ko")) {
-            preferred.put("asrEngine", SpeechEnginePolicy.captionEngine(language, available))
+            preferred.put("asrEngine", when {
+                language == "ko" && LocalModels.zipformer.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM
+                LocalModels.senseVoice.installed(context) -> SpeechEnginePolicy.SENSEVOICE_LEGACY
+                LocalModels.nemotron.installed(context) -> SpeechEnginePolicy.NEMOTRON
+                else -> SpeechEnginePolicy.captionEngine(language, available)
+            })
         }
         startSpeech(captionConfig(preferred), captions = true, local = false)
     }
@@ -194,8 +200,12 @@ internal class LiveTranslator(
         require(koreanModel == KoreanMediaModel.DEFAULT || language == "ko")
         require(!twoPass || language == "auto")
         require(!twoPass || LocalModels.nemotron.installed(context)) { "고속 2단계 인식용 Nemotron 모델을 먼저 준비하세요" }
-        val engine = koreanModel.engine
-            ?: SpeechEnginePolicy.captionEngine(language, SpeechRounds.availability(context, credentials))
+        val engine = koreanModel.engine ?: when {
+            language == "ko" && LocalModels.zipformer.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM
+            LocalModels.senseVoice.installed(context) -> SpeechEnginePolicy.SENSEVOICE_LEGACY
+            LocalModels.nemotron.installed(context) -> SpeechEnginePolicy.NEMOTRON
+            else -> SpeechEnginePolicy.captionEngine(language, SpeechRounds.availability(context, credentials))
+        }
         val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (language == "auto") "" else language)
         if (engine == SpeechEnginePolicy.GEMINI) speech.put("geminiKey", credentials.optString("geminiKey"))
         require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
