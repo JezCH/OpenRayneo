@@ -339,7 +339,7 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
      "limits": {"audioSecondsPerDay": 14400},
      "sourceUrl": "https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/", "verifiedAt": "2026-12-02"},
     {"id": "sensevoice", "label": "SenseVoice", "kind": "ON_DEVICE", "lane": "REALTIME",
-     "supplyChain": "blocked", "status": "RETIRED", "languages": ["ko", "en", "ja", "zh"],
+     "supplyChain": "blocked", "status": "DEPRECATED", "languages": ["ko", "en", "ja", "zh"],
      "device": {"repository": "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17", "revision": "main",
                 "folder": "asr/sense-voice-2024-07-17",
                 "sharedName": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17", "size": "약 240MB"},

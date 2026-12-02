@@ -125,10 +125,9 @@ internal class LiveTranslator(
 
     private fun offlineSpeech(settings: JSONObject): JSONObject {
         val copy = JSONObject().put("asrEngine", SpeechRounds.engine(settings)).put("asrLanguage", "ko,en")
-        // The bundled bilingual path needs a multilingual on-device engine. A Korean-only default
-        // becomes Nemotron (and asks for its download if it is missing); a saved Chinese engine has
-        // already been replaced by [SpeechEnginePolicy.engine] and can never be chosen here.
-        if (SpeechRounds.engine(copy) != "nemotron") copy.put("asrEngine", "nemotron")
+        if (SpeechRounds.engine(copy) !in setOf("local", "nemotron")) {
+            copy.put("asrEngine", if (LocalModels.nemotron.installed(context)) "nemotron" else "local")
+        }
         return copy
     }
 
@@ -137,10 +136,10 @@ internal class LiveTranslator(
             .put("asrLanguage", SpeechRounds.languageHints(settings))
             // A remote engine reads its key from the same saved settings the user edited.
             .put("geminiKey", settings.optString("geminiKey"))
-        // Captions run on a device model or on the Gemini transcription lane. A Chinese cloud lane
-        // is not a caption option at all.
+        // Captions run on the device or on the Gemini transcription lane. A legacy cloud engine is
+        // kept for an explicitly saved setting only.
         val engine = SpeechRounds.engine(speech)
-        require(SpeechRounds.model(speech) != null || engine == SpeechEnginePolicy.GEMINI) {
+        require(SpeechRounds.model(speech) != null || engine in setOf(SpeechEnginePolicy.GEMINI, SpeechEnginePolicy.BAILIAN_LEGACY)) {
             "자막은 기기 내장 음성 인식 모델 또는 Gemini 실시간 전사를 지원합니다. 음성 설정에서 엔진을 선택하세요."
         }
         require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
@@ -171,11 +170,12 @@ internal class LiveTranslator(
         val preferred = JSONObject(settings.toString()).put("asrLanguage", language)
         val engine = SpeechRounds.engine(preferred)
         val available = SpeechRounds.availability(context, preferred)
-        // Japanese and Chinese captions need a multilingual engine. The only choices are the
-        // non-Chinese ones (Gemini transcription lane, then Nemotron); the stored engine cannot
-        // introduce a Chinese model here.
+        // Japanese and Chinese captions need a multilingual engine. The automatic choice is the
+        // non-Chinese one (Gemini transcription lane, then Nemotron); SenseVoice is used only when
+        // the user saved it explicitly, never as a silent default.
         if (language in setOf("zh", "ja")) {
-            val chosen = SpeechEnginePolicy.captionEngine(language, available)
+            val chosen = if (engine == SpeechEnginePolicy.SENSEVOICE_LEGACY) engine
+                else SpeechEnginePolicy.captionEngine(language, available)
             startSpeech(mediaCaptionConfig(language, credentials = settings).put("asrEngine", chosen).put("asrLanguage", language),
                 captions = true, local = false)
             return
@@ -192,9 +192,8 @@ internal class LiveTranslator(
                            twoPass: Boolean = false, credentials: JSONObject = JSONObject()): JSONObject {
         require(language in setOf("auto", "en", "ja", "zh", "ko"))
         require(koreanModel == KoreanMediaModel.DEFAULT || language == "ko")
-        // The two-pass experiment re-decoded every utterance with SenseVoice, a Chinese model, so
-        // it is no longer available: the final pass has no permitted engine.
-        require(!twoPass) { "고속 2단계 인식은 중국계 최종 엔진(SenseVoice)을 쓰므로 제공하지 않습니다. 일반 실시간 자막을 사용하세요." }
+        require(!twoPass || language == "auto")
+        require(!twoPass || LocalModels.nemotron.installed(context)) { "고속 2단계 인식용 Nemotron 모델을 먼저 준비하세요" }
         val engine = koreanModel.engine
             ?: SpeechEnginePolicy.captionEngine(language, SpeechRounds.availability(context, credentials))
         val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (language == "auto") "" else language)
@@ -343,6 +342,28 @@ internal class LiveTranslator(
                     { message -> main.post { asrEnded(token, epoch, message) } },
                     { main.post { asrEnded(token, epoch, null) } },
                     { text -> main.post { if (epoch == roundEpoch) interim(token, text) } })
+                if (next is LocalASR && autoKoreanSession != null) {
+                    next.detectedSentence = { text, lang ->
+                        main.post { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
+                    }
+                    next.detectedInterim = { text, lang ->
+                        main.post {
+                            if (epoch == roundEpoch && token == generation && active && autoKoreanSession != null) {
+                                if (text.isNotBlank()) markMediaPartial()
+                                if (lang == "ko") {
+                                    resetAutoDraft()
+                                    diagnosticPartialSeen = true
+                                    autoKoreanPartial = true
+                                    heard()
+                                    emit("한국어 자막", clip(text, TARGET_LIMIT), false)
+                                } else if (mediaSessionId != null) {
+                                    if (lang in setOf("en", "ja", "zh")) offerAutoDraft(token, epoch, text, lang)
+                                    else resetAutoDraft()
+                                }
+                            }
+                        }; Unit
+                    }
+                }
                 asr = next
                 next
             }

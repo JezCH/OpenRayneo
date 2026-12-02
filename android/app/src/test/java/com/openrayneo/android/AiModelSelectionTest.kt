@@ -68,12 +68,8 @@ class AiModelSelectionTest {
         assertEquals("", caption.withPhoneLanguage(defaults).target)
         val explicitPair = NativeSubtitleStart("test", "bilingual", "en-US", "ko-KR", "ahead")
         assertEquals(explicitPair, explicitPair.withPhoneLanguage(defaults))
-        val multilingual = JSONObject().put("asrEngine", "nemotron").put("asrLanguage", "ko,en")
+        val multilingual = JSONObject().put("asrEngine", "local").put("asrLanguage", "ko,en")
         assertEquals("auto", NativeSpeechLanguage.source(multilingual))
-        // A stored Chinese engine no longer runs, so the glasses metadata must describe the Korean
-        // on-device engine that actually runs, not the discarded setting.
-        val blockedLegacy = JSONObject().put("asrEngine", "local").put("asrLanguage", "ko,en")
-        assertEquals("ko-KR", NativeSpeechLanguage.source(blockedLegacy))
         val hint = NativeHintStart("test", "en-US", "zh-CN", "ahead", true)
         val effective = hint.withPhoneLanguage(defaults).reply().getJSONObject("final_settings")
         assertEquals("ko-KR", effective.getString("src_lang"))
