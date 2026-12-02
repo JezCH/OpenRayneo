@@ -35,11 +35,12 @@ import androidx.compose.ui.unit.dp
 internal fun OpticalPanel(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = OpticalFrameShape,
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
 }
 
@@ -94,11 +95,14 @@ internal fun OpticalQuickPair(first: @Composable (Modifier) -> Unit, second: @Co
 internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector, modifier: Modifier, click: () -> Unit) {
     Surface(onClick = click, modifier = modifier.heightIn(min = 64.dp),
         shape = OpticalControlShape, color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+            // Action surfaces have a stronger, identifiable boundary; the
+            // symbol itself stays quiet and does not pretend to be a live status.
+            Box(Modifier.size(28.dp).background(MaterialTheme.colorScheme.primaryContainer,
+                MaterialTheme.shapes.extraSmall), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(20.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
@@ -127,7 +131,30 @@ internal fun OpticalStateLine(label: String, tone: OpticalStatusTone, modifier: 
     val ink = opticalStatusInk(tone)
     Row(modifier, verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.size(7.dp).background(ink, CircleShape))
+        // Distinguish status by silhouette as well as color and the actual label.
+        Canvas(Modifier.size(10.dp)) {
+            val stroke = 1.4.dp.toPx()
+            val r = size.minDimension * .36f
+            when (tone) {
+                OpticalStatusTone.ACTIVE -> drawCircle(ink, r)
+                OpticalStatusTone.READY -> {
+                    drawCircle(ink, r, style = Stroke(stroke))
+                    drawCircle(ink, r*.35f)
+                }
+                OpticalStatusTone.WAITING -> drawArc(ink, -90f, 250f, false,
+                    Offset(center.x-r,center.y-r), Size(r*2,r*2), style = Stroke(stroke, cap = StrokeCap.Round))
+                OpticalStatusTone.ACTION -> {
+                    val p = listOf(Offset(center.x,center.y-r), Offset(center.x+r,center.y),
+                        Offset(center.x,center.y+r), Offset(center.x-r,center.y))
+                    p.indices.forEach { i -> drawLine(ink,p[i],p[(i+1)%4],stroke,StrokeCap.Round) }
+                }
+                OpticalStatusTone.ERROR -> {
+                    drawLine(ink,Offset(center.x-r,center.y-r),Offset(center.x+r,center.y+r),stroke,StrokeCap.Round)
+                    drawLine(ink,Offset(center.x+r,center.y-r),Offset(center.x-r,center.y+r),stroke,StrokeCap.Round)
+                }
+                OpticalStatusTone.NEUTRAL -> drawLine(ink,Offset(center.x-r,center.y),Offset(center.x+r,center.y),stroke,StrokeCap.Round)
+            }
+        }
         Text(label, color = ink, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
     }
 }
