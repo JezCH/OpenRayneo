@@ -249,7 +249,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         worker.execute { lastDraft = null; runCatching { releaseRuntime() } }
         worker.shutdown()
     }
-    private companion object { const val MEDIA_WAIT_LIMIT_MS = 1500L }
+    private companion object { const val MEDIA_WAIT_LIMIT_MS = 900L }
     private fun releaseRuntime() { val old = runtime; runtime = null; old?.close() }
     private fun publish(value: LocalMediaTranslationState) { state = value; changed() }
     private fun preparationError(error: Throwable): String = when (error) {

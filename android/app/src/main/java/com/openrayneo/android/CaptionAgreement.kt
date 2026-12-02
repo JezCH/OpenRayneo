@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+// 제안 코드 · OpenRayneo android/app/src/main/java/com/openrayneo/android/CaptionAgreement.kt (신규)
+package com.openrayneo.android
+
+/**
+ * 원문·번역문의 "확정 접두" 규칙.
+ *
+ * - [SourceAgreement]: 연속한 ASR 가설의 공통 접두만 확정한다(whisper_streaming의 LocalAgreement-2).
+ *   확정분은 줄이지 않으므로 화면이 뒤로 흔들리지 않는다.
+ * - [TargetAgreement]: 확정 원문 접두를 다시 번역해 얻은 두 결과의 공통 접두를
+ *   한국어 어절 경계까지만 확정한다(SimulStreaming의 confirmed/unconfirmed 분리).
+ *
+ * 둘 다 순수 Kotlin이므로 JVM 단위테스트로 고정한다.
+ */
+internal class SourceAgreement {
+    val committed = ArrayList<String>()
+    var pending: List<String> = emptyList()
+        private set
+    private var last: List<String>? = null
+
+    /** 새 가설을 넣고 이번에 새로 확정된 단어 목록을 돌려준다. */
+    fun push(words: List<String>): List<String> {
+        val previous = last
+        last = words
+        if (previous == null) { pending = words; return emptyList() }
+
+        // 확정 접두가 그대로 유지되는지 먼저 본다. 깨졌으면 확정을 되돌리지도, 늘리지도 않는다.
+        val keepsCommitment = words.size >= committed.size && words.subList(0, committed.size) == committed
+        if (!keepsCommitment) { pending = words; return emptyList() }
+
+        var common = 0
+        while (common < previous.size && common < words.size && previous[common] == words[common]) common++
+        val target = maxOf(committed.size, common)
+        val newly = words.subList(committed.size, target).toList()
+        committed.addAll(newly)
+        pending = words.subList(target, words.size).toList()
+        return newly
+    }
+
+    fun confirmedText(): String = committed.joinToString(" ")
+
+    fun reset() { committed.clear(); pending = emptyList(); last = null }
+}
+
+internal object TargetAgreement {
+    /**
+     * 두 번역 결과의 공통 접두를 어절 경계까지 확정한다.
+     * 어절 중간에서 자르면 "싶/" 같은 조각이 남으므로 마지막 공백까지만 쓴다.
+     * @return (확정된 번역 접두, 아직 확정되지 않은 꼬리)
+     */
+    fun split(previous: String, current: String): Pair<String, String> {
+        if (previous.isEmpty()) return "" to current
+        var n = 0
+        while (n < previous.length && n < current.length && previous[n] == current[n]) n++
+        if (n == 0) return "" to current
+        val cut = current.lastIndexOf(' ', n - 1)
+        if (cut <= 0) return "" to current
+        return current.substring(0, cut) to current.substring(cut + 1)
+    }
+}
+
+/**
+ * 발화 중 휴지 길이를 EMA로 학습해 종료 대기 시간을 정한다(LiveKit DynamicEndpointing과 같은 원리).
+ * BGM처럼 침묵이 잘 생기지 않는 환경에서도 하한을 둬 반응성을 지킨다.
+ */
+internal class AdaptiveSilence(
+    private val low: Float = 0.45f,
+    private val high: Float = 1.30f,
+    private val alpha: Float = 0.9f,
+    private val margin: Float = 1.6f,
+) {
+    private var ema: Float? = null
+
+    /** 문장이 이어졌다고 확인된 휴지(초)만 학습한다. 문장 사이 침묵은 넣지 않는다. */
+    fun observePause(seconds: Float) {
+        if (seconds <= 0f) return
+        ema = ema?.let { alpha * it + (1 - alpha) * seconds } ?: seconds
+    }
+
+    fun delay(): Float = ema?.let { (it * margin).coerceIn(low, high) } ?: 0.80f
+}

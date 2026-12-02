@@ -349,11 +349,12 @@ internal object LocalModels {
     val senseVoice = deviceModel("sensevoice",
         // Model first, so progress tracks the large file.
         listOf("model.int8.onnx" to 0.99f, "tokens.txt" to 0.01f), { dir ->
+            val threads = minOf(4, maxOf(2, Runtime.getRuntime().availableProcessors() / 2))
             OfflineRecognizer(null, OfflineRecognizerConfig(
                 featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
                 modelConfig = OfflineModelConfig(
                     senseVoice = OfflineSenseVoiceModelConfig(File(dir, "model.int8.onnx").absolutePath, "", useInverseTextNormalization = true),
-                    tokens = File(dir, "tokens.txt").absolutePath, numThreads = 2)))
+                    tokens = File(dir, "tokens.txt").absolutePath, numThreads = threads)))
         }, { it.release() })
 
     /** Korean-only streaming zipformer transducer (KsponSpeech recipe); int8 encoder/joiner, fp32 decoder as in upstream examples. */
@@ -513,7 +514,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (!rawPlayback && denoiser == null) denoiser = LocalModels.denoiser(context)
         // A slightly longer silence keeps short pauses inside one sentence instead of decoding fragments.
         return Vad(context.assets, VadModelConfig(
-            sileroVadModelConfig = SileroVadModelConfig("voice-models/silero-vad.onnx", minSilenceDuration = 0.5f, maxSpeechDuration = 12f),
+            sileroVadModelConfig = SileroVadModelConfig("voice-models/silero-vad.onnx", minSilenceDuration = 0.5f, maxSpeechDuration = 8f),
             sampleRate = 16000, numThreads = 1)).also { vad = it }
     }
     private fun release() {
@@ -816,25 +817,11 @@ internal class StreamASR(private val context: Context, private val source: Local
      * punctuation, ITN output, or any other model/voice consumer. */
     private fun mediaResultText(result: OnlineRecognizerResult): String {
         val text = result.text.trim()
-        if (!mediaPlayback || (source !== LocalModels.zipformer &&
-            source !== LocalModels.zipformer72 && source !== LocalModels.zipformer174) ||
-            text.none { it in '가'..'힣' }) return text
-        val tokens = result.tokens.joinToString("").trim()
-        if (tokens == text || ' ' !in tokens || tokens.filterNot { it == ' ' } != text.filterNot { it == ' ' }) return text
-        var tokenIndex = 0
-        return buildString {
-            for (i in text.indices) {
-                val c = text[i]
-                if (c == ' ') { append(c); continue }
-                var boundary = false
-                while (tokenIndex < tokens.length && tokens[tokenIndex] == ' ') {
-                    boundary = true; tokenIndex++
-                }
-                if (boundary && i > 0 && text[i - 1] in '가'..'힣' && c in '가'..'힣') append(' ')
-                append(c)
-                tokenIndex++
-            }
+        if (mediaPlayback && result.tokens.isNotEmpty() && text.any { it in '가'..'힣' }) {
+            val rebuilt = CaptionText.fromTokens(result.tokens)
+            if (rebuilt.filterNot { it == ' ' } == text.filterNot { it == ' ' }) return rebuilt
         }
+        return text
     }
     /** The language must be set before audio; set it again after each reset in case reset clears options. */
     private fun configure(stream: OnlineStream) { language?.let { stream.setOption("language", it) } }

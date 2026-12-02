@@ -489,8 +489,9 @@ internal class LiveTranslator(
         if (boundary < 0) return
         val prefix = shared.take(boundary + 1).trim()
         if (prefix.length < (if (language == "en") 24 else 12) || prefix == autoDraftSubmitted) return
+        if (language == "en" && !CaptionText.hasClauseVerb(prefix) && !prefix.endsWith(",")) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - autoDraftAt < 1200L) return
+        if (now - autoDraftAt < 800L) return
         val utterance = latestFinal + 1
         if (mediaTranslation.submitDraft(id, route, language, prefix) { result ->
                 val sameSession = if (automatic) autoKoreanSession == id else mediaTranslate && mediaSessionId == id && mediaLanguage == route
