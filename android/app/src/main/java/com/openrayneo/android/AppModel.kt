@@ -37,6 +37,8 @@ internal data class CompanionState(
     val chatContinuity: ChatContinuity.State = ChatContinuity.State(),
     val chatContinuityError: String = "",
     val chatContinuityBusy: Boolean = false,
+    /** A11: what the last open of the Agent outbox had to set aside or retry. */
+    val outboxRecovery: RelayOutboxRecovery = RelayOutboxRecovery(),
     val nativeWakeAvailable: Boolean = false,
     val nativeWakeObserved: Boolean = false,
     val devices: List<RayneoConnection.Device> = emptyList(),
@@ -632,6 +634,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 chatContinuity = s.chatContinuity.state,
                 chatContinuityError = s.chatContinuity.error,
                 chatContinuityBusy = s.chatContinuityBusy,
+                outboxRecovery = s.agent.harness.recovery,
                 nativeWakeAvailable = s.voiceTransport.nativeActive,
                 nativeWakeObserved = s.voiceTransport.nativeWakeObserved,
                 devices = s.devices.values.toList(),

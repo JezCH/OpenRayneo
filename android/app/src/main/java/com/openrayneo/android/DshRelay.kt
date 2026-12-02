@@ -24,17 +24,27 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         fun json() = JSONObject().put("id", id).put("text", text).put("context", context).put("kind", kind).put("input", input)
             .put("state", state).put("sessionId", session).put("claimedAt", claimedAt).put("answer", answer).put("delivered", delivered).put("createdAt", createdAt)
     }
-    private companion object { const val UNCLAIMED_TASK_MS = 120_000L }
+    private companion object {
+        const val UNCLAIMED_TASK_MS = 120_000L
+    }
     private val lock = Object()
     private val requests = linkedMapOf<String, Request>()
+    /** Rows the restore could not use; written back unchanged so no byte is lost. */
+    private var carried: List<Any> = emptyList()
+    /** What the last open of the outbox file had to set aside, retry or skip. */
+    var recovery: RelayOutboxRecovery = RelayOutboxRecovery()
+        private set
     @Volatile var diagnostic: (String) -> Unit = {}
     private val lastDiagnostic = mutableMapOf<String, String>()
     init {
-        val saved = repository.readAgentOutbox()
+        val opened = repository.openAgentOutbox()
+        val restoredRows = RelayOutboxRestore.rows(opened.items)
+        carried = restoredRows.carried
+        recovery = opened.recovery.copy(skippedRows = restoredRows.skipped)
         var historicalCancelled = false
         var claimsSettled = false
-        repeat(saved.length()) { index ->
-            val row = saved.getJSONObject(index); val input = row.optJSONObject("input")
+        restoredRows.rows.forEach { row ->
+            val input = row.optJSONObject("input")
             val text = row.getString("text")
             val request = Request(row.getString("id"), text, row.getString("context"), { result ->
                 result.onSuccess { restored(text, it, input ?: JSONObject()) }
@@ -54,21 +64,34 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             if (request.state == "queued" && request.kind == "task") scheduleUnclaimed(request)
             if (request.state == "completed" && !request.delivered && request.answer != null) deliver(request)
         }
-        synchronized(lock) { expireUnclaimedTasks(); if (historicalCancelled || claimsSettled) persist() }
+        synchronized(lock) {
+            expireUnclaimedTasks()
+            // A file this open could not read is never replaced from the empty state it produced,
+            // and a write that fails (no room) must not stop the service from starting either.
+            if ((historicalCancelled || claimsSettled) && !recovery.writeBlocked) runCatching { persist() }
+        }
     }
     private fun persist() {
         // B4: only a row whose answer reached the caller and whose outcome is settled may be
-        // forgotten. A claim without an outcome is kept, because the Agent can still report how it
-        // ended; trimming it is what made a real completion answer "cancelled" once the row was gone.
-        val forgettable = requests.values.filter { RelayOutboxPolicy.forgettable(it.state, it.delivered) }
-        val prune = forgettable.filter { it.hintDeadline == 0L }.dropLast(64) +
-            forgettable.filter { it.hintDeadline > 0L }.dropLast(16)
+        // forgotten; a claim without an outcome always stays, because the Agent can still report
+        // how it ended. Both windows are sized here, and a row that still holds an outcome or an
+        // undelivered answer is trimmed from the larger one only (RelayOutboxPolicy).
+        val settled = requests.values.filter { RelayOutboxPolicy.forgettable(it.state, it.delivered) }
+            .sortedBy { it.createdAt }
+        val unresolved = requests.values.filter { RelayOutboxPolicy.unresolved(it.state, it.delivered) }
+            .sortedBy { it.createdAt }
+        val prune = (settled.filter { it.hintDeadline == 0L }.dropLast(RelayOutboxPolicy.KEEP_SETTLED) +
+            settled.filter { it.hintDeadline > 0L }.dropLast(RelayOutboxPolicy.KEEP_HINT) +
+            unresolved.dropLast(RelayOutboxPolicy.KEEP_UNRESOLVED))
         prune.forEach { requests.remove(it.id); lastDiagnostic.remove(it.id) }
         requests.values.forEach { r ->
             val stage = "createdAt=${r.createdAt} kind=${r.kind} state=${r.state} direct=${r.direct} delivered=${r.delivered}"
             if (lastDiagnostic.put(r.id, stage) != stage) runCatching { diagnostic(stage) }
         }
-        repository.saveAgentOutbox(JSONArray(requests.values.filter { it.hintDeadline == 0L && !it.direct }.map { it.json() }))
+        val items = JSONArray()
+        requests.values.filter { it.hintDeadline == 0L && !it.direct }.forEach { items.put(it.json()) }
+        carried.forEach { items.put(it) }
+        repository.saveAgentOutbox(items)
     }
     fun submit(text: String, context: String, kind: String = "task", input: JSONObject? = null,
                hintLifetimeMs: Long = 0L, preview: ((String) -> Unit)? = null,

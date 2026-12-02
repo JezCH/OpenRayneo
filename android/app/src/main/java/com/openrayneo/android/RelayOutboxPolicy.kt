@@ -67,4 +67,27 @@ internal object RelayOutboxPolicy {
         FAILED, CANCELLED -> true
         else -> false
     }
+
+    /**
+     * Whether a row still holds something a later report or a pending delivery could use: an outcome
+     * the phone does not know, or an answer the caller was never handed. Such a row is never
+     * trimmed with the settled ones; it has its own, larger window ([KEEP_UNRESOLVED]).
+     */
+    fun unresolved(state: String, delivered: Boolean): Boolean =
+        state == UNKNOWN || (state == COMPLETED && !delivered)
+
+    /**
+     * How many rows the file keeps, so a run of lost claims cannot grow it without end.
+     *
+     * A settled row is only the record of work whose answer was handed over.
+     *
+     * An unresolved row is kept well past the settled ones because a late report for it can still
+     * put an answer in front of the user, and without the row that answer has nowhere to go: the
+     * receipt would settle the outcome but the text would be lost. Past this many newer unresolved
+     * rows that trade is taken deliberately — the receipt still settles the outcome, and nothing is
+     * ever re-run or reported as cancelled.
+     */
+    const val KEEP_SETTLED = 64
+    const val KEEP_UNRESOLVED = 128
+    const val KEEP_HINT = 16
 }
