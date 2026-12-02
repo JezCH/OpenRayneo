@@ -82,7 +82,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     val translated = output != "original"
     val active = s.realtimeCaptionActive
     val editable = !active && !mt.preparing && !s.offlinePreparing && pending == null && confirm == null
-    val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
+    val linked = s.hasFullLink
     val sourceLanguage = if (translated) translatedLanguage else language
     val request = if (ambient) {
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
@@ -178,13 +178,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
                     if (capture.options.twoPass) Note("고속 2단계 인식 · Nemotron 중간 + SenseVoice 최종")
                     Note(if (capture.options.enhancePlayback) "재생음 전처리: 배경음 감소" else "재생음 전처리: 원본 PCM")
-                    Note("재생음: " + when {
-                        capture.phase == MediaCapturePhase.STARTING -> "첫 PCM 수신 대기"
-                        capture.heardNonzero -> "감지됨"
-                        capture.samples > 0 -> "PCM 수신 · 무음"
-                        else -> "재생음 대기"
-                    })
-                    if (!capture.heardNonzero && capture.samples >= 80_000) Note("오디오가 무음입니다. 실제 재생 여부, 재생 앱의 캡처 제한 및 시스템 승인 범위를 확인하세요.")
+                    if (s.captionNeedsAudioCheck) Note("오디오가 무음입니다. 실제 재생 여부, 재생 앱의 캡처 제한 및 시스템 승인 범위를 확인하세요.")
                     Note(s.mediaAsrStatus)
                     Note("확정 인식: ${s.mediaFinalCount}문장 · 번역: ${mt.completed}문장")
                     TextButton(onClick = { details = !details }) { Text(if (details) "상세 진단 접기" else "상세 진단") }
@@ -195,8 +189,8 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     }
                 }
                 ToolButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } },
-                    enabled = capture.phase != MediaCapturePhase.STOPPING, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (capture.phase == MediaCapturePhase.STOPPING) "자막 종료 중…" else "실시간 자막 종료")
+                    enabled = s.captionStopEnabled, modifier = Modifier.fillMaxWidth()) {
+                    Text(s.captionStopLabel)
                 }
                 Note("입력이나 출력 방식을 바꾸려면 이 세션을 종료한 후 아래에서 선택하세요.")
             } else {
