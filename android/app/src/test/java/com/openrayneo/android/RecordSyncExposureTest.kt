@@ -67,6 +67,38 @@ class RecordSyncExposureTest {
         assertFalse(RecordSyncExposurePolicy.rotatesCredential(null, RecordSyncExposure.LOOPBACK))
     }
 
+    @Test fun anOpenWindowKeepsItsOwnDeadlineWhenTheCredentialIsReset() {
+        val grant = RecordSyncLanGrant(leaseMs = 30_000L)
+        grant.grant(1_000L)
+        // The credential is reset twenty seconds into the window; only the rest of it carries over.
+        grant.grantRemaining(now = 21_000L, remainingMs = grant.remainingMs(21_000L))
+        assertEquals(10_000L, grant.remainingMs(21_000L))
+        assertTrue(grant.active(30_999L))
+        assertFalse("토큰 재발급이 평문 창을 30분 넘게 늘리면 안 된다", grant.active(31_000L))
+        assertFalse(grant.active(51_000L))
+    }
+
+    @Test fun aResetNeverAddsTimeToTheWindow() {
+        val grant = RecordSyncLanGrant(leaseMs = 30_000L)
+        grant.grant(1_000L)
+        // A remaining value above the lease cannot come from a real window; it must not stretch it.
+        grant.grantRemaining(now = 1_000L, remainingMs = 90_000L)
+        assertEquals(31_000L, grant.expiresAt(1_000L))
+        assertFalse(grant.active(31_000L))
+    }
+
+    @Test fun resettingAfterTheWindowRanOutStaysOnLoopback() {
+        val grant = RecordSyncLanGrant(leaseMs = 30_000L)
+        grant.grant(1_000L)
+        assertEquals(RecordSyncExposure.LAN, RecordSyncExposurePolicy.exposureAfterRotation(RecordSyncExposure.LAN, 11_000L))
+        assertEquals(
+            "끝난 LAN 창은 토큰을 새로 발급한다고 다시 열리지 않는다",
+            RecordSyncExposure.LOOPBACK,
+            RecordSyncExposurePolicy.exposureAfterRotation(RecordSyncExposure.LAN, 0L),
+        )
+        assertEquals(RecordSyncExposure.LOOPBACK, RecordSyncExposurePolicy.exposureAfterRotation(RecordSyncExposure.LOOPBACK, 0L))
+    }
+
     @Test fun theLoopbackNoticeSaysTheListenerIsNotOnTheLan() {
         val notice = RecordSyncExposurePolicy.notice(RecordSyncExposure.LOOPBACK, 8767)
         assertTrue(notice.contains("127.0.0.1:8767"))

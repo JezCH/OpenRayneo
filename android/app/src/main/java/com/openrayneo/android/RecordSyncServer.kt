@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.util.Base64
 import org.json.JSONObject
 import java.io.BufferedInputStream
-import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -62,7 +61,13 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         val port = state.port
         closeListener()
         lanGrant.grant(now())
+        // A08 후속: the credential the computer already holds (USB) is retired *before* the wildcard
+        // listener can accept a connection, so it is never valid on the LAN even for a moment.
+        val usbToken = token
+        installCredential(newToken())
         try { open(RecordSyncExposure.LAN, port) } catch (error: Exception) {
+            // The bind failed, so nothing was exposed on the LAN: keep the token the computer has.
+            installCredential(usbToken)
             lanGrant.revoke()
             try { open(RecordSyncExposure.LOOPBACK, port) } catch (fallback: Exception) {
                 state = AgentServerState(notice = "동기화가 닫힘: ${fallback.message}"); changed(); return
@@ -70,7 +75,7 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
             publish(port, "LAN으로 열지 못했습니다: ${error.message} · USB·로컬 전용으로 유지")
             return
         }
-        rotateCredential(); armLease()
+        armLease()
         publish(port, RecordSyncExposurePolicy.notice(RecordSyncExposure.LAN, port, lanExpiresAt) + " · 토큰이 새로 발급되어 컴퓨터에 다시 입력해야 함")
     }
 
@@ -81,10 +86,12 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         if (exposure != RecordSyncExposure.LAN) return
         val port = state.port
         closeListener()
+        // Same rule as opening: the credential used during the window is retired before the next
+        // listener binds, so it is not accepted on loopback after the window ends either.
+        rotateCredential()
         try { open(RecordSyncExposure.LOOPBACK, port) } catch (error: Exception) {
             state = AgentServerState(notice = "동기화가 닫힘: ${error.message}"); changed(); return
         }
-        rotateCredential()
         publish(port, "$reason · USB·로컬 전용으로 돌아감 · 토큰이 새로 발급되어 컴퓨터에 다시 입력해야 함")
     }
 
@@ -99,15 +106,20 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         state = AgentServerState(notice = "근거리 동기화가 꺼져 있음"); changed()
     }
 
+    /** Reissues the credential. An open LAN window keeps its original deadline; an expired one goes back to loopback. */
     fun rotate() {
         val previous = exposure
+        val remaining = if (previous == RecordSyncExposure.LAN) lanGrant.remainingMs(now()) else 0L
         stop()
         val config = settings.read(); config.remove("recordSyncToken"); settings.save(config)
-        if (previous == RecordSyncExposure.LAN) { lanGrant.grant(now()); start(RecordSyncExposure.LAN) } else start()
+        if (RecordSyncExposurePolicy.exposureAfterRotation(previous, remaining) == RecordSyncExposure.LAN) {
+            lanGrant.grantRemaining(now(), remaining)
+            start(RecordSyncExposure.LAN)
+        } else start()
     }
 
     private fun open(exposure: RecordSyncExposure, port: Int): ServerSocket {
-        val server = ServerSocket(port, 8, InetAddress.getByName(RecordSyncExposurePolicy.bindHost(exposure)))
+        val server = RecordSyncListener.open(RecordSyncExposurePolicy.bindHost(exposure), port)
         socket = server; this.exposure = exposure
         network.execute {
             try { while (!server.isClosed) {
@@ -131,9 +143,11 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         main.removeCallbacks(closeLanAt); main.postDelayed(closeLanAt, remaining)
     }
 
-    private fun rotateCredential() {
-        token = newToken()
-        val config = settings.read(); config.put("recordSyncToken", token); settings.save(config)
+    private fun rotateCredential() { installCredential(newToken()) }
+
+    private fun installCredential(value: String) {
+        token = value
+        val config = settings.read(); config.put("recordSyncToken", value); settings.save(config)
     }
 
     private fun newToken() = Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP or Base64.URL_SAFE)
@@ -147,8 +161,9 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
     fun close() { main.removeCallbacks(closeLanAt); lanGrant.revoke(); closeListener(); network.shutdownNow() }
 
     private fun handle(client: Socket) {
-        client.soTimeout = 10_000
-        val output = client.getOutputStream()
+        // A listener switch closes clients the previous listener accepted, so a handler can start on
+        // an already closed socket; that is a replaced request, not a listener failure.
+        val output = try { client.soTimeout = 10_000; client.getOutputStream() } catch (error: Exception) { runCatching { client.close() }; return }
         fun json(code: Int, data: JSONObject) {
             val bytes = data.toString().toByteArray()
             output.write("HTTP/1.1 $code Result\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
