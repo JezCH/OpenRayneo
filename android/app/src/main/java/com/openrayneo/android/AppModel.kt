@@ -103,8 +103,14 @@ internal data class CompanionState(
 ) {
     val realtimeCaptionActive get() = translationActive && !wakeActive
     val realtimeCaptionLabel get() = "실시간 자막 · " + when {
+        mediaCaption.busy -> when {
+            mediaCaption.phase == MediaCapturePhase.STOPPING -> "재생음 종료 중"
+            mediaCaption.phase == MediaCapturePhase.STARTING -> "재생음 시작 중"
+            mediaCaption.heardNonzero -> "재생음 감지됨"
+            mediaCaption.samples > 0 -> "재생음 PCM 수신 · 무음"
+            else -> "재생음 수신 대기"
+        }
         glasses.session?.nativePaused == true -> "일시정지"
-        mediaCaption.busy -> "휴대폰 재생음"
         automaticKoreanCaptions -> "주변 대화 한국어 자동 번역"
         captionActive -> "주변 대화 원문"
         else -> "주변 대화 번역"
