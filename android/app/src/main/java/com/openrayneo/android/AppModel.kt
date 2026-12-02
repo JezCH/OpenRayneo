@@ -34,6 +34,7 @@ internal data class CompanionState(
     val recordSync: AgentServerState = AgentServerState(notice = "근거리 동기화가 꺼져 있음"),
     val migration: MigrationState = MigrationState(),
     val phoneEphemeral: Boolean = false,
+    val phoneMemoryAttachment: MemoryAttachmentTrace? = null,
     val chatContinuity: ChatContinuity.State = ChatContinuity.State(),
     val chatContinuityError: String = "",
     val chatContinuityBusy: Boolean = false,
@@ -289,6 +290,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     var externalHudOpen by mutableStateOf(false)
     // A one-shot foreground navigation intention, not persisted work or consent.
     var aiWorkOpenRequested by mutableStateOf(false)
+    var memorySourceOpenRequested by mutableStateOf<MemoryAttachmentTrace.Source?>(null)
     var externalHudTransfer by mutableStateOf(ExternalHudTransfer())
         private set
     private var externalHudTransferSequence = 0L
@@ -666,6 +668,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 recordSync = s.recordSync.state,
                 migration = s.migration.state,
                 phoneEphemeral = s.agent.ephemeral,
+                phoneMemoryAttachment = s.agent.memoryAttachmentTrace,
                 chatContinuity = s.chatContinuity.state,
                 chatContinuityError = s.chatContinuity.error,
                 chatContinuityBusy = s.chatContinuityBusy,

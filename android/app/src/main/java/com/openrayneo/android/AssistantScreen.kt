@@ -41,7 +41,8 @@ import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisible: Boolean = false, configure: (String) -> Unit) {
+internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisible: Boolean = false,
+    openMemory: (MemoryAttachmentTrace.Source) -> Unit, configure: (String) -> Unit) {
     var mobile by rememberSaveable { mutableStateOf(true) }
     var executeTask by remember(model.aiLegacy) { mutableStateOf(false) }
     var memoryQuestion by remember { mutableStateOf(false) }
@@ -467,6 +468,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             if (question.isNotBlank())
                 item {
                     ConversationTurn(question, answer)
+                    if (mobile) s.phoneMemoryAttachment?.let { trace ->
+                        MemoryAttachmentPanel(trace, s, openMemory)
+                    }
                     if (running) {
                         Row(
                             Modifier.padding(top = 12.dp),
@@ -537,6 +541,31 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             item(key = "conversation-end") { Spacer(Modifier.height(1.dp)) }
         }
         if (!scrollWorkspace) assistantComposer()
+    }
+}
+
+@Composable
+private fun MemoryAttachmentPanel(trace: MemoryAttachmentTrace, state: CompanionState,
+    openMemory: (MemoryAttachmentTrace.Source) -> Unit) {
+    OpticalPanel {
+        Text("이번 질문에 첨부한 자료", style = MaterialTheme.typography.titleMedium)
+        Note(trace.targetLabel + " · 전사 ${trace.sources.size}개 · 개인화 ${trace.profileCount}개")
+        Note("요청에 포함하도록 구성한 자료입니다. 실제 전달 또는 AI가 인용한 근거임을 증명하지 않습니다. 이 첨부 정보는 현재 질문에만 표시됩니다.")
+        trace.sources.forEach { source ->
+            val record = state.conversation.records.firstOrNull { it.id == source.recordId }
+            val freshness = source.state(record?.revision, record?.segments?.any { it.id == source.segmentId } == true)
+            val time = java.text.SimpleDateFormat("yyyy.MM.dd HH:mm", java.util.Locale.KOREA).format(java.util.Date(source.start))
+            Text(record?.title ?: "기록 원문", fontWeight = FontWeight.Medium)
+            Note(time + " · " + when {
+                !state.available || state.migration.busy -> "현재 원문 상태 미확인"
+                freshness == MemoryAttachmentTrace.SourceState.CURRENT -> "첨부 당시 기록 버전과 일치"
+                freshness == MemoryAttachmentTrace.SourceState.CHANGED -> "기록이 변경됨 · 이전 답변의 출처와 다를 수 있음"
+                else -> "현재 기기에서 원문을 찾지 못함"
+            })
+            if (state.available && !state.migration.busy && freshness == MemoryAttachmentTrace.SourceState.CURRENT)
+                ToolOutlinedButton(onClick = { openMemory(source) }) { Text("이 원문 확인") }
+        }
+        if (trace.profileCount > 0) Note("개인화 정보의 값은 여기 별도로 복제하거나 저장하지 않습니다.")
     }
 }
 

@@ -25,6 +25,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     var answer = ""; private set
     var question = ""; private set
     var ephemeral = false; private set
+    var memoryAttachmentTrace: MemoryAttachmentTrace? = null; private set
     val harness = DshRelay(main, repository, restored, settings::read, tool) { message -> if (running) { status = message; changed() } }
     fun submit(text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = true, references: JSONObject? = null) {
         check(!running) { "답변을 기다리거나 먼저 중지하세요" }
@@ -39,7 +40,18 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
             if (directTools) "실제 도구 결과만 실행 근거로 사용하세요." else "도구 호출이나 외부 작업을 실행하지 마세요. 실제 실행을 했다고 주장하지 마세요.") +
             if (auto != null) "\n" + OrdinaryContextPolicy.INSTRUCTION else "" else ""
         val policy = KoreanLanguage.withAnswerPolicy(listOf(context, instruction).filter { it.isNotBlank() }.joinToString("\n"), settings.read().optString("answerLanguage"))
+        // Snapshot the exact bounded payload, not the search candidates or an
+        // inferred citation in the answer. Keep no additional source text.
+        val trace = references?.let { payload ->
+            val items = payload.getJSONArray("items")
+            MemoryAttachmentTrace((0 until items.length()).map { index ->
+                val item = items.getJSONObject(index)
+                MemoryAttachmentTrace.Source(item.getString("recordId"), item.getInt("recordRevision"),
+                    item.getString("segmentId"), item.getLong("from"))
+            }, payload.optJSONObject("userProfile")?.length() ?: 0, AiModelSelection.label(settings.read()))
+        }
         val session = ++generation
+        memoryAttachmentTrace = trace
         question = text; answer = ""; running = true; ephemeral = !retainHistory
         status = if (directTools) "AI 응답 및 필요한 도구 확인 중…" else if (allowTools) "외부 Agent 작업 수신 대기 중…" else "질문 전용 AI 응답 대기 중…"; changed()
         val kind = if (allowTools && !directTools) "task" else "hint"
@@ -73,6 +85,6 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     }
     fun cancel() { generation++; requestId?.let(harness::cancelRequest); requestId = null; running = false; status = "중지됨. 이미 실행된 작업은 유지됨"; changed() }
     fun resetChatHistory() { chatHistory.clear() }
-    fun clear() { cancel(); resetChatHistory(); question = ""; answer = ""; changed() }
-    fun close() { generation++; harness.closeDirect(); chatHistory.clear(); running = false }
+    fun clear() { cancel(); resetChatHistory(); question = ""; answer = ""; memoryAttachmentTrace = null; changed() }
+    fun close() { generation++; harness.closeDirect(); chatHistory.clear(); running = false; memoryAttachmentTrace = null }
 }
