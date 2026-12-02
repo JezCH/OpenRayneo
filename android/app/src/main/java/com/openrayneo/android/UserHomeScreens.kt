@@ -29,6 +29,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     val s = model.state
     val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
     val c = s.conversation
+    val connectionInProgress = s.available && (s.glasses.link.reconnectWaiting || s.glasses.disconnecting ||
+        s.glasses.link.phase in setOf(LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING))
     val otherMode = s.translationActive || s.captionActive || s.mediaCaption.busy || s.mediaTranslation.preparing || s.offlinePreparing || s.speechPlaying || s.wakeActive || s.wakePending ||
         s.nativeWakeAvailable || s.teleprompter.active != null || s.teleprompter.busy || s.migration.busy ||
         s.phoneRunning || s.computerRunning || s.glasses.navigation.enabled || s.glasses.session != null ||
@@ -96,12 +98,13 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                         modifier = Modifier.fillMaxWidth()) { Text(primaryAction.action) }
                 } else {
                     ToolButton(onClick = {
-                        if (!linked) connect()
-                        else if (!c.modelReady) open("voice-asr")
+                        if (!linked && connectionInProgress) navigate(4)
+                        else if (!linked) connect()
+                        else if (!c.modelReady || !model.speechConfigured) open("voice-asr")
                         else if (otherMode) open("display-controls")
                         else { resume = false; requested = ConversationMode.DAILY }
                     }, enabled = !c.stopping, modifier = Modifier.fillMaxWidth()) {
-                        Text(when { !linked -> "안경 연결"; !c.modelReady -> "음성 인식 준비"; otherMode -> "현재 화면 제어"; else -> "일상 기록 시작" })
+                        Text(when { !linked && connectionInProgress -> "연결 상태·복구 확인"; !linked -> "안경 연결"; !c.modelReady || !model.speechConfigured -> "음성 인식 준비"; otherMode -> "현재 화면 제어"; else -> "일상 기록 시작" })
                     }
                 }
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -109,6 +112,15 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         if (s.approvals.isNotEmpty() || s.agentReviews.isNotEmpty()) item {
             FeatureLink("확인이 필요한 AI 작업 ${s.approvals.size + s.agentReviews.size}건", "내용 확인 후 승인 또는 거절", Icons.Outlined.AutoAwesome) { navigate(1) }
+        }
+        if (s.available && activityActions.size > 1) item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel("함께 사용 중")
+                activityActions.drop(1).forEach { entry ->
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    OpticalActivityActionRow(entry.title, entry.action, entry.enabled, entry.run)
+                }
+            }
         }
         item { SectionLabel("바로 사용") }
         item {
@@ -131,7 +143,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 OpticalQuickTile("AI에게 질문", "질문 · PC 작업", Icons.AutoMirrored.Outlined.Chat, tileModifier) { navigate(1) }
             }, second = { tileModifier ->
                 OpticalQuickTile("회의 기록", "전사 · 요약", Icons.Outlined.GraphicEq, tileModifier) {
-                    if (!linked) connect() else if (!c.modelReady) open("voice-asr")
+                    if (!linked && connectionInProgress) navigate(4) else if (!linked) connect() else if (!c.modelReady || !model.speechConfigured) open("voice-asr")
                     else if (c.running || c.stopping || otherMode || s.alwaysOnResumePending) navigate(2)
                     else { resume = false; requested = ConversationMode.MEETING }
                 }
@@ -140,9 +152,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         item {
             OpticalQuickPair(first = { tileModifier ->
                 OpticalQuickTile("실시간 힌트", "대화 중 짧은 도움", Icons.Outlined.AutoAwesome, tileModifier) {
-                    if (!linked) connect() else if (!c.modelReady || !model.speechConfigured) open("voice-asr")
+                    if (!linked && connectionInProgress) navigate(4) else if (!linked) connect() else if (!c.modelReady || !model.speechConfigured) open("voice-asr")
                     else if (c.running || c.stopping || otherMode || s.alwaysOnResumePending) navigate(2)
-                    else if (!model.aiConfigured || !model.aiReady) open("model") else hintRequested = true
+                    else if (!model.aiConfigured || !model.aiReady) open(if (model.aiLegacy) "agent-api" else "model") else hintRequested = true
                 }
             }, second = { tileModifier ->
                 OpticalQuickTile("한국어 호출", "말로 AI 호출", Icons.Outlined.Mic, tileModifier) { open("korean-wake") }
@@ -154,15 +166,6 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             }, second = { tileModifier ->
                 OpticalQuickTile("길 안내", "도보 경로", Icons.Outlined.NearMe, tileModifier) { open("navigation") }
             })
-        }
-        if (s.available && activityActions.size > 1) item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionLabel("함께 사용 중")
-                activityActions.drop(1).forEach { entry ->
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    OpticalActivityActionRow(entry.title, entry.action, entry.enabled, entry.run)
-                }
-            }
         }
         item {
             OpticalPanel {
@@ -229,7 +232,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     }
                 }
             },
-            confirmButton = { TextButton(enabled = linked && c.modelReady && !c.running && !c.stopping && !otherMode && !s.alwaysOnResumePending,
+            confirmButton = { TextButton(enabled = linked && c.modelReady && model.speechConfigured && !c.running && !c.stopping && !otherMode && !s.alwaysOnResumePending,
                 onClick = {
                     requested = null
                     model.attempt { model.service().startConversation(mode, ConversationSource.ALWAYS_ON, resumeOnReconnect = mode == ConversationMode.DAILY && resume) }
