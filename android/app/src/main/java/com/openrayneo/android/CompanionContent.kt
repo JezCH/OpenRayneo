@@ -262,7 +262,16 @@ internal class CompanionContent(private val context: Context, private val reques
             val base = trimmed.removeSuffix("특별시").removeSuffix("광역시").removeSuffix("시")
             listOf(trimmed) + listOf("특별시", "광역시", "특별자치시", "시", "군", "구").map { base + it }.filter { it != trimmed }
         } else listOf(trimmed)
-        val cities = names.flatMap(::search).distinctBy { it.optLong("id") }
+        // A failed Korean administrative-name alias must not discard successful
+        // results from other aliases. Stop once the exact query yields a full page.
+        val attempts = mutableListOf<Result<List<JSONObject>>>()
+        for (name in names.distinct()) {
+            val attempt = runCatching { search(name) }
+            attempts += attempt
+            if (attempt.getOrNull()?.size == 10 && attempts.size == 1) break
+        }
+        if (attempts.none { it.isSuccess }) throw attempts.first().exceptionOrNull()!!
+        val cities = attempts.flatMap { it.getOrNull().orEmpty() }.distinctBy { it.optLong("id") }
             .sortedByDescending { it.optLong("population", 0) }.take(10)
         state = state.copy(weatherCities = cities)
         return JSONObject().put("results", JSONArray(cities))
@@ -357,11 +366,15 @@ internal class CompanionContent(private val context: Context, private val reques
         saveCity(city, slot)
         syncWeather(home = false)
     }
-    private data class PreparedWeather(val home: Result<JSONObject>?, val cities: Result<List<JSONObject>>?)
+    private data class PreparedWeather(val home: Result<JSONObject>?, val cities: Result<List<Pair<String, Result<JSONObject>>>>?)
     private fun prepareWeather(home: Boolean, cityList: List<JSONObject>): PreparedWeather {
         val current = if (home) runCatching { fetchHomeWeather() } else null
-        // Batch is complete or not sent. Never drop a city because its provider request failed.
-        val cards = if (cityList.isNotEmpty()) runCatching { cityList.map(::fetchWeatherCard) } else null
+        // Keep individual outcomes until a fresh Dashboard read determines the
+        // required identity vector. A stale local binding must not block an
+        // unrelated, still-registered city's refresh.
+        val cards = if (cityList.isNotEmpty()) runCatching {
+            cityList.map { city -> city.getString("slot") to runCatching { fetchWeatherCard(city) } }
+        } else null
         return PreparedWeather(current, cards)
     }
     /** Manual/automatic fetches run outside the serialized Bluetooth request queue. */
@@ -464,15 +477,17 @@ internal class CompanionContent(private val context: Context, private val reques
         val cities = prepared.cities?.mapCatching { cards ->
             current()
             val before = config.getOrThrow()
-            val byID = cards.associateBy { it.getString("location_id") }
+            val byID = cards.toMap()
             val existing = cityIDs(before)
             val authorized = if (allowCityAddition) bindings(id).filter { it.optBoolean("pendingAdd") }
                 .map { it.getString("slot") }.toSet() else emptySet()
-            val expected = StockWeatherCityPlan.ordered(existing, cards.map { it.getString("location_id") }, authorized)
-            val ordered = expected.map { byID.getValue(it) }
-            // Retain local forecast data even if the transport rejects it.
-            check(local.edit().putString("weatherCards:$id", JSONArray(cards).toString()).commit())
-            state = state.copy(weather = cards.lastOrNull(), weatherCards = cards)
+            val expected = StockWeatherCityPlan.ordered(existing, cards.map { it.first }, authorized)
+            // Still fail closed when any required card is missing or failed. Never
+            // send a shortened identity vector; ignore failures only outside it.
+            val ordered = expected.map { byID.getValue(it).getOrThrow() }
+            // Retain the complete planned forecast even if transport rejects it.
+            check(local.edit().putString("weatherCards:$id", JSONArray(ordered).toString()).commit())
+            state = state.copy(weather = ordered.lastOrNull(), weatherCards = ordered)
             val wire = JSONArray(ordered.map { JSONObject(it.toString()).apply { remove("fetchedAt") } })
             val code = weatherAck("weather_update", wire.toString())
             current()

@@ -316,9 +316,10 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 val unbound = existing.filter { id -> state.weatherBindings.none { it.optString("slot") == id } }
                 var selectedSlot by remember(existing, unbound) { mutableStateOf("") }
                 if (existing.isNotEmpty()) {
-                    Note(if (unbound.isNotEmpty()) "기존 도시 ${unbound.size}개가 연결되지 않았습니다. 기존 도시를 직접 선택한 뒤 해당 지역을 검색하세요." else "기존 도시를 선택해 변경하거나 새 도시를 추가하세요.")
+                    Note(if (unbound.isNotEmpty()) "기존 도시 ${unbound.size}개가 연결되지 않았습니다. 먼저 기존 도시를 선택하고 검색 결과에서 해당 지역을 지정하세요. 기존 도시 연결 전에는 새 도시를 추가할 수 없습니다." else "기존 도시를 선택해 변경하거나 새 도시를 추가하세요.")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selectedSlot.isEmpty(), { selectedSlot = "" }, label = { Text("새 도시") })
+                        FilterChip(selectedSlot.isEmpty() && unbound.isEmpty(), { selectedSlot = "" },
+                            enabled = unbound.isEmpty() && editable, label = { Text("새 도시") })
                         existing.forEachIndexed { index, id ->
                             val binding = state.weatherBindings.firstOrNull { it.optString("slot") == id }
                             FilterChip(selectedSlot == id, { selectedSlot = id }, label = { Text(binding?.optString("name") ?: "기존 도시 ${index + 1}") })
@@ -327,7 +328,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 }
                 state.weatherCities.forEach { city -> TextButton(onClick = { model.attempt {
                     model.service().content.selectWeatherCity(city, selectedSlot.takeIf { it.isNotBlank() })
-                } }, enabled = editable) {
+                } }, enabled = editable && (unbound.isEmpty() || selectedSlot in unbound)) {
                     Text(listOf(city.optString("name"), city.optString("admin1"), city.optString("country")).filter { it.isNotBlank() }.joinToString(" · "))
                 } }
                 state.weatherBindings.forEach { binding ->
@@ -336,7 +337,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                     val registration = when {
                         slot in existing -> "안경 등록"
                         binding.optBoolean("pendingAdd") -> "등록 대기"
-                        configured != null -> "기기 미등록"
+                        configured != null || state.dashboard?.optJSONObject("widgets_data")?.let { !it.has("weather") } == true -> "기기 미등록"
                         else -> "기기 등록 미확인"
                     }
                     Text("상세: " + binding.optString("name") + (card?.let { " · ${it.optInt("temp")}° · ${it.optString("des")}" } ?: " · 조회 대기") + " · " + registration)
