@@ -27,17 +27,41 @@ private data class HomeActivityAction(
 @Composable
 internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String) -> Unit, connect: () -> Unit) {
     val s = model.state
-    val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
+    val linked = s.hasFullLink
     val c = s.conversation
-    val connectionInProgress = s.available && (s.glasses.link.reconnectWaiting || s.glasses.disconnecting ||
-        s.glasses.link.phase in setOf(LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING))
-    val otherMode = s.translationActive || s.captionActive || s.mediaCaption.busy || s.mediaTranslation.preparing || s.offlinePreparing || s.speechPlaying || s.wakeActive || s.wakePending ||
-        s.nativeWakeAvailable || s.teleprompter.active != null || s.teleprompter.busy || s.migration.busy ||
-        s.phoneRunning || s.computerRunning || s.glasses.navigation.enabled || s.glasses.session != null ||
-        s.glasses.intent != DisplayIntent.Idle
+    val otherMode = s.recordingConflictRoute != null && s.recordingConflictRoute != "records"
     var requested by remember { mutableStateOf<ConversationMode?>(null) }
     var hintRequested by remember { mutableStateOf(false) }
     var resume by remember { mutableStateOf(false) }
+    fun entry(state: CompanionState, hint: Boolean) = SystemStatusPolicy.homeEntry(
+        state.hasFullLink, state.linkRecoveryInProgress, state.recordingConflictRoute,
+        state.conversation.modelReady && model.speechConfigured, hint,
+        model.aiConfigured && model.aiReady, if (model.aiLegacy) "agent-api" else "model")
+    fun enterRecording(mode: ConversationMode, hint: Boolean = false) {
+        // Resolve again on click. Never stop another session or grant consent here.
+        val next = entry(model.state, hint)
+        when (next.kind) {
+            SystemStatusPolicy.HomeEntryKind.CONNECT -> connect()
+            SystemStatusPolicy.HomeEntryKind.CONNECTION -> navigate(4)
+            SystemStatusPolicy.HomeEntryKind.WORKSPACE -> when (val route = next.route) {
+                "records" -> navigate(2)
+                "ai" -> navigate(1)
+                null -> open("display-controls")
+                else -> open(route)
+            }
+            SystemStatusPolicy.HomeEntryKind.SPEECH, SystemStatusPolicy.HomeEntryKind.AI -> next.route?.let(open)
+            SystemStatusPolicy.HomeEntryKind.CONSENT -> if (hint) hintRequested = true else { resume = false; requested = mode }
+        }
+    }
+    val dailyEntry = entry(s, false)
+    val dailyLabel = when (dailyEntry.kind) {
+        SystemStatusPolicy.HomeEntryKind.CONNECT -> "안경 연결"
+        SystemStatusPolicy.HomeEntryKind.CONNECTION -> "연결 상태·복구 확인"
+        SystemStatusPolicy.HomeEntryKind.SPEECH -> "음성 인식 준비"
+        SystemStatusPolicy.HomeEntryKind.WORKSPACE -> "현재 기능 확인"
+        SystemStatusPolicy.HomeEntryKind.AI -> "AI 연결 확인"
+        SystemStatusPolicy.HomeEntryKind.CONSENT -> "일상 기록 시작"
+    }
     val activity = when {
         !s.available -> "서비스 상태 확인 중"
         s.alwaysOnResumePending || c.stopping || c.running -> recording(s).label
@@ -64,7 +88,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         if (s.wakeActive || s.wakePending)
             add(HomeActivityAction(if (s.wakePending) "한국어 호출 응답 대기" else "한국어 호출 대기", "한국어 호출 중지") { model.attempt { model.service().cancelKoreanWake() } })
         if (s.realtimeCaptionActive)
-            add(HomeActivityAction(s.realtimeCaptionLabel, if (s.mediaCaption.phase == MediaCapturePhase.STOPPING) "자막 종료 중…" else "실시간 자막 종료", s.mediaCaption.phase != MediaCapturePhase.STOPPING) { model.attempt { model.service().stopRealtimeCaption() } })
+            add(HomeActivityAction(s.realtimeCaptionLabel, s.captionStopLabel, s.captionStopEnabled) { model.attempt { model.service().stopRealtimeCaption() } })
         if (s.teleprompter.active != null || s.teleprompter.busy)
             add(HomeActivityAction(if (s.teleprompter.active != null) "프롬프터 사용 중" else "프롬프터 준비 중", "프롬프터 제어") { open("teleprompter") })
         if (s.glasses.navigation.enabled)
@@ -97,15 +121,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     ToolButton(onClick = primaryAction.run, enabled = primaryAction.enabled && s.available,
                         modifier = Modifier.fillMaxWidth()) { Text(primaryAction.action) }
                 } else {
-                    ToolButton(onClick = {
-                        if (!linked && connectionInProgress) navigate(4)
-                        else if (!linked) connect()
-                        else if (!c.modelReady || !model.speechConfigured) open("voice-asr")
-                        else if (otherMode) open("display-controls")
-                        else { resume = false; requested = ConversationMode.DAILY }
-                    }, enabled = !c.stopping, modifier = Modifier.fillMaxWidth()) {
-                        Text(when { !linked && connectionInProgress -> "연결 상태·복구 확인"; !linked -> "안경 연결"; !c.modelReady || !model.speechConfigured -> "음성 인식 준비"; otherMode -> "현재 화면 제어"; else -> "일상 기록 시작" })
-                    }
+                    ToolButton(onClick = { enterRecording(ConversationMode.DAILY) }, enabled = !c.stopping,
+                        modifier = Modifier.fillMaxWidth()) { Text(dailyLabel) }
                 }
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -124,13 +141,10 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         // Keep the existing media capture state and route; do not restart or
         // switch capture backends automatically when sound is absent or capture fails.
-        if (s.available && !s.realtimeCaptionActive && !s.mediaTranslation.preparing && !s.offlinePreparing &&
-            s.mediaCaption.phase == MediaCapturePhase.ERROR) item {
+        if (s.realtimeCaptionStatus.phase == SystemStatusPolicy.Phase.ERROR) item {
             FeatureLink("최근 재생음 자막 오류", s.mediaCaption.detail.ifBlank { "자막 수집 방식과 권한을 확인하세요." }, Icons.Outlined.GraphicEq) { open("caption-media-start") }
         }
-        if (s.available && s.realtimeCaptionActive && s.mediaCaption.busy &&
-            s.mediaCaption.phase != MediaCapturePhase.STOPPING && !s.mediaCaption.heardNonzero &&
-            s.mediaCaption.samples >= 80_000) item {
+        if (s.captionNeedsAudioCheck) item {
             FeatureLink("재생음이 감지되지 않음", "실제 재생·앱의 캡처 제한·시스템 승인 범위 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
         }
         item { SectionLabel("바로 사용") }
@@ -154,18 +168,14 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 OpticalQuickTile("AI에게 질문", "질문 · PC 작업", Icons.AutoMirrored.Outlined.Chat, tileModifier) { navigate(1) }
             }, second = { tileModifier ->
                 OpticalQuickTile("회의 기록", "전사 · 요약", Icons.Outlined.GraphicEq, tileModifier) {
-                    if (!linked && connectionInProgress) navigate(4) else if (!linked) connect() else if (!c.modelReady || !model.speechConfigured) open("voice-asr")
-                    else if (c.running || c.stopping || otherMode || s.alwaysOnResumePending) navigate(2)
-                    else { resume = false; requested = ConversationMode.MEETING }
+                    enterRecording(ConversationMode.MEETING)
                 }
             })
         }
         item {
             OpticalQuickPair(first = { tileModifier ->
                 OpticalQuickTile("실시간 힌트", "대화 중 짧은 도움", Icons.Outlined.AutoAwesome, tileModifier) {
-                    if (!linked && connectionInProgress) navigate(4) else if (!linked) connect() else if (!c.modelReady || !model.speechConfigured) open("voice-asr")
-                    else if (c.running || c.stopping || otherMode || s.alwaysOnResumePending) navigate(2)
-                    else if (!model.aiConfigured || !model.aiReady) open(if (model.aiLegacy) "agent-api" else "model") else hintRequested = true
+                    enterRecording(ConversationMode.DAILY, hint = true)
                 }
             }, second = { tileModifier ->
                 OpticalQuickTile("한국어 호출", "말로 AI 호출", Icons.Outlined.Mic, tileModifier) { open("korean-wake") }
@@ -380,7 +390,7 @@ internal fun ConnectionReleaseControls(model: AppModel) {
 @Composable
 internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String) -> Unit) {
     val s = model.state
-    val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
+    val linked = s.hasFullLink
     val connection = deviceConnectionStatus(s)
     val battery = if (linked && s.deviceSettings.loaded && s.deviceSettings.readback == DeviceReadback.VERIFIED)
         s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 } else null
