@@ -29,7 +29,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     val s = model.state
     val linked = s.hasFullLink
     val c = s.conversation
-    val otherMode = s.recordingConflictRoute != null && s.recordingConflictRoute != "records"
+    val recordingBlocked = s.recordingConflictRoute != null
     var requested by remember { mutableStateOf<ConversationMode?>(null) }
     var hintRequested by remember { mutableStateOf(false) }
     var resume by remember { mutableStateOf(false) }
@@ -51,6 +51,21 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             }
             SystemStatusPolicy.HomeEntryKind.SPEECH, SystemStatusPolicy.HomeEntryKind.AI -> next.route?.let(open)
             SystemStatusPolicy.HomeEntryKind.CONSENT -> if (hint) hintRequested = true else { resume = false; requested = mode }
+        }
+    }
+    fun entryHint(hint: Boolean, normal: String): String {
+        val next = entry(s, hint)
+        return when (next.kind) {
+            SystemStatusPolicy.HomeEntryKind.CONNECT -> "안경 연결 필요"
+            SystemStatusPolicy.HomeEntryKind.CONNECTION -> "연결 상태 확인"
+            SystemStatusPolicy.HomeEntryKind.SPEECH -> "음성 인식 준비 필요"
+            SystemStatusPolicy.HomeEntryKind.AI -> "AI 연결 확인 필요"
+            SystemStatusPolicy.HomeEntryKind.WORKSPACE -> when (next.route) {
+                "records" -> "진행 중인 기록 확인"
+                "ai" -> "진행 중인 AI 작업 확인"
+                else -> (next.route?.let { CompanionRoutePolicy.title(it) } ?: "현재 기능") + " 확인"
+            }
+            SystemStatusPolicy.HomeEntryKind.CONSENT -> normal
         }
     }
     val dailyEntry = entry(s, false)
@@ -77,7 +92,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         s.speechPlaying -> "음성 재생 중"
         s.nativeWakeAvailable -> "안경 기본 호출 처리 중"
         c.summarizing -> "기록 요약 중"
-        otherMode -> "안경 화면 사용 중"
+        recordingBlocked -> "다른 기능 사용 중"
         else -> "대기 중"
     }
     // Preserve the existing primary-action order while retaining other active sessions.
@@ -167,14 +182,14 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             OpticalQuickPair(first = { tileModifier ->
                 OpticalQuickTile("AI에게 질문", "질문 · PC 작업", Icons.AutoMirrored.Outlined.Chat, tileModifier) { navigate(1) }
             }, second = { tileModifier ->
-                OpticalQuickTile("회의 기록", "전사 · 요약", Icons.Outlined.GraphicEq, tileModifier) {
+                OpticalQuickTile("회의 기록", entryHint(false, "전사 · 요약"), Icons.Outlined.GraphicEq, tileModifier) {
                     enterRecording(ConversationMode.MEETING)
                 }
             })
         }
         item {
             OpticalQuickPair(first = { tileModifier ->
-                OpticalQuickTile("실시간 힌트", "대화 중 짧은 도움", Icons.Outlined.AutoAwesome, tileModifier) {
+                OpticalQuickTile("실시간 힌트", entryHint(true, "대화 중 짧은 도움"), Icons.Outlined.AutoAwesome, tileModifier) {
                     enterRecording(ConversationMode.DAILY, hint = true)
                 }
             }, second = { tileModifier ->
@@ -210,7 +225,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                         if (!linked) s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
                         if (linked && s.deviceSettings.loaded && s.deviceSettings.readback == DeviceReadback.VERIFIED) s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 }?.let { Note("배터리 $it%") }
                     }
-                    TextButton(onClick = { if (linked || s.glasses.link.reconnectWaiting) navigate(4) else connect() }) { Text(if (linked || s.glasses.link.reconnectWaiting) "관리" else "연결") }
+                    TextButton(onClick = { if (model.state.hasFullLink || model.state.linkRecoveryInProgress) navigate(4) else connect() }) { Text(if (linked || s.linkRecoveryInProgress) "관리" else "연결") }
                 }
                 if (s.glasses.link.reconnectWaiting) TextButton(onClick = { model.attempt { model.service().disconnect() } }, enabled = s.available) { Text("자동 재연결 중지") }
             }
@@ -254,7 +269,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     }
                 }
             },
-            confirmButton = { TextButton(enabled = linked && c.modelReady && model.speechConfigured && !c.running && !c.stopping && !otherMode && !s.alwaysOnResumePending,
+            confirmButton = { TextButton(enabled = linked && c.modelReady && model.speechConfigured && !recordingBlocked,
                 onClick = {
                     requested = null
                     model.attempt { model.service().startConversation(mode, ConversationSource.ALWAYS_ON, resumeOnReconnect = mode == ConversationMode.DAILY && resume) }
@@ -264,7 +279,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     if (hintRequested) AlertDialog(onDismissRequest = { hintRequested = false },
         title = { Text("실시간 힌트를 시작할까요?") },
         text = { Text("안경 음성을 인식하고 일상 기록을 시작합니다. 현재 발화는 연결된 AI 모델에 전송될 수 있으며 이용량이나 요금이 발생할 수 있습니다. 참여자 동의와 보안 규칙을 확인하세요.") },
-        confirmButton = { TextButton(enabled = linked && c.modelReady && model.speechConfigured && model.aiConfigured && model.aiReady && !c.running && !c.stopping && !otherMode && !s.alwaysOnResumePending,
+        confirmButton = { TextButton(enabled = linked && c.modelReady && model.speechConfigured && model.aiConfigured && model.aiReady && !recordingBlocked,
             onClick = { hintRequested = false; model.attempt { model.service().startRealtimeHint() } }) { Text("동의하고 시작") } },
         dismissButton = { TextButton(onClick = { hintRequested = false }) { Text("취소") } })
 }
