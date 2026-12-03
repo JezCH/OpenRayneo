@@ -186,13 +186,19 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         addRow("유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", "captions")
         addRow("유지관리", "기록 이전", if(!s.available) unknown else if(s.migration.busy) status(Phase.BUSY,"이전 중") else off, "기존 앱 기록 가져오기", "record-migration")
         if(AppUpdate.supported) addRow("유지관리", "앱 업데이트", when {
-            AppUpdateInstall.sessionId != null -> status(Phase.BUSY,"설치 준비")
+            AppUpdateInstall.state.busy -> status(Phase.BUSY, AppUpdateInstall.view.headline)
+            AppUpdateInstall.stage == UpdateInstallStage.INSTALLED -> status(Phase.READY, "설치 완료")
+            AppUpdateInstall.stage == UpdateInstallStage.FAILED -> status(Phase.ERROR, "설치 실패")
             updates.downloading -> status(Phase.BUSY, "다운로드·검증")
             updates.checking -> status(Phase.BUSY,"확인 중")
             updates.error.isNotBlank() -> status(Phase.ERROR,"확인 실패")
             updates.candidate != null -> status(Phase.READY,"새 버전 있음")
             else -> status(Phase.READY,"대기")
-        }, if(updates.downloading && updates.downloadTotal > 0) "전송 ${(updates.downloadProgress * 100 / updates.downloadTotal).coerceIn(0,100)}% · 복원 별도" else "서명 검증 후 사용자 승인", "app-update")
+        }, when {
+            AppUpdateInstall.state.busy && AppUpdateInstall.view.detail.isNotBlank() -> AppUpdateInstall.view.detail
+            updates.downloading && updates.downloadTotal > 0 -> "전송 ${(updates.downloadProgress * 100 / updates.downloadTotal).coerceIn(0,100)}% · 복원 별도"
+            else -> "서명 검증 후 사용자 승인"
+        }, "app-update")
     }
 }
 private fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {

@@ -595,6 +595,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
 
     init {
+        // A silent self-update restarts the process on the new version; settle that request
+        // (and any install session still running) before any screen asks about an update.
+        attempt { AppUpdateInstall.restore(context) }
         attempt { ChatGptSubscription.initialize(context); subscriptionInfo = ChatGptSubscription.status() }
         // Free-model spend and a 429 cooldown must outlive the process (G1-A2).
         attempt { SelectedModelTransport.initialize(context) }

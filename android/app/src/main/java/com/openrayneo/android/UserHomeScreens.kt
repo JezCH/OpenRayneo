@@ -271,8 +271,12 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         item { FeatureLink("모든 도구", "대화 자막 · 프롬프터 · 길 안내 · 일정", Icons.Outlined.Dashboard) { navigate(3) } }
         item { SectionLabel("관리") }
         item { FeatureLink("자동 기능 관리", if (model.recommendedPending) "호출·힌트·기억·알림 설정 확인" else "호출·힌트·기억·알림의 실행 상태", Icons.Outlined.Tune) { open("feature-controls") } }
-        if (AppUpdate.supported && model.updateCheck.candidate != null && model.updateCheck.error.isBlank())
-            item { FeatureLink("앱 업데이트", model.updateCheck.summary, Icons.Outlined.Settings) { open("app-update") } }
+        if (AppUpdate.supported && model.updateCheck.candidate != null && model.updateCheck.error.isBlank()) {
+            val installView = AppUpdateInstall.view
+            val subtitle = if (AppUpdateInstall.state.busy || AppUpdateInstall.stage == UpdateInstallStage.INSTALLED)
+                installView.headline + " · " + installView.detail else model.updateCheck.summary
+            item { FeatureLink("앱 업데이트", subtitle, Icons.Outlined.Settings) { open("app-update") } }
+        }
         item {
             ContentCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {

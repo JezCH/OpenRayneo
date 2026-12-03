@@ -12,6 +12,8 @@ import android.content.pm.PackageInstaller
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
@@ -26,13 +28,74 @@ import java.io.FileNotFoundException
 
 internal object AppUpdateInstall {
     const val ACTION = "com.openrayneo.android.validation.UPDATE_RESULT"
-    var sessionId by mutableStateOf<Int?>(null); private set
+
+    // One authoritative record of where the install really is. AppUpdateInstallPolicy
+    // decides what each move means and what the screen may claim from it.
+    var state by mutableStateOf(UpdateInstallState()); private set
     var confirmation by mutableStateOf<Intent?>(null); private set
-    var status by mutableStateOf(""); private set
-    // Measured bytes written by this app; not Android installation progress.
-    var stagingProgress by mutableStateOf<Float?>(null); private set
+
+    val sessionId: Int? get() = state.sessionId
+    val status: String get() = state.status
+    val stage: UpdateInstallStage? get() = state.stage
+    val view: UpdateInstallView get() = UpdateInstallPolicy.view(state)
+    // Android owns a committed session; abandoning it from here no longer works.
+    val canCancel: Boolean get() = state.sessionId != null && state.stage != UpdateInstallStage.COMMITTING
 
     private var confirmationLaunched = false
+    // Application context only; used by the installer callback that outlives a screen.
+    private var app: Context? = null
+    private var installer: PackageInstaller? = null
+
+    private val sessionCallback = object : PackageInstaller.SessionCallback() {
+        override fun onCreated(sessionId: Int) = Unit
+        override fun onBadgingChanged(sessionId: Int) = Unit
+        override fun onActiveChanged(sessionId: Int, active: Boolean) = Unit
+        override fun onProgressChanged(sessionId: Int, progress: Float) {
+            state = UpdateInstallPolicy.sessionProgress(state, sessionId, progress)
+        }
+        override fun onFinished(sessionId: Int, success: Boolean) {
+            if (sessionId != state.sessionId) return
+            state = UpdateInstallPolicy.sessionFinished(state, sessionId, success)
+            unregister()
+            if (success) persistInstalled()
+        }
+    }
+
+    private fun remember(context: Context) { app = context.applicationContext }
+
+    private fun prefs(context: Context) = context.getSharedPreferences("validation_update_install", Context.MODE_PRIVATE)
+
+    // Track the real session instead of guessing: Android reports the copy progress here
+    // and the commit result through onFinished.
+    private fun register(context: Context) {
+        val current = context.packageManager.packageInstaller
+        if (installer === current) return
+        unregister()
+        runCatching { current.registerSessionCallback(sessionCallback, Handler(Looper.getMainLooper())) }
+            .onSuccess { installer = current }
+    }
+
+    private fun unregister() {
+        val current = installer ?: return
+        installer = null
+        runCatching { current.unregisterSessionCallback(sessionCallback) }
+    }
+
+    private fun persistInstalled() {
+        val context = app ?: return
+        val stored = prefs(context)
+        val target = stored.getLong("targetVersion", -1L)
+        val editor = stored.edit().remove("session")
+        if (target > 0) editor.putLong("lastInstalledVersion", target)
+        editor.apply()
+    }
+
+    private fun clear(context: Context) {
+        prefs(context).edit().remove("session").remove("targetVersion").apply()
+        confirmation = null; confirmationLaunched = false
+        unregister()
+        state = UpdateInstallState()
+    }
 
     // Consume a confirmation once per session, even if the user taps while the
     // automatic approval effect is also scheduled. Restore only on launch failure.
@@ -42,7 +105,7 @@ internal object AppUpdateInstall {
         confirmation = null
         try {
             context.startActivity(intent)
-            status = "Android 설치 승인 화면 요청됨 · 승인 후 설치 진행"
+            state = UpdateInstallPolicy.awaitingApproval(state)
         } catch (e: Exception) {
             confirmationLaunched = false
             confirmation = intent
@@ -65,70 +128,78 @@ internal object AppUpdateInstall {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         intent.clipData = ClipData.newRawUri("OpenRayneo update", uri)
         context.startActivity(intent)
-        status = "시스템 설치 화면을 열었습니다 · 설치 승인 후 앱을 다시 열어 버전을 확인하세요"
-    }
-
-    private fun prefs(context: Context) = context.getSharedPreferences("validation_update_install", Context.MODE_PRIVATE)
-    private fun clear(context: Context) {
-        prefs(context).edit().remove("session").remove("targetVersion").apply()
-        sessionId = null; confirmation = null; confirmationLaunched = false; stagingProgress = null
+        state = UpdateInstallState(status = "시스템 설치 화면을 열었습니다 · 설치 승인 후 앱을 다시 열어 버전을 확인하세요")
     }
 
     // Restore only our own install request; verify the running version separately from installer callbacks.
     fun restore(context: Context) {
-        if (!AppUpdate.supported || sessionId != null) return
+        remember(context)
+        if (!AppUpdate.supported || sessionId != null || state.busy) return
         val stored = prefs(context)
         val target = stored.getLong("targetVersion", -1L)
         val current = BuildConfig.VERSION_CODE.toLong()
         if (target > 0 && current == target) {
-            stored.edit().putLong("lastInstalledVersion", target).apply()
-            clear(context)
-            status = "요청한 업데이트 버전 실행 확인 · " + current
+            stored.edit().putLong("lastInstalledVersion", target).remove("session").remove("targetVersion").apply()
+            unregister()
+            state = UpdateInstallPolicy.installed(UpdateInstallState(), current)
             return
         }
         val id = stored.getInt("session", -1)
         if (id < 0) {
-            if (stored.getLong("lastInstalledVersion", -1L) == current && status.isBlank())
-                status = "업데이트 버전 실행 확인 · " + current
+            // The installed version is confirmed once; the next launch starts clean.
+            if (stored.getLong("lastInstalledVersion", -1L) == current) {
+                stored.edit().remove("lastInstalledVersion").apply()
+                if (state.stage == null) state = UpdateInstallPolicy.installed(UpdateInstallState(), current)
+            }
             return
         }
-        val session = context.packageManager.packageInstaller.getSessionInfo(id)
+        val session = runCatching { context.packageManager.packageInstaller.getSessionInfo(id) }.getOrNull()
         if (session == null) {
-            clear(context)
-            status = "이전 설치 세션 종료 · 요청한 버전 실행 미확인 (현재 " + current + ")"
+            stored.edit().remove("session").remove("targetVersion").apply()
+            state = UpdateInstallPolicy.interrupted(UpdateInstallState(), null, null, current)
             return
         }
         if (session.appPackageName != context.packageName) { clear(context); return }
-        sessionId = id
-        status = "이전 설치 요청이 남아 있습니다. 설치 결과를 확인하거나 취소 후 다시 시도하세요."
+        // A committed session belongs to Android until it reports a result.
+        state = if (session.isActive) UpdateInstallPolicy.resuming(UpdateInstallState(), id, session.progress, current)
+            else UpdateInstallPolicy.interrupted(UpdateInstallState(), id, session.progress, current)
+        register(context)
     }
 
     suspend fun install(context: Context, candidate: AppUpdate.Candidate, apk: File, idle: () -> Boolean) {
         check(AppUpdate.supported && context.packageName == AppUpdate.PACKAGE)
         check(sessionId == null && idle()) { "진행 중인 기능을 먼저 종료하세요" }
+        remember(context)
         val pm = context.packageManager
         check(pm.canRequestPackageInstalls()) { "이 앱의 외부 APK 설치 허용이 필요합니다" }
         val installer = pm.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
             setSize(candidate.size)
-            setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+            // A verified self-update needs no extra 업데이트/취소 sheet. Android installs it
+            // without user action when the installer holds REQUEST_INSTALL_PACKAGES (checked
+            // above), the APK targets a current API level (this build targets 36, above the
+            // 29/31/33/34 thresholds of Android 13..16) and the installer updates itself.
+            // Platforms or OEM policies that still want a tap answer with
+            // STATUS_PENDING_USER_ACTION, which keeps the manual approval path working.
+            // setRequestUpdateOwnership is not requested: the platform accepts it only on an
+            // initial installation (a no-op on updates) and requires ENFORCE_UPDATE_OWNERSHIP.
+            setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         val id = installer.createSession(params)
         if (!prefs(context).edit().putInt("session", id).putLong("targetVersion", candidate.code.toLong()).commit()) {
             installer.abandonSession(id)
             error("설치 요청 상태 저장 실패")
         }
-        sessionId = id
-        status = "설치 파일 검증 중"
-        stagingProgress = null
         confirmation = null
         confirmationLaunched = false
+        state = UpdateInstallPolicy.verifying(id)
+        register(context)
         var committed = false
         try {
             withContext(Dispatchers.IO) {
                 AppUpdate.verifyArchive(context, candidate, apk)
-                withContext(Dispatchers.Main) { status = "설치 파일 복사 중"; stagingProgress = 0f }
+                withContext(Dispatchers.Main) { state = UpdateInstallPolicy.copied(UpdateInstallPolicy.staging(state), 0f) }
                 val digest = java.security.MessageDigest.getInstance("SHA-256")
                 installer.openSession(id).use { session ->
                     apk.inputStream().use { input ->
@@ -146,13 +217,13 @@ internal object AppUpdateInstall {
                                 out.write(bytes, 0, n)
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 if (now - lastUpdate >= 200L || size == candidate.size) {
-                                    val progress = (size.toDouble() / candidate.size).toFloat().coerceIn(0f, 1f)
-                                    withContext(Dispatchers.Main) { stagingProgress = progress }
+                                    val copied = UpdateInstallPolicy.fraction(size, candidate.size)
+                                    withContext(Dispatchers.Main) { state = UpdateInstallPolicy.copied(state, copied) }
                                     lastUpdate = now
                                 }
                             }
                             check(size == candidate.size && digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == candidate.digest) { "설치 파일 해시 불일치" }
-                            withContext(Dispatchers.Main) { status = "설치 파일 저장 및 최종 확인 중"; stagingProgress = null }
+                            withContext(Dispatchers.Main) { if (state.stage == UpdateInstallStage.STAGING) state = state.copy(status = "설치 파일 저장 완료 · 설치 세션 마무리 중") }
                             session.fsync(out)
                         }
                     }
@@ -163,13 +234,12 @@ internal object AppUpdateInstall {
             val callback = PendingIntent.getBroadcast(context, id,
                 Intent(context, AppUpdateInstallReceiver::class.java).setAction(ACTION).putExtra("updateSessionId", id),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+            withContext(Dispatchers.Main) { state = UpdateInstallPolicy.beginCommit(state) }
             installer.openSession(id).use { session -> session.commit(callback.intentSender); committed = true }
-            stagingProgress = null
-            status = "Android 설치 결과 대기 중 · 승인이 필요할 수 있습니다"
         } finally {
             if (!committed) {
                 runCatching { installer.abandonSession(id) }
-                clear(context); status = ""
+                clear(context)
             }
         }
     }
@@ -177,24 +247,29 @@ internal object AppUpdateInstall {
     fun result(context: Context, intent: Intent) {
         val id = intent.getIntExtra("updateSessionId", -1)
         if (id < 0 || intent.action != ACTION || prefs(context).getInt("session", -1) != id) return
-        if (sessionId == null) sessionId = id
+        remember(context)
+        if (sessionId == null) state = state.copy(sessionId = id)
         if (id != sessionId) return
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 if (confirmationLaunched) return
                 confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-                status = if (confirmation != null) "Android 설치 확인을 진행하세요" else "설치 확인 정보를 받지 못했습니다. 취소 후 다시 시도하세요."
+                state = UpdateInstallPolicy.pendingConfirmation(state, confirmation != null)
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 val target = prefs(context).getLong("targetVersion", -1L)
-                if (target > 0) prefs(context).edit().putLong("lastInstalledVersion", target).apply()
-                status = "Android 설치 성공 회신 · 앱을 다시 열어 버전을 확인하세요"
-                clear(context)
+                val running = BuildConfig.VERSION_CODE.toLong()
+                persistInstalled()
+                unregister()
+                confirmation = null
+                state = UpdateInstallPolicy.installed(state, if (target > 0) target else running)
             }
             else -> {
-                status = "업데이트 설치 실패 또는 취소 · 기존 앱 유지: " +
-                    intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty().take(240)
-                clear(context)
+                val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty().take(240)
+                prefs(context).edit().remove("session").remove("targetVersion").apply()
+                unregister()
+                confirmation = null
+                state = UpdateInstallPolicy.failure(state, message)
             }
         }
     }
@@ -202,8 +277,13 @@ internal object AppUpdateInstall {
     fun cancel(context: Context) {
         val id = sessionId ?: return
         runCatching { context.packageManager.packageInstaller.abandonSession(id) }
-            .onSuccess { clear(context); status = "설치 요청 취소" }
-            .onFailure { status = "설치 요청을 취소할 수 없습니다. Android 설치 상태를 확인하세요." }
+            .onSuccess {
+                prefs(context).edit().remove("session").remove("targetVersion").apply()
+                unregister()
+                confirmation = null
+                state = UpdateInstallPolicy.cancelled(state)
+            }
+            .onFailure { state = state.copy(status = "설치 요청을 취소할 수 없습니다. Android 설치 상태를 확인하세요.") }
     }
 }
 

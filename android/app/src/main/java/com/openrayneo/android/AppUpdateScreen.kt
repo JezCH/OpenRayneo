@@ -164,19 +164,21 @@ internal fun AppUpdateScreen(model: AppModel) {
             Text(BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")", style = MaterialTheme.typography.headlineSmall)
             Note("동일 패키지·서명·높은 버전만 설치합니다. 기존 설정과 기록을 지우지 않습니다.")
         }
-        if (job != null || AppUpdateInstall.sessionId != null) {
+        if (job != null || AppUpdateInstall.stage != null || updates.downloading) {
             OpticalPanel {
-                Text("설치 진행 상태", style = MaterialTheme.typography.titleMedium)
-                val staging = AppUpdateInstall.stagingProgress
-                Text(if (AppUpdateInstall.sessionId != null) AppUpdateInstall.status.ifBlank { "Android 설치 요청 확인 중" }
-                    else status.ifBlank { "설치 준비 중" })
-                if (staging != null) {
-                    LinearProgressIndicator(progress = { staging }, modifier = Modifier.fillMaxWidth())
-                    Text("설치 파일 복사 ${(staging * 100).toInt()}%")
-                } else if (job != null) {
+                Text("업데이트 진행 상태", style = MaterialTheme.typography.titleMedium)
+                if (updates.downloading) {
+                    val received = if (updates.downloadTotal > 0)
+                        UpdateInstallPolicy.fraction(updates.downloadProgress, updates.downloadTotal) else null
+                    UpdateStage(UpdateInstallPolicy.download(received))
+                    if (updates.downloadStatus.isNotBlank()) Text(updates.downloadStatus, style = MaterialTheme.typography.bodySmall)
+                } else if (AppUpdateInstall.stage != null) {
+                    UpdateStage(AppUpdateInstall.view)
+                } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(status.ifBlank { "설치 준비 중" })
                 }
-                Note("파일 복사 완료와 Android 설치 완료는 별개입니다. 승인 및 실제 실행 버전을 확인합니다.")
+                Note("파일 복사, Android 설치, 실행 버전 확인은 서로 다른 단계입니다. Android 설치 단계는 시스템이 진행하며 남은 시간은 표시하지 않습니다.")
             }
         }
         SectionLabel("업데이트 확인")
@@ -260,7 +262,7 @@ internal fun AppUpdateScreen(model: AppModel) {
                     .onFailure { status = "설치 확인 화면을 열 수 없습니다. 설치 요청을 취소하고 다시 시도하세요." }
             }, enabled = !busy && idle()) { Text("Android 설치 확인") }
         }
-        if (AppUpdateInstall.sessionId != null && !busy)
+        if (AppUpdateInstall.canCancel && !busy)
             TextButton(onClick = { AppUpdateInstall.cancel(app) }) { Text("설치 요청 취소") }
         if (!idle()) {
             val s = model.state
@@ -284,7 +286,22 @@ internal fun AppUpdateScreen(model: AppModel) {
         androidx.compose.foundation.text.selection.SelectionContainer {
             Text("설치 인증서 SHA-256: " + signer, style = MaterialTheme.typography.bodySmall)
         }
-        Text("자동 설치는 아직 활성화하지 않았습니다. Android 또는 Galaxy 보안 정책에서 설치 승인을 요청할 수 있습니다.",
+        Text("검증된 배포는 Android의 자체 업데이트로 설치되어 추가 확인 창이 뜨지 않습니다. 플랫폼·Galaxy 보안 정책이 승인을 요구하면 확인 버튼이 나타나고, 설치가 막히면 기존 앱이 그대로 유지됩니다.",
             style = MaterialTheme.typography.bodySmall)
     }
+}
+
+// One row of the install pipeline. The number and the bar are the ones Android and
+// this app actually reported; nothing here advances on its own.
+@Composable
+private fun UpdateStage(view: UpdateInstallView) {
+    if (view.headline.isBlank()) return
+    Text(
+        (if (view.step > 0) view.step.toString() + "/" + UpdateInstallPolicy.STEPS + "단계 · " else "") + view.headline,
+        style = MaterialTheme.typography.titleSmall,
+        color = if (view.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+    if (view.detail.isNotBlank()) Text(view.detail)
+    val fraction = view.fraction
+    if (fraction != null) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+    else if (view.indeterminate) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 }
