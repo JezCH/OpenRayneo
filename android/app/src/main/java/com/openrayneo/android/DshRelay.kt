@@ -18,7 +18,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var state: String = "queued", var session: String = "", var claimedAt: Long = 0L, var answer: String? = null, var delivered: Boolean = false, val createdAt: Long = System.currentTimeMillis(), val hintDeadline: Long = 0L,
         val preview: ((String) -> Unit)? = null, val previewGate: HintStreamPolicy.Gate = HintStreamPolicy.Gate(),
         var modelRoute: AgentProbePolicy.ModelRoute? = null,
-        var automaticContext: (() -> JSONObject?)? = null,
+        var automaticContext: (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? = null,
         var memoryAllowed: (() -> Boolean)? = null,
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false) {
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
@@ -111,7 +111,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     }
     fun submit(text: String, context: String, kind: String = "task", input: JSONObject? = null,
                hintLifetimeMs: Long = 0L, preview: ((String) -> Unit)? = null,
-               automaticContext: (() -> JSONObject?)? = null, toolPermission: (() -> Boolean)? = null,
+               automaticContext: (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? = null, toolPermission: (() -> Boolean)? = null,
                memoryAllowed: (() -> Boolean)? = null,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
@@ -423,7 +423,19 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 cancelHint(request)
                 return@synchronized JSONObject().put("request", JSONObject.NULL)
             }
-            response(request, remaining, prepared)
+            // Only the already prepared, still permitted bounded payload may
+            // leave the phone. If permission changed, continue the question alone.
+            val automatic = prepared?.current()
+            if (!authorized() || !AiModelSelection.legacy(selectedConfig())) {
+                cancelHint(request)
+                return@synchronized JSONObject().put("request", JSONObject.NULL)
+            }
+            val finalRemaining = ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), request.hintDeadline)
+            if (finalRemaining == 0L) {
+                cancelHint(request)
+                return@synchronized JSONObject().put("request", JSONObject.NULL)
+            }
+            response(request, finalRemaining, automatic)
         }
     }
     private fun response(request: Request, hintRemaining: Long, automatic: JSONObject? = null): JSONObject {
