@@ -4672,6 +4672,8 @@ internal class BridgeService : Service() {
             appendLine(diagnosticTrace.exportLinkTrials())
             appendLine("[Recent feature timeline, bounded to 400 events, 40 per category]")
             appendLine(diagnosticTrace.export())
+            appendLine("[NAVER walking notification cadence — latest listener episode, no route contents]")
+            appendLine(NavigationFeed.walkCadence.summary(SystemClock.elapsedRealtime(), System.currentTimeMillis()))
             appendLine("[AI request states, no prompt or payload]")
             appendLine(agent.harness.diagnosticRequests(false))
             if (includeDetails) {
