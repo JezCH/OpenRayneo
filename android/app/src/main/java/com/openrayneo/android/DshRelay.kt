@@ -186,8 +186,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val alternates = runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
                 .getOrDefault(emptyList<AiModelSelection.Profile>())
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
-                alternates = alternates,
-                taskClass = if (kind == "hint") TaskClass.REALTIME_HINT else null) { result ->
+                alternates = alternates) { result ->
                 main.post {
                     val accepted = synchronized(lock) {
                         if (requests[id] !== request || request.state != "running") false
