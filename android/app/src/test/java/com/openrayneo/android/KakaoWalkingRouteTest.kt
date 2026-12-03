@@ -42,6 +42,21 @@ class KakaoWalkingRouteTest {
         assertNull(KakaoCandidateVoicePolicy.parse("2번"))
         assertNull(KakaoCandidateVoicePolicy.parse("2번 목적지 선택하지 마"))
     }
+    @Test fun boundedKeywordFallbackPreservesBrandAndRequiresRealCandidateChoice() {
+        assertEquals("버거킹 청라", KakaoWalkingRoute.fallbackKeyword("버거킹 청라점"))
+        assertEquals("버거킹", KakaoWalkingRoute.fallbackKeyword("가장 가까운 버거킹"))
+        assertNull(KakaoWalkingRoute.fallbackKeyword("버거킹"))
+        assertNull(KakaoWalkingRoute.fallbackKeyword("청라점"))
+        val one = """{"meta":{"is_end":true},"documents":[{"id":"1","place_name":"버거킹 청라점","x":"127.1","y":"37.4"}]}"""
+        assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(one, "버거킹 청라점", requireChoice = true)
+        }
+        val malformed = """{"meta":{"is_end":true},"documents":[{"id":"1","place_name":"버거킹 청라점"}]}"""
+        val error = assertThrows(KakaoWalkingRoute.Failure::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(malformed, "버거킹 청라점")
+        }
+        assertTrue(error.message.orEmpty().contains("응답"))
+    }
     @Test fun realProviderShapeFeedsExistingNativeProgress() {
         val route = KakaoWalkingRoute.parse(sample,start,end)
         assertEquals("kakao",route.provider)
