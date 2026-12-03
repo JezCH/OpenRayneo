@@ -189,7 +189,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 }
             }
             changed()
-            task.completion?.invoke(result)
+            // Only an actual executor failure, after owner/expiry checks, may become
+            // model-visible recovery data. Rejection, cancellation and approval failures
+            // are handled elsewhere and must remain terminal. HTTP task state stays failed.
+            val reported = if (result.isFailure && !task.approval &&
+                CompanionTools.allowsReadRecovery(task.name))
+                Result.failure(RecoverableToolReadFailure()) else result
+            task.completion?.invoke(reported)
         }
         if (!allowed()) { end(task, "요청 시간 만료 또는 취소"); return }
         // The durable receipt decides whether this call may still run: an approval that expired
