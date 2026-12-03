@@ -17,6 +17,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -38,6 +41,32 @@ import androidx.compose.ui.unit.sp
 internal val OpticalFrameShape = RoundedCornerShape(topStart = 8.dp, topEnd = 18.dp, bottomEnd = 8.dp, bottomStart = 18.dp)
 internal val OpticalControlShape = RoundedCornerShape(10.dp)
 private val OpticalFocalShape = RoundedCornerShape(14.dp)
+
+/** Fine reflected edge on an opaque surface; no actual light or status implied.
+ * One physical pixel is a decorative highlight only, not a control boundary.
+ */
+@Composable
+internal fun Modifier.opticalFocalEdge(): Modifier {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < .5f
+    return drawWithCache {
+        val inset = .5f
+        val radius = (14.dp.toPx() - inset).coerceAtLeast(0f)
+        val edge = Brush.linearGradient(
+            colors = listOf(colors.primary.copy(alpha = if (dark) .58f else .24f),
+                colors.outlineVariant, colors.outlineVariant),
+            start = Offset.Zero, end = Offset(size.width * .62f, size.height * .72f),
+        )
+        onDrawWithContent {
+            drawContent()
+            if (size.width > 1f && size.height > 1f) drawRoundRect(
+                brush = edge, topLeft = Offset(inset, inset),
+                size = Size(size.width - 1f, size.height - 1f),
+                cornerRadius = CornerRadius(radius, radius), style = Stroke(1f),
+            )
+        }
+    }
+}
 private val FrameTabs = listOf("홈", "AI", "기억", "도구", "기기")
 
 @Composable
@@ -90,7 +119,9 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                             Modifier.padding(top = 3.dp).size(width = 42.dp, height = 30.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            OpticalFrameGlyph(index, ink, Modifier.size(24.dp))
+                            // Filled mark carries more visual weight than line glyphs.
+                            // Keep the same 42x30 layout slot and full tab hit target.
+                            OpticalFrameGlyph(index, ink, Modifier.size(if (index == 0) 21.dp else 24.dp))
                         }
                     }
                     Text(label, color = ink, style = MaterialTheme.typography.labelMedium,
@@ -120,8 +151,10 @@ internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Mo
             val path = Path().apply {
                 moveTo(points.first().first*w, points.first().second*h)
                 points.drop(1).forEach { lineTo(it.first*w,it.second*h) }
+                if (points.first() == points.last()) close()
             }
-            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round))
+            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round,
+                join = androidx.compose.ui.graphics.StrokeJoin.Round))
         }
         when (index) {
             1 -> {
@@ -138,9 +171,11 @@ internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Mo
                     outline(x to y,(x+.3f) to y,(x+.3f) to (y+.3f),x to (y+.3f),x to y)
             }
             else -> {
-                outline(.04f to .35f,.12f to .69f,.43f to .69f,.47f to .35f,.04f to .35f)
-                outline(.53f to .35f,.57f to .69f,.88f to .69f,.96f to .35f,.53f to .35f)
-                line(.47f,.39f,.53f,.39f); line(.04f,.35f,.04f,.22f); line(.96f,.35f,.96f,.22f)
+                // Recenter the shallow glasses silhouette; use equal visual
+                // insets instead of putting the outer stems at the viewport edge.
+                outline(.08f to .40f,.15f to .73f,.43f to .73f,.47f to .40f,.08f to .40f)
+                outline(.53f to .40f,.57f to .73f,.85f to .73f,.92f to .40f,.53f to .40f)
+                line(.47f,.44f,.53f,.44f); line(.08f,.40f,.08f,.27f); line(.92f,.40f,.92f,.27f)
             }
         }
     }
@@ -154,10 +189,8 @@ internal fun OpticalHeroPanel(content: @Composable ColumnScope.() -> Unit) {
     // No dynamic light, blur or shader behind text.
     Column(Modifier.fillMaxWidth().clip(OpticalFocalShape)
         .background(colors.surfaceContainerLow)
-        .border(1.dp, colors.outlineVariant, OpticalFocalShape)) {
-        Box(Modifier.fillMaxWidth(.45f).height(2.dp).background(
-            Brush.horizontalGradient(listOf(colors.primary, colors.primary.copy(alpha = 0f)))))
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+        .opticalFocalEdge()) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }

@@ -14,16 +14,21 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -143,24 +148,20 @@ internal fun CompanionTheme(appearance: String, content: @Composable () -> Unit)
         typography =
             Typography().let {
                 it.copy(
-                    // Explicit sans-serif role, retaining platform glyph fallback and fontScale.
-                    // OEMs may still map this family to the user's system font.
-                    // A bundled, licensed Korean family requires a verified binary first.
-                    displayLarge = it.displayLarge.copy(fontFamily = FontFamily.SansSerif),
-                    displayMedium = it.displayMedium.copy(fontFamily = FontFamily.SansSerif),
-                    displaySmall = it.displaySmall.copy(fontFamily = FontFamily.SansSerif),
-                    labelSmall = it.labelSmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.sp),
-                    headlineLarge = it.headlineLarge.copy(fontFamily = FontFamily.SansSerif, fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
-                    headlineMedium = it.headlineMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
-                    headlineSmall = it.headlineSmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-                    titleLarge = it.titleLarge.copy(fontFamily = FontFamily.SansSerif, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-                    titleMedium = it.titleMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-                    titleSmall = it.titleSmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
-                    bodyLarge = it.bodyLarge.copy(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 25.sp),
-                    bodyMedium = it.bodyMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, lineHeight = 22.sp),
-                    bodySmall = it.bodySmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 13.sp, lineHeight = 20.sp),
-                    labelLarge = it.labelLarge.copy(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, lineHeight = 20.sp),
-                    labelMedium = it.labelMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 18.sp),
+                    // Respect the platform/user font choice. Specify hierarchy and
+                    // scalable spacing, not a replacement family.
+                    labelSmall = it.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.sp),
+                    headlineLarge = it.headlineLarge.copy(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+                    headlineMedium = it.headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+                    headlineSmall = it.headlineSmall.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+                    titleLarge = it.titleLarge.copy(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+                    titleMedium = it.titleMedium.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+                    titleSmall = it.titleSmall.copy(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+                    bodyLarge = it.bodyLarge.copy(fontSize = 16.sp, lineHeight = 25.sp),
+                    bodyMedium = it.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp),
+                    bodySmall = it.bodySmall.copy(fontSize = 13.sp, lineHeight = 20.sp),
+                    labelLarge = it.labelLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                    labelMedium = it.labelMedium.copy(fontSize = 12.sp, lineHeight = 18.sp),
                 )
             },
         content = content,
@@ -169,46 +170,106 @@ internal fun CompanionTheme(appearance: String, content: @Composable () -> Unit)
 
 @Composable
 internal fun GlassesArtwork(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.primary) {
-    Canvas(modifier.semantics { contentDescription = "RayNeo 스마트 안경 윤곽" }) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < .5f
+    // Stylized frontal optical assembly, not a product photograph or CAD.
+    // Left/right geometry shares one mirrored master, under one light direction.
+    Box(modifier.semantics { contentDescription = "RayNeo 스마트 안경 윤곽" }.drawWithCache {
         val w = size.width
         val h = size.height
-        // Original optical schematic, not a photograph or a measured CAD model.
-        val stroke = 1.45.dp.toPx()
-        val quiet = color.copy(alpha = .25f)
-        fun p(x: Float, y: Float) = Offset(w*x,h*y)
-        for (left in listOf(true, false)) {
-            val x = if (left) .08f else .54f
-            val lens = Path().apply {
-                moveTo(w*x,h*.34f)
-                quadraticTo(w*(x+.16f),h*.26f,w*(x+.36f),h*.35f)
-                lineTo(w*(x+.39f),h*.43f)
-                quadraticTo(w*(x+.37f),h*.69f,w*(x+.29f),h*.73f)
-                quadraticTo(w*(x+.13f),h*.8f,w*(x+.045f),h*.68f)
-                quadraticTo(w*x,h*.54f,w*x,h*.34f)
-                close()
+        fun x(v: Float, right: Boolean) = w * (if (right) 1f-v else v)
+        fun y(v: Float) = h*v
+        fun lens(right: Boolean, inner: Boolean): Path = Path().apply {
+            if (inner) {
+                moveTo(x(.105f,right),y(.365f))
+                cubicTo(x(.16f,right),y(.34f),x(.32f,right),y(.34f),x(.421f,right),y(.385f))
+                cubicTo(x(.434f,right),y(.405f),x(.427f,right),y(.61f),x(.389f,right),y(.667f))
+                cubicTo(x(.335f,right),y(.735f),x(.203f,right),y(.735f),x(.156f,right),y(.666f))
+                cubicTo(x(.118f,right),y(.61f),x(.106f,right),y(.48f),x(.105f,right),y(.365f))
+            } else {
+                moveTo(x(.076f,right),y(.32f))
+                cubicTo(x(.16f,right),y(.282f),x(.34f,right),y(.29f),x(.455f,right),y(.348f))
+                cubicTo(x(.47f,right),y(.37f),x(.458f,right),y(.63f),x(.414f,right),y(.703f))
+                cubicTo(x(.345f,right),y(.80f),x(.19f,right),y(.797f),x(.131f,right),y(.704f))
+                cubicTo(x(.082f,right),y(.63f),x(.077f,right),y(.48f),x(.076f,right),y(.32f))
             }
-            drawPath(lens, androidx.compose.ui.graphics.Brush.verticalGradient(
-                listOf(color.copy(alpha=.19f), color.copy(alpha=.025f)), startY=h*.26f,endY=h*.8f))
-            drawPath(lens, color, style=Stroke(stroke))
-            val inner = Path().apply {
-                moveTo(w*(x+.04f),h*.39f)
-                quadraticTo(w*(x+.17f),h*.34f,w*(x+.32f),h*.39f)
-                lineTo(w*(x+.34f),h*.45f)
-            }
-            drawPath(inner, quiet, style=Stroke(.8.dp.toPx()))
+            close()
         }
+        val frames = listOf(lens(false,false),lens(true,false))
+        val lenses = listOf(lens(false,true),lens(true,true))
+        val temples = listOf(false,true).map { right -> Path().apply {
+            moveTo(x(.093f,right),y(.35f))
+            lineTo(x(.031f,right),y(.20f))
+            quadraticTo(x(.024f,right),y(.177f),x(.045f,right),y(.18f))
+            lineTo(x(.208f,right),y(.26f))
+        } }
         val bridge = Path().apply {
-            moveTo(w*.44f,h*.4f); quadraticTo(w*.5f,h*.31f,w*.56f,h*.4f)
+            moveTo(w*.452f,h*.397f)
+            cubicTo(w*.474f,h*.342f,w*.526f,h*.342f,w*.548f,h*.397f)
         }
-        drawPath(bridge,color,style=Stroke(stroke))
-        drawLine(color,p(.08f,.36f),p(.025f,.18f),stroke)
-        drawLine(color,p(.93f,.36f),p(.975f,.18f),stroke)
-        drawLine(quiet,p(.035f,.18f),p(.18f,.27f),.8.dp.toPx())
-        drawLine(quiet,p(.965f,.18f),p(.82f,.27f),.8.dp.toPx())
-        drawLine(quiet,p(.06f,.87f),p(.94f,.87f),.7.dp.toPx())
-        for (x in listOf(.06f,.5f,.94f)) drawLine(quiet,p(x,.84f),p(x,.9f),.7.dp.toPx())
-
-    }
+        // One studio light across both lenses, rather than two mirrored
+        // highlights that make the assembly look like two unrelated icons.
+        val frameMaterial = Brush.linearGradient(
+            0f to (if (dark) Color(0xFF647783) else Color(0xFFB1BFC8)),
+            .23f to (if (dark) Color(0xFF354651) else Color(0xFF778C99)),
+            .62f to (if (dark) Color(0xFF1B2B38) else Color(0xFF435967)),
+            1f to (if (dark) Color(0xFF101B24) else Color(0xFF293D4A)),
+            start = Offset(w*.15f,h*.20f), end = Offset(w*.72f,h*.81f),
+        )
+        val glass = Brush.linearGradient(
+            0f to color.copy(alpha = if(dark) .26f else .15f),
+            .42f to colors.surfaceContainerHigh.copy(alpha = .16f),
+            .7f to colors.surfaceContainerLowest.copy(alpha = .78f),
+            1f to color.copy(alpha = .10f),
+            start = Offset(w*.11f,h*.20f), end = Offset(w*.84f,h*.84f),
+        )
+        // A narrow reflected softbox, not a glowing outline or a fake HUD.
+        val softbox = Brush.linearGradient(
+            0f to Color.Transparent,
+            .35f to Color.Transparent,
+            .49f to Color(0xFFF0F8FF).copy(alpha = if (dark) .30f else .55f),
+            .59f to Color.Transparent,
+            1f to Color.Transparent,
+            start = Offset(w*.19f,h*.08f), end = Offset(w*.62f,h*.74f),
+        )
+        val rim = Brush.linearGradient(
+            0f to (if(dark) Color(0xFFE0EDF5) else Color(0xFFEAF4F8)),
+            .27f to (if(dark) Color(0xFF8299A9) else Color(0xFF8499A8)),
+            .61f to (if(dark) Color(0xFF334A59) else Color(0xFF394F60)),
+            1f to (if(dark) Color(0xFF526C7A) else Color(0xFF263D4B)),
+            start=Offset(w*.15f,h*.19f),end=Offset(w*.78f,h*.82f),
+        )
+        val seal = Brush.linearGradient(
+            listOf(Color(0xFF0C1821).copy(alpha = .82f),
+                Color(0xFF7197AB).copy(alpha = .32f)),
+            start=Offset(w*.16f,h*.26f),end=Offset(w*.74f,h*.77f),
+        )
+        val frameStroke=Stroke(1.05.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+        val innerStroke=Stroke(.8.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+        val templeStroke=Stroke(2.5.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+        val seamStroke=Stroke(1.35.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+        val bevels = listOf(false,true).map { right -> Path().apply {
+            moveTo(x(.088f,right),y(.325f))
+            cubicTo(x(.16f,right),y(.302f),x(.31f,right),y(.306f),x(.414f,right),y(.35f))
+        } }
+        onDrawBehind {
+            temples.forEach {
+                drawPath(it,frameMaterial,style=templeStroke)
+                drawPath(it,rim,style=seamStroke)
+            }
+            // The bridge is drawn behind the rims, so its ends meet the frame.
+            drawPath(bridge,frameMaterial,style=templeStroke)
+            drawPath(bridge,rim,style=frameStroke)
+            frames.forEach { drawPath(it,frameMaterial);drawPath(it,rim,style=frameStroke) }
+            lenses.forEach { lens ->
+                drawPath(lens,colors.surfaceContainerLowest)
+                drawPath(lens,glass)
+                clipPath(lens) { drawRect(softbox) }
+                drawPath(lens,seal,style=innerStroke)
+            }
+            bevels.forEach { drawPath(it,rim,style=Stroke(.65.dp.toPx(),cap=StrokeCap.Round)) }
+        }
+    })
 }
 
 @Composable

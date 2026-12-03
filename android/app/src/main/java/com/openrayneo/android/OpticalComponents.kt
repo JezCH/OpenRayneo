@@ -8,6 +8,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.foundation.Image
@@ -15,8 +19,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -122,15 +128,24 @@ internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector
 internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalCommand,
     modifier: Modifier, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(modifier = modifier.heightIn(min = 64.dp)
-        .clickable(role = Role.Button, onClick = click),
-        shape = MaterialTheme.shapes.small, color = colors.surfaceContainerLow,
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = MaterialTheme.shapes.small
+    // Maintain a true action boundary. A press/focus is a local interaction,
+    // never a claim that a glass/remote service has completed the action.
+    Surface(modifier = modifier.heightIn(min = 64.dp).clip(shape)
+        .clickable(interactionSource = interaction, indication = LocalIndication.current,
+            role = Role.Button, onClick = click),
+        shape = shape, color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
         contentColor = colors.onSurface,
-        border = BorderStroke(1.dp, colors.outlineVariant)) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused || pressed) colors.primary else colors.outline)) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OpticalCommandGlyph(symbol, colors.primary, Modifier.size(26.dp))
+            Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                OpticalCommandGlyph(symbol, colors.primary, Modifier.size(24.dp))
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
@@ -177,8 +192,15 @@ private fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: M
                 androidx.compose.ui.geometry.CornerRadius(u*.07f), style = Stroke(stroke))
         when (command) {
             OpticalCommand.QUESTION -> {
-                box(.12f,.18f,.76f,.56f)
-                line(.22f,.74f,.22f,.88f); line(.22f,.88f,.41f,.74f)
+                val bubble = Path().apply {
+                    moveTo(u*.18f,u*.18f); lineTo(u*.82f,u*.18f)
+                    quadraticTo(u*.88f,u*.18f,u*.88f,u*.24f)
+                    lineTo(u*.88f,u*.68f); quadraticTo(u*.88f,u*.74f,u*.82f,u*.74f)
+                    lineTo(u*.41f,u*.74f); lineTo(u*.22f,u*.88f); lineTo(u*.22f,u*.74f)
+                    lineTo(u*.18f,u*.74f); quadraticTo(u*.12f,u*.74f,u*.12f,u*.68f)
+                    lineTo(u*.12f,u*.24f); quadraticTo(u*.12f,u*.18f,u*.18f,u*.18f); close()
+                }
+                drawPath(bubble,ink,style=Stroke(stroke,cap=StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round))
                 line(.28f,.38f,.72f,.38f); line(.28f,.55f,.58f,.55f)
             }
             OpticalCommand.RECORD -> {
@@ -193,7 +215,8 @@ private fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: M
                 circle(.5f,.5f,.085f)
             }
             OpticalCommand.WAKE -> {
-                box(.36f,.08f,.28f,.53f)
+                drawRoundRect(ink,p(.36f,.08f),Size(u*.28f,u*.53f),
+                    androidx.compose.ui.geometry.CornerRadius(u*.14f),style=Stroke(stroke))
                 drawArc(ink, 0f, 180f, false, p(.23f,.26f), Size(u*.54f,u*.52f), style=Stroke(stroke,cap=StrokeCap.Round))
                 line(.5f,.78f,.5f,.92f); line(.35f,.92f,.65f,.92f)
             }
@@ -217,8 +240,11 @@ private fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: M
                 drawCircle(ink,u*.07f,p(.35f,.26f)); drawCircle(ink,u*.07f,p(.67f,.5f)); drawCircle(ink,u*.07f,p(.43f,.74f))
             }
             OpticalCommand.ROUTE -> {
-                line(.12f,.43f,.89f,.1f); line(.89f,.1f,.57f,.89f)
-                line(.57f,.89f,.43f,.57f); line(.43f,.57f,.12f,.43f)
+                val route = Path().apply {
+                    moveTo(u*.12f,u*.43f); lineTo(u*.89f,u*.1f)
+                    lineTo(u*.57f,u*.89f); lineTo(u*.43f,u*.57f); close()
+                }
+                drawPath(route,ink,style=Stroke(stroke,cap=StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round))
                 line(.43f,.57f,.89f,.1f)
             }
         }

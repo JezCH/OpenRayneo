@@ -3436,7 +3436,7 @@ internal class BridgeService : Service() {
                 noteNativeMenu(step.request.protocol, label)
                 onLog(label + " · " + step.request.source + " 요청 " +
                     ((SystemClock.elapsedRealtime() - step.request.receivedAt) / 1_000) + "초 대기 후 처리하지 않음")
-                diagnosticEvent("native-gate", "protocol=${step.request.protocol} pending-start refused=${step.reason}")
+                diagnosticEvent("native-gate", "protocol=0x${step.request.protocol.toString(16)} blockedAt=early-${step.reason.name.lowercase()}")
             }
             else -> Unit
         }
@@ -3445,12 +3445,29 @@ internal class BridgeService : Service() {
         if (destroyed || !foreground || state.disconnecting ||
             state.link.phase !in setOf(LinkPhase.CONNECTING, LinkPhase.FULL)) return false
         if (state.link.phase == LinkPhase.CONNECTING && source != "BLE") return false
+        val request = EarlyMenuRequest(frame.protocol, sid, source, linkEpoch, SystemClock.elapsedRealtime())
+        // A terminal SID must not become a fresh request just because readiness changed.
+        earlyMenuQueue.refusalFor(request)?.let { reason ->
+            val label = earlyMenuRefusalLabel(reason)
+            noteNativeMenu(frame.protocol, label)
+            onLog(label + " · " + source + " 동일 요청 재수신")
+            diagnosticEvent("native-gate", "protocol=0x${frame.protocol.toString(16)} blockedAt=early-${reason.name.lowercase()}")
+            return true
+        }
+        // A retransmission of a held SID must use the original receive time, even
+        // if both facts are now ready. Admission re-enters here after clearing the hold.
+        val existing = earlyNativeMenu?.request
+        if (existing != null && existing.epoch == request.epoch && existing.protocol == request.protocol &&
+            existing.sid == request.sid) {
+            deliverEarlyNativeMenu()
+            return true
+        }
         val mic = pendingMicFlag()
         // A reported off switch is refused by the normal path with its own message;
         // the flag this hold exists for is the one that has not been read yet.
         if (mic == false || (state.link.phase == LinkPhase.FULL && mic == true)) return false
         if (nativeMenuBusy()) return false
-        val step = earlyMenuQueue.offer(EarlyMenuRequest(frame.protocol, sid, source, linkEpoch, SystemClock.elapsedRealtime()))
+        val step = earlyMenuQueue.offer(request)
         if (step is EarlyMenuStep.Refuse) {
             // This connection already ended this SID with a refusal; answer at once instead of
             // holding the same request for another full window.

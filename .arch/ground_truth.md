@@ -29,6 +29,7 @@
 | Mac分析 | 离线连续PCM整段SDK聚类，保持SDK成员关系；实时仍用原8秒VAD批次。最新原生会话流式WAV＋latest索引，导出含只读`matchingDiagnostics`标量，无原始向量。 |
 | 当前产物 | Mac `.build/speaker-match-diagnostics/OpenRayneoBridge.app`（同签名Debug）；Android CI构建versionCode=1000+GITHUB_RUN_NUMBER（本地37）、BuildConfig.GIT_COMMIT显示于设置、versionName=1.(run-23).0逐次递增并用于Nextcloud文件名（本地1.2.0-beta.4），DSH0.1.8。上一Mac自动保存候选、Android36 release作回退，路径见[运行指南](../docs/runbook.md)。 |
 | 加密设置并发 | `AppSettings`同一命名空间在本进程共享`SettingsTransaction`锁；读／替换／读改写在同一锁内，未变更不重写。共享设置的UI、原生会话标识、Codex线程、Agent和记录同步令牌只改自己拥有的键；UI在锁外校验服务状态，再在锁内检查相关键是否变化，避免过时全量覆盖。Codex连接结果只接受相同端点／令牌／工作目录。独立命名空间保留整表替换与原有AES-GCM/Keystore格式，默认值仍只在读取时补齐。进程内事务，不宣称跨进程或SharedPreferences写失败后的断电回滚。 |
+| 媒体PCM进度 | 初次正数PCM后仍由主线程每秒检查实际读取时间；连续15秒无正数PCM则通过现有会话停止路径退出ASR/HUD及有界服务清理，普通静音PCM仍算进度，零长度读取不算。Projection/Shizuku共用，不自动重启或更换权限来源。 |
 | 手机ASR模型文件 | APK内置语音模型的私有展开文件在每次实际装载前按签名包manifest的长度和SHA-256验证，不再由revision标志和长度跳过；坏文件仅从内置资源修复，用户复制／下载原件不覆盖。显式移到共享目录时按原件哈希确认所有目标，冲突时两份保留，全部校验成功后才释放内部副本。独立下载的实验模型仍待上游固定版本文件哈希核验，不能宣称已完成A14全部内容。 |
 | EDITH直接AI路由 | `DshRelay`的短期hint传输不等于推理类型；`TaskClassifier.direct`按本机请求来源、purpose、实际工具执行器及完整请求长度选择REALTIME_HINT／CONVERSATION／TOOL_TASK／SUMMARY_MEMORY／LONG_TEXT与lane。诊断probe只测试用户选定连接（不进行配额替换）；一般请求保留既有记忆同意、免费／非中国供应链及仅配额失败切换规则。备用配置须匹配模型别名和实际供应商，工具／结构化提取备用模型须有相应能力。主模型仍为用户选定项，不新增供应商或费用；实际账号免费额度及HUD待设备验收。 |
 | SPP阻塞写入 | 串行IO worker实际开始business或transport ACK写入时启动15秒main-loop deadline；完成或异常取消；只有仍属于当前generation/socket且未完成的操作触发既有SPP失败恢复，Android BluetoothSocket.close中止阻塞操作。队列等待不计入此限制；超时不重发、不宣称未发生对端效果。 |

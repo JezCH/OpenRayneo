@@ -40,6 +40,8 @@ internal enum class EarlyMenuRefusal {
     LINK_NOT_READY,
     /** Another page, capture or device recording owns the glasses when the request became actionable. */
     SESSION_ACTIVE,
+    /** Both facts were finally available, but the bounded start window already ended. */
+    WINDOW_EXPIRED,
     /** The request belongs to an earlier connection epoch. */
     STALE_EPOCH,
 }
@@ -108,6 +110,9 @@ internal class EarlyNativeMenuQueue(private val windowMs: Long = HOLD_WINDOW_MS)
 
     @Synchronized fun current(): EarlyMenuRequest? = held
 
+    /** Check terminal history before the direct ready path bypasses the hold queue. */
+    @Synchronized fun refusalFor(request: EarlyMenuRequest): EarlyMenuRefusal? = refusals[key(request)]
+
     /**
      * Hold this request. A retransmission of the request already held keeps the original receive
      * time, so a retry cannot extend the window; a different SID replaces the held one.
@@ -145,6 +150,7 @@ internal class EarlyNativeMenuQueue(private val windowMs: Long = HOLD_WINDOW_MS)
             return if (elapsed < windowMs && !facts.initializationSettled) EarlyMenuStep.Hold(request)
             else refuse(request, EarlyMenuRefusal.MIC_UNREPORTED)
         }
+        if (elapsed >= windowMs) return refuse(request, EarlyMenuRefusal.WINDOW_EXPIRED)
         // Both facts are known. Another feature taking the glasses while we waited must not turn
         // into a start that fights it, and the stock flow already reports that state.
         if (facts.busy) return refuse(request, EarlyMenuRefusal.SESSION_ACTIVE)
@@ -159,6 +165,7 @@ internal fun earlyMenuRefusalLabel(reason: EarlyMenuRefusal): String = when (rea
     EarlyMenuRefusal.MIC_UNREPORTED -> "시작 보류 · 안경 마이크 상태를 확인하지 못함"
     EarlyMenuRefusal.LINK_NOT_READY -> "시작 보류 · 안경 연결이 준비되지 않음"
     EarlyMenuRefusal.SESSION_ACTIVE -> "시작 보류 · 다른 화면·기록·AI 작업 진행 중"
+    EarlyMenuRefusal.WINDOW_EXPIRED -> "시작 보류 · 요청 대기 시간 초과, 다시 시작하세요"
     EarlyMenuRefusal.STALE_EPOCH -> "시작 보류 · 이전 연결의 요청"
 }
 
