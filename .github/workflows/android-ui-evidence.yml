@@ -64,7 +64,15 @@ jobs:
           cp "$ini" "$RUNNER_TEMP/optical-ui/avd-descriptor.ini"
           "$ANDROID_HOME/emulator/emulator" -list-avds | tee "$RUNNER_TEMP/optical-ui/avd-list.log"
           grep -Fx optical-evidence "$RUNNER_TEMP/optical-ui/avd-list.log"
-      - name: Boot Android and verify ADB before building APK
+      - name: Build actual app debug UI (not a distribution APK)
+        working-directory: android
+        run: |
+          # UI evidence only: omit gigabyte-scale bundled model weights, never use
+          # this APK for release or installation on the user's device.
+          ./gradlew :app:assembleDebug -Popenrayneo.abis=x86_64 -x :app:prepareBundledSpeech -x :app:prepareBundledTranslation --no-daemon --console=plain
+          # The emulator must not compete with resident Gradle build daemons.
+          ./gradlew --stop
+      - name: Boot Android after releasing build resources
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -73,9 +81,12 @@ jobs:
           test -s "$ANDROID_AVD_HOME/optical-evidence.ini"
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx optical-evidence
           adb start-server
-          nohup "$ANDROID_HOME/emulator/emulator" -avd optical-evidence -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$out/emulator.log" 2>&1 < /dev/null &
+          # Emulator 37.3.10 dropped ADB after a gfxstream color-buffer error.
+          # Use the supported SwiftShader mode and GLES-only UI evidence; no Vulkan app is tested.
+          free -m > "$out/host-before-boot.log"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd optical-evidence -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -feature -Vulkan -no-metrics > "$out/emulator.log" 2>&1 < /dev/null &
           echo $! > "$out/emulator.pid"
-          # Fail on early emulator death, not after a full APK rebuild.
+          # Fail on early emulator death before any interaction is attempted.
           for i in $(seq 1 150); do
             if ! kill -0 "$(cat "$out/emulator.pid")" 2>/dev/null; then
               tail -n 120 "$out/emulator.log"
@@ -86,7 +97,7 @@ jobs:
               adb devices -l
               adb -s emulator-5554 shell getprop ro.build.version.sdk
               # Prove the Android graphics stack can produce a frame before
-              # investing in the application build. Not an app screenshot.
+              # installing the application. Not an app screenshot.
               adb -s emulator-5554 exec-out screencap -p > "$out/boot-frame.bin"
               python3 -c 'import sys; from pathlib import Path; assert Path(sys.argv[1]).read_bytes().startswith(bytes.fromhex("89504e470d0a1a0a"))' "$out/boot-frame.bin"
               exit 0
@@ -95,12 +106,6 @@ jobs:
           done
           tail -n 120 "$out/emulator.log"
           exit 1
-      - name: Build actual app debug UI (not a distribution APK)
-        working-directory: android
-        run: |
-          # UI evidence only: omit gigabyte-scale bundled model weights, never use
-          # this APK for release or installation on the user's device.
-          ./gradlew :app:assembleDebug -Popenrayneo.abis=x86_64 -x :app:prepareBundledSpeech -x :app:prepareBundledTranslation --console=plain
       - name: Capture real Android screens
         run: |
           set -euo pipefail
@@ -115,6 +120,30 @@ jobs:
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-clock-ux" ] || [ "$GITHUB_HEAD_REF" = "wearable/shared-ai-work-queue-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-v5-native-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-native-density-20261203" ]; then args+=(--task-first --ai-edit --settings-ux --daily-tools --clock-ux); fi
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-native-density-20261203" ]; then args+=(--caption-ux); fi
           python3 scripts/capture-android-ui.py --apk android/app/build/outputs/apk/debug/app-debug.apk --out "$RUNNER_TEMP/optical-ui" "${args[@]}"
+      - name: Preserve emulator exit and host resource evidence
+        if: always()
+        run: |
+          set +e
+          out="$RUNNER_TEMP/optical-ui"
+          mkdir -p "$out"
+          {
+            date -u
+            free -m
+            df -h "$RUNNER_TEMP"
+            ps -eo pid,ppid,comm,rss,vsz --sort=-rss | head -n 25
+            if [ -f "$out/emulator.pid" ]; then
+              pid=$(cat "$out/emulator.pid")
+              ps -p "$pid" -o pid,ppid,stat,comm,rss,vsz
+              if kill -0 "$pid" 2>/dev/null; then echo 'emulator process alive'; else echo 'emulator process absent'; fi
+              cat "/proc/$pid/status" 2>/dev/null | grep -E '^(Name|State|VmPeak|VmRSS|Threads):'
+            fi
+            if [ -r /sys/fs/cgroup/memory.events ]; then cat /sys/fs/cgroup/memory.events; fi
+            sudo dmesg 2>/dev/null | grep -Ei 'oom-kill|out of memory|killed process|segfault' | tail -n 30
+            "$ANDROID_HOME/platform-tools/adb" devices -l
+            if [ -f "$out/emulator.log" ]; then grep -E 'ERROR|FATAL|crash|bad color buffer' "$out/emulator.log" | tail -n 30; fi
+          } > "$out/host-after-capture.log" 2>&1
+          cat "$out/host-after-capture.log"
+          exit 0
       - name: Upload native UI evidence
         if: always()
         uses: actions/upload-artifact@v4
