@@ -1049,6 +1049,9 @@ private fun OfflineNativeRoutingSettings(model: AppModel, actions: UiActions, vi
 
 @Composable
 private fun NaverWalkingCourseSettings(model: AppModel) {
+    // Also invalidate a pending current-position calculation before a route exists.
+    DisposableEffect(model) { onDispose { model.stopOfflineTracking() } }
+    var autoPreviewReroute by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) model.importWalkingCourse(uri)
     }
@@ -1075,6 +1078,14 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
             OutlinedTextField(end, { end = it }, label = { Text("도착 위도, 경도") }, singleLine = true, enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
             ToolButton(onClick = { model.calculateOfflineWalkingRoute(start, end) },
                 enabled = !model.walkingCourseBusy && start.isNotBlank() && end.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("입력 좌표로 오프라인 경로 계산") }
+            OpticalCheckRow(autoPreviewReroute, enabled = !model.offlineTracking && !model.walkingCourseBusy,
+                onCheckedChange = { autoPreviewReroute = it }) {
+                Text("실제 경로 이탈 시 1회 미리보기 재탐색")
+                Note("같은 BRouter 공급자·원래 도착 좌표만 사용합니다.")
+            }
+            ToolOutlinedButton(onClick = { model.calculateOfflineFromCurrentPosition(end, autoPreviewReroute) },
+                enabled = !model.walkingCourseBusy && end.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("현재 위치에서 경로 계산 및 미리보기") }
+            Note("이 버튼은 기존 정확한 위치 권한과 실측 GPS를 사용합니다. 화면을 떠나면 미리보기 추적을 종료합니다. 안경 내비를 자동 시작하지 않습니다.")
         }
         ToolOutlinedButton(onClick = { tmapExpanded = !tmapExpanded },
             enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth()) {
@@ -1104,14 +1115,15 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
                 Note(if (offline.provider == "gpx") "코스 추종 전용 · 회전 지시 및 ETA 없음" else
                     "실제 계산된 회전 지점 ${offline.turns.size}개 · " +
                     (offline.estimatedSeconds?.let { "엔진 예상 소요 시간 ${kotlin.math.ceil(it / 60).toInt()}분" } ?: "예상 시간 미제공"))
-                DisposableEffect(model) { onDispose { model.stopOfflineTracking() } }
                 ToolOutlinedButton(onClick = { model.checkOfflineRoutePosition() },
                     enabled = !model.walkingCourseBusy && !model.offlineProgressBusy && !model.offlineTracking,
                     modifier = Modifier.fillMaxWidth()) { Text("현재 위치로 경로 진행 확인 (1회)") }
-                ToolButton(onClick = { if(model.offlineTracking) model.stopOfflineTracking() else model.startOfflineTracking() },
+                ToolButton(onClick = { if(model.offlineTracking) model.stopOfflineTracking() else model.startOfflineTracking(autoPreviewReroute) },
                     enabled = !model.walkingCourseBusy && !model.offlineProgressBusy,
                     modifier = Modifier.fillMaxWidth()) { Text(if(model.offlineTracking) "실시간 위치 갱신 종료" else "실시간 위치 갱신 시작") }
                 Note("위 위치 갱신은 휴대폰 미리보기입니다. 순정 내비는 별도로 시작합니다.")
+                if(model.offlineRerouting) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if(model.offlineRerouteStatus.isNotBlank()) Note(model.offlineRerouteStatus)
                 val wireReady = runCatching { model.service().nativeOfflineWireAvailable }.getOrDefault(false)
                 ToolButton(onClick = { model.attempt {
                     model.stopOfflineTracking()

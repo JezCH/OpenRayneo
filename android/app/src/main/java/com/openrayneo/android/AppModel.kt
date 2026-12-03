@@ -177,7 +177,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     ) // Application-bound service; the binding and observer are released in onCleared.
     private var bridge: BridgeService? = null
     private var bound = false
-    private var hostVisible = false
+    @Volatile private var hostVisible = false
     fun setHostVisible(visible: Boolean) {
         hostVisible = visible
         if (!visible) stopOfflineTracking()
@@ -438,7 +438,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     var offlineLiveMini by mutableStateOf<ByteArray?>(null)
         private set
     private var offlineWatch: AutoCloseable? = null
-    private var offlineTrackingGeneration=0L
+    @Volatile private var offlineTrackingGeneration=0L
+    private var previewRerouteBudget=0
+    private val previewTerminal=OfflineRouteProgress.TerminalTracker()
+    private var previewAnchor: OfflineRouteProgress.Anchor?=null
+    private var lastPreviewFix=-1L
+    var offlineRerouting by mutableStateOf(false); private set
+    var offlineRerouteStatus by mutableStateOf(""); private set
     private var trackingWorkerBusy=false
     private var latestFix: OfflineRouteProgress.Fix?=null
     private var fixRevision=0L
@@ -449,27 +455,45 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         offlineWatch=null
         offlineTracking=false
         latestFix=null
+        ++fixRevision
+        lastPreviewFix=-1L
+        previewRerouteBudget=0
+        previewTerminal.reset()
+        previewAnchor=null
+        offlineRerouting=false
+        offlineRerouteStatus=""
         trackingExpiry?.let(main::removeCallbacks)
         trackingExpiry=null
         offlineLiveMini=null
         offlineProgress=null
     }
-    fun startOfflineTracking() = attempt {
+    fun startOfflineTracking(autoReroute: Boolean = false) = attempt {
         val route=checkNotNull(offlineWalkingRoute) { "먼저 오프라인 경로를 계산하세요." }
         check(hostVisible && !walkingCourseBusy && !offlineProgressBusy && !offlineTracking) { "현재 경로 상태를 확인하세요." }
         val ticket=++offlineTrackingGeneration
         offlineProgress=null
         offlineLiveMini=null
         offlineTracking=true
+        previewRerouteBudget=if(autoReroute && route.provider=="brouter" && route.requestedEnd!=null) 1 else 0
+        previewTerminal.reset()
+        previewAnchor=null
+        lastPreviewFix=-1L
+        offlineRerouteStatus=""
         try {
             offlineWatch=OfflineRouteLocation.watch(context) { fix ->
-                if(ticket==offlineTrackingGeneration && offlineTracking && hostVisible && offlineWalkingRoute===route) {
-                    ++fixRevision
-                    latestFix=fix
+                if(ticket==offlineTrackingGeneration && offlineTracking && hostVisible) {
                     if(fix==null) {
+                        ++fixRevision
+                        latestFix=null
+                        previewAnchor=null
+                        previewTerminal.reset()
                         offlineProgress=null
                         offlineLiveMini=null
-                    } else processOfflineFix(route,ticket)
+                    } else if(fix.observedAtMs>lastPreviewFix) {
+                        lastPreviewFix=fix.observedAtMs
+                        latestFix=fix
+                        offlineWalkingRoute?.let { processOfflineFix(it,ticket) }
+                    }
                 }
             }
         } catch(failure: Exception) {
@@ -481,23 +505,29 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         if(trackingWorkerBusy || !offlineTracking || ticket!=offlineTrackingGeneration) return
         val fix=latestFix ?: return
         val revision=fixRevision
+        val anchor=previewAnchor
         latestFix=null
         trackingWorkerBusy=true
         offlineRouteWorker.execute {
             val result=runCatching {
-                val progress=OfflineRouteProgress.match(route,fix,android.os.SystemClock.elapsedRealtime()) ?: return@runCatching null
-                progress to NativeCourseRaster.render(route.course,NativeRasterFrame.View.MINI,fix.point)
+                val assessment=OfflineRouteProgress.assess(route,fix,android.os.SystemClock.elapsedRealtime(),anchor)
+                assessment to assessment.progress?.let { NativeCourseRaster.render(route.course,NativeRasterFrame.View.MINI,fix.point) }
             }.getOrNull()
             main.post {
                 trackingWorkerBusy=false
                 if(ticket==offlineTrackingGeneration && offlineTracking && hostVisible && offlineWalkingRoute===route) {
                     val age=android.os.SystemClock.elapsedRealtime()-fix.observedAtMs
-                    if(revision==fixRevision && result!=null && age in 0 until NativePhoneGuidance.VALID_FOR_MS) {
-                        offlineProgress=result.first
+                    val assessment=result?.first?.takeIf { revision==fixRevision && age in 0 until NativePhoneGuidance.VALID_FOR_MS }
+                    val progress=assessment?.progress
+                    if(progress!=null && assessment!=null && result!=null) {
+                        previewAnchor=assessment.anchor
+                        previewTerminal.observe(assessment,fix.observedAtMs,android.os.SystemClock.elapsedRealtime())
+                        offlineProgress=progress
                         offlineLiveMini=result.second
+                        if(!offlineRerouting) offlineRerouteStatus=""
                         trackingExpiry?.let(main::removeCallbacks)
                         val expiry=Runnable {
-                            if(ticket==offlineTrackingGeneration && offlineProgress===result.first) {
+                            if(ticket==offlineTrackingGeneration && offlineProgress===progress) {
                                 offlineProgress=null
                                 offlineLiveMini=null
                             }
@@ -507,7 +537,50 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                     } else {
                         offlineProgress=null
                         offlineLiveMini=null
+                        if(assessment==null) { previewTerminal.reset(); previewAnchor=null }
+                        else {
+                            val terminal=previewTerminal.observe(assessment,fix.observedAtMs,android.os.SystemClock.elapsedRealtime())
+                            offlineRerouteStatus=if(assessment.confidentlyOffRoute) "경로 이탈 확인 중 · 안내 보류"
+                                else "경로 위 위치 미확인 · 안내 보류"
+                            if(terminal==OfflineRouteProgress.Terminal.OFF_ROUTE && previewRerouteBudget>0)
+                                reroutePreview(route,fix,ticket)
+                        }
                     }
+                }
+                if(offlineTracking) offlineWalkingRoute?.let { processOfflineFix(it,offlineTrackingGeneration) }
+            }
+        }
+    }
+    /** Opt-in, foreground preview only; one replacement per preview session.
+     * Never start a native session, switch provider or extend GPS freshness. */
+    private fun reroutePreview(route: OfflineWalkingRoute.Route, fix: OfflineRouteProgress.Fix, ticket: Long) {
+        val end=route.requestedEnd ?: return
+        if(route.provider!="brouter" || previewRerouteBudget<=0 || trackingWorkerBusy ||
+            !offlineTracking || !hostVisible || ticket!=offlineTrackingGeneration) return
+        previewRerouteBudget--
+        previewTerminal.reset()
+        previewAnchor=null
+        trackingWorkerBusy=true
+        offlineRerouting=true
+        offlineRerouteStatus="BRouter 미리보기 경로 재계산 중"
+        offlineRouteWorker.execute {
+            val result=runCatching {
+                val age=android.os.SystemClock.elapsedRealtime()-fix.observedAtMs
+                check(ticket==offlineTrackingGeneration && hostVisible && age in 0 until NativePhoneGuidance.VALID_FOR_MS)
+                val updated=OfflineWalkingRoute.calculate(context,fix.point,end)
+                updated to runCatching { NativeCourseRaster.preview(updated.course) }.getOrNull()
+            }
+            main.post {
+                trackingWorkerBusy=false
+                if(ticket==offlineTrackingGeneration && offlineTracking && hostVisible && offlineWalkingRoute===route) {
+                    offlineRerouting=false
+                    result.fold({ (updated,preview) ->
+                        ++fixRevision
+                        offlineWalkingRoute=updated
+                        walkingCourse=updated.course
+                        walkingCourseRaster=preview
+                        offlineRerouteStatus="새 경로 확보 · 실제 GPS 위치 대기"
+                    }, { offlineRerouteStatus="재탐색 실패 · 기존 경로 유지 · 안내 보류" })
                 }
                 if(offlineTracking) offlineWalkingRoute?.let { processOfflineFix(it,offlineTrackingGeneration) }
             }
@@ -568,28 +641,48 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
     }
     fun calculateOfflineWalkingRoute(startText: String, endText: String) = attempt {
+        calculateOfflinePreview(OfflineWalkingRoute.coordinate(startText), OfflineWalkingRoute.coordinate(endText), false)
+    }
+    fun calculateOfflineFromCurrentPosition(endText: String, autoReroute: Boolean) = attempt {
+        check(hostVisible) { "앱 화면에서 시작하세요." }
+        calculateOfflinePreview(null, OfflineWalkingRoute.coordinate(endText), autoReroute)
+    }
+    private fun calculateOfflinePreview(start: NaverWalkingCourse.Point?, end: NaverWalkingCourse.Point, autoReroute: Boolean) {
         check(!walkingCourseBusy) { "경로 계산 또는 파일 가져오기 진행 중입니다." }
-        val start = OfflineWalkingRoute.coordinate(startText)
-        val end = OfflineWalkingRoute.coordinate(endText)
         stopOfflineTracking()
+        val trackingTicket = offlineTrackingGeneration
         val generation = ++walkingCourseGeneration
         walkingCourseBusy = true
         offlineRouteWorker.execute {
             val result = runCatching {
-                val route = OfflineWalkingRoute.calculate(context, start, end)
+                val origin = start ?: run {
+                    check(hostVisible && trackingTicket==offlineTrackingGeneration) { "현재 위치 요청 취소" }
+                    val fix = checkNotNull(OfflineRouteLocation.current(context)) { "현재 위치 미확인" }
+                    check(hostVisible && trackingTicket==offlineTrackingGeneration) { "현재 위치 요청 취소" }
+                    fix.point
+                }
+                val route = OfflineWalkingRoute.calculate(context, origin, end)
                 route to runCatching { NativeCourseRaster.preview(route.course) }.getOrNull()
             }
             main.post {
                 if (generation == walkingCourseGeneration) {
                     walkingCourseBusy = false
-                    result.fold({ (route, preview) ->
-                        ++offlineProgressGeneration
-                        offlineProgress = null
-                        offlineProgressBusy = false
-                        offlineWalkingRoute = route
-                        walkingCourse = route.course
-                        walkingCourseRaster = preview
-                    }, { error = "오프라인 경로를 계산하지 못했습니다. BRouter 설치, 지역 데이터, 도보 프로필 및 좌표를 확인하세요." })
+                    // An exited preview cannot publish a GPS-derived route or start tracking.
+                    if(start!=null || (hostVisible && trackingTicket==offlineTrackingGeneration)) {
+                        result.fold({ (route, preview) ->
+                            ++offlineProgressGeneration
+                            offlineProgress = null
+                            offlineProgressBusy = false
+                            offlineWalkingRoute = route
+                            walkingCourse = route.course
+                            walkingCourseRaster = preview
+                            if(start==null) startOfflineTracking(autoReroute)
+                        }, { failure ->
+                            error = if(failure.message=="현재 위치 미확인")
+                                "현재 위치를 확인하지 못했습니다. 정확한 위치 권한과 GPS를 확인하세요."
+                            else "오프라인 경로를 계산하지 못했습니다. BRouter 설치, 지역 데이터, 도보 프로필 및 좌표를 확인하세요."
+                        })
+                    }
                 }
             }
         }
