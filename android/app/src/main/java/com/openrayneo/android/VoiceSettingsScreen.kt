@@ -24,7 +24,7 @@ import org.json.JSONObject
 @Composable
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", "geminiKey", "asrLanguage", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     var error by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableIntStateOf(initialCategory) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
@@ -174,6 +174,16 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Checkbox("en" in asrLanguages, { toggleLanguage("en", it) }); Text("영어")
         }
         Note("선택하지 않으면 자동 감지합니다. Gemini는 language_hints로 전달하고, 기기 내장은 고른 언어 밖의 결과(예: 잡음을 중국어로 읽은 결과)를 버립니다.")
+        SectionLabel("안경 순정 자막")
+        val dualCaptions = drafts["nativeDualCaptions"] == "true"
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+            selected = dualCaptions, role = Role.Checkbox, onClick = { drafts["nativeDualCaptions"] = (!dualCaptions).toString() }),
+            verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(dualCaptions, onCheckedChange = null)
+            Spacer(Modifier.width(12.dp))
+            Text("한·영 이중 자막 자동 전환 (실험)", modifier = Modifier.weight(1f))
+        }
+        Note("다음 안경 자막 시작부터 적용됩니다. 설치된 로컬 음성 모델로만 동작하며, 번역 모델 준비 중에는 원문을 표시합니다. 준비된 로컬 인식 모델이 없으면 기존 자막 모드를 유지합니다. 별도 음성 전송이나 자동 다운로드는 하지 않습니다.")
         }
         if (category == 2) {
         SectionLabel("기본 호출 및 알림")

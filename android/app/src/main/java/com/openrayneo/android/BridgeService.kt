@@ -3577,13 +3577,13 @@ internal class BridgeService : Service() {
             val config = settings.read()
             cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery()
             starting = true
-            val negotiated = request.withPhoneLanguage(config)
+            val negotiated = request.withPhoneLanguage(config, SpeechRounds.availability(this, config))
             translator.startNativeSubtitle(config, negotiated)
             dispatch(GlassesEvent.StartNativeSubtitle(negotiated))
             check(state.session?.nativeSubtitle?.sid == request.sid && translator.active) { "안경 자막 세션 시작 실패" }
             nativeSubtitleRequests.add(request.sid)
             if (nativeSubtitleRequests.size > 64) nativeSubtitleRequests.remove(nativeSubtitleRequests.first())
-            noteNativeMenu(0x13, "세션 시작 · 요청 언어 ${request.source} → 적용 ${negotiated.source} · 안경 표시 확인 필요")
+            noteNativeMenu(0x13, "세션 시작 · ${request.mode}→${negotiated.mode} · 적용 ${negotiated.source}/${negotiated.target} · 안경 표시 확인 필요")
         }.onFailure { error ->
             diagnosticFailure("native-caption-start", error)
             diagnosticEvent("native-gate", "protocol=0x13 blockedAt=$stage phase=${state.link.phase.name} foreground=$foreground mic=${deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")}")
