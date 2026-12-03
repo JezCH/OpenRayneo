@@ -558,7 +558,14 @@ internal class BridgeService : Service() {
             "위치 전경 서비스가 실행되어야 합니다."
         }
         check(!nativeRouteWaiting) { "기존 순정 경로 요청을 먼저 취소하세요." }
-        prepareCalculatedRoute(course, "선택한 BRouter 도보 경로", wire)
+        check(course.usableAt(SystemClock.elapsedRealtime())) { "경로 사용시간 만료 · 새 경로 요청 필요" }
+        val destination = when (course.provider) {
+            "gpx" -> "선택한 GPX 코스"
+            "tmap" -> "선택한 TMAP 도보 경로"
+            "brouter" -> "선택한 BRouter 도보 경로"
+            else -> error("지원하지 않는 수동 경로 공급자")
+        }
+        prepareCalculatedRoute(course, destination, wire)
     }
     internal fun setPreparedNativeRoute(route: NativeLiveNavigation.Route) {
         check(Looper.myLooper() == Looper.getMainLooper())
