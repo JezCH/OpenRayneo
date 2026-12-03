@@ -758,11 +758,19 @@ internal class ConversationController(private val context: Context, private val 
         if (summaryJobs.isEmpty()) return
         val (id, kind, date) = summaryJobs.removeFirst()
         val target = repository.records.firstOrNull { it.id == id } ?: return drainSummaries()
-        val sources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && row.segments.any { day(row.timeOf(it)) == date } } else listOf(target)
-        val input = if (kind == "day_end") target.copy(segments = sources.flatMap { row -> row.segments.filter { day(row.timeOf(it)) == date } },
+        fun selectedSegments(row: ConversationRecord) = if (kind == "day_end")
+            row.segments.filter { day(row.timeOf(it)) == date } else row.segments
+        fun sourceVersion(row: ConversationRecord) =
+            selectedSegments(row).map { it.json().toString() } to row.transcriptIncomplete
+        val sources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && selectedSegments(row).isNotEmpty() } else listOf(target)
+        // A queued daily job can have become obsolete while another summary
+        // was running. Do not spend another model call for an unchanged day.
+        if (kind == "day_end" && (sources.none { it.id == id } || sources.any { it.processingPending } ||
+            repository.records.any { row -> row.summaries.any { it.kind == "day_end" && it.day == date && !it.stale } })) return drainSummaries()
+        val input = if (kind == "day_end") target.copy(segments = sources.flatMap(::selectedSegments),
             transcriptIncomplete = sources.any { it.transcriptIncomplete }) else target
         if (input.segments.isEmpty()) return drainSummaries()
-        val versions = sources.associate { it.id to it.segments.map { segment -> segment.json().toString() } }
+        val versions = sources.associate { it.id to sourceVersion(it) }
         activeSummary = Triple(id, kind, date); publish(state.copy(summarizing = true))
         inference.execute {
             val result = runCatching {
@@ -774,10 +782,10 @@ internal class ConversationController(private val context: Context, private val 
             worker.post {
                 result.fold({ summarized ->
                     if (summarized == null) return@fold
-                    val currentSources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && row.segments.any { day(row.timeOf(it)) == date } }
+                    val currentSources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && selectedSegments(row).isNotEmpty() }
                         else repository.records.filter { it.id == id }
-                    val valid = currentSources.map { it.id }.toSet() == versions.keys && versions.all { (recordId, segments) ->
-                        repository.records.firstOrNull { it.id == recordId }?.segments?.map { it.json().toString() } == segments }
+                    val valid = currentSources.associate { it.id to sourceVersion(it) } == versions &&
+                        (kind != "day_end" || currentSources.none { it.processingPending })
                     if (valid) repository.records.firstOrNull { it.id == id }?.let { current ->
                         val snapshot = RecordSummary(kind, summarized.summary, recordIds = sources.map { it.id }, day = date)
                         val snapshots = current.summaries.filterNot { kind == "day_end" && it.kind == kind && it.day == date } + snapshot
