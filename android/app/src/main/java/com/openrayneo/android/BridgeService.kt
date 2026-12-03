@@ -2309,13 +2309,47 @@ internal class BridgeService : Service() {
         return "순정 지도 지원 및 공급자 설정 확인. " + nativeStartTestStatus
     }
 
+    /** Match a request to the route it actually names. A generic status or
+     * destination-less resume is not a newly selected route. */
+    private fun nativeRouteMatchesRequest(route: NativeLiveNavigation.Route, request: NaverVoiceCommand.Request?): Boolean {
+        if (request == null) return true
+        if (request.mode !in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED) ||
+            (request.naverRequested && route.naverWalkNotificationKey == null)) return false
+        val saved = if (request.destination in setOf("집", "회사"))
+            runCatching { NativeNavigationPresets.read(this).resolve(request.destination) }.getOrNull()
+            else null
+        return route.parameters.destination == request.destination ||
+            (saved != null && route.parameters.destination == saved)
+    }
+
+    private fun nativePendingMatchesRequest(request: NaverVoiceCommand.Request?): Boolean {
+        if (request == null) return nativeRouteWaiting
+        val preparing = offlinePreparation
+        if (preparing != null) return !request.naverRequested &&
+            request.mode in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED) &&
+            preparing.destination == request.destination
+        return queuedNativeDestination != null &&
+            preparedNativeRoute?.let { nativeRouteMatchesRequest(it, request) } == true
+    }
+
     private fun requestNativeNavigation(request: NaverVoiceCommand.Request?): String {
         realtimeNavigationHandoff = null
         diagnosticEvent("navigation-action", "explicit start; destinationSpecified=${request != null}")
         val status = when {
             destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting ->
                 "안경 연결을 먼저 확인하세요."
-            nativeStartProbe != null -> nativeStartTestStatus
+            request != null && request.mode !in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED) ->
+                "현재 순정 경로 공급자는 도보 전용입니다."
+            request?.naverRequested == true &&
+                preparedNativeRoute?.let { nativeRouteMatchesRequest(it, request) } != true &&
+                nativeStartProbe?.live?.route?.let { nativeRouteMatchesRequest(it, request) } != true ->
+                "네이버 실시간 순정 경로 공급 미연동 · 다른 공급자로 자동 전환하지 않음"
+            nativeStartProbe != null -> {
+                val live = nativeStartProbe?.takeIf { !it.closing }?.live
+                if (request == null || live?.route?.let { nativeRouteMatchesRequest(it, request) } == true)
+                    nativeStartTestStatus
+                else "다른 순정 내비 세션 처리 중입니다. 종료 후 다시 요청하세요."
+            }
             nativeNavCapabilities == null -> {
                 // A rejected or missing capability reply is not a firmware upgrade decision.
                 if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting) probeNativeNavigation()
@@ -2325,18 +2359,13 @@ internal class BridgeService : Service() {
             nativeNavCapabilities?.raster == null ->
                 "현재 연결에서 순정 PNG 내비 프로필을 확인하지 못했습니다."
             nativeRouteWaiting -> {
-                val currentDestination = offlinePreparation?.destination ?: queuedNativeDestination
-                if (request == null || request.destination == currentDestination) nativeStartTestStatus
+                if (nativePendingMatchesRequest(request)) nativeStartTestStatus
                 else "기존 길 안내 요청 처리 중입니다. 다른 목적지로 변경하려면 길찾기 취소 후 다시 요청하세요."
             }
             request == null -> preparedNativeRoute?.let { startPreparedNativeRoute(it.parameters.destination) }
                 ?: "순정 내비 목적지와 실제 경로가 필요합니다. 휴대폰 지도 앱은 열지 않았습니다."
             else -> {
-                val destination = if (request.destination in setOf("집", "회사"))
-                    runCatching { NativeNavigationPresets.read(this).resolve(request.destination) }.getOrNull()
-                    else request.destination
-                val prepared = preparedNativeRoute?.takeIf { it.parameters.destination == destination &&
-                    (!request.naverRequested || it.naverWalkNotificationKey != null) }
+                val prepared = preparedNativeRoute?.takeIf { nativeRouteMatchesRequest(it, request) }
                 if (prepared != null) startPreparedNativeRoute(prepared.parameters.destination)
                 else if (request.naverRequested) "네이버 실시간 순정 경로 공급 미연동 · 다른 공급자로 자동 전환하지 않음"
                 else requestOfflineNativeRoute(request.destination, request.mode)
@@ -4807,12 +4836,18 @@ internal class BridgeService : Service() {
                 val previousChoice = kakaoChoice
                 val previousProbe = nativeStartProbe
                 val status = requestNativeNavigation(request)
+                val matchingProbe = nativeStartProbe?.takeIf { probe ->
+                    !probe.closing && probe.live?.route?.let { nativeRouteMatchesRequest(it, request) } == true
+                }
+                val matchingPending = nativePendingMatchesRequest(request)
+                val newChoice = kakaoChoice != null && kakaoChoice !== previousChoice
                 val acceptedNewRoute = !wasWaiting && previousProbe == null &&
-                    (nativeRouteWaiting || (kakaoChoice != null && kakaoChoice !== previousChoice))
+                    (matchingPending || newChoice || matchingProbe != null)
                 completion(Result.success(JSONObject()
                     .put("acceptedNewRoute", acceptedNewRoute)
-                    .put("started", nativeStartProbe?.let { it.live != null && it.readyObserved && !it.closing } == true)
-                    .put("pending", nativeRouteWaiting || kakaoChoice != null || nativeStartProbe?.let { it.live != null && !it.readyObserved && !it.closing } == true)
+                    .put("started", matchingProbe?.readyObserved == true)
+                    .put("pending", matchingPending || newChoice ||
+                        (request == null && kakaoChoice != null) || matchingProbe?.let { !it.readyObserved } == true)
                     .put("status", status)))
             }
             "stop_navigation_mirroring" -> { stopNavigation(); completion(Result.success(JSONObject().put("following", false).put("mapNavigationChanged", false).put("provider", "naver").put("gaodeNavigationChanged", false))) }
