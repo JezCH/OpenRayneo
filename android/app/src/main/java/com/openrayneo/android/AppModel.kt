@@ -477,7 +477,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                     val age=android.os.SystemClock.elapsedRealtime()-fix.observedAtMs
                     val assessment=result?.first?.takeIf { revision==fixRevision && age in 0 until NativePhoneGuidance.VALID_FOR_MS }
                     val progress=assessment?.progress
-                    if(progress!=null) {
+                    if(progress!=null && assessment!=null && result!=null) {
                         previewAnchor=assessment.anchor
                         previewTerminal.observe(assessment,fix.observedAtMs,android.os.SystemClock.elapsedRealtime())
                         offlineProgress=progress
