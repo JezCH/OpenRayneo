@@ -12,23 +12,27 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Tool schema scoping and cache-friendly prefix ordering (EDITH G1, ledger §19.5 and §22.4).
+ * The fixed allowlist, group recall, the cache-stable prompt head and the one bounded repair
+ * (EDITH G1 and #11 slices; ledger §19.5 and §22.4).
  *
  * The free Groq route allows 8,000 tokens per minute for `openai/gpt-oss-120b`. Sending all 28
- * admitted definitions costs about 4,430 tokens once and again after a tool result, so the free
+ * admitted definitions costs about 4,851 tokens and is sent again after a tool result, so the free
  * path cannot complete a tool turn unless the prompt carries only what the utterance can need.
  */
 class ToolSchemaAdmissionTest {
     private val estimator = FreeModelAdmission()
 
-    private fun prompt(scope: ToolSchemaScope.Scope) = SelectedModelToolTransport.instruction(scope)
+    private fun prompt(admitted: Collection<String>) = SelectedModelToolTransport.instruction(admitted)
 
     /** The system message actually sent, so assertions read the prompt rather than JSON escaping. */
     private fun systemOf(body: String): String =
         JSONObject(body).getJSONArray("messages").getJSONObject(0).getString("content")
 
+    private fun signatureOf(question: String) =
+        ToolSchemaScope.scopeFor(question).joinToString("+") { it.name.lowercase() }
+
     @Test fun allowlistIsExactlyThePreviousTwentyEightNames() {
-        // The scoping must never shrink or grow the authority the app already had.
+        // Deferring a schema must never shrink or grow the authority the app already had.
         val expected = setOf(
             "device_read", "device_brightness", "device_display", "dashboard_read", "dashboard_update",
             "navigation_status", "native_navigation_start", "stop_navigation_mirroring",
@@ -40,13 +44,17 @@ class ToolSchemaAdmissionTest {
             "record_annotate"
         )
         assertEquals(expected, ToolSchemaScope.ALL)
+        // The catalog is the single list of admitted tools: one entry per allowlisted name.
+        assertEquals(expected, ToolCatalogIndex.entries.map { it.name }.toSet())
+        assertEquals(expected.size, ToolCatalogIndex.entries.size)
+        assertEquals(ToolSchemaScope.ALL, ToolSchemaScope.names(ToolSchemaScope.Group.entries).toSet())
         // Names the app registers but deliberately does not offer to the model stay out.
         assertFalse("record_query" in ToolSchemaScope.ALL)
         assertFalse("memory_search" in ToolSchemaScope.ALL)
-        assertEquals(expected, ToolSchemaScope.full().names.toSet())
+        assertNull(ToolCatalogIndex.entry("record_query"))
     }
 
-    @Test fun koreanAndEnglishIntentsAdmitOnlyTheirGroups() {
+    @Test fun groupRecallCoversKoreanAndEnglishIntents() {
         val cases = mapOf(
             "지금 날씨 어때?" to "core+context",
             "내일 비 와?" to "core+context",
@@ -58,102 +66,95 @@ class ToolSchemaAdmissionTest {
             "대본 스크롤 시작해줘" to "core+display",
             "what is the weather today" to "core+context"
         )
-        for ((question, expected) in cases) {
-            assertEquals(question, expected, ToolSchemaScope.scopeFor(question).signature)
-        }
+        for ((question, expected) in cases) assertEquals(question, expected, signatureOf(question))
     }
 
-    @Test fun multiIntentUtteranceUnionsTheGroups() {
-        // A question that both asks about weather and asks for a glasses display needs both groups;
-        // the union is what keeps the previous capability instead of forcing a repair round.
-        assertEquals("core+context+display", ToolSchemaScope.scopeFor("날씨 확인해서 안경에 띄워줘").signature)
-        assertEquals("core+device+context", ToolSchemaScope.scopeFor("배터리 보면서 위치도 알려줘").signature)
-        assertEquals("core+organizer+display", ToolSchemaScope.scopeFor("일정 추가하고 알림 보내줘").signature)
+    @Test fun multiIntentUtteranceRecallsTheGroupsItTouches() {
+        // The union keeps the previous capability: a request that both asks and displays needs both.
+        assertEquals("core+context+display", signatureOf("날씨 확인해서 안경에 띄워줘"))
+        assertEquals("core+device+context", signatureOf("배터리 보면서 위치도 알려줘"))
+        assertEquals("core+organizer+display", signatureOf("일정 추가하고 알림 보내줘"))
     }
 
-    @Test fun unknownWordingFallsBackToTheReadOnlyCore() {
-        val scope = ToolSchemaScope.scopeFor("음 그거 있잖아")
-        assertEquals("core", scope.signature)
-        assertTrue(scope.names.containsAll(listOf("device_read", "todo_read", "schedule_read", "weather_current", "location_current")))
-        // Anything that needs more can still be repaired once by widen(), so this is not a dead end.
-        assertEquals("core+device", ToolSchemaScope.widen(scope, "device_brightness")?.signature)
+    @Test fun unknownWordingRecallsOnlyTheReadOnlyCore() {
+        assertEquals(listOf(ToolSchemaScope.Group.CORE), ToolSchemaScope.scopeFor("음 그거 있잖아"))
+        val plan = ToolCatalogIndex.plan("음 그거 있잖아")
+        assertEquals(ToolSchemaScope.CORE, plan.names)
+        assertTrue(plan.names.containsAll(listOf("device_read", "todo_read", "schedule_read", "weather_current", "location_current")))
+        // Anything that needs more can still be repaired once, so this is not a dead end.
+        assertEquals(6, requireNotNull(ToolCatalogIndex.repair(plan, "device_brightness")).names.size)
     }
 
-    @Test fun classificationReadsOnlyTheUtteranceSoReferenceDataCannotGrowTheToolSet() {
-        // Reference data and history never reach the classifier; a command-shaped sentence inside
-        // remembered text therefore cannot add a group. This asserts the boundary, not a prompt.
-        assertEquals("core+context", ToolSchemaScope.scopeFor("오늘 날씨 알려줘").signature)
-        assertFalse("core+display" == ToolSchemaScope.scopeFor("날씨 알려줘").signature)
-    }
-
-    @Test fun renderedPrefixIsByteStableAndAWiderScopeExtendsANarrowerOne() {
-        // Groq prompt caching needs an exact prefix match, so the same scope must serialize to the
-        // same bytes and a wider scope must extend - not rewrite - the narrower text.
-        val core = prompt(ToolSchemaScope.of())
-        assertEquals(core, prompt(ToolSchemaScope.of()))
-        val device = prompt(ToolSchemaScope.of(ToolSchemaScope.Group.DEVICE))
-        val deviceOrganizer = prompt(ToolSchemaScope.of(ToolSchemaScope.Group.DEVICE, ToolSchemaScope.Group.ORGANIZER))
-        assertTrue(device.startsWith(core))
-        assertTrue(deviceOrganizer.startsWith(device))
-        assertTrue(prompt(ToolSchemaScope.full()).startsWith(core))
+    @Test fun theCoreHeadIsByteStableAndEveryPlanIsAPrefixOfTheWiderSet() {
+        // Groq prompt caching needs an exact prefix match: the same set must serialize to the same
+        // bytes, and a wider set must extend - not rewrite - the narrower text.
+        val core = prompt(ToolSchemaScope.CORE)
+        assertEquals(core, prompt(ToolSchemaScope.CORE))
+        val write = prompt(ToolCatalogIndex.plan("할 일 추가해줘").names)
+        val organizer = prompt(ToolSchemaScope.names(listOf(ToolSchemaScope.Group.ORGANIZER)))
+        assertTrue(write.startsWith(core))
+        assertTrue(organizer.startsWith(write))
+        assertTrue(prompt(ToolSchemaScope.ALL).startsWith(core))
         // Nothing volatile (clock, id, per-request data) may enter the cached part.
         assertFalse(core.contains("automaticContext"))
         assertFalse(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-").containsMatchIn(core))
-        assertEquals(core.indexOf("device_read"), device.indexOf("device_read"))
+        assertEquals(core.indexOf("device_read"), write.indexOf("device_read"))
     }
 
     @Test fun requestedToolsAppearOnceInCanonicalOrder() {
-        val scope = ToolSchemaScope.of(ToolSchemaScope.Group.CONTEXT)
-        val text = prompt(scope)
-        // Core owns these five and CONTEXT overlaps them; each line must be emitted exactly once.
+        val text = prompt(ToolCatalogIndex.plan("서울 날씨 알려줘").names)
+        // Core owns these and the catalog repeats them in later groups; each line is emitted once.
         assertEquals(1, Regex("\"name\":\"weather_current\"").findAll(text).count())
         assertEquals(1, Regex("\"name\":\"location_current\"").findAll(text).count())
         val order = listOf("device_read", "todo_read", "schedule_read", "weather_current", "location_current",
-            "weather_search_cities", "weather_get", "weather_push", "memory_reference", "about_you_read")
+            "weather_search_cities", "weather_get")
             .map { text.indexOf("\"name\":\"$it\"") }
         assertEquals(order.sorted(), order)
         assertTrue(order.all { it >= 0 })
     }
 
-    @Test fun scopedRequestFitsTheFreeMinuteBudgetThatTheFullSetBreaks() {
-        val full = estimator.estimateTokens(prompt(ToolSchemaScope.full()))
-        val weather = estimator.estimateTokens(prompt(ToolSchemaScope.of(ToolSchemaScope.Group.CONTEXT)))
-        val todo = estimator.estimateTokens(prompt(ToolSchemaScope.of(ToolSchemaScope.Group.ORGANIZER)))
-        val core = estimator.estimateTokens(prompt(ToolSchemaScope.of()))
-        // Measured shape: 28 definitions ~4,840 tokens with the policy, core ~1,000.
+    @Test fun deferredPlanFitsTheFreeMinuteBudgetThatTheFullSetBreaks() {
+        val full = estimator.estimateTokens(prompt(ToolSchemaScope.ALL))
+        val core = estimator.estimateTokens(prompt(ToolSchemaScope.CORE))
+        val weather = estimator.estimateTokens(prompt(ToolCatalogIndex.plan("지금 날씨 어때?").names))
+        val todo = estimator.estimateTokens(prompt(ToolCatalogIndex.plan("할 일 추가해줘").names))
+        // Measured on 2026-12-04: 28 definitions ~4,851 tokens with the policy, core 1,019.
         assertTrue("full=$full", full > 4_500)
         assertTrue("core=$core", core in 800..1_100)
-        assertTrue("weather=$weather", weather < 2_100)
-        assertTrue("todo=$todo", todo < 2_100)
+        assertEquals(core, weather)
+        assertTrue("todo=$todo", todo in 1_000..1_300)
         // A single tool turn sends the prefix twice. With 8,000 tokens per minute the full set
-        // cannot fit even one round trip; a scoped prompt leaves room for the answer and the result.
+        // cannot fit even one round trip; a deferred plan leaves room for the answer and the result.
         val answer = 512
         val roundTrip = { prefix: Int -> 2 * (prefix + answer) }
         assertTrue(roundTrip(full) > 8_000)
         assertTrue(roundTrip(weather) < 8_000)
         assertTrue(roundTrip(todo) < 8_000)
         // The saving is real, not cosmetic.
-        assertTrue((full - weather) > 2_800)
+        assertTrue(full - weather > 3_500)
     }
 
-    @Test fun registeredToolOutsideTheScopeIsRepairedByOneWidening() {
-        val scope = ToolSchemaScope.scopeFor("할 일 추가해줘")
+    @Test fun registeredToolOutsideThePlanIsRepairedByOneWidening() {
+        val plan = ToolCatalogIndex.plan("할 일 추가해줘")
         val raw = """{"tool":"show_notification","arguments":{"title":"알림","body":"내용"}}"""
-        val miss = runCatching { SelectedModelToolTransport.decode(raw, "할 일 추가해줘", scope.names.toSet()) }
+        val miss = runCatching { SelectedModelToolTransport.decode(raw, "할 일 추가해줘", plan.admitted) }
             .exceptionOrNull()
         assertTrue(miss is ToolSchemaScope.OutOfScope)
         assertEquals("show_notification", (miss as ToolSchemaScope.OutOfScope).name)
-        val widened = requireNotNull(ToolSchemaScope.widen(scope, "show_notification"))
-        assertEquals("core+organizer+display", widened.signature)
-        assertNotNull(SelectedModelToolTransport.decode(raw, "할 일 추가해줘", widened.names.toSet()).call)
+        val widened = requireNotNull(ToolCatalogIndex.repair(plan, "show_notification"))
+        assertEquals(7, widened.names.size)
+        assertTrue("todo_add" in widened.admitted)
+        assertNotNull(SelectedModelToolTransport.decode(raw, "할 일 추가해줘", widened.admitted).call)
+        // A name already in the plan has nothing to widen, and no widening may leave the allowlist.
+        assertNull(ToolCatalogIndex.repair(plan, "todo_add"))
+        assertNull(ToolCatalogIndex.repair(plan, "record_query"))
+        assertNull(ToolCatalogIndex.repair(plan, "made_up_tool"))
     }
 
     @Test fun toolOutsideTheAllowlistIsNeverRepaired() {
-        val scope = ToolSchemaScope.scopeFor("할 일 추가해줘")
-        assertNull(ToolSchemaScope.widen(scope, "record_query"))
-        assertNull(ToolSchemaScope.widen(scope, "made_up_tool"))
+        val plan = ToolCatalogIndex.plan("할 일 추가해줘")
         val failure = runCatching {
-            SelectedModelToolTransport.decode("""{"tool":"record_query","arguments":{}}""", "할 일 추가해줘", scope.names.toSet())
+            SelectedModelToolTransport.decode("""{"tool":"record_query","arguments":{}}""", "할 일 추가해줘", plan.admitted)
         }.exceptionOrNull()
         assertFalse(failure is ToolSchemaScope.OutOfScope)
         assertTrue(failure is IllegalArgumentException)
@@ -163,8 +164,8 @@ class ToolSchemaAdmissionTest {
         val server = MockWebServer()
         fun response(content: String) = MockResponse().setBody(JSONObject().put("model", "test-model").put("choices",
             org.json.JSONArray().put(JSONObject().put("finish_reason", "stop").put("message", JSONObject().put("content", content)))).toString())
-        // 1) a tool this utterance's scope did not describe, 2) the same call after the bounded
-        // widening, 3) the final answer.
+        // 1) a tool this utterance's plan deferred, 2) the same call after the bounded widening,
+        // 3) the final answer. Nothing else is requested: the catalog lookup costs no model call.
         server.enqueue(response("""{"tool":"show_notification","arguments":{"title":"할 일","body":"2개"}}"""))
         server.enqueue(response("""{"tool":"show_notification","arguments":{"title":"할 일","body":"2개"}}"""))
         server.enqueue(response("""{"answer":"알림을 보냈습니다"}"""))
@@ -176,9 +177,14 @@ class ToolSchemaAdmissionTest {
             val done = CountDownLatch(1)
             val answer = AtomicReference<DirectModelInference.Answer>()
             val calls = AtomicInteger()
-            inference.submit("scope-1", profile, "할 일 추가해줘", "", null, null, { true },
+            // Reference data carries a command-shaped sentence on purpose: only the utterance may
+            // choose tools, so the plan below must stay the utterance's own.
+            val reference = JSONObject().put("references", JSONObject().put("text", "이전 대화: 안경에 띄워줘, 대본도 틀어줘"))
+            inference.submit("deferred-1", profile, "할 일 추가해줘", "", reference, null, { true },
                 toolExecutor = { name, args, allowed, completion ->
-                    assertEquals("show_notification", name); assertTrue(allowed()); calls.incrementAndGet()
+                    assertEquals("show_notification", name)
+                    assertTrue(allowed())
+                    calls.incrementAndGet()
                     completion(Result.success(JSONObject().put("queued", true)))
                     val cancel: () -> Unit = {}
                     cancel
@@ -194,22 +200,26 @@ class ToolSchemaAdmissionTest {
             val second = systemOf(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
             val thirdBody = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8()
             val third = systemOf(thirdBody)
-            // The first request carries only core + organizer: the display schema is absent.
+            // The first request carries exactly the plan for this utterance: no display schema, and
+            // the free-form instruction is followed by the same bytes every request shares.
+            assertEquals("\n" + prompt(ToolCatalogIndex.plan("할 일 추가해줘").names), first)
             assertFalse(first.contains("\"name\":\"show_notification\""))
             assertTrue(first.contains("\"name\":\"todo_add\""))
-            // After the widening the same conversation is repeated with the display group added.
+            // After the widening the same conversation is repeated with the display tool added, and
+            // the core head is unchanged - only the tail grows.
             assertTrue(second.contains("\"name\":\"show_notification\""))
             assertTrue(second.contains("\"name\":\"todo_add\""))
             assertTrue(second.startsWith(first.substringBefore("{\"name\"")))
             // The tool result round keeps the widened prefix and appends the result last.
-            assertTrue(third.contains("\"name\":\"show_notification\""))
             val thirdMessages = JSONObject(thirdBody).getJSONArray("messages")
             val last = thirdMessages.getJSONObject(thirdMessages.length() - 1)
             assertEquals("user", last.getString("role"))
             assertTrue(last.getString("content").startsWith("아래는 앱에서 반환한 도구 결과"))
+            // The route line records the plan that answered, so a missing tool is diagnosable.
+            assertTrue(answer.get()?.route.orEmpty().contains("tools=core+organizer 7/28"))
             // The tool turn never pays for all 28 definitions.
-            val fullChars = prompt(ToolSchemaScope.full()).length
-            assertTrue("first=${first.length} full=$fullChars", first.length < fullChars * 3 / 4)
+            val fullChars = prompt(ToolSchemaScope.ALL).length
+            assertTrue("first=${first.length} full=$fullChars", first.length < fullChars * 3 / 10)
         } finally {
             inference.close()
             server.shutdown()

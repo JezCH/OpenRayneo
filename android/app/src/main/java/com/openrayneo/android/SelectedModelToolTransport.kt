@@ -8,8 +8,8 @@ import org.json.JSONObject
  * proposal protocol, not unverified provider-native function-call parameters.
  * A proposal is not authority: the local review/owner gate owns execution.
  *
- * The allowlist is unchanged; only the definitions sent to the model are scoped per utterance by
- * [ToolSchemaScope], which also fixes their order so the prompt prefix stays cacheable. */
+ * The allowlist is unchanged; only the definitions sent to the model are chosen per utterance by
+ * [ToolCatalogIndex], and [ToolSchemaScope] fixes their order so the prompt prefix stays cacheable. */
 internal object SelectedModelToolTransport {
     const val MAX_ROUNDS = 5
     data class ToolCall(val id: String, val name: String, val arguments: JSONObject)
@@ -45,12 +45,12 @@ internal object SelectedModelToolTransport {
     }
 
     /**
-     * System prompt tail for one admitted [scope]. The policy text is constant and comes first, the
-     * admitted schemas follow in canonical group order, and nothing volatile is included, so two
-     * requests with the same scope share the exact bytes Groq's prompt cache matches on.
+     * System prompt tail for one admitted set. The policy text is constant and comes first, the
+     * admitted schemas follow in canonical order, and nothing volatile is included, so two requests
+     * with the same set share the exact bytes Groq's prompt cache matches on.
      */
-    fun instruction(scope: ToolSchemaScope.Scope = ToolSchemaScope.full()): String =
-        ToolSchemaScope.POLICY + ToolSchemaScope.render(scope)
+    fun instruction(admitted: Collection<String>): String =
+        ToolSchemaScope.POLICY + ToolSchemaScope.render(admitted)
 
     fun decode(raw: String, question: String, admitted: Set<String> = ToolSchemaScope.ALL): Turn {
         val text = raw.trim()
