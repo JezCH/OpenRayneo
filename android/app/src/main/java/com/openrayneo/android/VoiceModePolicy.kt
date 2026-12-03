@@ -92,7 +92,7 @@ internal object NativeDirectNavigationPolicy {
         if (!eligible(question)) return null
         val q = java.text.Normalizer.normalize(question, java.text.Normalizer.Form.NFKC)
             .trim().trimEnd('.', '!', '?', '。', '！', '？').trim()
-        val match = Regex("^(.{1,120}?)(?:을|를|까지)\\s*길\\s*안(?:내|네)(?:를)?\\s*(?:해\\s*봐|해\\s*줘|해\\s*주세요|해\\s*보세요)$")
+        val match = Regex("^(.{1,120}?)(?:을|를|까지|으로|로)\\s*길\\s*안(?:내|네)(?:를)?\\s*(?:해\\s*봐|해\\s*줘|해\\s*주세요|해\\s*보세요)$")
             .matchEntire(q) ?: return null
         val destination = match.groupValues[1].trim()
         val name = compact(destination)
