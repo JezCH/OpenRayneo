@@ -19,7 +19,12 @@ internal object OrdinaryContextPolicy {
     /** A per-request snapshot, not a renewed grant. A revoked or unreadable
      * scope must never widen or resurrect the already prepared attachment. */
     class Prepared<T>(private val payload: T, private val allowed: () -> Boolean) {
-        fun isCurrent(): Boolean = runCatching(allowed).getOrDefault(false)
+        private val invalidated = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun isCurrent(): Boolean {
+            if (invalidated.get()) return false
+            if (!runCatching(allowed).getOrDefault(false)) invalidated.set(true)
+            return !invalidated.get()
+        }
         fun current(): T? = payload.takeIf { isCurrent() }
     }
 
