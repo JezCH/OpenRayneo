@@ -152,7 +152,7 @@ internal object KakaoWalkingRoute {
     /** The address API has no POI id. Local row IDs are scoped to the existing
      * expiring candidate session; the actual returned coordinate is retained.
      * Null means a verified empty response, not a parse or network failure. */
-    internal fun selectAddressDestination(raw: String, start: NaverWalkingCourse.Point): Candidate? {
+    internal fun selectAddressDestination(raw: String, destination: String, start: NaverWalkingCourse.Point): Candidate? {
         val root = JSONObject(raw)
         val docs = root.getJSONArray("documents")
         if (docs.length() > 10) fail("주소 검색 응답 범위 오류")
@@ -178,7 +178,11 @@ internal object KakaoWalkingRoute {
                     distance(start, target).roundToInt())
             }.getOrNull()
         }
-        if (complete && docs.length() == 1 && places.size == 1) return places.single()
+        if (complete && docs.length() == 1 && places.size == 1) {
+            val only = places.single()
+            fun canonical(value: String) = value.filterNot(Char::isWhitespace)
+            if (canonical(destination) in setOf(canonical(only.name), canonical(only.address))) return only
+        }
         if (places.isNotEmpty()) throw ChoiceRequired(places.take(5))
         fail("주소 좌표를 확인할 수 없습니다. 정확한 주소 또는 좌표를 입력하세요.")
     }
@@ -187,9 +191,9 @@ internal object KakaoWalkingRoute {
         runCatching { OfflineWalkingRoute.coordinate(destination) }.getOrNull()?.let { return it }
         fun search(keyword: String): String = query(key, "v2/local/search/keyword.json", mapOf("query" to keyword,
             "x" to start.longitude.toString(), "y" to start.latitude.toString(), "size" to "15", "sort" to "distance"))
-        if (Regex("""(?:로|길|동|리|가)\s*\d""").containsMatchIn(destination)) {
+        if (Regex("""(?:로|길|동|리|가)\s+\d""").containsMatchIn(destination)) {
             val raw = query(key, "v2/local/search/address.json", mapOf("query" to destination, "size" to "10"))
-            selectAddressDestination(raw, start)?.let { return it.point }
+            selectAddressDestination(raw, destination, start)?.let { return it.point }
             // Only a well-formed, complete zero-result address search permits
             // one keyword search of the SAME input. Even a singleton requires
             // explicit selection. No fallback on API errors or partial results.
