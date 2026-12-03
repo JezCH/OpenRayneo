@@ -5020,7 +5020,8 @@ internal class BridgeService : Service() {
             diagnosticEvent("link-negotiation", connection.linkEvidence, true)
             diagnosticEvent("host-capability", capabilityStatus, true)
             diagnosticEvent("display", "intent=${state.intent.javaClass.simpleName} owner=${state.ownership} mode=${page?.mode} phase=${page?.phase} written=${page != null && page.writtenContent == page.content} error=${state.error != null}", true)
-            diagnosticEvent("audio", "phase=${a.coordinatorState().phase} channels=${a.channels} firstPacket=${a.firstPacketAt > 0} firstPCM=${a.firstPcmAt > 0} dropped=${a.dropped > 0} error=${a.error != null}", true)
+            diagnosticEvent("audio", "phase=${a.coordinatorState().phase} channels=${a.channels} firstPacket=${a.firstPacketAt > 0} firstPCM=${a.firstPcmAt > 0} dropped=${a.dropped > 0} dropCount=${a.dropped} error=${a.error != null}", true)
+            if (a.active) diagnosticEvent("audio-timing", a.diagnosticTiming(), true)
             val probe = nativeStartProbe
             diagnosticEvent("navigation", "queryAttempts=$nativeNavQueryAttempts settled=$nativeNavQuerySettled querying=$nativeNavCapabilitiesQuerying raster=${nativeNavCapabilities?.raster != null} hostWrite=$nativeHostCapabilitySent hostPending=$nativeHostCapabilityPending prepared=${preparedNativeRoute != null} calculating=${offlinePreparation != null} waiting=$nativeRouteWaiting phase=${probe?.session?.phase} accepted=${probe?.session?.startAccepted} ready=${probe?.session?.glassReady} reject=${probe?.session?.rejectionCode} rasterState=${probe?.session?.rasterState} closing=${probe?.closing} evidence=${navigationEvidence.reported().level.name} guidanceWrite=${probe?.live?.guidanceWriteCompleted == true} hudFrame=${probe?.session?.hudFirstFrameMs != null} mapCommit=${probe?.session?.mapCommitObserved == true}", true)
             diagnosticEvent("navigation-status", nativeStartTestStatus, true)
