@@ -4,7 +4,11 @@ package com.openrayneo.android
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
@@ -17,6 +21,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -168,7 +176,16 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         item(key = "caption-session") { OpticalHeroPanel {
             Text("실시간 자막", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (active) {
-                Text(s.realtimeCaptionLabel, style = MaterialTheme.typography.headlineSmall)
+                Text(if (capture.busy) "휴대폰 재생음 자막" else s.realtimeCaptionLabel, style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() })
+                val status = s.realtimeCaptionStatus
+                OpticalStateLine(status.label, when (status.phase) {
+                    SystemStatusPolicy.Phase.ACTIVE -> OpticalStatusTone.ACTIVE
+                    SystemStatusPolicy.Phase.BUSY, SystemStatusPolicy.Phase.WAITING -> OpticalStatusTone.WAITING
+                    SystemStatusPolicy.Phase.ERROR -> OpticalStatusTone.ERROR
+                    SystemStatusPolicy.Phase.BLOCKED -> OpticalStatusTone.ACTION
+                    else -> OpticalStatusTone.NEUTRAL
+                })
                 Note(deviceConnectionStatus(s).label)
                 if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
                 val native = s.glasses.session?.nativeSubtitle
@@ -180,23 +197,6 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 Note(if (capture.busy) capture.detail else if (s.captionActive) s.captionStatus else s.translationStatus)
                 Note(s.glasses.displayDescription + " · 실제 안경 표시 별도 확인")
                 if (!capture.busy) Note("음성 수신: " + s.glasses.audio.detail)
-                if (capture.busy) {
-                    Note((if (capture.options.backend == MediaCaptionBackend.SHIZUKU) "화면 공유 없는 재생음" else "휴대폰 재생음 · Android 승인") +
-                        " · " + labels.first { it.first == capture.options.language }.second +
-                        if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
-                    if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
-                    if (capture.options.twoPass) Note("고속 2단계 인식 · Nemotron 중간 + SenseVoice 최종")
-                    Note(if (capture.options.enhancePlayback) "재생음 전처리: 배경음 감소" else "재생음 전처리: 원본 PCM")
-                    if (s.captionNeedsAudioCheck) Note("오디오가 무음입니다. 실제 재생 여부, 재생 앱의 캡처 제한 및 시스템 승인 범위를 확인하세요.")
-                    Note(s.mediaAsrStatus)
-                    Note("확정 인식: ${s.mediaFinalCount}문장 · 번역: ${mt.completed}문장")
-                    TextButton(onClick = { details = !details }) { Text(if (details) "상세 진단 접기" else "상세 진단") }
-                    if (details) {
-                        Note("PCM ${capture.samples / 16000}초 · ASR 미수용 ${capture.dropped}샘플 · 첫 PCM ${capture.firstPcmMs ?: "대기"} ms")
-                        Note("ASR 입력 수락 ${(capture.samples - capture.dropped).coerceAtLeast(0) / 16000}초 · " + s.mediaAsrStatus)
-                        Note(mt.detail + " · 생략 ${mt.skipped}문장 · 번역 지연 ${mt.lastMs ?: "대기"} ms")
-                    }
-                }
                 Note("입력이나 출력 방식을 바꾸려면 이 세션을 먼저 종료하세요.")
             } else {
                 Text(if (ambient) "주변 대화" else "휴대폰 재생음", style = MaterialTheme.typography.headlineSmall)
@@ -234,6 +234,45 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 }
                 Note("주변 대화와 휴대폰 재생음은 현재 동시에 수집하지 않습니다.")
             }
+        } }
+        if (active) item(key = "caption-active-preview") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("안경 전송 미리보기", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() })
+                GlassesOutputPreview(s.glasses)
+            }
+        }
+        if (active && capture.busy) item(key = "caption-observations") { OpticalPanel {
+                    Text("재생음 인식·번역", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { heading() })
+                    Note((if (capture.options.backend == MediaCaptionBackend.SHIZUKU) "화면 공유 없는 재생음" else "휴대폰 재생음 · Android 승인") +
+                        " · " + labels.first { it.first == capture.options.language }.second +
+                        if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
+                    if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
+                    if (capture.options.twoPass) Note("고속 2단계 인식 · Nemotron 중간 + SenseVoice 최종")
+                    Note(if (capture.options.enhancePlayback) "재생음 전처리: 배경음 감소" else "재생음 전처리: 원본 PCM")
+                    if (s.captionNeedsAudioCheck) {
+                        OpticalStateLine("오디오 확인 필요", OpticalStatusTone.ACTION)
+                        Note("오디오가 무음입니다. 실제 재생 여부, 재생 앱의 캡처 제한 및 시스템 승인 범위를 확인하세요.")
+                    }
+                    Note(s.mediaAsrStatus)
+                    OpticalQuickPair(
+                        first = { modifier -> Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${s.mediaFinalCount}", style = MaterialTheme.typography.headlineSmall)
+                            Note("확정 인식 · 문장")
+                        } },
+                        second = { modifier -> Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${mt.completed}", style = MaterialTheme.typography.headlineSmall)
+                            Note("번역 · 문장")
+                        } },
+                    )
+                    Note("인식·번역 처리 집계 · 실제 HUD 표시와 별개")
+                    TextButton(onClick = { details = !details }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(if (details) "상세 진단 접기" else "상세 진단") }
+                    if (details) {
+                        Note("PCM ${capture.samples / 16000}초 · ASR 미수용 ${capture.dropped}샘플 · 첫 PCM ${capture.firstPcmMs ?: "대기"} ms")
+                        Note("ASR 입력 수락 ${(capture.samples - capture.dropped).coerceAtLeast(0) / 16000}초 · " + s.mediaAsrStatus)
+                        Note(mt.detail + " · 생략 ${mt.skipped}문장 · 번역 지연 ${mt.lastMs ?: "대기"} ms")
+                    }
         } }
         if (!active) item { ContentCard {
             SectionLabel("음성 입력")
@@ -341,7 +380,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             }
 
         } }
-        item { GlassesOutputPreview(s.glasses) }
+        if (!active) item(key = "caption-idle-preview") { GlassesOutputPreview(s.glasses) }
         item { ContentCard {
             Text("이용 조건", style = MaterialTheme.typography.titleMedium)
             Note("내장 자막과 번역은 음성·전사를 저장하거나 외부로 전송하지 않습니다. 주변 참여자의 동의와 장소 보안 규칙을 확인하세요.")
@@ -392,9 +431,17 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
 /** The full label is one semantic, keyboard- and touch-operable choice. */
 @Composable
 private fun CaptionRadioRow(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = MaterialTheme.shapes.small
+    val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .clip(shape)
+            .background(if (selected) colors.surfaceContainerHigh else Color.Transparent)
+            .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton,
+                interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -406,14 +453,7 @@ private fun CaptionRadioRow(label: String, selected: Boolean, enabled: Boolean, 
 
 @Composable
 private fun CaptionCheckboxRow(label: String, checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
-        Text(label, modifier = Modifier.weight(1f))
+    OpticalCheckRow(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange) {
+        Text(label)
     }
 }
