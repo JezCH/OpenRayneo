@@ -28,6 +28,7 @@
 | 天气刷新 | 首页当前天气独立先发送；详情先读当前Dashboard，仅请求实际注册城市及用户明确待添加项的天气，peer请求不新增。网络查询后再次读取完整身份向量，缺失城市／配置变化时不发送缩短列表，ACK后仍复核ID；UI自动/手动网络请求在独立worker，不占用串行设备请求队列。 |
 | Mac分析 | 离线连续PCM整段SDK聚类，保持SDK成员关系；实时仍用原8秒VAD批次。最新原生会话流式WAV＋latest索引，导出含只读`matchingDiagnostics`标量，无原始向量。 |
 | 当前产物 | Mac `.build/speaker-match-diagnostics/OpenRayneoBridge.app`（同签名Debug）；Android CI构建versionCode=1000+GITHUB_RUN_NUMBER（本地37）、BuildConfig.GIT_COMMIT显示于设置、versionName=1.(run-23).0逐次递增并用于Nextcloud文件名（本地1.2.0-beta.4），DSH0.1.8。上一Mac自动保存候选、Android36 release作回退，路径见[运行指南](../docs/runbook.md)。 |
+| 天气（Android，2026-12-03） | 详细天气与手机端城市搜索/绑定彻底解耦：首页`current_weather_update`与详细卡`weather_update`（单卡）均按手机当前定位生成，Android端无城市选择UI。发送顺序保持#236：首页先发，不等Dashboard回读与详情预报；详情卡身份取`dashboard_config`的`widgets_data.weather.location_ids`首个已注册ID（原stock已验证显示路径），向量为空时注册本应用固定ID`current`，发送后重读身份向量确认卡片是否被采用（未采用不写入本地缓存、不算完成）。文本由`WeatherWire`按stock字段顺序与时间顺序拼装。`StockWeatherCityPlan`及城市绑定/槽位/pendingAdd已删除。Agent工具`weather_get`只返回指定城市预报，不改动眼镜内容。构建/单元测试与真机显示分别验收。 |
 | 加密设置并发 | `AppSettings`同一命名空间在本进程共享`SettingsTransaction`锁；读／替换／读改写在同一锁内，未变更不重写。共享设置的UI、原生会话标识、Codex线程、Agent和记录同步令牌只改自己拥有的键；UI在锁外校验服务状态，再在锁内检查相关键是否变化，避免过时全量覆盖。Codex连接结果只接受相同端点／令牌／工作目录。独立命名空间保留整表替换与原有AES-GCM/Keystore格式，默认值仍只在读取时补齐。进程内事务，不宣称跨进程或SharedPreferences写失败后的断电回滚。 |
 | 媒体翻译草稿 | 仅翻译媒体模式在实际再次解码得到相同假设时额外传递一次证据供LocalAgreement-2，缓存结果重复窗口不计；新分段清空。未显示草稿时源假设纠正可重建共识；已显示的承诺不撤回。冲突目标草稿保持上一显示，不拼接旧前缀与新整句，不将旧译文配新原文；最终整句校正及模型选择不变。 |
 | 媒体PCM进度 | 初次正数PCM后仍由主线程每秒检查实际读取时间；连续15秒无正数PCM则通过现有会话停止路径退出ASR/HUD及有界服务清理，普通静音PCM仍算进度，零长度读取不算。Projection/Shizuku共用，不自动重启或更换权限来源。 |
