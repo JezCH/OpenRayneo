@@ -149,6 +149,8 @@ internal object NavigationIntentPolicy {
         Regex("^(.{1,120}?)${PARTICLE}?(?:데려다|데려|데리고가)(?:줘|주세요|주|가줘|가)$"),
         Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?(?:안내)$PLAIN_ASK$"),
         Regex("^(.{1,120}?)${WALK_MODE}(?:안내)$PLAIN_ASK$"),
+        // Preserve the observed #272 command shape without broadly accepting a bare "봐".
+        Regex("^(.{1,120}?)(?:까지|으로|로)(?:기를안내|길안내)봐$"),
         Regex("^(.{1,120}?)${PARTICLE}?${WALK_MODE}?$HEAD(?:를)?$ASK$")
     )
 
@@ -178,17 +180,18 @@ internal object NavigationIntentPolicy {
 
     private fun fold(text: String): Folded {
         val builder = StringBuilder(text.length)
-        val origin = IntArray(text.length)
-        var kept = 0
+        // Char.lowercase(Locale) can expand one code unit to several (e.g. İ).
+        // Every emitted unit needs its own original index; input length is not a bound.
+        val origin = ArrayList<Int>(text.length)
         for (index in text.indices) {
             val character = text[index]
             if (character.isWhitespace()) continue
             for (lower in character.lowercase(Locale.ROOT)) {
                 builder.append(lower)
-                origin[kept++] = index
+                origin.add(index)
             }
         }
-        return Folded(builder.toString(), text, origin.copyOf(kept))
+        return Folded(builder.toString(), text, origin.toIntArray())
     }
 
     fun parse(raw: String): Intent {

@@ -55,6 +55,15 @@ internal class ConnectionSupervisor(
             if (closed) return
             val action = intent.action ?: return
             if (action != BluetoothAdapter.ACTION_STATE_CHANGED) {
+                if (action == BluetoothDevice.ACTION_BOND_STATE_CHANGED && waiting && !automatic &&
+                    intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR) == BluetoothDevice.BOND_NONE) {
+                    val expected = target
+                    val removed = runCatching {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                            ?.address?.equals(expected?.classicAddress, true) == true
+                    }.getOrDefault(false)
+                    if (removed && bondRemoved()) stopForRemovedBond()
+                }
                 if (action in setOf(BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED)) {
                     runCatching { intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)?.let { transport.observeAcl(it, action) } }
                 }
@@ -81,6 +90,7 @@ internal class ConnectionSupervisor(
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED)
+            addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
         }, Context.RECEIVER_EXPORTED)
     }
     private fun publish(next: LinkState) {
@@ -149,8 +159,26 @@ internal class ConnectionSupervisor(
         watchScheduled = false; watching = false
         if (adapterEnabled()) { watchScheduled = true; main.postDelayed(retry, delay) }
     }
+    // A revoked permission or unavailable adapter is not evidence of an unpaired device.
+    private fun bondRemoved(): Boolean {
+        val address = target?.classicAddress ?: return false
+        if (!adapterEnabled()) return false
+        return runCatching {
+            context.getSystemService(BluetoothManager::class.java).adapter
+                .getRemoteDevice(address).bondState == BluetoothDevice.BOND_NONE
+        }.getOrDefault(false)
+    }
+    private fun stopForRemovedBond() {
+        val reason = "기존 시스템 페어링이 해제됨 · 직접 연결 필요"
+        linkEvidenceEvent("link-lifecycle", "event=recovery-stopped reason=bond-removed")
+        history.event("자동 복구 종료", reason)
+        cancelRetries()
+        publish(LinkState(LinkPhase.DISCONNECTED, reason, reason))
+        report(reason)
+    }
     private fun retryWatch(reason: String) {
         if (closed || target == null) return
+        if (bondRemoved()) { stopForRemovedBond(); return }
         watching = false
         history.event("자동 복구 실패", reason)
         report(reason)
@@ -160,6 +188,7 @@ internal class ConnectionSupervisor(
     private fun startWatch() {
         val expected = target ?: return
         if (closed || !waiting || automatic || !adapterEnabled()) return
+        if (bondRemoved()) { stopForRemovedBond(); return }
         if (fastReconnectPending) {
             fastReconnectPending = false
             val bonded = runCatching {
