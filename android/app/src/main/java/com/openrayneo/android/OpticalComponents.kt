@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -67,12 +68,17 @@ internal fun OpticalCheckRow(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
     val shape = MaterialTheme.shapes.small
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .clip(shape)
-            .background(if (checked) colors.surfaceContainerHigh else Color.Transparent)
+            .background(when {
+                enabled && pressed -> colors.surfaceContainerHighest
+                checked -> colors.surfaceContainerHigh
+                else -> Color.Transparent
+            })
             .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox,
                 interactionSource = interaction, indication = LocalIndication.current,
@@ -84,6 +90,87 @@ internal fun OpticalCheckRow(
         Checkbox(checked = checked, onCheckedChange = null, enabled = enabled,
             modifier = Modifier.padding(top = 2.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+    }
+}
+
+/** Preserve platform modal focus/dismissal and semantic action slots. */
+@Composable
+internal fun OpticalDecisionDialog(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        title = { Box(Modifier.semantics { heading() }) { title() } },
+        text = text,
+        confirmButton = confirmButton,
+        dismissButton = dismissButton,
+        shape = MaterialTheme.shapes.large,
+        containerColor = colors.surfaceContainerLow,
+        titleContentColor = colors.onSurface,
+        textContentColor = colors.onSurfaceVariant,
+        tonalElevation = 0.dp,
+    )
+}
+
+@Composable
+internal fun OpticalDialogConfirm(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    content: @Composable RowScope.() -> Unit,
+) {
+    if (!destructive) ToolButton(onClick = onClick, enabled = enabled, content = content)
+    else {
+        val colors = MaterialTheme.colorScheme
+        val interaction = remember { MutableInteractionSource() }
+        val focused by interaction.collectIsFocusedAsState()
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.heightIn(min = 48.dp),
+            shape = OpticalControlShape,
+            colors = ButtonDefaults.buttonColors(containerColor = colors.errorContainer, contentColor = colors.onErrorContainer),
+            border = if (enabled && focused) BorderStroke(2.dp, colors.onErrorContainer) else null,
+            interactionSource = interaction,
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun OpticalDialogDismiss(onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.heightIn(min = 48.dp),
+        shape = OpticalControlShape, content = content)
+}
+
+/** A single radio target including the full label; callers own selection. */
+@Composable
+internal fun OpticalRadioRow(selected: Boolean, onClick: () -> Unit, label: String) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
+            .background(when {
+                pressed -> colors.surfaceContainerHighest
+                selected -> colors.surfaceContainerHigh
+                else -> Color.Transparent
+            })
+            .then(if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
+            .selectable(selected = selected, role = Role.RadioButton,
+                interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
     }
 }
 

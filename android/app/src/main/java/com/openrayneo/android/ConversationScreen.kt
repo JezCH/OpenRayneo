@@ -3,6 +3,7 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -104,10 +105,16 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         !state.running && !state.stopping && !s.alwaysOnResumePending &&
         !s.captionActive && !s.mediaCaption.busy && !s.glasses.navigation.enabled && source != ConversationSource.NATIVE
     var pendingStart by remember { mutableStateOf<ConversationMode?>(null) }
-    if (pendingStart != null) AlertDialog(onDismissRequest = { pendingStart = null },
+    if (pendingStart != null) OpticalDecisionDialog(onDismissRequest = { pendingStart = null },
         title = { Text("기록을 시작할까요?") },
-        text = { Text("안경 마이크를 인식하고 기록합니다. 보존 설정에 따라 원본 음성이 저장될 수 있고 설정한 AI 서비스에 전사가 전달될 수 있습니다. 참여자 동의와 장소 보안 규칙을 확인하세요.") },
-        confirmButton = { TextButton(enabled = startReady, onClick = {
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                pendingStart?.let { Text(it.title, style = MaterialTheme.typography.titleSmall) }
+                OpticalStateLine("기록 시작 전 · 동의 필요", OpticalStatusTone.ACTION)
+                Text("안경 마이크를 인식하고 기록합니다. 보존 설정에 따라 원본 음성이 저장될 수 있고 설정한 AI 서비스에 전사가 전달될 수 있습니다. 참여자 동의와 장소 보안 규칙을 확인하세요.")
+            }
+        },
+        confirmButton = { OpticalDialogConfirm(enabled = startReady, onClick = {
             val mode = pendingStart
             pendingStart = null
             if (mode != null) model.attempt {
@@ -116,7 +123,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 resumeOnReconnect = false
             }
         }) { Text("동의하고 시작") } },
-        dismissButton = { TextButton(onClick = { pendingStart = null }) { Text("취소") } })
+        dismissButton = { OpticalDialogDismiss(onClick = { pendingStart = null }) { Text("취소") } })
     LazyColumn(state = recordListState, modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "memory-workspace") {
             val status = recording(s)
@@ -569,15 +576,17 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
     memoryEdit?.let { memory ->
         var subject by remember(memory.id) { mutableStateOf(memory.subject) }
         var text by remember(memory.id) { mutableStateOf(memory.text) }
-        AlertDialog(onDismissRequest = { memoryEdit = null }, title = { Text("기억 귀속 수정") }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(subject, { subject = it }, label = { Text("이 일은 누구에 대한 것인가") })
-                OutlinedTextField(text, { text = it }, label = { Text("기억 내용") })
+        OpticalDecisionDialog(onDismissRequest = { memoryEdit = null }, title = { Text("기억 귀속 수정") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(subject, { subject = it }, Modifier.fillMaxWidth(),
+                    label = { Text("이 일은 누구에 대한 것인가") }, shape = OpticalControlShape)
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(),
+                    label = { Text("기억 내용") }, shape = OpticalControlShape)
                 Note("화자와 원문 출처는 유지됩니다. 저장 후 요약을 다시 정리해야 합니다.")
             }
-        }, confirmButton = { TextButton(onClick = {
+        }, confirmButton = { OpticalDialogConfirm(onClick = {
             model.service().conversations.correctMemory(record.id, memory.id, subject.trim(), text.trim()); memoryEdit = null
-        }, enabled = subject.isNotBlank() && text.isNotBlank()) { Text("수정 저장") } }, dismissButton = { TextButton(onClick = { memoryEdit = null }) { Text("취소") } })
+        }, enabled = subject.isNotBlank() && text.isNotBlank()) { Text("수정 저장") } }, dismissButton = { OpticalDialogDismiss(onClick = { memoryEdit = null }) { Text("취소") } })
     }
 }
 
@@ -595,23 +604,28 @@ private fun SpeakerBindingDialog(model: AppModel, record: ConversationRecord, se
     var rememberVoice by remember { mutableStateOf(record.speakerSamples[segment.speaker]?.isNotEmpty() == true) }
     val picked = model.selectedContact
     LaunchedEffect(picked) { if (picked != null) { name = picked.name; personId = null } }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("화자 ${KoreanLanguage.speakerLabel(segment.speaker)}") }, text = {
+    OpticalDecisionDialog(onDismissRequest = dismiss, title = { Text("화자 ${KoreanLanguage.speakerLabel(segment.speaker)}") }, text = {
         Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Note(segment.text)
             TextButton(onClick = { history = true }) { Text("과거 발화를 선택해 일괄 수정") }
-            Row { Checkbox(all, { all = it }, enabled = segment.speaker != "未知"); Text("이번 기록의 같은 화자에게 적용") }
-            people.forEach { person ->
-                Row(Modifier.fillMaxWidth().clickable { personId = person.id }) {
-                    RadioButton(personId == person.id, { personId = person.id }); Text(person.name)
+            OpticalCheckRow(checked = all, enabled = segment.speaker != "未知", onCheckedChange = { all = it }) {
+                Text("이번 기록의 같은 화자에게 적용")
+            }
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                people.forEach { person ->
+                    OpticalRadioRow(selected = personId == person.id, onClick = { personId = person.id }, label = person.name)
                 }
             }
-            OutlinedTextField(name, { name = it; personId = null }, label = { Text("또는 새 인물 이름") })
+            OutlinedTextField(name, { name = it; personId = null }, Modifier.fillMaxWidth(),
+                label = { Text("또는 새 인물 이름") }, shape = OpticalControlShape)
             TextButton(onClick = { model.selectedContact = null; actions.contact() }) { Text("연락처에서 선택") }
-            Row { Checkbox(rememberVoice, { rememberVoice = it }, enabled = all && record.speakerSamples[segment.speaker]?.isNotEmpty() == true)
-                Text("이 목소리를 기억해 다음에 식별") }
+            OpticalCheckRow(checked = rememberVoice, enabled = all && record.speakerSamples[segment.speaker]?.isNotEmpty() == true,
+                onCheckedChange = { rememberVoice = it }) {
+                Text("이 목소리를 기억해 다음에 식별")
+            }
             Note("자동 수집됨: ${record.speakerSamples[segment.speaker].orEmpty().size}개 음성 지문. 체크하면 이름 붙인 목소리가 다음 세션 매칭에 사용되고, 끄면 이번 라벨만 변경됩니다. 유사도는 목소리 비교 점수입니다.")
         }
-    }, confirmButton = { TextButton(onClick = {
+    }, confirmButton = { OpticalDialogConfirm(onClick = {
         val person = people.firstOrNull { it.id == personId } ?: VoicePerson(name = name.trim(), contactUri = picked?.uri)
         if (all) model.service().conversations.bind(record.id, segment.speaker, person, rememberVoice)
         else {
@@ -619,7 +633,7 @@ private fun SpeakerBindingDialog(model: AppModel, record: ConversationRecord, se
         }
         model.selectedContact = null; dismiss()
     }, enabled = personId != null || name.isNotBlank()) { Text("저장") } }, dismissButton = {
-        TextButton(onClick = { model.selectedContact = null; dismiss() }) { Text("취소") }
+        OpticalDialogDismiss(onClick = { model.selectedContact = null; dismiss() }) { Text("취소") }
     })
 }
 
@@ -666,18 +680,18 @@ internal fun HistoricalSpeakerDialog(
     var name by remember { mutableStateOf("") }
     val selected = selection.filterValues { it.isNotEmpty() }
     val count = selected.values.sumOf { it.size }
-    AlertDialog(onDismissRequest = dismiss, title = { Text(if (split) "인물의 과거 발화 분리" else "과거 인물 귀속 일괄 수정") }, text = {
+    OpticalDecisionDialog(onDismissRequest = dismiss, title = { Text(if (split) "인물의 과거 발화 분리" else "과거 인물 귀속 일괄 수정") }, text = {
         Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Note("먼저 기록을 선택하거나 펼쳐서 발화를 고르세요. 이번에 수정할 항목: 기록 ${selected.size}개, ${count}개 원문. 관련 요약과 Agent 결과는 새로 고침 필요로 표시되며 원문과 오디오는 유지됩니다.")
-            if (split) OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("분리할 새 인물 이름") })
+            Note("먼저 기록을 선택하거나 펼쳐서 발화를 고르세요.")
+            Text("기록 ${selected.size}개 · 원문 ${count}개", style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
+            Note("관련 요약과 Agent 결과는 새로 고침 필요로 표시되며 원문과 오디오는 유지됩니다.")
+            if (split) OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("분리할 새 인물 이름") }, shape = OpticalControlShape)
             else {
                 Text("다음으로 수정", style = MaterialTheme.typography.titleSmall)
-                Row(Modifier.fillMaxWidth().clickable { targetId = null }) {
-                    RadioButton(targetId == null, { targetId = null }); Text("알 수 없는 화자")
-                }
-                state.people.filter { it.mergedInto == null }.forEach { person ->
-                    Row(Modifier.fillMaxWidth().clickable { targetId = person.id }) {
-                        RadioButton(targetId == person.id, { targetId = person.id }); Text(person.name)
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OpticalRadioRow(selected = targetId == null, onClick = { targetId = null }, label = "알 수 없는 화자")
+                    state.people.filter { it.mergedInto == null }.forEach { person ->
+                        OpticalRadioRow(selected = targetId == person.id, onClick = { targetId = person.id }, label = person.name)
                     }
                 }
             }
@@ -698,23 +712,23 @@ internal fun HistoricalSpeakerDialog(
                     }
                 }
                 if (record.id in expanded) turns.forEach { turn ->
-                    Row(Modifier.fillMaxWidth()) {
-                        Checkbox(turn.id in selection[record.id].orEmpty(), { checked ->
-                            val old = selection[record.id].orEmpty()
-                            selection[record.id] = if (checked) old + turn.id else old - turn.id
-                        })
-                        Column(Modifier.weight(1f).padding(top = 10.dp)) { Note(formatOffset(turn.beginMS)); Text(turn.text) }
+                    OpticalCheckRow(checked = turn.id in selection[record.id].orEmpty(), onCheckedChange = { checked ->
+                        val old = selection[record.id].orEmpty()
+                        selection[record.id] = if (checked) old + turn.id else old - turn.id
+                    }) {
+                        Text(formatOffset(turn.beginMS), style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
+                        Text(turn.text)
                     }
                 }
                 HorizontalDivider()
             }
         }
-    }, confirmButton = { TextButton(onClick = {
+    }, confirmButton = { OpticalDialogConfirm(onClick = {
         model.attempt {
             if (split) model.service().conversations.splitPerson(requireNotNull(personId), name.trim(), selected)
             else model.service().conversations.correctSpeakers(selected, targetId)
         }
         dismiss()
     }, enabled = count > 0 && (!split || name.isNotBlank())) { Text("${count}개 ${if (split) "분리" else "수정"} 확인") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("취소") } })
+        dismissButton = { OpticalDialogDismiss(onClick = dismiss) { Text("취소") } })
 }
