@@ -13,6 +13,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -309,6 +310,15 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
 }
 @Composable internal fun SystemStatusScreen(model: AppModel, phoneInput: String?, navigate: (Int)->Unit, open: (String)->Unit, connect: ()->Unit) {
     var filter by rememberSaveable { mutableStateOf("전체") }
+    val listState = rememberLazyListState()
+    fun selectFilter(value: String) {
+        if (filter != value) {
+            filter = value
+            // Return to the filter/result boundary on deliberate selection,
+            // not on every incoming status update or configuration change.
+            listState.requestScrollToItem(0)
+        }
+    }
     val data = rows(model, phoneInput)
     val active = data.count { it.working() }; val attention = data.count { it.attention() }
     val visible = data.filter { filter == "전체" || filter == "작동 중" && it.working() || filter == "확인 필요" && it.attention() }
@@ -326,26 +336,25 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
         "records" -> navigate(2)
         else -> open(route)
     } }
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
+    LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item(key = "status-filter-header") {
             OpticalHeroPanel {
                 Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.semantics { heading() })
-                StatusFilterBank(data.size, active, attention, filter) { filter = it }
-                Note("켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
+                StatusFilterBank(data.size, active, attention, filter, ::selectFilter)
+                if (visible.isEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    OpticalStateLine("해당 상태의 항목이 없습니다.", OpticalStatusTone.NEUTRAL)
+                    if (filter != "전체") ToolOutlinedButton(onClick = { selectFilter("전체") },
+                        modifier = Modifier.fillMaxWidth()) { Text("전체 상태 보기") }
+                }
                 val s = model.state
                 if(s.conversation.running || s.alwaysOnResumePending)
                     ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !s.conversation.stopping) { Text(if(s.conversation.reprocessing) "재전사 중지" else "기록 중지") }
                 if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.captionStopEnabled) { Text(s.captionStopLabel) }
                 if(s.wakeActive || s.wakePending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("호출 중지") }
                 if(s.speechPlaying) ToolOutlinedButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 출력 중지") }
-            }
-        }
-        if(visible.isEmpty()) item {
-            OpticalPanel {
-                OpticalStateLine("해당 상태의 항목이 없습니다.", OpticalStatusTone.NEUTRAL)
-                if (filter != "전체") ToolOutlinedButton(onClick = { filter = "전체" },
-                    modifier = Modifier.fillMaxWidth()) { Text("전체 상태 보기") }
+                Note("켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
             }
         }
         sections.forEach { (group, entries) ->
