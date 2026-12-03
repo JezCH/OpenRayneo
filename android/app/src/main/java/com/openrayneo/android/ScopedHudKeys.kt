@@ -4,11 +4,11 @@ package com.openrayneo.android
 /** Only explicit, focused physical keys may request a local HUD action.
  * The UI and service still own the actual page/session permission. */
 internal object ScopedHudKeys {
-    enum class Command { PREVIOUS, NEXT, SHOW, DISARM }
-    enum class Result { IGNORE, CONSUME, PREVIOUS, NEXT, SHOW, DISARM }
+    enum class Command { PREVIOUS, NEXT, SHOW, HIDE, DISARM }
+    enum class Result { IGNORE, CONSUME, PREVIOUS, NEXT, SHOW, HIDE, DISARM }
     data class Scope(
         val armed: Boolean, val focused: Boolean, val windowFocused: Boolean,
-        val busy: Boolean, val canSend: Boolean, val hasPrevious: Boolean, val hasNext: Boolean,
+        val busy: Boolean, val canSend: Boolean, val hasPrevious: Boolean, val hasNext: Boolean, val canHide: Boolean = false,
     )
     fun decide(command: Command?, scope: Scope, physical: Boolean, unmodified: Boolean,
                down: Boolean, repeated: Boolean, cancelled: Boolean): Result {
@@ -22,6 +22,7 @@ internal object ScopedHudKeys {
             Command.PREVIOUS -> if (scope.hasPrevious) Result.PREVIOUS else Result.CONSUME
             Command.NEXT -> if (scope.hasNext) Result.NEXT else Result.CONSUME
             Command.SHOW -> if (scope.canSend) Result.SHOW else Result.CONSUME
+            Command.HIDE -> if (scope.canHide) Result.HIDE else Result.CONSUME
             Command.DISARM -> Result.DISARM
         }
     }
