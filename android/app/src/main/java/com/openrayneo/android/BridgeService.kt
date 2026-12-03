@@ -858,20 +858,18 @@ internal class BridgeService : Service() {
             connection.sendFrame(frame, {
                 awaitingStartup() && SystemClock.elapsedRealtime() - queuedAt < NativeNavigationStartup.WriteDeadline.WRITE_MS
             }) { result ->
-                // Peer receive and local write callbacks are independent events.
-                // Keep all state changes on the service owner loop.
-                main.post {
-                    if (!current() || probe.startWriteCompleted) return@post
-                    diagnosticEvent("navigation-start-wire", "write success=${result.isSuccess}")
-                    if (result.isFailure) closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence)
-                    else {
-                        probe.startDeadline.written(SystemClock.elapsedRealtime())
-                        probe.startWriteCompleted = true
-                        recordNavigationEvidence()
-                        settleNativeStartReady(probe)
-                        if (awaitingStartup())
-                            main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.REPLY_MS)
-                    }
+                // RayneoConnection delivers completion on the owner main loop.
+                // Do not repost behind an already-due startup timeout.
+                if (!current() || probe.startWriteCompleted) return@sendFrame
+                diagnosticEvent("navigation-start-wire", "write success=${result.isSuccess}")
+                if (result.isFailure) closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence)
+                else {
+                    probe.startDeadline.written(SystemClock.elapsedRealtime())
+                    probe.startWriteCompleted = true
+                    recordNavigationEvidence()
+                    settleNativeStartReady(probe)
+                    if (awaitingStartup())
+                        main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.REPLY_MS)
                 }
             }
         }.onFailure { if (awaitingStartup()) closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence) }
