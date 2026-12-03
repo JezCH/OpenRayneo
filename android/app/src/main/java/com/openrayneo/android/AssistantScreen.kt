@@ -150,24 +150,28 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
         }
     }
     if (memoryQuestion) MemoryQuestionDialog(model, model.phoneDraft, autoMemory) { memoryQuestion = false; autoMemory = false }
-    if (continuityDialog) AlertDialog(
+    if (continuityDialog) OpticalDecisionDialog(
         onDismissRequest = { continuityDialog = false },
         title = { Text("휴대폰·안경 대화 이어가기") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Note("켜면 이후 성공한 일반 AI 질문과 답변을 최대 30턴까지 휴대폰에 암호화 저장합니다. 앱 재시작 후에도 두 기기가 공유하며, 질문마다 최근 3턴과 관련 과거 1턴(없으면 직전 1턴)을 설정된 AI로 전송할 수 있습니다.")
                 Note("업무 실행·주변 녹음·별도 기억 첨부 질문과 자동 기억 자료를 첨부한 답변은 재전송용 대화 맥락에 저장하지 않습니다. 기존 저장 맥락에는 첨부 여부를 구별할 정보가 없으므로 민감한 내용이 있었다면 직접 초기화하세요.")
                 Note("안경 호출과 화자 구분은 본인 인증이 아닙니다. 민감한 질문은 공유하지 마세요. 새 대화 또는 공유 해제 시 이 저장 맥락을 초기화합니다. 기존 녹음 기록에는 영향이 없습니다.")
                 if (s.chatContinuityError.isNotBlank()) Text(s.chatContinuityError, color = MaterialTheme.colorScheme.error)
+                }
+                }
                 if (s.chatContinuity.turns.isNotEmpty()) {
-                    Text("저장된 맥락 ${s.chatContinuity.turns.size}턴", style = MaterialTheme.typography.labelMedium)
-                    LazyColumn(Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        s.chatContinuity.turns.asReversed().forEach { turn ->
-                            item {
-                                Text(if (turn.source == "phone") "휴대폰" else "안경", style = MaterialTheme.typography.labelSmall)
-                                Text(turn.question)
+                    item { Text("저장된 맥락 ${s.chatContinuity.turns.size}턴", style = MaterialTheme.typography.titleSmall) }
+                    s.chatContinuity.turns.asReversed().forEach { turn ->
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(if (turn.source == "phone") "휴대폰" else "안경", style = MaterialTheme.typography.labelMedium)
+                                Text(turn.question, style = MaterialTheme.typography.bodyMedium)
                                 Text(turn.answer, style = MaterialTheme.typography.bodySmall)
-                                HorizontalDivider()
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
                     }
@@ -175,18 +179,19 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             }
         },
         confirmButton = {
-            TextButton(enabled = s.available && !s.chatContinuityBusy, onClick = {
+            OpticalDialogConfirm(enabled = s.available && !s.chatContinuityBusy,
+                destructive = s.chatContinuity.enabled, onClick = {
                 model.attempt { model.service().configureChatContinuity(!s.chatContinuity.enabled); continuityDialog = false }
             }) { Text(if (s.chatContinuity.enabled) "공유 끄고 저장 맥락 초기화" else "동의하고 이어가기 켜기") }
         },
-        dismissButton = { TextButton(onClick = { continuityDialog = false }) { Text("닫기") } }
+        dismissButton = { OpticalDialogDismiss(onClick = { continuityDialog = false }) { Text("닫기") } }
     )
-    if (confirmNewChat) AlertDialog(
+    if (confirmNewChat) OpticalDecisionDialog(
         onDismissRequest = { confirmNewChat = false },
         title = { Text("새 대화 시작") },
         text = { Text("현재 저장된 일반 대화 맥락을 초기화합니다. 녹음 기록과 별도 개인화 정보는 유지됩니다.") },
-        confirmButton = { TextButton(onClick = { model.newConversation(AnswerSource.MOBILE_AGENT); confirmNewChat = false }) { Text("새 대화 시작") } },
-        dismissButton = { TextButton(onClick = { confirmNewChat = false }) { Text("취소") } }
+        confirmButton = { OpticalDialogConfirm(destructive = true, onClick = { model.newConversation(AnswerSource.MOBILE_AGENT); confirmNewChat = false }) { Text("새 대화 시작") } },
+        dismissButton = { OpticalDialogDismiss(onClick = { confirmNewChat = false }) { Text("취소") } }
     )
     val assistantHeader: @Composable () -> Unit = {
         Column {
@@ -714,11 +719,11 @@ private fun AgentProbeCard(model: AppModel) {
             }
         }
     }
-    if (consent) AlertDialog(onDismissRequest = { consent = false },
+    if (consent) OpticalDecisionDialog(onDismissRequest = { consent = false },
         title = { Text("AI 모델에 진단 요청을 보낼까요?") },
         text = { Text("선택한 DSH 모델 경로에 테스트 코드 한 건을 보냅니다. 이용량 또는 비용이 발생할 수 있습니다.") },
-        confirmButton = { TextButton(onClick = { consent = false; model.attempt { model.service().startAgentProbe(target) } }) { Text("진단 실행") } },
-        dismissButton = { TextButton(onClick = { consent = false }) { Text("취소") } })
+        confirmButton = { OpticalDialogConfirm(onClick = { consent = false; model.attempt { model.service().startAgentProbe(target) } }) { Text("진단 실행") } },
+        dismissButton = { OpticalDialogDismiss(onClick = { consent = false }) { Text("취소") } })
 }
 
 @Composable
@@ -831,15 +836,23 @@ private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt) {
 @Composable
 private fun AgentWriteReviewCard(model: AppModel, review: LocalAgentServer.Review) {
     Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.tertiaryContainer, contentColor = MaterialTheme.colorScheme.onTertiaryContainer) {
+        color = MaterialTheme.colorScheme.surfaceContainerLow, contentColor = MaterialTheme.colorScheme.onSurface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary)) {
       Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OpticalStateLine("승인 대기", OpticalStatusTone.ACTION)
         Text("작업 실행 확인", style = MaterialTheme.typography.titleLarge)
         Note("요청 내용을 확인하세요. 휴대폰에서 승인해야 실행합니다. 거절하거나 40초 이내 승인하지 않으면 실행하지 않습니다.")
         Text(SelectedToolApproval.label(review.name), fontWeight = FontWeight.Medium)
         SelectionContainer { Text(review.arguments, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
-        Note("승인 기한: " + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(review.expiresAt)))
-        ToolButton(onClick = { model.attempt { model.service().agentServer.review(review.id, true) } }, modifier = Modifier.fillMaxWidth()) { Text("이 작업만 승인") }
-        ToolOutlinedButton(onClick = { model.attempt { model.service().agentServer.review(review.id, false) } }, modifier = Modifier.fillMaxWidth()) { Text("거절") }
+        Text("승인 기한", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(review.expiresAt)),
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        OpticalQuickPair(first = { control ->
+            ToolOutlinedButton(onClick = { model.attempt { model.service().agentServer.review(review.id, false) } }, modifier = control) { Text("거절") }
+        }, second = { control ->
+            ToolButton(onClick = { model.attempt { model.service().agentServer.review(review.id, true) } }, modifier = control) { Text("이 작업만 승인") }
+        })
       }
     }
 }
@@ -849,13 +862,14 @@ private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
     val answers = remember(request.id) { mutableStateMapOf<String, String>() }
     Card(
         colors =
-            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface)
     ) {
         Column(
             Modifier.fillMaxWidth().padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(Icons.AutoMirrored.Outlined.HelpOutline, null)
+            OpticalStateLine("응답 대기", OpticalStatusTone.ACTION)
             Text("컴퓨터가 응답을 기다립니다", style = MaterialTheme.typography.titleLarge)
             if (request.method == "item/tool/requestUserInput") {
                 val questions = request.params.getJSONArray("questions")
@@ -880,6 +894,11 @@ private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
                         { answers[id] = it },
                         Modifier.fillMaxWidth(),
                         label = { Text("내 응답") },
+                        shape = OpticalControlShape,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                        ),
                         keyboardOptions =
                             KeyboardOptions(
                                 keyboardType =
