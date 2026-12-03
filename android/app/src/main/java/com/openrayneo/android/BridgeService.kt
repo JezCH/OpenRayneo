@@ -843,9 +843,10 @@ internal class BridgeService : Service() {
         val queuedAt = SystemClock.elapsedRealtime()
         probe.startDeadline.submitted(queuedAt)
         diagnosticEvent("navigation-start-wire", "queued; live=${probe.live != null}")
-        fun current() = nativeStartProbe === probe && !probe.closing && !probe.readyObserved
+        fun current() = nativeStartProbe === probe && !probe.closing
+        fun awaitingStartup() = current() && !probe.readyObserved
         fun checkTimeout() {
-            if (!current()) return
+            if (!awaitingStartup()) return
             val reason = probe.startDeadline.expired(SystemClock.elapsedRealtime()) ?: return
             diagnosticEvent("navigation-start-wire", "timeout=$reason; " + probe.session.startupEvidence)
             closeNativeStartTest(probe, when (reason) {
@@ -855,19 +856,25 @@ internal class BridgeService : Service() {
         }
         runCatching {
             connection.sendFrame(frame, {
-                current() && SystemClock.elapsedRealtime() - queuedAt < NativeNavigationStartup.WriteDeadline.WRITE_MS
+                awaitingStartup() && SystemClock.elapsedRealtime() - queuedAt < NativeNavigationStartup.WriteDeadline.WRITE_MS
             }) { result ->
-                if (!current()) return@sendFrame
-                diagnosticEvent("navigation-start-wire", "write success=${result.isSuccess}")
-                if (result.isFailure) closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence)
-                else {
-                    probe.startDeadline.written(SystemClock.elapsedRealtime())
-                    probe.startWriteCompleted = true
-                    recordNavigationEvidence()
-                    main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.REPLY_MS)
+                // Peer receive and local write callbacks are independent events.
+                // Keep all state changes on the service owner loop.
+                main.post {
+                    if (!current() || probe.startWriteCompleted) return@post
+                    diagnosticEvent("navigation-start-wire", "write success=${result.isSuccess}")
+                    if (result.isFailure) closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence)
+                    else {
+                        probe.startDeadline.written(SystemClock.elapsedRealtime())
+                        probe.startWriteCompleted = true
+                        recordNavigationEvidence()
+                        settleNativeStartReady(probe)
+                        if (awaitingStartup())
+                            main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.REPLY_MS)
+                    }
                 }
             }
-        }.onFailure { if (current()) closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence) }
+        }.onFailure { if (awaitingStartup()) closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence) }
         main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.WRITE_MS)
     }
     fun cancelNativeStartTest() {
@@ -924,21 +931,7 @@ internal class BridgeService : Service() {
             notifyUI()
         }
         when (probe.session.phase) {
-            NativeNavigationStartup.Session.Phase.READY -> if (!probe.readyObserved) {
-                probe.readyObserved = true
-                nativeRouteVoiceEpoch = null
-                if (probe.live != null) {
-                    nativeStartTestStatus = "순정 내비 준비 회신 확인 · 실제 경로 전송"
-                    pumpNativeNavigation()
-                } else {
-                    nativeStartTestStatus = "START_REPLY + GLASS_READY 확인 · 실제 화면 관찰 · 곧 종료"
-                    main.postDelayed({
-                        if (nativeStartProbe === probe && !probe.closing)
-                            closeNativeStartTest(probe, "시작·준비 회신 확인")
-                    }, 2_000L)
-                }
-                notifyUI()
-            }
+            NativeNavigationStartup.Session.Phase.READY -> settleNativeStartReady(probe)
             NativeNavigationStartup.Session.Phase.REJECTED ->
                 closeNativeStartTest(probe, "시작 거부/확인 요구(${probe.session.rejectionCode}) · 자동 승인하지 않음")
             NativeNavigationStartup.Session.Phase.ENDED ->
@@ -954,6 +947,31 @@ internal class BridgeService : Service() {
         }
         if (probe.live != null && !probe.closing) pumpNativeNavigation()
         return true
+    }
+    /** READY can arrive before the asynchronous socket completion callback.
+     * Neither event may erase the other, and neither alone starts guidance. */
+    private fun settleNativeStartReady(probe: NativeStartProbe) {
+        if (nativeStartProbe !== probe || probe.closing || probe.readyObserved ||
+            probe.session.phase != NativeNavigationStartup.Session.Phase.READY) return
+        if (!probe.startWriteCompleted) {
+            nativeStartTestStatus = "안경 준비 회신 확인 · 시작 소켓 전송 완료 대기"
+            notifyUI()
+            return
+        }
+        probe.readyObserved = true
+        nativeRouteVoiceEpoch = null
+        diagnosticEvent("navigation-start-wire", "startup settled; write and peer ready confirmed")
+        if (probe.live != null) {
+            nativeStartTestStatus = "순정 내비 준비 회신 확인 · 실제 경로 전송"
+            pumpNativeNavigation()
+        } else {
+            nativeStartTestStatus = "START_REPLY + GLASS_READY 확인 · 실제 화면 관찰 · 곧 종료"
+            main.postDelayed({
+                if (nativeStartProbe === probe && !probe.closing)
+                    closeNativeStartTest(probe, "시작·준비 회신 확인")
+            }, 2_000L)
+        }
+        notifyUI()
     }
     private fun closeNativeStartTest(probe: NativeStartProbe, reason: String) {
         if (nativeStartProbe !== probe || probe.closing) return
