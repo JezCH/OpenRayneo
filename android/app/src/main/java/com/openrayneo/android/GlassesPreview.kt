@@ -5,6 +5,8 @@ package com.openrayneo.android
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -12,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.nativeCanvas
@@ -68,14 +71,7 @@ internal fun NavigationGrid(frame: String, modifier: Modifier = Modifier) {
 internal fun GridPreview(frame: String, label: String) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Note(label)
-        Surface(
-            color = LensBlack,
-            contentColor = SignalGreen,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Box(Modifier.padding(16.dp)) { NavigationGrid(frame) }
-        }
+        OpticalHudPlane { NavigationGrid(frame) }
     }
 }
 
@@ -105,20 +101,34 @@ internal fun GlassesOutputPreview(state: GlassesState) {
     }
     // The green optical plane is reserved for the exact written payload.
     // Phone-side connection/status text is never presented as HUD content.
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleSmall,
-            color = if (state.error != null && state.link.phase == LinkPhase.FULL) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurface)
+    val tone = when {
+        state.disconnecting || session?.phase == PagePhase.CLOSING -> OpticalStatusTone.WAITING
+        state.ownership == DisplayOwnership.YIELDED -> OpticalStatusTone.NEUTRAL
+        state.link.phase != LinkPhase.FULL -> OpticalStatusTone.ACTION
+        state.error != null -> OpticalStatusTone.ERROR
+        session == null -> OpticalStatusTone.NEUTRAL
+        session.nativePaused -> OpticalStatusTone.WAITING
+        content == null || session.content != content -> OpticalStatusTone.WAITING
+        else -> OpticalStatusTone.NEUTRAL
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(34.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh,
+                OpticalControlShape), contentAlignment = Alignment.Center) {
+                OpticalCommandGlyph(OpticalCommand.DISPLAY, MaterialTheme.colorScheme.primary, Modifier.size(24.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("HUD 전송 상태", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OpticalStateLine(title, tone)
+            }
+        }
         Note(state.displayDescription)
         if (available && session != null && content != null) {
             Note("마지막 전송 내용 · 실제 안경 표시 미확인")
-            Surface(
-                color = LensBlack,
-                contentColor = SignalGreen,
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            OpticalHudPlane {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (session.mode == PageMode.NAVIGATION) NavigationGrid(content.text)
                     else Column(
                         Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
@@ -144,5 +154,21 @@ internal fun GlassesOutputPreview(state: GlassesState) {
             })
         }
         Note("전송 기록 미리보기이며 실시간 화면 캡처가 아닙니다.")
+    }
+}
+
+/** An optical enclosure for written content only, never a connection or
+ * physical-display indicator. Keep the decorative rim out of the payload.
+ */
+@Composable
+private fun OpticalHudPlane(content: @Composable BoxScope.() -> Unit) {
+    Surface(
+        color = LensBlack,
+        contentColor = SignalGreen,
+        shape = OpticalFrameShape,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 16.dp), content = content)
     }
 }

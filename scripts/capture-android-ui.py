@@ -276,6 +276,7 @@ def check_clock_task(root, size, scale, out, case):
         tap_node(node)
         _, root = tree()
         assert selected_label(root, "3분"), "preset selection not observed"
+        _, root = seek_label(root, "03:00", size)
         _, root = seek_label(root, "설정할 시간: 3분 0초", size)
         save_check(out, case + "-clock-preset", tree()[0])
         if scale == 1.0:
@@ -307,6 +308,7 @@ def check_clock_task(root, size, scale, out, case):
             adb("shell", "input", "keyevent", "4")
             time.sleep(.7)
             _, root = tree()
+            _, root = seek_label(root, "03:45", size, direction=-1)
             _, root = seek_label(root, "설정할 시간: 3분 45초", size)
             save_check(out, case + "-clock-numeric-retained", tree()[0])
         node, root = seek_label(root, "타이머 시작", size)

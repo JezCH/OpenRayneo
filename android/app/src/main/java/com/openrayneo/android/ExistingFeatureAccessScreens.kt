@@ -12,6 +12,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,14 +74,31 @@ internal fun LocalClockScreen(model: AppModel) {
             readout = model.service().clockReadout()
         }
     }
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
+        OpticalStateLine(deviceConnectionStatus(s).label, if (connected) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
         if (!connected) Note("안경을 완전히 연결하면 시작할 수 있습니다. 시간은 미리 설정할 수 있습니다.")
         Note("휴대폰에서 실행되며 AI 요청이나 녹음은 없습니다.")
-        OpticalPanel {
-            Text("타이머", style = MaterialTheme.typography.titleMedium)
-            Text(readout?.first ?: "상태 확인 대기", style = MaterialTheme.typography.headlineSmall)
+        OpticalHeroPanel {
+            ClockInstrumentHeading("타이머", OpticalCommand.CLOCK)
+            // Draft duration is deliberately not presented as a countdown.
+            val minutesValue = minutes.toIntOrNull() ?: 0
+            val secondsValue = seconds.toIntOrNull() ?: 0
+            Text("설정할 시간", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compact = maxWidth < 260.dp || LocalDensity.current.fontScale > 1.3f
+                val style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displaySmall
+                Text(duration?.let { ms ->
+                    val total = ms / 1000
+                    if (total >= 3600) String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
+                    else String.format(java.util.Locale.ROOT, "%02d:%02d", total / 60, total % 60)
+                } ?: "—", style = style.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurface)
+            }
+            if (duration != null) Note("설정할 시간: ${minutesValue}분 ${secondsValue}초")
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            ClockReadout(readout?.first)
             SectionLabel("시간 설정")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(1, 3, 5, 10, 25).forEach { preset ->
@@ -103,7 +123,6 @@ internal fun LocalClockScreen(model: AppModel) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             })
             if (duration == null) Note("분 0~1440, 초 0~59 · 총 1초~24시간으로 입력하세요.")
-            else Note("설정할 시간: ${minutes.toIntOrNull() ?: 0}분 ${seconds.toIntOrNull() ?: 0}초")
             OpticalQuickPair(first = { modifier ->
                 ToolButton(onClick = { command(LocalClockPolicy.Kind.TIMER_START, duration) },
                     enabled = connected && duration != null, modifier = modifier) { Text("타이머 시작") }
@@ -114,8 +133,9 @@ internal fun LocalClockScreen(model: AppModel) {
             if (timerResult.isNotBlank()) Note(timerResult)
         }
         OpticalPanel {
-            Text("스톱워치", style = MaterialTheme.typography.titleMedium)
-            Text(readout?.second ?: "상태 확인 대기", style = MaterialTheme.typography.headlineSmall)
+            ClockInstrumentHeading("스톱워치", OpticalCommand.CLOCK)
+            ClockReadout(readout?.second)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             OpticalQuickPair(first = { modifier ->
                 ToolButton(onClick = { command(LocalClockPolicy.Kind.WATCH_START) },
                     enabled = connected, modifier = modifier) { Text("스톱워치 시작") }
@@ -128,5 +148,24 @@ internal fun LocalClockScreen(model: AppModel) {
             if (watchResult.isNotBlank()) Note(watchResult)
         }
         Note("타이머 완료 알림은 기존 휴대폰/안경 알림 설정을 따릅니다. 서비스 종료·수동 연결 해제·기기 변경 시 초기화됩니다. 절전 중 알림이 늦어질 수 있으므로 중요 안전 알람으로 사용하지 마세요.")
+    }
+}
+
+@Composable
+private fun ClockInstrumentHeading(title: String, symbol: OpticalCommand) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OpticalCommandGlyph(symbol, MaterialTheme.colorScheme.primary, Modifier.size(24.dp))
+        Text(title, modifier = Modifier.weight(1f).semantics { heading() },
+            style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun ClockReadout(readout: String?) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("휴대폰 실행 상태", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(readout ?: "상태 확인 대기", style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"))
     }
 }
