@@ -59,6 +59,8 @@ internal class ConversationController(private val context: Context, private val 
     @Volatile private var generation = 0
     val activityGeneration get() = generation
     @Volatile private var closing = false
+    @Volatile private var disposed = false
+    private var teardownDone = false // Worker-owned; terminal save precedes teardown.
     @Volatile private var deferredProcessing = false
     @Volatile private var savingAudio = false
     @Volatile private var transcriptOnly = false
@@ -128,6 +130,9 @@ internal class ConversationController(private val context: Context, private val 
     private var enrollmentTarget: VoicePerson? = null
     private val manualSpeakers = mutableMapOf<String, String>()
     private var activeSummary: Triple<String, String, String>? = null
+    // A failed disk commit must not cause automatic paid model calls every
+    // maintenance tick. A successful explicit summary retry can resume them.
+    private var summaryWritesBlocked = false
     private val summaryJobs = ArrayDeque<Triple<String, String, String>>()
     private fun engine(channel: Int): SpeakerEngine = engines.getOrPut(channel) {
         SpeakerEngine(context, { repository.people.filter { it.mergedInto == null } },
@@ -137,6 +142,7 @@ internal class ConversationController(private val context: Context, private val 
     private fun lanes() = 1..(record?.audioChannels ?: 1)
     private val maintenance = object : Runnable {
         override fun run() {
+            if (disposed) return
             if (state.running && !closing) {
                 val constraint = if (savingAudio || replaying || transcriptOnly)
                     resourceConstraint(liveTranscriptOnly = transcriptOnly && !replaying) else null
@@ -154,17 +160,21 @@ internal class ConversationController(private val context: Context, private val 
                 if (constraint == null && deferredProcessing && !liveBackfill && savingAudio && captureChannels > 0 && queuedSamples.get() == 0 && System.currentTimeMillis() >= nextBackfillAt && SpeechRounds.ready(context, settings.read())) resumeLive()
                 drainAgent()
             } else if (!closing && state.modelReady) resumePending()
-            scheduleDaySummaries(false); worker.postDelayed(this, 15_000)
+            if (!disposed) { scheduleDaySummaries(false); worker.postDelayed(this, 15_000) }
         }
     }
     init { worker.post {
         try {
             engine(1)
-            repository.records.filter { it.transcriptOnly && it.endedAt == null }.forEach { interrupted ->
-                repository.save(interrupted.copy(endedAt = interrupted.segments.maxOfOrNull { interrupted.endTimeOf(it) } ?: interrupted.createdAt,
-                    audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = true))
-            }
             var recoveryFailures = 0
+            repository.records.filter { it.transcriptOnly && it.endedAt == null }.forEach { interrupted ->
+                // A metadata recovery failure is not a speaker model load failure.
+                // Continue opening other records and keep the interrupted snapshot.
+                try {
+                    repository.save(interrupted.copy(endedAt = interrupted.segments.maxOfOrNull { interrupted.endTimeOf(it) } ?: interrupted.createdAt,
+                        audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = true))
+                } catch (_: Exception) { recoveryFailures++ }
+            }
             repository.records.filter { it.audioPending && !it.transcriptOnly }.forEach { interrupted ->
                 // One unreadable recording is not an ASR model failure. Leave its
                 // audioPending flag and ciphertext intact; never mark it recovered.
@@ -185,6 +195,7 @@ internal class ConversationController(private val context: Context, private val 
         } catch (error: Exception) { publish(state.copy(error = "음성 모델 로드 실패: ${error.message}")) }
     } }
     @Synchronized fun start(mode: ConversationMode, source: ConversationSource, target: VoicePerson? = null, wakeId: String? = null) {
+        check(!disposed) { "기록 서비스가 종료되었습니다" }
         check(!state.running && !closing) { "먼저 현재 기록을 중지하세요" }; check(state.modelReady) { state.error ?: "음성 모델이 아직 준비되지 않음" }
         val cfg = settings.read()
         val only = AudioRetentionPolicy.transcriptOnly(cfg.optString("audioRetention"), mode == ConversationMode.ENROLL)
@@ -492,7 +503,7 @@ internal class ConversationController(private val context: Context, private val 
         return true
     }
     private fun drainAgent() {
-        if (dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed) return
+        if (disposed || dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed) return
         if (state.source == ConversationSource.NATIVE) {
             // Never combine old wake segments with a new command or include backfill.
             pendingAgent.removeAll { it.roundId != roundId || it.processingMode == "backfill" }
@@ -539,7 +550,7 @@ internal class ConversationController(private val context: Context, private val 
             payload, input.maxOf { it.timelineEndAt.takeIf { time -> time > 0L } ?: it.receivedAt }, input.map { it.id })
         dispatching = true; val ids = input.map { it.id }.toSet(); pendingAgent.removeAll { it.id in ids }
         main.post {
-            val accepted = if (token == generation && contextGeneration == agentContextGeneration) request(voice) else null
+            val accepted = if (!disposed && token == generation && contextGeneration == agentContextGeneration) request(voice) else null
             worker.post {
                 if (token != generation || contextGeneration != agentContextGeneration) return@post
                 dispatching = false
@@ -612,7 +623,12 @@ internal class ConversationController(private val context: Context, private val 
         // This cleanup is queued before the writer barrier and before any later
         // live capture callback. Even a newer background replay must not cause
         // the old live capture to remain open. Use its captured source.
-        if (!state.reprocessing) main.post { capture(source, false) }
+        if (!state.reprocessing) main.post {
+            // Service destruction already closes the physical audio owner.
+            if (!disposed) runCatching { capture(source, false) }.onFailure {
+                if (token == generation && state.running) report("음성 수신 종료 실패 · 기록 저장은 계속합니다")
+            }
+        }
         // The worker initialization task was enqueued before stop acquired this
         // monitor. For an immediate stop, defer the writer barrier until that task
         // has initialized this generation instead of reading the previous record.
@@ -667,14 +683,14 @@ internal class ConversationController(private val context: Context, private val 
         } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다" else message
         // Native questions require live wake authorization through drainAgent,
         // never the record-stop fallback (which bypasses the endpoint gate).
-        if (persisted && !rawWriteFailed && !metadataFailed && state.source != ConversationSource.NATIVE && pendingAgent.isNotEmpty()) {
+        if (!disposed && persisted && !rawWriteFailed && !metadataFailed && state.source != ConversationSource.NATIVE && pendingAgent.isNotEmpty()) {
             val input = pendingAgent.toList(); val source = state.source
             val payload = modePolicy.input(source, input, repository.people, previous, previousReply).put("recordId", finished?.id).put("recordRevision", finished?.revision)
             val voice = VoiceRequest(input.joinToString(" ") { it.text }, modePolicy.agentPrompt + "\n" + payload, source, input.lastOrNull()?.roundId,
                 true, finished?.id, finished?.revision ?: 1, input.any { it.processingMode == "backfill" },
                 payload, input.maxOf { it.timelineEndAt.takeIf { time -> time > 0L } ?: it.receivedAt }, input.map { it.id })
             val contextGeneration = agentContextGeneration
-            main.post { if (contextGeneration == agentContextGeneration) request(voice) }
+            main.post { if (!disposed && contextGeneration == agentContextGeneration) request(voice) }
         }
         stopWriterReady = false
         replaying = false; pendingSentences.clear(); pendingAgent.clear(); resetNativeRecognition(); dispatching = false; engines.values.forEach { it.reset() }; manualSpeakers.clear()
@@ -682,8 +698,11 @@ internal class ConversationController(private val context: Context, private val 
             else repository.records.firstOrNull { it.id == finished?.id }?.segments.orEmpty()
         publish(state.copy(running = false, stopping = false, reprocessing = false, liveTranscriptOnly = false, segments = savedSegments, activeRecord = null, records = repository.records, status = finalMessage))
         closing = false
+        if (disposed) { stopAfter = null; teardownAfterStop(); return }
         if (persisted && !rawWriteFailed && !metadataFailed && finished != null && finished.mode != ConversationMode.ENROLL && !finished.audioPending && !finished.processingPending && finished.segments.isNotEmpty()) { enqueueSummary(finished.id, "record_end"); scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON) }
-        val continuation = stopAfter; stopAfter = null; main.post { if (continuation != null) continuation() else stopped() }
+        val continuation = stopAfter; stopAfter = null; main.post {
+            if (!disposed) { if (continuation != null) continuation() else stopped() }
+        }
     }
     fun saveEnrollment(name: String, self: Boolean, contactUri: String? = null, confirmAllSamples: Boolean = false) { worker.post {
         check(state.running && state.mode == ConversationMode.ENROLL && !closing)
@@ -755,15 +774,17 @@ internal class ConversationController(private val context: Context, private val 
     }
     private fun enqueueSummary(id: String, kind: String, date: String = "") {
         val cfg = settings.read()
-        if (!SummaryDispatchPolicy.allows(kind, cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg) ||
+        if (disposed || (summaryWritesBlocked && kind != "manual") ||
+            !SummaryDispatchPolicy.allows(kind, cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg) ||
             activeSummary == Triple(id, kind, date) || summaryJobs.any { it.first == id && it.second == kind && it.third == date }) return
         summaryJobs += Triple(id, kind, date); drainSummaries()
     }
     private fun drainSummaries() {
-        if (state.summarizing || summaryJobs.isEmpty()) return
+        if (disposed || state.summarizing || summaryJobs.isEmpty()) return
         val cfg = settings.read()
         // Preferences can change while summaries wait behind an active request.
-        summaryJobs.removeAll { !SummaryDispatchPolicy.allows(it.second, cfg.optString("memoryAutoSummary")) }
+        summaryJobs.removeAll { (summaryWritesBlocked && it.second != "manual") ||
+            !SummaryDispatchPolicy.allows(it.second, cfg.optString("memoryAutoSummary")) }
         if (summaryJobs.isEmpty()) return
         val (id, kind, date) = summaryJobs.removeFirst()
         val target = repository.records.firstOrNull { it.id == id } ?: return drainSummaries()
@@ -785,12 +806,12 @@ internal class ConversationController(private val context: Context, private val 
             val result = runCatching {
                 // Recheck immediately before starting the external model call.
                 val currentConfig = settings.read()
-                if (SummaryDispatchPolicy.allows(kind, currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
+                if (!disposed && SummaryDispatchPolicy.allows(kind, currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
                     summarizer.summarize(input, repository.people, currentConfig) else null
             }
             worker.post {
                 result.fold({ summarized ->
-                    if (summarized == null) return@fold
+                    if (disposed || summarized == null) return@fold
                     val currentSources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && selectedSegments(row).isNotEmpty() }
                         else repository.records.filter { it.id == id }
                     val valid = currentSources.associate { it.id to sourceVersion(it) } == versions &&
@@ -800,8 +821,16 @@ internal class ConversationController(private val context: Context, private val 
                         val snapshots = current.summaries.filterNot { kind == "day_end" && it.kind == kind && it.day == date } + snapshot
                         val updated = if (kind == "day_end") current.copy(summaries = snapshots) else current.copy(summary = summarized.summary,
                             memories = summarized.memories, summaryStale = false, summaries = snapshots)
-                        val saved = repository.save(updated)
-                        if (record?.id == id) record = saved
+                        try {
+                            val saved = repository.save(updated)
+                            if (record?.id == id) record = saved
+                            summaryWritesBlocked = false
+                        } catch (_: Exception) {
+                            // A failed summary commit must not terminate the
+                            // recording worker or trigger repeated model calls.
+                            summaryWritesBlocked = true
+                            publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요"))
+                        }
                     }
                 }, { error -> publish(state.copy(error = "요약은 나중에 다시 시도할 수 있음: ${error.message}")) })
                 activeSummary = null; publish(state.copy(summarizing = false, records = repository.records, activeRecord = if (state.running) record else null)); drainSummaries()
@@ -814,7 +843,7 @@ internal class ConversationController(private val context: Context, private val 
     } }
     fun configurationChanged() { worker.post { nextBackfillAt = 0; if (!state.running) resumePending() } }
     private fun resumePending() {
-        if (state.running || closing || resourceConstraint() != null || System.currentTimeMillis() < nextBackfillAt || !SpeechRounds.ready(context, settings.read())) return
+        if (disposed || state.running || closing || resourceConstraint() != null || System.currentTimeMillis() < nextBackfillAt || !SpeechRounds.ready(context, settings.read())) return
         repository.records.filter { !it.transcriptOnly && it.processingPending && !it.audioPending && it.audioSamples > 0 }.minByOrNull { it.createdAt }?.let { retranscribe(it.id) }
     }
     /** Fresh per session or replay: only realtime two-channel records assume channel 1 is the wearer. */
@@ -825,6 +854,7 @@ internal class ConversationController(private val context: Context, private val 
                 (cfg.optString("selfVoiceHoldMs").toIntOrNull() ?: 300) / 20)
         }
     @Synchronized fun retranscribe(recordId: String) {
+        check(!disposed) { "기록 서비스가 종료되었습니다" }
         check(!state.running && !closing && state.modelReady) { "먼저 현재 기록을 중지하세요" }
         val old = repository.records.first { it.id == recordId }; require(!old.transcriptOnly && !old.audioPending && old.audioSamples > 0)
         val cfg = settings.read(); require(SpeechRounds.ready(context, cfg)) { SpeechRounds.missing(cfg) }
@@ -859,15 +889,23 @@ internal class ConversationController(private val context: Context, private val 
     }
     private fun publish(next: ConversationState) { state = next; main.post(changed) }
     @Synchronized fun close() {
+        if (disposed) return
+        disposed = true
         worker.removeCallbacks(maintenance)
         if (state.running && !closing) stop()
-        val teardown: () -> Unit = { writer.post { worker.post {
-            generation++; cancelASR(); tail?.close(); engines.values.forEach { it.close() }; engines.clear(); summarizer.close(); inference.shutdownNow()
-            writerThread.quitSafely(); thread.quitSafely()
-        } }; Unit }
-        // Match the deferred stop ordering even if initialization finishes between
-        // close() and its queued stop barrier.
-        worker.post { teardown() }
+        // Running/stopping records own the writer barrier and ASR completion
+        // (or the existing bounded drain timeout). Only that terminal path
+        // may release the engines. An idle controller can release immediately.
+        worker.post { if (!state.running && !closing) teardownAfterStop() }
+    }
+    private fun teardownAfterStop() {
+        if (teardownDone) return
+        teardownDone = true
+        generation++
+        cancelASR(); tail?.close(); tail = null
+        engines.values.forEach { it.close() }; engines.clear()
+        summarizer.close(); inference.shutdownNow()
+        writerThread.quitSafely(); thread.quitSafely()
     }
 }
 
