@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
@@ -361,8 +362,8 @@ internal fun opticalAiPhase(
 }
 
 /**
- * A small optical aperture: a single 180ms transition on observed request-state
- * changes, never a looping thinking animation or a progress percentage.
+ * A small faceted optical mark: a single 180ms alignment change on observed
+ * request-state changes, never a looping thinking animation or a progress percentage.
  * Compose respects the system animation duration scale. Text changes immediately.
  */
 @Composable
@@ -393,15 +394,29 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
                 drawLine(color, Offset(c.x-r,c.y+r*.45f), Offset(c.x+r*.35f,c.y+r*.45f), stroke, StrokeCap.Round)
             }
             OpticalAiPhase.UNAVAILABLE, OpticalAiPhase.SETUP -> {
-                drawCircle(color, r, c, style = Stroke(stroke))
-                drawLine(color, Offset(c.x-r*.55f,c.y+r*.55f), Offset(c.x+r*.55f,c.y-r*.55f), stroke, StrokeCap.Round)
+                // An open frame and a short diagonal distinguish unavailable
+                // from ready/request without relying on the status color.
+                val points = listOf(Offset(c.x,c.y-r), Offset(c.x+r,c.y),
+                    Offset(c.x,c.y+r), Offset(c.x-r,c.y))
+                points.indices.forEach { i -> drawLine(color,points[i],points[(i+1)%4],stroke,StrokeCap.Round) }
+                drawLine(color,Offset(c.x-r*.35f,c.y+r*.35f),Offset(c.x+r*.35f,c.y-r*.35f),stroke,StrokeCap.Round)
             }
             else -> {
-                val d = r * (.42f - .27f * a)
-                val arcSize = Size(2*r, 2*r)
-                drawArc(color, 115f, 130f, false, Offset(c.x-r+d,c.y-r), arcSize, style=Stroke(stroke, cap=StrokeCap.Round))
-                drawArc(color, -65f, 130f, false, Offset(c.x-r-d,c.y-r), arcSize, style=Stroke(stroke, cap=StrokeCap.Round))
-                drawCircle(color, stroke, c)
+                // Same two path silhouettes as refraction_mark.xml, with a
+                // restrained positional change only when the request is observed.
+                val u = size.minDimension * .76f / 100f
+                val origin = Offset(c.x-50*u,c.y-50*u)
+                val shift = (1f-a) * 2f
+                fun facet(points: List<Pair<Int,Int>>, dy: Float) {
+                    val path = Path().apply {
+                        moveTo(origin.x+points.first().first*u, origin.y+(points.first().second+dy)*u)
+                        points.drop(1).forEach { (x,y) -> lineTo(origin.x+x*u, origin.y+(y+dy)*u) }
+                        close()
+                    }
+                    drawPath(path,color)
+                }
+                facet(listOf(8 to 34,49 to 6,91 to 29,71 to 44,49 to 31,28 to 46,28 to 63,8 to 51),-shift)
+                facet(listOf(92 to 66,51 to 94,9 to 71,29 to 56,51 to 69,72 to 54,72 to 37,92 to 49),shift)
             }
         }
     }

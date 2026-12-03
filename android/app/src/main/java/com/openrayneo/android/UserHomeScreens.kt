@@ -127,9 +127,12 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         item(key = "current-activity") {
             OpticalHeroPanel {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    // Short idle state + connection action can share one row; long
-                    // active/error states always reflow rather than hiding text.
+                    // Use the approved-for-development sample hierarchy on
+                    // connection/recovery states: clear activity + artwork, then
+                    // an independent full-width action. Only ordinary ready-to-
+                    // record idle may compress to one row.
                     val compactIdle = primaryAction == null && activity == "대기 중" &&
+                        dailyEntry.kind == SystemStatusPolicy.HomeEntryKind.CONSENT &&
                         maxWidth >= 300.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f
                     if (compactIdle) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -394,7 +397,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
         }
         if (results.isEmpty()) null else group to results
     }
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -450,7 +453,7 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
     val managing = s.glasses.link.reconnectWaiting || s.glasses.link.phase in setOf(
         LinkPhase.FULL, LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING,
     )
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             OpticalHeroPanel {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
