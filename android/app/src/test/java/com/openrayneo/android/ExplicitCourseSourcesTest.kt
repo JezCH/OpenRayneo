@@ -34,6 +34,23 @@ class ExplicitCourseSourcesTest {
         assertNull(OfflineRouteProgress.match(r,OfflineRouteProgress.Fix(middle,3.0,10000L),10000L))
     }
 
+    @Test fun officialStyleStartSnapDoesNotInventGeometry() {
+        val features = org.json.JSONObject(payload).getJSONArray("features")
+        val rows = org.json.JSONArray()
+        rows.put(features.getJSONObject(0))
+        rows.put(org.json.JSONObject("""{"type":"Feature","geometry":{"type":"Point","coordinates":[127.0,37.50002]},"properties":{"index":1,"pointType":"GP","turnType":200}}"""))
+        for(i in 1 until features.length()) {
+            val feature = features.getJSONObject(i)
+            feature.getJSONObject("properties").put("index",i+1)
+            if(i==1) feature.getJSONObject("geometry").getJSONArray("coordinates").put(0,org.json.JSONArray("[127.0,37.50002]"))
+            rows.put(feature)
+        }
+        val r = TmapWalkingRoute.parse(org.json.JSONObject().put("type","FeatureCollection").put("features",rows).toString(),start,end,10000L)
+        assertEquals(NaverWalkingCourse.Point(37.50002,127.0),r.course.points.first())
+        assertEquals(3,r.course.points.size)
+        assertEquals(1,r.turns.size)
+    }
+
     @Test fun unknownPedestrianActionDoesNotBecomeTurnArrow() {
         val r=TmapWalkingRoute.parse(payload.replace("\"turnType\":13","\"turnType\":212"),start,end,10000L)
         assertEquals(0,r.turns.single().nativeManeuver)

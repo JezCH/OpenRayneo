@@ -169,6 +169,7 @@ internal object TmapWalkingRoute {
         var declaredDistance:Double?=null
         var lastIndex=-1
         var startPoint:NaverWalkingCourse.Point?=null
+        var startSnap:NaverWalkingCourse.Point?=null
         var endSeen=false
         for(i in 0 until features.length()) {
             val f=features.getJSONObject(i)
@@ -193,8 +194,16 @@ internal object TmapWalkingRoute {
                             endSeen=true
                         }
                         "GP" -> {
-                            if(points.isEmpty() || meters(points.last(),coord)>3.0) fail("TMAP 안내점과 경로 불일치")
                             val code=p.optInt("turnType",-1)
+                            // Official example may include a second start marker before the first line.
+                            // Accept only a bounded provider snap; never draw an invented connector.
+                            if(points.isEmpty()) {
+                                val sp=startPoint ?: fail("TMAP 출발점 없음")
+                                if(code!=200 || startSnap!=null || meters(sp,coord)>30.0) fail("TMAP 출발 안내점 오류")
+                                startSnap=coord
+                                continue
+                            }
+                            if(meters(points.last(),coord)>3.0) fail("TMAP 안내점과 경로 불일치")
                             val text=instruction(p.optString("description"))
                             if(text.isNotBlank() && code !in 1..7 && code !in 200..201) {
                                 turns.add(OfflineWalkingRoute.Turn(points.lastIndex,0,0,0.0,0,text,maneuver(code)))
@@ -207,7 +216,7 @@ internal object TmapWalkingRoute {
                     val sp=startPoint ?: fail("TMAP 출발점 없음")
                     if(coordinates.length() !in 2..30_000) fail("TMAP 구간 형상 오류")
                     val coords=(0 until coordinates.length()).map { point(coordinates.getJSONArray(it)) }
-                    val prior=points.lastOrNull() ?: sp
+                    val prior=points.lastOrNull() ?: startSnap ?: sp
                     if(meters(prior,coords.first())>3.0) fail("TMAP 경로 단절")
                     val prefix=DoubleArray(coords.size)
                     for(j in 1 until coords.size) {

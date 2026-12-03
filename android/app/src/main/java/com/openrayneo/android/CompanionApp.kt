@@ -925,7 +925,8 @@ private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
     var key by remember { mutableStateOf(saved?.key.orEmpty()) }
     var destination by remember { mutableStateOf("") }
     val s = model.state
-    val idle = s.available && !s.nativeStartTestPending && !model.tmapProviderCheckBusy
+    val configIdle = !s.nativeStartTestPending && !model.tmapProviderCheckBusy
+    val idle = s.available && configIdle
     val unchanged = saved?.let { it.enabled == enabled && it.key == key.trim() } == true
     // Provider credentials are optional setup, not a task-start prerequisite
     // for every navigation method. Explicit button remains visible when missing.
@@ -947,10 +948,10 @@ private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
         Note("TMAP을 선택하면 기존 카카오/BRouter 설정을 유지하면서 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("TMAP 선택", modifier = Modifier.weight(1f))
-            Switch(enabled, { enabled = it }, enabled = saved != null && idle)
+            Switch(enabled, { enabled = it }, enabled = saved != null && configIdle)
         }
         OutlinedTextField(key, { key = it }, label = { Text("TMAP App Key") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), enabled = saved != null && idle)
+            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), enabled = saved != null && configIdle)
         Note("TMAP Free 상품에서 발급받은 App Key를 입력하세요. 키는 이 휴대폰의 암호화 저장소에만 저장합니다. 유료 API 사용 설정은 하지 않습니다.")
         ToolOutlinedButton(onClick = { model.attempt { uriHandler.openUri("https://openapi.sk.com/") } },
             modifier = Modifier.fillMaxWidth()) { Text("TMAP 개발자 앱 관리 열기") }
@@ -962,8 +963,8 @@ private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
             TmapNativeRouteSettings.save(context, next)
             if (saved != next) model.resetTmapProviderCheck()
             saved = TmapNativeRouteSettings.read(context)
-            model.service().refreshNativeNavigationSetup()
-        } }, enabled = saved != null && idle && (!enabled || key.isNotBlank()),
+            if (s.available) model.service().refreshNativeNavigationSetup()
+        } }, enabled = saved != null && configIdle && (!enabled || key.isNotBlank()),
             modifier = Modifier.fillMaxWidth()) { Text("선택 및 API 키 저장") }
         }
         Note("안경이나 GPS 없이 TMAP 공식 예제 좌표로 실제 도보 API 1회 호출 및 PNG 생성을 확인합니다. API 쿼터가 소모됩니다.")
