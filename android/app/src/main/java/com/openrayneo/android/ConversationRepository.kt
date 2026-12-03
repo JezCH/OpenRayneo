@@ -80,12 +80,17 @@ internal class ConversationRepository(context: Context) {
         val changed = mutableSetOf<String>()
         for (segment in next.segments) {
             val before = previous.remove(segment.id)
-            val nextDay = day(next, segment)
             if (old == null || before == null) {
-                changed += nextDay
-            } else {
+                changed += day(next, segment)
+            } else if (old.transcriptIncomplete != next.transcriptIncomplete ||
+                before.json().toString() != segment.json().toString()) {
+                // The summary input includes the recording's completeness flag.
+                changed += day(old, before)
+                changed += day(next, segment)
+            } else if (old.timeOf(before) != next.timeOf(segment)) {
                 val oldDay = day(old, before)
-                if (oldDay != nextDay || before.json().toString() != segment.json().toString()) {
+                val nextDay = day(next, segment)
+                if (oldDay != nextDay) {
                     changed += oldDay
                     changed += nextDay
                 }
