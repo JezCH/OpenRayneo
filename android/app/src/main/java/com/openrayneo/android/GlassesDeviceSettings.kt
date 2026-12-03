@@ -163,9 +163,10 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         closed = true; recorderReadbackScheduled = false
         main.removeCallbacksAndMessages(null)
     }
-    private fun readAll() {
-        checkNotNull(readLauncherSnapshot(1, "request_general_status", "generalStatus")) { "안경 상태 회신 없음" }
-        checkNotNull(readSettingsForVoice()) { "안경 설정 회신 없음" }
+    private fun readAll(): Pair<JSONObject, JSONObject> {
+        val status = checkNotNull(readLauncherSnapshot(1, "request_general_status", "generalStatus")) { "안경 상태 회신 없음" }
+        val settings = checkNotNull(readSettingsForVoice()) { "안경 설정 회신 없음" }
+        return status to settings
     }
     fun brightness(value: Int) { require(value in 1..17); apply("brightness_change", 2, 3, payload(value), "brightness") { it.status.deviceInt("brightness") == value } }
     fun display(height: Int, distance: Int) {
@@ -297,13 +298,34 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     private fun applyBlocking(command: String, type: Int, reply: Int, payload: JSONObject, field: String,
                               matches: (DeviceSettingsState) -> Boolean): String {
         val before = System.nanoTime()
-        var acknowledgementMissing = false
-        try { requests.request(15, type, JSONObject().put("cmd", command).put("payload", payload)) { t, body -> t == reply &&
-            (body.optString("cmd") == command || type == 16 && body.optString("cmd") == "sync_ai_settings") } }
-        catch (error: IllegalStateException) { acknowledgementMissing = true }
+        val acknowledgementMissing = sendSettingChange(command, type, reply, payload)
         readAll()
         return if ((reported[field] ?: 0) < before) "전송됨, 기기가 아직 새 값을 보고하지 않음"
             else if (matches(state)) "안경 재조회로 확인됨" else if (acknowledgementMissing) "변경 응답을 받지 못했고 현재 재조회 값이 요청과 다름" else "기기 재조회 값이 요청과 다릅니다. 현재 값을 확인하세요"
+    }
+    private fun sendSettingChange(command: String, type: Int, reply: Int, payload: JSONObject): Boolean {
+        return try {
+            requests.request(15, type, JSONObject().put("cmd", command).put("payload", payload)) { t, body -> t == reply &&
+                (body.optString("cmd") == command || type == 16 && body.optString("cmd") == "sync_ai_settings") } }
+            false
+        } catch (_: IllegalStateException) { true }
+    }
+    /** Compare the actual read replies, never the merged UI cache or a write ACK.
+     * A false readBack is deliberately not a claim that no effect happened. */
+    private fun applyToolBlocking(command: String, type: Int, reply: Int, payload: JSONObject,
+                                  matches: (JSONObject, JSONObject) -> Boolean?): JSONObject {
+        val acknowledgementMissing = sendSettingChange(command, type, reply, payload)
+        val (status, settings) = readAll()
+        val matched = matches(status, settings)
+        val message = when (matched) {
+            true -> "안경 재조회로 확인됨"
+            false -> if (acknowledgementMissing) "변경 응답을 받지 못했고 현재 재조회 값이 요청과 다름"
+                else "기기 재조회 값이 요청과 다릅니다. 현재 값을 확인하세요"
+            null -> "전송됨, 기기가 아직 새 값을 보고하지 않음"
+        }
+        return JSONObject().put("message", message).put("status", status).put("settings", settings)
+            .put("readBack", matched == true)
+            .put("readBackState", when (matched) { true -> "matched"; false -> "mismatch"; null -> "unreported" })
     }
     /** Read from the current request's reply, not cached state or an acknowledgement echo. */
     private fun readStatusIntForVoice(key: String, range: IntRange): Int? {
@@ -434,23 +456,32 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             else -> "요청한 밝기와 다릅니다. 현재 ${actual}단계입니다."
         }
     }
-    fun readForTool(): JSONObject { readAll(); return JSONObject().put("status", state.status).put("settings", state.settings) }
+    fun readForTool(): JSONObject {
+        val (status, settings) = readAll()
+        return JSONObject().put("status", status).put("settings", settings)
+    }
     fun tool(name: String, args: JSONObject, completion: (Result<JSONObject>) -> Unit) {
         requests.perform({
             readAll()
-            val message = when (name) {
+            when (name) {
                 "device_brightness" -> {
                     val value = args.getInt("value"); require(value in 1..17)
-                    applyBlocking("brightness_change", 2, 3, payload(value), "brightness") { it.status.deviceInt("brightness") == value }
+                    applyToolBlocking("brightness_change", 2, 3, payload(value)) { status, _ ->
+                        exactInt(status.opt("brightness"))?.takeIf { it in 1..17 }?.let { it == value }
+                    }
                 }
                 "device_display" -> {
                     val height = args.getInt("height"); val distance = args.getInt("distance"); require(height in 1..6 && distance in 1..3)
-                    applyBlocking("display_config", 5, 6, payload(data = JSONObject().put("height", height).put("distance", distance).toString()), "displayConfig") {
-                        it.settings.optJSONObject("displayConfig")?.let { v -> v.deviceInt("height") == height && v.deviceInt("distance") == distance } == true }
+                    applyToolBlocking("display_config", 5, 6, payload(data = JSONObject().put("height", height).put("distance", distance).toString())) { _, settings ->
+                        val display = settings.optJSONObject("displayConfig")
+                        val actualHeight = exactInt(display?.opt("height"))?.takeIf { it in 1..6 }
+                        val actualDistance = exactInt(display?.opt("distance"))?.takeIf { it in 1..3 }
+                        if (actualHeight == null || actualDistance == null) null
+                        else actualHeight == height && actualDistance == distance
+                    }
                 }
                 else -> error("알 수 없는 기기 도구: $name")
             }
-            JSONObject().put("message", message).put("status", state.status).put("settings", state.settings)
         }, completion)
     }
     private fun perform(work: () -> String) {
