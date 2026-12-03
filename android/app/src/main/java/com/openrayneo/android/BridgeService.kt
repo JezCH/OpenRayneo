@@ -349,10 +349,7 @@ internal class BridgeService : Service() {
         checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED &&
         (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0 && offlineGpsEnabled()
-    private fun offlineGpsEnabled(): Boolean = runCatching {
-        val manager = getSystemService(android.location.LocationManager::class.java)
-        manager != null && manager.isLocationEnabled && manager.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)
-    }.getOrDefault(false)
+    private fun offlineGpsEnabled(): Boolean = OfflineRouteLocation.hasEnabledProvider(this)
     private fun selectedNativeProvider(): String? {
         val tmap = runCatching { TmapNativeRouteSettings.read(this) }.getOrElse { return "tmap" }
         if (tmap.enabled) return "tmap"
@@ -422,7 +419,7 @@ internal class BridgeService : Service() {
             "안경 기능 회신: " + nativeNavCapabilityStatus,
             "정확한 위치 권한: " + if (precise) "허용" else "필요",
             "위치 서비스: " + if (locationService) "실행 중" else "앱 화면에서 시작 필요",
-            "GPS: " + if (gps) "켜짐" else "꺼짐",
+            "정밀 위치 공급원: " + if (gps) "활성 · 실제 위치 확보 별도" else "꺼짐 또는 사용 불가",
             "순정 PNG 프로필: " + if (caps?.raster != null) "지원 회신 확인" else "미확인",
             "서비스 준비: 순정 메뉴=" + initialization.readiness(ServiceSurface.EARLY_MENU_START).reason +
                 " · 순정 내비=" + initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).reason +
@@ -512,7 +509,9 @@ internal class BridgeService : Service() {
         nativeStartTestStatus = "실제 출발 GPS 위치 확인 중"
         pending.future = nativeRouteWorker.submit {
             val result = runCatching {
-                val fix = OfflineRouteLocation.current(this)?.takeIf { it.accuracyMeters in 0.0..25.0 }
+                val fix = OfflineRouteLocation.current(this) { detail ->
+                    diagnosticEvent("navigation-location", detail)
+                }?.takeIf { it.accuracyMeters in 0.0..RouteLocationPolicy.MAX_ACCURACY_METERS }
                     ?: throw NativeRouteGpsUnavailable()
                 main.post {
                     if (offlinePreparation === pending) {
@@ -573,7 +572,7 @@ internal class BridgeService : Service() {
                         else -> ""
                     })
                     nativeStartTestStatus = if (it is NativeRouteGpsUnavailable)
-                        "정확한 GPS 위치 미확인 · 실외에서 위치 수신 확인 후 다시 요청하세요"
+                        "정확한 현재 위치 미확인 · 위치 서비스와 수신 환경 확인 후 다시 요청하세요"
                     else if (provider == "tmap") "TMAP 도보 경로 실패 · " +
                         ((it as? TmapWalkingRoute.Failure)?.message ?: "명확한 좌표 또는 앱에서 목적지 선택 필요")
                     else if (provider == "kakao") "카카오 도보 경로 실패 · " +
