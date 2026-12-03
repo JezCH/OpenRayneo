@@ -10,7 +10,7 @@ import org.json.JSONObject
 /** The companion exposes tools and facts; the phone's external Agent owns all response semantics. */
 internal class MobileAgent(private val settings: AppSettings, private val repository: ConversationRepository,
     private val continuity: ChatContinuity,
-    private val ordinaryContext: (String) -> (() -> JSONObject?)?,
+    private val ordinaryContext: (String) -> (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)?,
     private val restored: (String, String, JSONObject) -> Unit, private val changed: () -> Unit,
     private val tool: SelectedToolExecutor,
     private val finalAnswer: (String, String) -> Unit) {

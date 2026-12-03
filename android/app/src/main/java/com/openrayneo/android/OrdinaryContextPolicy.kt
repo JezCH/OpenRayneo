@@ -16,6 +16,13 @@ internal object OrdinaryContextPolicy {
         fun allows(wearable: Boolean) = enabled && (!wearable || glasses)
     }
 
+    /** A per-request snapshot, not a renewed grant. A revoked or unreadable
+     * scope must never widen or resurrect the already prepared attachment. */
+    class Prepared<T>(private val payload: T, private val allowed: () -> Boolean) {
+        fun isCurrent(): Boolean = runCatching(allowed).getOrDefault(false)
+        fun current(): T? = payload.takeIf { isCurrent() }
+    }
+
     fun hash(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
 

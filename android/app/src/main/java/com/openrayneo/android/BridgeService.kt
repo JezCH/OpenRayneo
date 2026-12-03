@@ -4090,13 +4090,21 @@ internal class BridgeService : Service() {
             pendingAnswers.remove(source); dispatch(GlassesEvent.CancelAnswer(source)); throw error
         }
     }
-    private fun ordinaryContextProvider(question: String, wearable: Boolean): (() -> JSONObject?)? {
+    private fun ordinaryContextProvider(question: String, wearable: Boolean): (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? {
         if (destroyed || migration.state.busy || question.isBlank() || question.length > 2000) return null
         val store = OrdinaryContextStore(this)
         val grant = runCatching { store.read() }.getOrNull() ?: return null
         if (!grant.allows(wearable)) return null
+        val target = runCatching { memoryConsentTarget() }.getOrNull() ?: return null
         val repository = conversations.repository
-        return { store.prepare(grant, question, wearable, repository) }
+        return {
+            store.prepare(grant, question, wearable, repository) {
+                !destroyed && !migration.state.busy && runCatching {
+                    val current = memoryConsentTarget()
+                    current == target && current.receiver === target.receiver
+                }.getOrDefault(false)
+            }
+        }
     }
     private fun questionMemorySnapshot(topicId: String?): List<ConversationRecord> {
         val snapshot = conversations.repository.referenceSnapshot()
