@@ -138,11 +138,13 @@ internal object ToolCatalogIndex {
         Entry("navigation_status", ToolSchemaScope.Group.DEVICE, aliases = listOf(
             "내비상태", "내비게이션상태", "길안내상태", "경로상태", "navigationstatus", "navstatus"
         )),
-        Entry("native_navigation_start", ToolSchemaScope.Group.DEVICE, aliases = listOf(
-            "내비시작", "내비켜", "내비안내", "길안내시작", "경로안내", "안내시작", "navigateto",
-            "startnavigation", "navigationstart"
-        ), subjects = listOf("내비", "네비", "길안내", "경로", "navigation"),
-            verbs = listOf("시작", "켜", "안내", "start", "go")),
+        Entry("native_navigation_start", ToolSchemaScope.Group.DEVICE,
+            aliases = listOf(
+                "내비시작", "내비켜", "내비안내", "길안내시작", "경로안내", "안내시작", "navigateto",
+                "startnavigation", "navigationstart"
+            ).plus(NavigationIntentPolicy.commandForms()).distinct(),
+            subjects = listOf("내비", "네비", "길안내", "길안해", "경로", "도보", "걸어서", "데려다", "가는길", "navigation"),
+            verbs = listOf("시작", "켜", "안내", "찾아", "데려", "start", "go")),
         Entry("stop_navigation_mirroring", ToolSchemaScope.Group.DEVICE, aliases = listOf(
             "내비중지", "내비꺼", "추종중지", "안내중지", "stopnavigation", "stopmirroring"
         ), subjects = listOf("내비", "네비", "추종", "길안내", "안내", "mirroring"),

@@ -225,4 +225,145 @@ class ToolSchemaAdmissionTest {
             server.shutdown()
         }
     }
+
+    /**
+     * 2026-12-04 nav utterance slice: the spoken variants that used to select CORE only. The plan has
+     * to admit the navigation start, keep the device group (so a status read is still possible) and
+     * stay inside the same free-minute budget as any other request.
+     */
+    @Test fun navigationVariantsAdmitTheStartToolWithoutWideningTheBudget() {
+        val variants = listOf(
+            "버거킹청라점까지도보로길안해줘.",
+            "도보로 길안해줘",
+            "강남역으로 걸어서 안내해줘",
+            "강남역 데려다줘",
+            "집까지 가는 길 찾아줘"
+        )
+        val core = estimator.estimateTokens(prompt(ToolSchemaScope.CORE))
+        for (utterance in variants) {
+            val plan = ToolCatalogIndex.plan(utterance)
+            assertEquals(utterance, "core+device 6/28", plan.signature)
+            assertTrue(utterance, "native_navigation_start" in plan.admitted)
+            assertTrue(utterance, plan.names.containsAll(ToolSchemaScope.CORE))
+            // One request carries the prefix twice, plus the answer; 8,000 tokens is the minute limit.
+            val tokens = estimator.estimateTokens(prompt(plan.names))
+            assertTrue("$utterance tokens=$tokens core=$core", tokens <= core + 400)
+            assertTrue("$utterance roundTrip=${2 * (tokens + 512)}", 2 * (tokens + 512) < 8_000)
+            // The schema the model is shown is the real one; a missing destination is a valid schema
+            // shape (the tool answers with what is missing), so only the field has to be there.
+            val schema = requireNotNull(ToolSchemaScope.schema("native_navigation_start"))
+            assertTrue(schema.getJSONObject("parameters").getJSONObject("properties").has("destination"))
+        }
+        // The utterance that used to be the only navigation wording still plans the same way.
+        assertTrue(ToolCatalogIndex.plan("길안내 해봐").admitted.contains("native_navigation_start"))
+    }
+
+    /**
+     * The whole contract end to end: the expanded utterance chooses the plan, the model's proposal is
+     * decoded against the same utterance, the local approval marks it, and the executor's real result
+     * - not the model's wording - is what the answer carries.
+     */
+    @Test fun navigationVariantReachesTheToolWithItsOwnPlaceAndRealReceipt() {
+        val server = MockWebServer()
+        fun response(content: String) = MockResponse().setBody(JSONObject().put("model", "test-model").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop").put("message", JSONObject().put("content", content)))).toString())
+        server.enqueue(response("""{"tool":"native_navigation_start","arguments":{"destination":"버거킹 청라점"}}"""))
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val answer = AtomicReference<DirectModelInference.Answer>()
+            val seen = AtomicReference<org.json.JSONObject>()
+            val question = "버거킹 청라점까지 도보로 길안해줘"
+            inference.submit("nav-1", profile, question, "", null, null, { true },
+                toolExecutor = { name, args, allowed, completion ->
+                    assertEquals("native_navigation_start", name)
+                    assertTrue(allowed())
+                    seen.set(args)
+                    completion(Result.success(JSONObject()
+                        .put("status", "버거킹 청라점까지 안내를 시작합니다")
+                        .put("acceptedNewRoute", true)))
+                    val cancel: () -> Unit = {}
+                    cancel
+                }) { answer.set(it.getOrNull()); done.countDown() }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            val sent = requireNotNull(seen.get())
+            // The place is the one the user said, and the local gate marked the call as the current
+            // utterance's own request. Nothing about the model's wording is trusted.
+            assertEquals("버거킹 청라점", sent.getString("destination"))
+            assertTrue(sent.optBoolean(SelectedToolApproval.INTERNAL_KEY))
+            // The answer is the executor's result, and the turn counts as a real tool turn.
+            assertEquals("버거킹 청라점까지 안내를 시작합니다", answer.get()?.text)
+            assertTrue(answer.get()?.usedTools == true)
+            assertTrue(answer.get()?.navigationPending == true)
+            assertTrue(answer.get()?.route.orEmpty().contains("tools=core+device 6/28"))
+            // One request only: starting navigation owns the next display instead of another answer.
+            val first = systemOf(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
+            assertTrue(first.contains("\"name\":\"native_navigation_start\""))
+            assertNull(server.takeRequest(1, TimeUnit.SECONDS))
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
+
+    /**
+     * The receipt side of the same defect: when the model answers an explicit start in words and no
+     * navigation tool ran, the answer has to say that nothing started. "알겠습니다" must never be
+     * read as a route that exists.
+     */
+    @Test fun plainAnswerToAnExplicitStartSaysNothingStarted() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody(JSONObject().put("model", "test-model").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop").put("message",
+                JSONObject().put("content", "강남역까지 도보로 안내하겠습니다")))).toString()))
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val answer = AtomicReference<DirectModelInference.Answer>()
+            inference.submit("nav-2", profile, "강남역으로 걸어서 안내해줘", "", null, null, { true }) { result ->
+                answer.set(result.getOrNull()); done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            val text = answer.get()?.text.orEmpty()
+            assertTrue(text, text.startsWith("안경 길 안내는 시작되지 않았습니다 · 목적지: 강남역"))
+            assertTrue(text, text.contains("AI 설명: 강남역까지 도보로 안내하겠습니다"))
+            assertEquals(false, answer.get()?.usedTools)
+            assertEquals(false, answer.get()?.navigationPending)
+            // An ordinary answer keeps its own wording: the notice is only for a stated start.
+            server.enqueue(MockResponse().setBody(JSONObject().put("model", "test-model").put("choices",
+                org.json.JSONArray().put(JSONObject().put("finish_reason", "stop").put("message",
+                    JSONObject().put("content", "지금은 24도입니다")))).toString()))
+            val second = CountDownLatch(1)
+            val other = AtomicReference<DirectModelInference.Answer>()
+            inference.submit("nav-3", profile, "지금 날씨 어때?", "", null, null, { true }) { result ->
+                other.set(result.getOrNull()); second.countDown()
+            }
+            assertTrue(second.await(10, TimeUnit.SECONDS))
+            assertEquals("지금은 24도입니다", other.get()?.text)
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
+
+    /** A proposal for a place the user did not say, or for a negated request, is never decoded. */
+    @Test fun navigationProposalMustUseTheCurrentUtterance() {
+        val plan = ToolCatalogIndex.plan("강남역으로 걸어서 안내해줘")
+        val own = """{"tool":"native_navigation_start","arguments":{"destination":"강남역"}}"""
+        assertEquals("강남역", SelectedModelToolTransport.decode(own, "강남역으로 걸어서 안내해줘", plan.admitted).call?.arguments?.getString("destination"))
+        val elsewhere = """{"tool":"native_navigation_start","arguments":{"destination":"서울역"}}"""
+        assertTrue(runCatching { SelectedModelToolTransport.decode(elsewhere, "강남역으로 걸어서 안내해줘", plan.admitted) }.isFailure)
+        assertTrue(runCatching { SelectedModelToolTransport.decode(own, "강남역으로 걸어서 안내하지 마", plan.admitted) }.isFailure)
+        // The widened utterance also passes the same gate, so the slice did not only change a cue.
+        assertNotNull(SelectedModelToolTransport.decode(
+            """{"tool":"native_navigation_start","arguments":{"destination":"버거킹청라점"}}""",
+            "버거킹청라점까지도보로길안해줘",
+            ToolCatalogIndex.plan("버거킹청라점까지도보로길안해줘").admitted).call)
+    }
 }

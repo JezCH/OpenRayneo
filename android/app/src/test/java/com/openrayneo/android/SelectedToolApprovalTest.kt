@@ -31,4 +31,36 @@ class SelectedToolApprovalTest {
         assertFalse(SelectedToolApproval.authorizes("native_navigation_start", "안녕", args))
         assertFalse(SelectedToolApproval.authorizes("native_navigation_start", "버거킹 청라점으로 길안내해줘", JSONObject().put("destination", "서울역")))
     }
+
+    /**
+     * The spoken variants from v1886 pass the same gate as the spaced wording, and only with the place
+     * the current utterance states (2026-12-04 nav utterance slice).
+     */
+    @Test fun navigationApprovalFollowsTheAsrVariantAndItsOwnPlace() {
+        val cases = listOf(
+            "버거킹청라점까지도보로길안해줘" to "버거킹청라점",
+            "강남역으로 걸어서 안내해줘" to "강남역",
+            "강남역 데려다줘" to "강남역",
+            "집까지 가는 길 찾아줘" to "집"
+        )
+        for ((question, destination) in cases) {
+            val args = JSONObject().put("destination", destination)
+            assertTrue(question, SelectedToolApproval.authorizes("native_navigation_start", question, args))
+            val authorized = SelectedToolApproval.authorizedArguments("native_navigation_start", question, args)
+            assertTrue(question, authorized.optBoolean(SelectedToolApproval.INTERNAL_KEY))
+            assertEquals(question, destination, authorized.getString("destination"))
+            // An explicit start of the user's own utterance skips the repeated review prompt.
+            assertFalse(question, SelectedToolApproval.requiresReview("native_navigation_start", true, true))
+            // A place the user did not say in this utterance is never authorized.
+            assertFalse(question, SelectedToolApproval.authorizes("native_navigation_start", question,
+                JSONObject().put("destination", "서울역")))
+        }
+        val before = JSONObject().put("destination", "강남역")
+            .put(SelectedToolApproval.INTERNAL_KEY, true)
+        for (question in listOf("강남역으로 걸어서 안내하지 마", "강남역으로 걸어서 안내해줘라고 말했어",
+                "네비 상태 알려줘", "대중교통으로 강남역까지 안내해줘")) {
+            val args = SelectedToolApproval.authorizedArguments("native_navigation_start", question, before)
+            assertFalse(question, args.has(SelectedToolApproval.INTERNAL_KEY))
+        }
+    }
 }
