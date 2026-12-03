@@ -80,6 +80,11 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // Keep the same composer location during normal connection/request changes.
     // Small/large-font viewports scroll instead of reserving a fixed tall composer.
     val scrollWorkspace = constrained
+    // In an empty, unconfigured workspace at large text sizes, keep the
+    // editable draft next to the connection action, before secondary guidance.
+    // Existing conversations and approvals retain their original reading order.
+    val compactSetup = scrollWorkspace && !configured && (mobile || model.aiLegacy) &&
+        !running && question.isBlank() && history.isEmpty() && !hasWorkQueue
     val phase = opticalAiPhase(s.available, pendingHere > 0, running, inputReady, answer.isNotBlank())
     val statusDetail = if (mobile && configured && question.isBlank() && !running) model.aiStatus else status
     val destinationLabel = if (!mobile) "컴퓨터 Codex" else if (model.aiLegacy) "로컬 Agent" else AiModelSelection.label(model.config)
@@ -247,14 +252,17 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val composerInteraction = remember { MutableInteractionSource() }
     val composerFocused by composerInteraction.collectIsFocusedAsState()
     val assistantComposer: @Composable () -> Unit = {
-        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        // A fixed composer is a single dock, not a floating card nested above
+        // navigation. The input itself keeps its explicit focus/control edge.
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = if (scrollWorkspace) MaterialTheme.shapes.medium else androidx.compose.ui.graphics.RectangleShape) {
             Column(
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
+            if (!scrollWorkspace) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 val modeControl: @Composable () -> Unit = {
@@ -426,9 +434,11 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             modifier = Modifier.fillMaxWidth()) {
                             Text(if (mobile) "AI 연결 설정" else "컴퓨터 연결 설정")
                         }
-                        if (statusDetail.isNotBlank()) Note(statusDetail)
-                        Note(if (mobile) "모델을 연결하기 전에도 질문을 작성할 수 있습니다."
-                            else "Codex 연결 후 PC 작업을 보낼 수 있습니다.")
+                        if (!compactSetup) {
+                            if (statusDetail.isNotBlank()) Note(statusDetail)
+                            Note(if (mobile) "모델을 연결하기 전에도 질문을 작성할 수 있습니다."
+                                else "Codex 연결 후 PC 작업을 보낼 수 있습니다.")
+                        }
                     }
                 }
             else if (mobile && !model.aiReady && !running)
@@ -466,6 +476,16 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                     }
                 }
+            if (compactSetup) {
+                item(key = "assistant-composer") { assistantComposer() }
+                item(key = "assistant-setup-detail") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (statusDetail.isNotBlank()) Note(statusDetail)
+                        Note(if (mobile) "모델을 연결하기 전에도 질문을 작성할 수 있습니다."
+                            else "Codex 연결 후 PC 작업을 보낼 수 있습니다.")
+                    }
+                }
+            }
             if (AppUpdate.supported && mobile) item(key = "external-hud") {
                 FeatureLink("외부 AI 답변 표시", "공유·붙여넣기 · 추가 AI 요청 없음", Icons.Outlined.Visibility) { configure("external-hud") }
             }
@@ -554,7 +574,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                     }
                 }
-            if (scrollWorkspace) item(key = "assistant-composer") { assistantComposer() }
+            if (scrollWorkspace && !compactSetup) item(key = "assistant-composer") { assistantComposer() }
             item(key = "conversation-end") { Spacer(Modifier.height(1.dp)) }
         }
         if (!scrollWorkspace) assistantComposer()
