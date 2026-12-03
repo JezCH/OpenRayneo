@@ -311,6 +311,7 @@ Launcher `0x0f`：type 1/4 查询 general status/settings，2/3 状态变更，5
 Dashboard `data` 内容与布局分开：`dashboard_update` 只序列化 `{simple_mode,widgets}`，不补造 widgets_data 写入。
 组件线值 weather1/todo2/schedule3/stock4/email5/worldClock6；simple_mode0/1/2。
 城市/股票/邮箱/时钟身份随各自完整 `*_update` 内容发送；`payload.value` 为结果0成功/1无新数据/2网络错/3服务错/4未授权。
+Android 详细天气只用当前定位一张卡：`widgets_data.weather.location_ids` 非空时复用其中首个已注册 ID（已证实的显示路径），为空时以本应用固定 ID `current` 注册，发送后重新读取 ID 向量确认卡片是否被采用；不提供城市搜索/绑定。
 删除天气组件仅移除布局并停本地刷新，未恢复“空列表清除最后城市”的固件合同。
 `glass_preview` type24 是入站页面报告，不是控制/截图；data 的 `scence` 优先于 scene，原索引需按场景转换。
 
