@@ -1,13 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
@@ -43,11 +56,14 @@ internal fun ModelSelectionScreen(model: AppModel) {
         key = profile?.key.orEmpty()
         editId = id
     }
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        OpticalPanel {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OpticalHeroPanel {
             Text("현재 선택한 모델", style = MaterialTheme.typography.labelLarge)
             Text(AiModelSelection.label(config), style = MaterialTheme.typography.headlineSmall)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            // Use the actual model status, not a simulated readiness lamp.
             Text(selectedAiStatus(model).label, style = MaterialTheme.typography.titleSmall)
             AiModelSelection.direct(config)?.let { Note("선택 모델: " + it.model) }
             Note(model.aiStatus)
@@ -63,12 +79,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
             if (!model.aiSwitchAllowed) Note("진행 중인 기록·번역·AI 작업을 마치면 모델을 변경할 수 있습니다.")
         }
         SectionLabel("연결 방식")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("subscription" to "ChatGPT 구독", "api" to "API 모델", "compatibility" to "기존·제조사").forEach { (id, title) ->
-                FilterChip(selected = category == id, onClick = { category = id }, label = { Text(title) },
-                    modifier = Modifier.heightIn(min = 48.dp))
-            }
-        }
+        ModelCategorySelector(category = category, onCategory = { category = it })
         val info = model.subscriptionInfo
         val plan = profiles.firstOrNull { it.id == AiModelSelection.CHATGPT_PLAN }
         if (model.subscriptionBusy && category != "subscription") {
@@ -191,4 +202,53 @@ internal fun ModelSelectionScreen(model: AppModel) {
         text = { Text("저장된 기존 DSH Go 및 요약 모델 설정을 사용합니다. 두 경로가 동일한 모델이라는 보장은 없습니다.") },
         confirmButton = { TextButton(onClick = { legacy = false; model.selectAiModel(AiModelSelection.LEGACY) }, enabled = model.aiSwitchAllowed) { Text("변경") } },
         dismissButton = { TextButton(onClick = { legacy = false }) { Text("취소") } })
+}
+
+/** A single instrument selector: browsing is not authentication or model selection. */
+@Composable
+private fun ModelCategorySelector(category: String, onCategory: (String) -> Unit) {
+    val categories = listOf("subscription" to "ChatGPT 구독", "api" to "API 모델", "compatibility" to "기존·제조사")
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.3f
+        if (stacked) {
+            Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                categories.forEach { (id, title) ->
+                    ModelCategorySegment(title, category == id, Modifier.fillMaxWidth()) { onCategory(id) }
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                categories.forEach { (id, title) ->
+                    ModelCategorySegment(title, category == id, Modifier.weight(1f)) { onCategory(id) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelCategorySegment(title: String, selected: Boolean, modifier: Modifier, click: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val boundary = if (focused || selected) colors.primary else colors.outline
+    Column(
+        modifier.heightIn(min = 56.dp).clip(OpticalControlShape)
+            .background(if (pressed || selected) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
+            .border(if (focused) 2.dp else 1.dp, boundary, OpticalControlShape)
+            .selectable(selected = selected, interactionSource = interaction,
+                indication = androidx.compose.foundation.LocalIndication.current, role = Role.Tab, onClick = click)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(Modifier.width(20.dp).height(2.dp)
+            .background(if (selected) colors.primary else Color.Transparent))
+        Spacer(Modifier.height(5.dp))
+        Text(title, color = if (selected) colors.primary else colors.onSurface,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
 }
