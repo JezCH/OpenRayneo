@@ -26,6 +26,7 @@ internal class GlassesVoiceTransport(
     // Native assistant controls have no wake identity on several wire types.
     // Retire the local ticket at a real turn boundary before queued bytes leave SPP.
     private val nativeWrites = DisplayWriteFence()
+    private val lifeWrites = LifeLogWriteFence()
     private var nativeCode = 0
     private var sequence = 0x7100
     private var lifeTask: String? = null
@@ -50,6 +51,7 @@ internal class GlassesVoiceTransport(
     fun start(next: ConversationSource) {
         check(source == null || source == next) { "먼저 기존 오디오 기능을 종료하세요" }
         if (next == ConversationSource.NATIVE) check(nativeActive && nativeCode in 1..6) { "먼저 깨우기 명령어(Hey RayNeo 등)로 안경을 깨우고 자동 응답을 켜세요" }
+        if (source != next) lifeWrites.captureChanged()
         source = next
         when (next) {
             ConversationSource.NATIVE -> {
@@ -63,6 +65,7 @@ internal class GlassesVoiceTransport(
     }
     fun stop() {
         val previous = source; source = null; lifeTask = null
+        lifeWrites.captureChanged()
         if (previous == ConversationSource.NATIVE) {
             nativeWrites.invalidateSession()
             // A real type8 already ended the peer page. Do not enqueue a
@@ -81,7 +84,7 @@ internal class GlassesVoiceTransport(
         resetNavigationExit()
         nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null
     }
-    fun disconnected() { nativeWrites.invalidateSession(); resetNavigationExit(); source = null; nativeActive = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null }
+    fun disconnected() { lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; nativeActive = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null }
     fun receive(frame: ProtocolCodec.Frame) {
         if (frame.protocol == 0x0f) {
             val message = ProtocolCodec.message(frame.payload); val body = message.json?.let(::JSONObject) ?: return
@@ -129,10 +132,13 @@ internal class GlassesVoiceTransport(
                 }
             }
             161 -> if (source == ConversationSource.ALWAYS_ON && lifeTask == null) {
+                lifeWrites.roundChanged()
                 val id = UUID.randomUUID().toString().lowercase(); lifeTask = id
+                val round = lifeWrites.round()
                 beginRound()
+                if (!round.current()) return
                 send(0x0d, 162, JSONObject().put("taskId", id).put("idleTimeoutSec", 300))
-                send(0x0d, 168, JSONObject().put("inRealtimePage", false))
+                if (round.current()) send(0x0d, 168, JSONObject().put("inRealtimePage", false))
             }
             163 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null) {
                 val task = body.optString("taskId")
@@ -146,7 +152,8 @@ internal class GlassesVoiceTransport(
                 }
                 repeat(count) { index -> audio(bytes.copyOfRange(index * 240, (index + 1) * 240)) }
             }
-            165 -> if (source == ConversationSource.ALWAYS_ON && (body.optString("taskId").isBlank() || body.optString("taskId") == lifeTask)) {
+            165 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null && (body.optString("taskId").isBlank() || body.optString("taskId") == lifeTask)) {
+                lifeWrites.roundChanged()
                 lifeTask = null; endRound(false)
             }
         }
@@ -202,13 +209,18 @@ internal class GlassesVoiceTransport(
     }
     private fun send(protocol: Int, type: Int, body: JSONObject, completed: ((Boolean) -> Unit)? = null) {
         val control = !(protocol == 0x0d && type == 5 && !body.optBoolean("final"))
-        // Scope this change to native assistant messages only. LifeLog switch
-        // and round controls retain their existing delivery/stop contract.
-        val current = if (protocol == 0x0d && type in setOf(2, 4, 5, 7, 9, 12, 32))
+        val life = when {
+            protocol == 0x0f && type == 20 && body.optString("cmd") == "life_log_switch" ->
+                lifeWrites.switch(start = body.optJSONObject("payload")?.optInt("value") == 1)
+            protocol == 0x0d && type in setOf(162, 168) -> lifeWrites.round()
+            else -> null
+        }
+        val current = life?.current ?: if (protocol == 0x0d && type in setOf(2, 4, 5, 7, 9, 12, 32))
             nativeWrites.ticket(content = !control) else { { true } }
+        val beforeWrite = life?.beforeWrite ?: current
         val meta = "0x${protocol.toString(16)} type=$type rc=${body.optInt("rc", -1)}"
         if (control) { trace("음성 이벤트 송신 $meta"); diagnostic("tx $meta") }
-        try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, body.toString()), current) { result ->
+        try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, body.toString()), beforeWrite) { result ->
             if (!current()) {
                 if (control) diagnostic("write $meta superseded")
                 return@write
