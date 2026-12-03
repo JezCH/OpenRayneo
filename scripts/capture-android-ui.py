@@ -276,6 +276,7 @@ def check_clock_task(root, size, scale, out, case):
         tap_node(node)
         _, root = tree()
         assert selected_label(root, "3분"), "preset selection not observed"
+        _, root = seek_label(root, "03:00", size, direction=-1)
         _, root = seek_label(root, "설정할 시간: 3분 0초", size)
         save_check(out, case + "-clock-preset", tree()[0])
         if scale == 1.0:
@@ -307,6 +308,7 @@ def check_clock_task(root, size, scale, out, case):
             adb("shell", "input", "keyevent", "4")
             time.sleep(.7)
             _, root = tree()
+            _, root = seek_label(root, "03:45", size, direction=-1)
             _, root = seek_label(root, "설정할 시간: 3분 45초", size)
             save_check(out, case + "-clock-numeric-retained", tree()[0])
         node, root = seek_label(root, "타이머 시작", size)
@@ -464,6 +466,94 @@ def selected_label(root, token):
                 return True
             current = parents.get(current)
     return False
+
+def assert_disabled_action(root, token, size):
+    parents = {child: parent for parent in root.iter() for child in parent}
+    matches = matching_nodes(root, token)
+    assert matches, "disabled action not visible: " + token
+    for node in matches:
+        current = node
+        while current is not None and current.get("package") == PACKAGE:
+            if current.get("enabled") == "false":
+                assert visible_exact_action(root, token, size) is None, "disabled action still clickable: " + token
+                return
+            current = parents.get(current)
+    raise AssertionError("action not demonstrably disabled: " + token)
+
+def check_optical_device(root, size, out, case):
+    # The fresh emulator has no paired glasses or readback. Never tap a
+    # device command, forge a reported value, or infer physical HUD success.
+    enter_tab("기기")
+    _, root = tree()
+    node, _ = seek_exact_action(root, "안경 설정", size, steps=24)
+    tap_node(node)
+    try:
+        _, root = tree()
+        _, root = seek_label(root, "현재 안경 설정을 확인할 수 없습니다.", size, steps=24)
+        _, root = seek_label(root, "안경 설정 다시 읽기", size, steps=24)
+        assert_disabled_action(root, "안경 설정 다시 읽기", size)
+        assert not matching_nodes(root, "밝기 적용"), "unreported device adjustment exposed"
+        save_check(out, case + "-optical-device-disconnected", tree()[0])
+        return {"disconnected_read_disabled": True, "no_unreported_brightness_control_visible": True}
+    finally:
+        back_to_root(out, case, "optical-device")
+
+def visible_status_filter(root, title, size):
+    # Match only an actual labelled radio action. Ordinary status rows can
+    # contain the same wording, but cannot satisfy this role/selection check.
+    parents = {child: parent for parent in root.iter() for child in parent}
+    width, _ = map(int, size.split("x"))
+    for node in root.iter("node"):
+        if node.get("package") != PACKAGE:
+            continue
+        fields = (node.get("text", ""), node.get("content-desc", ""))
+        if not any(value.split("\n", 1)[0].split(", ", 1)[0] == title for value in fields):
+            continue
+        current = node
+        while current is not None and current.get("package") == PACKAGE:
+            if current.get("class") == "android.widget.RadioButton" and current.get("clickable") == "true" and current.get("enabled") == "true":
+                x1, y1, x2, y2 = bounds(current)
+                if x2-x1 >= width*.08 and y2-y1 >= width*.06:
+                    return current
+            current = parents.get(current)
+    return None
+
+def seek_status_filter(root, title, size, direction):
+    # Prefer the current viewport; reverse the search when a large-font
+    # reflow or restored LazyColumn offset puts the filter above it.
+    for step_direction in (direction, -direction):
+        for _ in range(24):
+            node = visible_status_filter(root, title, size)
+            if node is not None:
+                return node, root
+            scroll_content(root, size, step_direction)
+            _, root = tree()
+    raise RuntimeError("visible radio filter not reachable: " + title)
+
+def check_optical_system(root, size, out, case):
+    entry = matching_nodes(root, "시스템 현황 열기")
+    assert entry, "global status strip missing"
+    tap_node(entry[0])
+    try:
+        _, root = tree()
+        _, root = seek_label(root, "현재 시스템 상태", size, steps=24)
+        save_check(out, case + "-optical-status-initial", tree()[0])
+        for label, suffix, direction in (("전체", "all", -1), ("작동 중", "active", 1),
+                                         ("확인 필요", "attention", 1), ("전체", "restored", -1)):
+            node, root = seek_status_filter(root, label, size, direction)
+            tap_node(node)
+            _, root = tree()
+            node, root = seek_status_filter(root, label, size, -1)
+            assert node.get("selected") == "true" or node.get("checked") == "true", "filter selection not observed: " + label
+            for other in ("전체", "작동 중", "확인 필요"):
+                if other != label:
+                    candidate = visible_status_filter(root, other, size)
+                    if candidate is not None:
+                        assert candidate.get("selected") != "true" and candidate.get("checked") != "true", "two visible filters selected"
+            save_check(out, case + "-optical-status-" + suffix, tree()[0])
+        return {"filter_selection": True, "all_restored": True}
+    finally:
+        back_to_root(out, case, "optical-status")
 
 def check_settings_tasks(root, size, out, case):
     gear = [n for n in root.iter("node") if n.get("package") == PACKAGE
@@ -691,6 +781,7 @@ def main():
     p.add_argument("--daily-tools", action="store_true", help="exercise integrated daily tool workflows without device commands")
     p.add_argument("--clock-ux", action="store_true", help="check actual timer preparation and disconnected guard")
     p.add_argument("--caption-ux", action="store_true", help="verify three direct caption entry modes without capture")
+    p.add_argument("--optical-controls", action="store_true", help="verify actual system filters and disconnected device read guard")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
@@ -827,6 +918,21 @@ def main():
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                             raw, _ = tree()
                             save_check(a.out, case + "-" + check + "-failure", raw)
+                if a.optical_controls and index == 4:
+                    for check, run in (("optical-device", check_optical_device), ("optical-status", check_optical_system)):
+                        try:
+                            _, root = tree()
+                            result = run(root, size, a.out, case)
+                            checks.append({"case": case, "check": check, "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                            try:
+                                back_to_root(a.out, case, check + "-failure")
+                            except (AssertionError, RuntimeError, subprocess.SubprocessError) as recovery:
+                                print("OPTICAL_RECOVERY_FAILURE " + str(recovery), flush=True)
     finally:
         (a.out / "manifest.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
         (a.out / "interaction-checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
@@ -840,6 +946,7 @@ def main():
     expected_checks = (11 if a.task_first else 6) + (3 if a.ai_edit else 0) + (2 if a.settings_ux else 0) + (4 if a.daily_tools else 0)
     expected_checks += 2 if a.clock_ux else 0
     expected_checks += 2 if a.caption_ux else 0
+    expected_checks += 6 if a.optical_controls else 0
     assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 

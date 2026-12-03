@@ -3,14 +3,28 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GlassesSettingsScreen(model: AppModel) {
     val snapshot = model.state.deviceSettings
@@ -18,18 +32,17 @@ internal fun GlassesSettingsScreen(model: AppModel) {
     val editable = connected && snapshot.loaded && !snapshot.busy
     val status = snapshot.status
     val settings = snapshot.settings
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        OpticalPanel {
-            Text("안경 설정", style = MaterialTheme.typography.headlineSmall)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        OpticalHeroPanel {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                OpticalCommandGlyph(OpticalCommand.TUNE, MaterialTheme.colorScheme.primary, Modifier.size(28.dp))
+                Text("안경 설정", style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f).semantics { heading() })
+            }
             val connection = deviceConnectionStatus(model.state)
-            Text(connection.label, style = MaterialTheme.typography.titleMedium,
-                color = when (connection.phase) {
-                    SystemStatusPolicy.Phase.ERROR -> MaterialTheme.colorScheme.error
-                    SystemStatusPolicy.Phase.BLOCKED -> MaterialTheme.colorScheme.tertiary
-                    SystemStatusPolicy.Phase.READY -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                })
+            OpticalStateLine(connection.label, statusTone(connection.phase))
             Note(if (connected) snapshot.notice else "현재 안경 설정을 확인할 수 없습니다. 먼저 기기 탭에서 연결을 완료하세요.")
             if (snapshot.loaded) Note("기기 보고값 · " + snapshot.readback.label)
             if (snapshot.loaded && (!connected || snapshot.readback != DeviceReadback.VERIFIED))
@@ -65,7 +78,7 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var value by remember(current) { mutableIntStateOf(current) }
                 SettingsSection("표시 밝기") {
                     SettingsValue("밝기", value.toString(), current.toString())
-                    Slider(value.toFloat(), { value = it.toInt() }, valueRange = 1f..17f, steps = 15, enabled = editable)
+                    SettingsRange(value, 1, 17, 15, editable) { value = it }
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.brightness(value) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("밝기 적용") }
                     status.deviceFlag("automaticBrightness")?.let { Note("자동 밝기: ${if (it) "켜짐" else "꺼짐"}") }
                 }
@@ -78,9 +91,9 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var distance by remember(currentDistance) { mutableIntStateOf(currentDistance) }
                 SettingsSection("화면 위치") {
                     SettingsValue("높이", height.toString(), currentHeight.toString())
-                    Slider(height.toFloat(), { height = it.toInt() }, valueRange = 1f..6f, steps = 4, enabled = editable)
+                    SettingsRange(height, 1, 6, 4, editable) { height = it }
                     SettingsValue("거리", distance.toString(), currentDistance.toString())
-                    Slider(distance.toFloat(), { distance = it.toInt() }, valueRange = 1f..3f, steps = 1, enabled = editable)
+                    SettingsRange(distance, 1, 3, 1, editable) { distance = it }
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.display(height, distance) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("화면 위치 적용") }
                 }
             }
@@ -100,7 +113,7 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                     SettingsSection("깨우기 방식") {
                         SettingsToggle("고개 들면 화면 켜기", enabled, editable, reported = current) { enabled = it }
                         SettingsValue("고개 드는 각도", "$angle°", "$currentAngle°")
-                        Slider(angle.toFloat(), { angle = it.toInt() }, valueRange = 0f..90f, enabled = editable)
+                        SettingsRange(angle, 0, 90, 0, editable, unit = "°") { angle = it }
                         SettingsChoice("다이얼 화면 끄기 애니메이션", crown, listOf(0 to "꺼짐", 1 to "자이로스코프", 2 to "콕 찌르기", 3 to "구슬"), editable, reported = currentCrown) { crown = it }
                         ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(enabled, angle, crown) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("깨우기 설정 적용") }
                     }
@@ -138,7 +151,12 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                     else "현재 안경이 보고한 시스템 언어에 한국어가 없습니다. 앱 화면·한국어 자막·질문과는 별개입니다. 미지원 언어를 강제 전송하지 않습니다.")
                     SettingsValue("시스템 언어", KoreanLanguage.deviceLanguageLabel(language),
                         KoreanLanguage.deviceLanguageLabel(settings.optString("currentLang")))
-                    choices.forEach { option -> FilterChip(language == option, { language = option }, label = { Text(KoreanLanguage.deviceLanguageLabel(option)) }, enabled = editable) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        choices.forEach { option -> FilterChip(language == option, { language = option },
+                            label = { Text(KoreanLanguage.deviceLanguageLabel(option)) },
+                            enabled = editable, modifier = Modifier.heightIn(min = 48.dp)) }
+                    }
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.language(language) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("언어 적용") }
                 }
             }
@@ -221,28 +239,40 @@ private fun SettingsValue(title: String, draft: String, reported: String) {
     Text(title, style = MaterialTheme.typography.titleSmall)
     OpticalQuickPair(first = { field ->
         Column(field, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Note("편집값")
-            Text(draft, style = MaterialTheme.typography.headlineSmall,
+            Text("편집값", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(draft, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
                 color = if (draft != reported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
         }
     }, second = { field ->
         Column(field, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Note("기기 보고값")
-            Text(reported, style = MaterialTheme.typography.titleMedium)
+            Text("기기 보고값", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(reported, style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     })
-    if (draft != reported) Note("편집값과 다름 · 적용 후 기기 응답을 확인하세요.")
+    if (draft != reported) OpticalStateLine("미적용 편집값 · 적용 후 기기 응답 확인", OpticalStatusTone.ACTION)
 }
 
 @Composable
 private fun SettingsToggle(title: String, value: Boolean, enabled: Boolean, reported: Boolean?, update: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(OpticalControlShape)
+        .then(if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
+        .toggleable(value = value, enabled = enabled, role = Role.Switch,
+            interactionSource = interaction, indication = LocalIndication.current, onValueChange = update)
+        .padding(vertical = 8.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
+            Text("편집값 · " + if (value) "켜짐" else "꺼짐",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (reported != null && value != reported) colors.primary else colors.onSurface)
             if (reported != null) Note("기기 보고값 · " + (if (reported) "켜짐" else "꺼짐") +
                 if (value != reported) " · 편집값과 다름" else "")
         }
-        Switch(value, update, enabled = enabled)
+        Switch(value, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -254,12 +284,36 @@ private fun SettingsChoice(title: String, value: Int, choices: List<Pair<Int, St
         Text(title, style = MaterialTheme.typography.titleSmall)
         Box {
             ToolOutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-                Text(label(value))
+                Text(label(value), modifier = Modifier.weight(1f))
+                Icon(Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(20.dp))
             }
-            DropdownMenu(expanded, { expanded = false }) {
-                choices.forEach { (id, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { update(id); expanded = false }) }
+            DropdownMenu(expanded && enabled, { expanded = false }) {
+                choices.forEach { (id, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        onClick = { update(id); expanded = false },
+                        modifier = Modifier.semantics { selected = id == value },
+                        trailingIcon = { if (id == value) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary) },
+                    )
+                }
             }
         }
         Note("기기 보고값 · ${label(reported)}" + if (value != reported) " · 편집값과 다름" else "")
+    }
+}
+
+/** Display physical command bounds without changing the existing slider mapping. */
+@Composable
+private fun SettingsRange(value: Int, min: Int, max: Int, steps: Int, enabled: Boolean,
+                          unit: String = "", update: (Int) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+        Slider(value.toFloat(), { update(it.toInt()) }, valueRange = min.toFloat()..max.toFloat(),
+            steps = steps, enabled = enabled)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("$min$unit", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("$max$unit", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

@@ -6,12 +6,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -333,14 +339,43 @@ internal fun ToolButton(
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit,
 ) {
-    // Primary actions use a quiet titanium reading plane; saturated cyan is
-    // reserved for the optical mark and meaningful selected/ready states.
+    // Titanium face, not a readiness signal. Keep the idle palette and all
+    // Material button semantics; only actual input interactions affect the finish.
     val dark = MaterialTheme.colorScheme.background == Night.background
-    Button(onClick, modifier.heightIn(min = 50.dp), enabled, shape = OpticalControlShape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (dark) Color(0xFFE7F2FA) else Color(0xFF17384B),
-            contentColor = if (dark) Color(0xFF142333) else Color.White),
-        content = content)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val face = if (dark) {
+        if (enabled && pressed) Color(0xFFC5DCEB) else Color(0xFFE7F2FA)
+    } else {
+        if (enabled && pressed) Color(0xFF254F64) else Color(0xFF17384B)
+    }
+    val ink = if (dark) Color(0xFF142333) else Color.White
+    // A narrow directional bevel, confined to the perimeter. The opaque
+    // reading face is never blurred or overlaid by a decorative highlight.
+    val rim = remember(dark, pressed) {
+        if (dark) {
+            if (pressed) Brush.verticalGradient(listOf(Color(0xFF708A9B), Color(0xFFE3EFF7)))
+            else Brush.verticalGradient(listOf(Color.White, Color(0xFF9BB1C0)))
+        } else {
+            if (pressed) Brush.verticalGradient(listOf(Color(0xFF132C3A), Color(0xFF638193)))
+            else Brush.verticalGradient(listOf(Color(0xFF55778B), Color(0xFF0D2735)))
+        }
+    }
+    Button(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 50.dp),
+        enabled = enabled,
+        shape = OpticalControlShape,
+        colors = ButtonDefaults.buttonColors(containerColor = face, contentColor = ink),
+        border = when {
+            !enabled -> null
+            focused -> BorderStroke(2.dp, ink)
+            else -> BorderStroke(1.dp, rim)
+        },
+        interactionSource = interaction,
+        content = content,
+    )
 }
 
 @Composable
@@ -350,13 +385,25 @@ internal fun ToolOutlinedButton(
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
     OutlinedButton(
-        onClick,
-        modifier.heightIn(min = 48.dp),
-        enabled,
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        enabled = enabled,
         shape = OpticalControlShape,
-        border = androidx.compose.foundation.BorderStroke(1.dp,
-            if (enabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface.copy(alpha = .12f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (enabled && pressed) colors.surfaceContainerHigh else Color.Transparent,
+        ),
+        border = when {
+            !enabled -> BorderStroke(1.dp, colors.onSurface.copy(alpha = .12f))
+            focused -> BorderStroke(2.dp, colors.primary)
+            pressed -> BorderStroke(1.dp, colors.primary)
+            else -> BorderStroke(1.dp, colors.outline)
+        },
+        interactionSource = interaction,
         content = content,
     )
 }

@@ -2,11 +2,17 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -14,6 +20,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.openrayneo.android.SystemStatusPolicy.Phase
@@ -203,7 +216,7 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         }, "app-update")
     }
 }
-private fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
+internal fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
     Phase.ERROR -> OpticalStatusTone.ERROR
     Phase.BLOCKED -> OpticalStatusTone.ACTION
     Phase.ACTIVE -> OpticalStatusTone.ACTIVE
@@ -305,24 +318,11 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
     } }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            OpticalPanel {
-                Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge)
-                OpticalQuickPair(first = { metric ->
-                    Column(metric, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("작동·처리", style = MaterialTheme.typography.labelMedium)
-                        Text(active.toString(), style = MaterialTheme.typography.headlineLarge, color = OpticalActiveInk())
-                    }
-                }, second = { metric ->
-                    Column(metric, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("확인 필요", style = MaterialTheme.typography.labelMedium)
-                        Text(attention.toString(), style = MaterialTheme.typography.headlineLarge,
-                            color = if (attention > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                })
+            OpticalHeroPanel {
+                Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() })
+                StatusFilterBank(data.size, active, attention, filter) { filter = it }
                 Note("켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("전체","작동 중","확인 필요").forEach { FilterChip(filter == it, { filter = it }, label = { Text(it) }) }
-                }
                 val s = model.state
                 if(s.conversation.running || s.alwaysOnResumePending)
                     ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !s.conversation.stopping) { Text(if(s.conversation.reprocessing) "재전사 중지" else "기록 중지") }
@@ -331,7 +331,13 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
                 if(s.speechPlaying) ToolOutlinedButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 출력 중지") }
             }
         }
-        if(visible.isEmpty()) item { Note("해당 상태의 항목이 없습니다.") }
+        if(visible.isEmpty()) item {
+            OpticalPanel {
+                OpticalStateLine("해당 상태의 항목이 없습니다.", OpticalStatusTone.NEUTRAL)
+                if (filter != "전체") ToolOutlinedButton(onClick = { filter = "전체" },
+                    modifier = Modifier.fillMaxWidth()) { Text("전체 상태 보기") }
+            }
+        }
         sections.forEach { (group, entries) ->
             item(key = "group:"+group) { SectionLabel(group) }
             items(entries, key = { it.title }) { row ->
@@ -354,5 +360,74 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
             }
         }
         item { ToolOutlinedButton(onClick = { open("feature-controls") }, modifier = Modifier.fillMaxWidth()) { Text("자동 기능 허용 설정 관리") } }
+    }
+}
+
+/** Metrics are the actual filters, rather than separate counters and duplicate chips. */
+@Composable
+private fun StatusFilterBank(total: Int, active: Int, attention: Int, filter: String, select: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val items = listOf(
+        Triple("전체", total, colors.onSurface),
+        Triple("작동 중", active, if (active > 0) OpticalActiveInk() else colors.onSurfaceVariant),
+        Triple("확인 필요", attention, if (attention > 0) colors.tertiary else colors.onSurfaceVariant),
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+        if (maxWidth >= 300.dp && LocalDensity.current.fontScale <= 1.3f) {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items.forEach { (title, count, ink) ->
+                    StatusFilterTile(title, count, ink, filter == title, true,
+                        Modifier.weight(1f).fillMaxHeight()) { select(title) }
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items.forEach { (title, count, ink) ->
+                    StatusFilterTile(title, count, ink, filter == title, false, Modifier.fillMaxWidth()) { select(title) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusFilterTile(title: String, count: Int, ink: Color, selected: Boolean,
+                             wide: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val surface = modifier.heightIn(min = 48.dp).clip(OpticalControlShape)
+        .background(when {
+            pressed -> colors.surfaceContainerHighest
+            selected -> colors.surfaceContainerHigh
+            else -> colors.surfaceContainerLowest
+        })
+        .border(if (focused) 2.dp else 1.dp, if (selected || focused) colors.primary else colors.outline, OpticalControlShape)
+        // Use the actual visible title as the accessible name. Only the numeric
+        // child is suppressed, because the live count is already the state description.
+        .selectable(selected = selected, role = Role.RadioButton, interactionSource = interaction,
+            indication = LocalIndication.current, onClick = onClick)
+        .semantics { stateDescription = "${count}개" }
+        .padding(horizontal = 8.dp, vertical = 10.dp)
+    if (wide) {
+        Column(surface, verticalArrangement = Arrangement.SpaceBetween) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                else Spacer(Modifier.size(16.dp))
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(count.toString(), style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), color = ink,
+                modifier = Modifier.clearAndSetSemantics {})
+        }
+    } else {
+        Row(surface, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Text(count.toString(), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = ink,
+                modifier = Modifier.clearAndSetSemantics {})
+            if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+            else Spacer(Modifier.size(16.dp))
+        }
     }
 }
