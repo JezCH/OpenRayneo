@@ -312,7 +312,8 @@ internal class BridgeService : Service() {
         manager != null && manager.isLocationEnabled && manager.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)
     }.getOrDefault(false)
     private fun selectedNativeProvider(): String? {
-        if (runCatching { TmapNativeRouteSettings.read(this).enabled }.getOrDefault(false)) return "tmap"
+        val tmap = runCatching { TmapNativeRouteSettings.read(this) }.getOrElse { return "tmap" }
+        if (tmap.enabled) return "tmap"
         val kakao = runCatching { KakaoNativeRouteSettings.read(this) }.getOrNull()
         if (kakao?.enabled == true) return "kakao"
         return "brouter".takeIf { runCatching { OfflineNativeRouteSettings.read(this).enabled }.getOrDefault(false) }
@@ -371,7 +372,7 @@ internal class BridgeService : Service() {
                 "tmap" -> if (configured) "TMAP 설정됨 · API 실제 호출 별도 검증" else "TMAP App Key 설정 필요"
                 "kakao" -> if (configured) "카카오 설정됨 · API 실제 호출 별도 검증" else "카카오 REST API 키 설정 필요"
                 "brouter" -> if (configured) "BRouter 설정됨" else "BRouter 앱/도보 경로 공급 확인 필요"
-                else -> "선택 안 됨 · 카카오 또는 BRouter 설정 필요"
+                else -> "선택 안 됨 · TMAP, 카카오 또는 BRouter 설정 필요"
             },
             "휴대폰 지원 등록: " + if (configured) {
                 if (nativeHostRegisteredForStart()) "전송 성공 · 안경 적용 미확인" else "등록 전송 대기"
@@ -394,6 +395,7 @@ internal class BridgeService : Service() {
         if (destroyed) return
         if (hostVisible && configuredNativeProvider()) runCatching { enableLocationWhileVisible() }
             .onFailure { diagnosticFailure("navigation-location-service", it) }
+        if (kakaoChoice?.let { !validKakaoChoice(it) } == true) cancelKakaoChoice()
         if (requery && !nativeStartTestPending && pendingNavProbe == null) probeNativeNavigation()
         // Force an explicit registry resync only on a user request; normal
         // settings/permission changes use the existing value-change check.
@@ -519,7 +521,11 @@ internal class BridgeService : Service() {
                         return@post
                     }
                     diagnosticFailure("navigation-calculate", it)
-                    diagnosticEvent("route-provider", "failure=$provider" + if (it is KakaoWalkingRoute.Failure) " ${it.message}" else "")
+                    diagnosticEvent("route-provider", "failure=$provider" + when(it) {
+                        is KakaoWalkingRoute.Failure -> " ${it.message}"
+                        is TmapWalkingRoute.Failure -> " ${it.message}"
+                        else -> ""
+                    })
                     nativeStartTestStatus = if (it is NativeRouteGpsUnavailable)
                         "정확한 GPS 위치 미확인 · 실외에서 위치 수신 확인 후 다시 요청하세요"
                     else if (provider == "tmap") "TMAP 도보 경로 실패 · " +

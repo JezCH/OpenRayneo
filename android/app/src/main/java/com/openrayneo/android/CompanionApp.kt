@@ -1056,8 +1056,8 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
     val offline = model.offlineWalkingRoute
     var offlineExpanded by remember { mutableStateOf(false) }
     var tmapExpanded by remember { mutableStateOf(false) }
-    // App Key is intentionally not rememberSaveable or persisted.
-    var tmapKey by remember { mutableStateOf("") }
+    // Manual test reuses the encrypted provider credential; no second key field.
+    val tmapConfig = runCatching { TmapNativeRouteSettings.read(model.getApplication<android.app.Application>()) }.getOrNull()
     // Coordinates are not rememberSaveable or stored in app settings.
     var start by remember { mutableStateOf("") }
     var end by remember { mutableStateOf("") }
@@ -1074,21 +1074,19 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
             ToolButton(onClick = { model.calculateOfflineWalkingRoute(start, end) },
                 enabled = !model.walkingCourseBusy && start.isNotBlank() && end.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("입력 좌표로 오프라인 경로 계산") }
         }
-        ToolOutlinedButton(onClick = { tmapExpanded = !tmapExpanded; if (!tmapExpanded) tmapKey = "" },
+        ToolOutlinedButton(onClick = { tmapExpanded = !tmapExpanded },
             enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth()) {
             Text(if (tmapExpanded) "TMAP 시험 접기" else "TMAP 실제 도보 경로 (선택형)")
         }
         if (tmapExpanded) {
-            Note("TMAP Free 상품 App Key를 직접 입력하세요. 요청 시 입력한 두 좌표가 TMAP으로 전송됩니다. 1회 명시 요청만 수행하며 자동 재요청·유료 상품 가입·기본 공급자 변경은 하지 않습니다. 무료 상품과 남은 한도를 먼저 확인하세요.")
-            OutlinedTextField(tmapKey, { tmapKey = it }, label = { Text("TMAP App Key (저장하지 않음)") },
-                singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
+            Note("위 TMAP API 설정에 저장한 키로 좌표 기반 경로를 한 번 요청합니다. 공급자 선택과 무관하며, 입력 좌표를 TMAP에 전송합니다. 자동 재요청이나 유료 상품 가입은 하지 않습니다.")
+            if (tmapConfig?.key?.let(TmapWalkingRoute::validKey) != true) Note("TMAP API 설정에서 App Key를 먼저 저장하세요.")
             OutlinedTextField(start, { start = it }, label = { Text("출발 위도, 경도") }, singleLine = true,
                 enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(end, { end = it }, label = { Text("도착 위도, 경도") }, singleLine = true,
                 enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
-            ToolButton(onClick = { model.calculateTmapWalkingRoute(tmapKey.trim(), start, end); tmapKey = "" },
-                enabled = !model.walkingCourseBusy && TmapWalkingRoute.validKey(tmapKey.trim()) &&
+            ToolButton(onClick = { model.calculateTmapWalkingRoute(tmapConfig?.key.orEmpty(), start, end) },
+                enabled = !model.walkingCourseBusy && tmapConfig?.key?.let(TmapWalkingRoute::validKey) == true &&
                     start.isNotBlank() && end.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
                 Text("TMAP 실제 경로 요청 (1회)")
             }
