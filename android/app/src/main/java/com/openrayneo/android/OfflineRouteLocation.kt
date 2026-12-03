@@ -9,12 +9,11 @@ import android.location.Location
 import android.location.LocationManager
 import android.location.LocationRequest
 import android.os.SystemClock
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 /** Pure policy shared by initial acquisition and the ongoing route stream.
  * A provider name never makes a coarse, old or mock location trustworthy. */
@@ -63,6 +62,9 @@ internal object OfflineRouteLocation {
                 runCatching { manager.hasProvider(provider) && manager.isProviderEnabled(provider) }.getOrDefault(false)
             }
 
+    private fun enabled(manager: LocationManager, provider: String): Boolean =
+        runCatching { manager.isLocationEnabled && manager.isProviderEnabled(provider) }.getOrDefault(false)
+
     fun hasEnabledProvider(context: Context): Boolean = runCatching {
         val manager = context.getSystemService(LocationManager::class.java)
         manager != null && enabledProviders(manager).isNotEmpty()
@@ -104,7 +106,7 @@ internal object OfflineRouteLocation {
                 val listener = object : android.location.LocationListener {
                     override fun onLocationChanged(location: Location) {
                         if (closed.get()) return
-                        if (!precise(context) || !manager.isLocationEnabled) {
+                        if (!precise(context) || !enabled(manager, provider)) {
                             if (stream.invalidate(provider)) receive(null)
                             return
                         }
@@ -164,19 +166,22 @@ internal object OfflineRouteLocation {
                 if (reason == null) provider to toFix(location)
                 else { count(provider + "-cache-" + reason); null }
             }
-        }.maxByOrNull { it.second.observedAtMs }
-        if (cached != null && precise(context) && manager.isLocationEnabled &&
-            runCatching { manager.isProviderEnabled(cached.first) }.getOrDefault(false)) {
-            val now = SystemClock.elapsedRealtime()
-            if (now >= cached.second.observedAtMs &&
-                now - cached.second.observedAtMs < NativePhoneGuidance.VALID_FOR_MS) {
-                report("cache-" + cached.first)
-                return cached.second
-            }
+        }
+        fun usable(candidate: Pair<String, OfflineRouteProgress.Fix>, now: Long): Boolean =
+            enabled(manager, candidate.first) && now >= candidate.second.observedAtMs &&
+                now - candidate.second.observedAtMs < NativePhoneGuidance.VALID_FOR_MS
+        val cacheNow = SystemClock.elapsedRealtime()
+        val bestCache = cached.filter { usable(it, cacheNow) }.maxByOrNull { it.second.observedAtMs }
+        if (bestCache != null && precise(context) && usable(bestCache, SystemClock.elapsedRealtime())) {
+            report("cache-" + bestCache.first)
+            return bestCache.second
         }
 
-        val received = AtomicReference<Pair<String, OfflineRouteProgress.Fix>?>()
-        val latch = CountDownLatch(1)
+        // A callback wakes the worker, not a one-shot success latch. Keep a
+        // candidate per source until one is still usable when consumed.
+        val received = ConcurrentHashMap<String, OfflineRouteProgress.Fix>()
+        val wake = Semaphore(0)
+        fun signal() { if (wake.availablePermits() == 0) wake.release() }
         val closed = AtomicBoolean(false)
         val registered = mutableListOf<android.location.LocationListener>()
         try {
@@ -185,18 +190,33 @@ internal object OfflineRouteLocation {
                     override fun onLocationChanged(location: Location) {
                         if (closed.get()) return
                         count(provider + "-callback")
-                        if (!precise(context) || !manager.isLocationEnabled) { latch.countDown(); return }
-                        val reason = rejection(location, SystemClock.elapsedRealtime())
-                        if (reason != null) { count(provider + "-" + reason); return }
-                        val fix = toFix(location)
-                        received.updateAndGet { prior ->
-                            if (prior == null || fix.observedAtMs > prior.second.observedAtMs) provider to fix else prior
+                        if (!precise(context) || !enabled(manager, provider)) {
+                            received.remove(provider)
+                            signal()
+                            return
                         }
-                        latch.countDown()
+                        val reason = rejection(location, SystemClock.elapsedRealtime())
+                        if (reason != null) {
+                            count(provider + "-" + reason)
+                            val stamp = location.elapsedRealtimeNanos / 1_000_000L
+                            received.computeIfPresent(provider) { _, prior ->
+                                prior.takeIf { stamp < prior.observedAtMs }
+                            }
+                            signal()
+                            return
+                        }
+                        val fix = toFix(location)
+                        received.compute(provider) { _, prior ->
+                            if (prior == null || fix.observedAtMs > prior.observedAtMs) fix else prior
+                        }
+                        signal()
                     }
                     override fun onProviderDisabled(providerName: String) {
+                        if (closed.get()) return
                         count(provider + "-disabled")
+                        received.remove(provider)
                         // The other provider may still produce a valid fix.
+                        signal()
                     }
                 }
                 if (runCatching {
@@ -204,20 +224,27 @@ internal object OfflineRouteLocation {
                 }.isSuccess) registered.add(listener) else count(provider + "-registration-failed")
             }
             if (registered.isEmpty()) { report("registration-failed"); return null }
-            val remaining = NativeRoutePreparationTiming.GPS_WAIT_MS - (SystemClock.elapsedRealtime() - started)
-            if (remaining <= 0 || !latch.await(remaining, TimeUnit.MILLISECONDS)) {
-                report("timeout"); return null
+            while (true) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                if (!precise(context) || !manager.isLocationEnabled) {
+                    report("permission-or-location-disabled"); return null
+                }
+                val now = SystemClock.elapsedRealtime()
+                val remaining = NativeRoutePreparationTiming.GPS_WAIT_MS - (now - started)
+                if (remaining <= 0) { report("timeout"); return null }
+                val selected = received.entries.map { it.key to it.value }
+                    .filter { usable(it, now) }.maxByOrNull { it.second.observedAtMs }
+                if (selected != null && precise(context) &&
+                    received[selected.first] === selected.second && usable(selected, SystemClock.elapsedRealtime())) {
+                    report("live-" + selected.first)
+                    return selected.second
+                }
+                // Invalidated or expired first callback is not a reason to
+                // abandon the other source or restart the acquisition budget.
+                if (!wake.tryAcquire(remaining, TimeUnit.MILLISECONDS)) {
+                    report("timeout"); return null
+                }
             }
-            val selected = received.get()
-            val now = SystemClock.elapsedRealtime()
-            if (selected == null || !precise(context) || !manager.isLocationEnabled ||
-                !runCatching { manager.isProviderEnabled(selected.first) }.getOrDefault(false) ||
-                now < selected.second.observedAtMs ||
-                now - selected.second.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS) {
-                report("no-current-fix"); return null
-            }
-            report("live-" + selected.first)
-            return selected.second
         } finally {
             closed.set(true)
             registered.forEach { runCatching { manager.removeUpdates(it) } }
