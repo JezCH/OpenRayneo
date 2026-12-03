@@ -17,14 +17,16 @@ internal object SelectedToolApproval {
         .lowercase(java.util.Locale.ROOT).filterNot(Char::isWhitespace)
     fun authorizes(name: String, question: String, args: JSONObject): Boolean {
         val q = compact(question)
-        if (q.isBlank() || q.length > 2000) return false
+        if (q.isBlank() || q.length > 400 || q.any { it in "\"“”‘’" }) return false
         // Quoted instructions and negated requests must not become permissions.
-        if (listOf("하지마", "하지말", "금지", "하지않", "조회하지", "알리지마", "don't", "do not", "예시", "인용").any { q.contains(compact(it)) }) return false
+        if (listOf("하지마", "하지말", "금지", "하지않", "조회하지", "알리지마", "보내지", "공유하지", "don't", "do not", "예시", "인용", "라는말", "뜻이", "무슨뜻", "설명", "라고했", "이라면", "만약").any { q.contains(compact(it)) }) return false
+        val directRead = listOf("알려", "조회", "확인", "찾아", "어디", "뭐야", "어때", "어떻게돼", "보여",
+            "where", "what", "check", "show", "get", "tell").any { q.contains(it) }
         return when (name) {
-            "location_current" -> listOf("현재위치", "내위치", "지금위치", "휴대폰위치", "핸드폰위치",
+            "location_current" -> directRead && listOf("현재위치", "내위치", "지금위치", "휴대폰위치", "핸드폰위치",
                 "위치조회", "위치확인", "위치알려", "지금어디", "내가어디", "여기가어디",
                 "currentlocation", "mylocation", "whereami").any { q.contains(it) }
-            "weather_current" -> listOf("날씨", "기온", "온도", "강수", "비와", "비오", "비가", "비올", "우산",
+            "weather_current" -> (directRead || q.endsWith("?") || q in setOf("오늘날씨", "지금날씨", "현재날씨", "날씨")) && listOf("날씨", "기온", "온도", "강수", "비와", "비오", "비가", "비올", "우산",
                 "눈와", "눈오", "weather", "temperature", "forecast").any { q.contains(it) }
             "native_navigation_start" -> {
                 // Match the very same independently checked destination contract as

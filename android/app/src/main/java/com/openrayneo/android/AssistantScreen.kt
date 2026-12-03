@@ -242,10 +242,10 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 workQueueExpanded = true
                 scrollScope.launch {
                     withFrameNanos {}
-                if (list.layoutInfo.totalItemsCount > workQueueIndex) {
-                    list.scrollToItem(workQueueIndex)
-                    followLatest = false
-                }
+                    if (list.layoutInfo.totalItemsCount > workQueueIndex) {
+                        list.scrollToItem(workQueueIndex)
+                        followLatest = false
+                    }
                 }
             }
         }, modifier = Modifier.fillMaxWidth()) {
@@ -429,6 +429,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     receiptAttentionExpanded, { receiptAttentionExpanded = !receiptAttentionExpanded })
             }
             if (mobile && s.nativeStartTestStatus.isNotBlank() &&
+                !s.nativeStartTestStatus.startsWith("순정 시작·종료 시험 미실행") &&
                 (s.nativeStartTestPending || s.agentReceipts.any { it.name == "native_navigation_start" }))
                 item(key = "current-native-navigation") {
                     OpticalPanel {

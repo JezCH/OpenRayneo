@@ -65,8 +65,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 val result = task.result
                 val verification = ToolTaskReceipts.verificationOf(result)
                 val delivery = ToolTaskReceipts.deliveryOf(result)
-                val navigationAccepted = task.name == "native_navigation_start" && result?.opt("acceptedNewRoute") == true &&
-                    result.opt("started") != true && result.opt("pending") == true
+                val navigationAccepted = task.name == "native_navigation_start" && result != null &&
+                    result.opt("acceptedNewRoute") == true && result.opt("started") != true && result.opt("pending") == true
                 val status = when {
                     navigationAccepted -> "요청 접수 · 안내 시작 미확인"
                     task.phase == "executing" -> "실행 중"

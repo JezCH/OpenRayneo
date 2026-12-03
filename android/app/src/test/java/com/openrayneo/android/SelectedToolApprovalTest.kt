@@ -14,7 +14,7 @@ class SelectedToolApprovalTest {
         }
     }
     @Test fun unrelatedOrNegatedRequestsDoNotGrantLocation() {
-        for (q in listOf("안녕", "이전 대화 요약", "내 위치 조회하지 마", "현재 위치 알려줘라는 예시")) {
+        for (q in listOf("안녕", "이전 대화 요약", "내 위치 조회하지 마", "현재 위치 알려줘라는 예시", "현재 위치라는 단어", "현재 위치를 설명해줘", "\"현재 위치 알려줘\"라고 말했어")) {
             val args = JSONObject().put(SelectedToolApproval.INTERNAL_KEY, true)
             assertFalse(SelectedToolApproval.authorizedArguments("location_current", q, args).has(SelectedToolApproval.INTERNAL_KEY))
         }
