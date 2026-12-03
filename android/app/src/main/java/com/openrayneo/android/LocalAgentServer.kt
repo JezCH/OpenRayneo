@@ -60,12 +60,15 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     // Live tasks answer from memory; a task that outlived its process answers from its durable
     // receipt, so a restart does not hide work that may already have happened.
     val receipts: List<Receipt> get() {
-        val live = tasks.values.filter { it.approval && it.phase != "awaiting_approval" }
+        val live = tasks.values.filter { (it.approval || it.receiptId != null) && it.phase != "awaiting_approval" }
             .map { task ->
                 val result = task.result
                 val verification = ToolTaskReceipts.verificationOf(result)
                 val delivery = ToolTaskReceipts.deliveryOf(result)
+                val navigationAccepted = task.name == "native_navigation_start" && result?.opt("acceptedNewRoute") == true &&
+                    result.opt("started") != true && result.opt("pending") == true
                 val status = when {
+                    navigationAccepted -> "요청 접수 · 안내 시작 미확인"
                     task.phase == "executing" -> "실행 중"
                     task.phase == "not_executed" -> "미실행"
                     task.phase == "outcome_unknown" -> "결과 미확인"
@@ -83,10 +86,15 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     else -> "도구 응답 반환 · 결과 별도 확인"
                 }
                 val cancel = AiWorkQueuePolicy.canCancel(task.approval, task.state == "running", task.phase == "executing")
-                val attention = task.phase == "outcome_unknown" || result?.opt("duplicate") == true ||
+                val attention = !navigationAccepted && (task.phase == "outcome_unknown" || result?.opt("duplicate") == true ||
                     verification == TaskReceiptBook.Verification.UNKNOWN || verification == TaskReceiptBook.Verification.FAILED ||
-                    delivery == TaskReceiptBook.Delivery.FAILED
-                Receipt(task.id, task.name, status, if (task.phase == "outcome_unknown") "이미 실행된 변경이 있을 수 있습니다. 재조회하세요." else "", task.createdAt,
+                    delivery == TaskReceiptBook.Delivery.FAILED)
+                val detail = when {
+                    task.phase == "outcome_unknown" -> "이미 실행된 변경이 있을 수 있습니다. 재조회하세요."
+                    task.name == "native_navigation_start" -> result?.optString("status").orEmpty()
+                    else -> ""
+                }
+                Receipt(task.id, task.name, status, detail, task.createdAt,
                     when { cancel -> AiWorkQueuePolicy.Kind.ACTIVE; attention -> AiWorkQueuePolicy.Kind.ATTENTION; else -> AiWorkQueuePolicy.Kind.HISTORY }, cancel)
             }
         // The existing book is bounded. Do not discard an older unknown outcome
@@ -95,9 +103,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             .map { row ->
                 val unresolved = row.screen in setOf(TaskReceiptBook.Screen.SUBMITTED, TaskReceiptBook.Screen.WORKING,
                     TaskReceiptBook.Screen.NEEDS_INPUT, TaskReceiptBook.Screen.APPROVAL_REQUIRED)
-                val kind = if (unresolved || row.screen == TaskReceiptBook.Screen.OUTCOME_UNKNOWN || row.needsAttention)
+                // A completed start-call receipt cannot prove or track the later navigation session.
+                // Keep the receipt in history, not in the active/review queue indefinitely.
+                val navigationReceipt = row.name == "native_navigation_start" &&
+                    row.screen == TaskReceiptBook.Screen.COMPLETED
+                val kind = if (!navigationReceipt && (unresolved || row.screen == TaskReceiptBook.Screen.OUTCOME_UNKNOWN || row.needsAttention))
                     AiWorkQueuePolicy.Kind.ATTENTION else AiWorkQueuePolicy.Kind.HISTORY
-                Receipt(row.id, row.name, statusOf(row.screen),
+                Receipt(row.id, row.name, if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인" else statusOf(row.screen),
                     if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
                     else row.detail, row.createdAt, kind)
             }
@@ -203,10 +215,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             }
             task.state = if (result.isSuccess) "completed" else "failed"
             task.result = result.getOrNull(); task.error = result.exceptionOrNull()?.message
-            task.phase = if (result.isFailure && task.approval) "outcome_unknown" else if (result.isFailure) "failed" else "returned"
+            task.phase = if (result.isFailure && (task.approval || task.receiptId != null)) "outcome_unknown" else if (result.isFailure) "failed" else "returned"
             if (result.isFailure) task.receiptId?.let { id ->
                 // An approved call that failed may already have reached the device: unknown, not failed.
-                if (task.approval) taskReceipts.ended(id, executed = true)
+                if (task.approval || CompanionTools.requiresReview(task.name)) taskReceipts.ended(id, executed = true)
                 else taskReceipts.failed(id)
             }
             changed()
@@ -230,11 +242,14 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
 
     private fun submitTool(name: String, args: JSONObject, ownerAllowed: () -> Boolean = { true },
                            completion: ((Result<JSONObject>) -> Unit)? = null,
-                           channel: ToolTaskReceipts.Channel = ToolTaskReceipts.Channel.EXTERNAL_AGENT): JSONObject {
+                           channel: ToolTaskReceipts.Channel = ToolTaskReceipts.Channel.EXTERNAL_AGENT,
+                           explicitlyAuthorized: Boolean = false): JSONObject {
         check(ownerAllowed()) { "업무 요청 취소" }
         tasks.values.toList().forEach(::expire)
         tasks.entries.removeAll { it.value.state != "running" && SystemClock.elapsedRealtime() - it.value.startedAt > taskMs }
-        val approval = CompanionTools.requiresReview(name) || (completion != null && name in setOf("memory_reference", "about_you_read", "location_current", "weather_current", "todo_read", "schedule_read"))
+        val approval = SelectedToolApproval.requiresReview(name,
+            selectedModel = channel == ToolTaskReceipts.Channel.SELECTED_MODEL,
+            explicitlyAuthorized = explicitlyAuthorized)
         val requestId = args.optString("request_id")
         if (CompanionTools.mutates(name)) require(requestId.isNotBlank()) { "쓰기 작업에는 고정 request_id가 필요합니다" }
         if (requestId.isNotBlank()) {
@@ -301,7 +316,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         main.post {
             try {
                 check(allowed()) { "업무 요청 취소" }
-                taskId = submitTool(name, args, allowed, completion, ToolTaskReceipts.Channel.SELECTED_MODEL).getString("id")
+                val cleanArgs = JSONObject(args.toString())
+                val authorized = cleanArgs.remove(SelectedToolApproval.INTERNAL_KEY) == true
+                taskId = submitTool(name, cleanArgs, allowed, completion,
+                    ToolTaskReceipts.Channel.SELECTED_MODEL, explicitlyAuthorized = authorized).getString("id")
             } catch (error: Exception) { completion(Result.failure(error)) }
         }
         return {

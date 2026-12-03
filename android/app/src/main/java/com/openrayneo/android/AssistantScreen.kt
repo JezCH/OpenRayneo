@@ -50,6 +50,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showContextOptions by rememberSaveable { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
+    var workQueueExpanded by rememberSaveable { mutableStateOf(false) }
     var receiptHistoryExpanded by rememberSaveable { mutableStateOf(false) }
     var receiptAttentionExpanded by rememberSaveable { mutableStateOf(false) }
     val suggestMemory = model.config.optBoolean("memorySuggestOnSend")
@@ -74,6 +75,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val activeTools = s.aiActiveToolCount
     val unresolvedTools = s.aiAttentionCount
     val hasWorkQueue = pendingTotal > 0 || s.agentReceipts.isNotEmpty()
+    val showWorkQueue = hasWorkQueue && (workQueueExpanded || pendingTotal > 0 || activeTools > 0)
     // Enlarged text or a short screen must have a scrollable header and composer.
     val constrained = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f ||
         androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
@@ -124,6 +126,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     LaunchedEffect(model.aiWorkOpenRequested, source, hasWorkQueue, scrollWorkspace) {
         if (model.aiWorkOpenRequested) {
             if (hasWorkQueue) {
+                workQueueExpanded = true
                 withFrameNanos {}
                 if (list.layoutInfo.totalItemsCount > workQueueIndex) {
                     list.scrollToItem(workQueueIndex)
@@ -233,18 +236,25 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             }
         }
         if (hasWorkQueue) TextButton(onClick = {
-            scrollScope.launch {
+            if (showWorkQueue && pendingTotal == 0 && activeTools == 0) {
+                workQueueExpanded = false
+            } else {
+                workQueueExpanded = true
+                scrollScope.launch {
+                    withFrameNanos {}
                 if (list.layoutInfo.totalItemsCount > workQueueIndex) {
                     list.scrollToItem(workQueueIndex)
                     followLatest = false
+                }
                 }
             }
         }, modifier = Modifier.fillMaxWidth()) {
             Text(when {
                 pendingTotal > 0 -> "확인이 필요한 요청 ${pendingTotal}건 보기"
                 activeTools > 0 -> "실행 중인 도구 작업 ${activeTools}건 보기"
-                unresolvedTools > 0 -> "대기·재확인 ${unresolvedTools}건 보기"
-                else -> "외부 작업 결과 보기"
+                showWorkQueue -> "작업 기록 접기"
+                unresolvedTools > 0 -> "재확인할 작업 ${unresolvedTools}건 보기"
+                else -> "작업 기록 보기"
             })
         }
         }
@@ -399,7 +409,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 assistantHeader()
                 if (configured && statusDetail.isNotBlank() && !keyboardVisible) Note(statusDetail)
             }
-            if (hasWorkQueue) {
+            if (showWorkQueue) {
                 item(key = "assistant-work-queue") {
                     OpticalPanel {
                         Text("AI 작업", style = MaterialTheme.typography.titleMedium)
@@ -418,6 +428,14 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     receiptHistoryExpanded, { receiptHistoryExpanded = !receiptHistoryExpanded },
                     receiptAttentionExpanded, { receiptAttentionExpanded = !receiptAttentionExpanded })
             }
+            if (mobile && s.nativeStartTestStatus.isNotBlank() &&
+                (s.nativeStartTestPending || s.agentReceipts.any { it.name == "native_navigation_start" }))
+                item(key = "current-native-navigation") {
+                    OpticalPanel {
+                        Text("현재 길 안내 상태", style = MaterialTheme.typography.titleMedium)
+                        Note(s.nativeStartTestStatus)
+                    }
+                }
             if (!mobile && !model.aiLegacy)
                 item {
                     OpticalPanel {
@@ -750,7 +768,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
     val history = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.HISTORY }
     item(key = "agent-receipts") {
         ContentCard {
-            Text("작업 영수증", style = MaterialTheme.typography.titleMedium)
+            Text("작업 기록", style = MaterialTheme.typography.titleMedium)
             Note("기존 작업 기록을 조회합니다. 요청 접수·도구 응답과 실제 기기 상태를 구별하며, 결과 미확인 작업을 자동 재실행하지 않습니다.")
             if (active.isNotEmpty()) {
                 Text("실행 중 ${active.size}건", fontWeight = FontWeight.Medium)
@@ -774,7 +792,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
                 Text("대기·재확인 ${attention.size}건 · " + if (attentionExpanded) "접기" else "보기")
             }
         }
-        (if (attentionExpanded) attention else attention.take(1)).forEach { receipt ->
+        (if (attentionExpanded) attention else emptyList()).forEach { receipt ->
             item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
         }
     }
@@ -784,7 +802,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
                 Text("최근 작업 결과 ${history.size}건 · " + if (historyExpanded) "접기" else "보기")
             }
         }
-        (if (historyExpanded) history else if (active.isEmpty() && attention.isEmpty()) history.take(1) else emptyList()).forEach { receipt ->
+        (if (historyExpanded) history else emptyList()).forEach { receipt ->
             item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
         }
     }
@@ -792,7 +810,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
 
 @Composable
 private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt) {
-    Text(receipt.name + " · " + receipt.status, fontWeight = FontWeight.Medium)
+    Text(SelectedToolApproval.label(receipt.name) + " · " + receipt.status, fontWeight = FontWeight.Medium)
     Note(receipt.origin + " · " + java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(receipt.createdAt)))
     if (receipt.detail.isNotBlank()) Note(receipt.detail)
 }
@@ -802,9 +820,9 @@ private fun AgentWriteReviewCard(model: AppModel, review: LocalAgentServer.Revie
     Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.tertiaryContainer, contentColor = MaterialTheme.colorScheme.onTertiaryContainer) {
       Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("외부 Agent 작업 승인", style = MaterialTheme.typography.titleLarge)
+        Text("작업 실행 확인", style = MaterialTheme.typography.titleLarge)
         Note("요청 내용을 확인하세요. 휴대폰에서 승인해야 실행합니다. 거절하거나 40초 이내 승인하지 않으면 실행하지 않습니다.")
-        Text(review.name, fontWeight = FontWeight.Medium)
+        Text(SelectedToolApproval.label(review.name), fontWeight = FontWeight.Medium)
         SelectionContainer { Text(review.arguments, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
         Note("승인 기한: " + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(review.expiresAt)))
         ToolButton(onClick = { model.attempt { model.service().agentServer.review(review.id, true) } }, modifier = Modifier.fillMaxWidth()) { Text("이 작업만 승인") }

@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import org.json.JSONObject
+
+/** This is not a provider-supplied grant. Only a decoded tool proposal for the
+ * current explicit phone/native conversation can get the local marker.
+ * The selected executor strips it before admission, arguments and receipts.
+ * Passive hints, external agents and other sensitive reads retain their policy. */
+internal object SelectedToolApproval {
+    const val INTERNAL_KEY = "_localExplicitToolAuthorization"
+    private val selectedSensitive = setOf("memory_reference", "about_you_read",
+        "location_current", "weather_current", "todo_read", "schedule_read")
+    private val narrowlyAuthorized = setOf("location_current", "weather_current", "native_navigation_start")
+
+    private fun compact(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+        .lowercase(java.util.Locale.ROOT).filterNot(Char::isWhitespace)
+    fun authorizes(name: String, question: String, args: JSONObject): Boolean {
+        val q = compact(question)
+        if (q.isBlank() || q.length > 2000) return false
+        // Quoted instructions and negated requests must not become permissions.
+        if (listOf("하지마", "하지말", "금지", "하지않", "조회하지", "알리지마", "don't", "do not", "예시", "인용").any { q.contains(compact(it)) }) return false
+        return when (name) {
+            "location_current" -> listOf("현재위치", "내위치", "지금위치", "휴대폰위치", "핸드폰위치",
+                "위치조회", "위치확인", "위치알려", "지금어디", "내가어디", "여기가어디",
+                "currentlocation", "mylocation", "whereami").any { q.contains(it) }
+            "weather_current" -> listOf("날씨", "기온", "온도", "강수", "비와", "비오", "비가", "비올", "우산",
+                "눈와", "눈오", "weather", "temperature", "forecast").any { q.contains(it) }
+            "native_navigation_start" -> {
+                // Match the very same independently checked destination contract as
+                // SelectedModelToolTransport.decode; do not invent a place or provider.
+                val request = NativeDirectNavigationPolicy.decode(
+                    JSONObject().put("route", "native_navigation").put("destination", args.optString("destination")).toString(), question)
+                request != null && !request.naverRequested && !q.contains("카카오")
+            }
+            else -> false
+        }
+    }
+
+    fun authorizedArguments(name: String, question: String, args: JSONObject): JSONObject =
+        JSONObject(args.toString()).apply {
+            remove(INTERNAL_KEY)
+            if (authorizes(name, question, args)) put(INTERNAL_KEY, true)
+        }
+
+    fun requiresReview(name: String, selectedModel: Boolean, explicitlyAuthorized: Boolean): Boolean {
+        if (selectedModel && explicitlyAuthorized && name in narrowlyAuthorized) return false
+        return CompanionTools.requiresReview(name) || (selectedModel && name in selectedSensitive)
+    }
+
+    fun label(name: String): String = when (name) {
+        "native_navigation_start" -> "안경 길 안내 시작"
+        "navigation_status" -> "길 안내 상태 조회"
+        "stop_navigation_mirroring" -> "알림 길 안내 중지"
+        "location_current" -> "현재 위치 조회"
+        "weather_current" -> "현재 날씨 조회"
+        "weather_push" -> "안경 날씨 업데이트"
+        "weather_search_cities" -> "날씨 지역 검색"
+        "weather_get" -> "지역 날씨 조회"
+        "todo_read" -> "할 일 조회"
+        "todo_add" -> "할 일 추가"
+        "todo_update" -> "할 일 수정"
+        "todo_delete" -> "할 일 삭제"
+        "schedule_read" -> "일정 조회"
+        "schedule_add" -> "일정 추가"
+        "schedule_update" -> "일정 수정"
+        "schedule_delete" -> "일정 삭제"
+        "device_read" -> "안경 상태 조회"
+        "device_brightness" -> "밝기 조절"
+        "device_display" -> "화면 설정"
+        "dashboard_read" -> "대시보드 조회"
+        "dashboard_update" -> "대시보드 변경"
+        "memory_reference" -> "기억 참조"
+        "memory_search" -> "기억 검색"
+        "about_you_read" -> "개인화 정보 조회"
+        "record_query" -> "기록 조회"
+        "record_annotate" -> "기록 수정"
+        "show_notification" -> "안경 알림 표시"
+        "display_clear" -> "안경 화면 정리"
+        "teleprompter_start" -> "프롬프터 시작"
+        "teleprompter_control" -> "프롬프터 제어"
+        else -> if (name == "외부 Agent 요청") name else "기기 도구 요청"
+    }
+}
