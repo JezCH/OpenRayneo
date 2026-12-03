@@ -2175,7 +2175,7 @@ internal class BridgeService : Service() {
             navigationSwitchStatus = "길 안내 요청 취소 · 이미 시작된 내비는 변경하지 않습니다."; notifyUI()
             navigationSwitchStatus
         }
-        NaverVoiceCommand.Control.STATUS -> if (nativeStartProbe != null || nativeRouteWaiting) nativeStartTestStatus
+        NaverVoiceCommand.Control.STATUS -> if (nativeStartProbe != null || nativeRouteWaiting || kakaoChoice != null) nativeStartTestStatus
             else if (navigation.enabled) "알림 HUD · " + navigation.status
             else if (voiceNavigationLookup != null || voiceNavigation != null) "목적지 또는 신규 안내 확인 중"
             else nativeNavigationVoiceStatus() + " 현재 안내는 실행 중이지 않습니다."
@@ -2197,6 +2197,8 @@ internal class BridgeService : Service() {
         nativeStartProbe?.reroute = null
         clearVoiceNavigation()
         if (nativeRouteWaiting || kakaoChoice != null) cancelNativeStartTest()
+        nativeRouteVoiceEpoch = null
+        nativeRouteFailureNotice = null
         notifyUI()
     }
     private fun voiceNavigationBlock(): String? {
@@ -2235,7 +2237,6 @@ internal class BridgeService : Service() {
 
     private fun requestNativeNavigation(request: NaverVoiceCommand.Request?): String {
         diagnosticEvent("navigation-action", "explicit start; destinationSpecified=${request != null}")
-        if (request != null && !nativeRouteWaiting) kakaoChoice = null
         val status = when {
             destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting ->
                 "안경 연결을 먼저 확인하세요."
@@ -4005,9 +4006,17 @@ internal class BridgeService : Service() {
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting || state.intent != DisplayIntent.Idle ||
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
         val navControl = NaverVoiceCommand.control(question)
-        val navCommand = NaverVoiceCommand.parse(question)
-        if (navCommand != null || navControl != null) {
-            wakeResult = if (navControl != null) executeNavigationControl(navControl) else requestVoiceNavigation(checkNotNull(navCommand))
+        val navCommand = NaverVoiceCommand.parse(question) ?: NativeDirectNavigationPolicy.explicitRequest(question)
+        val choiceCommand = KakaoCandidateVoicePolicy.parse(question)
+        if (navCommand != null || navControl != null || choiceCommand != null) {
+            val wasWaiting = nativeRouteWaiting
+            wakeResult = when {
+                choiceCommand == 0 -> kakaoChoice?.takeIf(::validKakaoChoice)?.let(::kakaoChoiceText) ?: "선택할 최신 목적지 후보가 없습니다."
+                choiceCommand != null -> chooseKakaoCandidateNumber(choiceCommand)
+                navControl != null -> executeNavigationControl(navControl)
+                else -> requestVoiceNavigation(checkNotNull(navCommand))
+            }
+            if (!wasWaiting && nativeRouteWaiting) nativeRouteVoiceEpoch = nativePresetConsentEpoch
             runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
             notifyUI(); return
         }
