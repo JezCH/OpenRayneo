@@ -186,16 +186,28 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         fun finish(result: Result<JSONObject>) {
             if (task.state != "running") return
             if (!allowed()) { end(task, "요청 시간 만료 또는 취소"); return }
+            // A returned tool value is not a committed receipt. If settlement
+            // fails, stop this turn without reporting success or running the tool again.
+            val settlementError = if (result.isSuccess)
+                task.receiptId?.let { taskReceipts.completed(it, result.getOrNull()) } else null
+            if (settlementError != null) {
+                task.state = "failed"; task.phase = "outcome_unknown"; task.result = null
+                val message = "실행 영수증 저장 미확인 · 이미 변경되었을 수 있습니다 · 재조회하세요 · 자동 재실행 금지"
+                task.error = message
+                // Best effort only: if storage still fails, the previously committed
+                // RUNNING receipt remains and restart reconciliation must not replay it.
+                task.receiptId?.let { taskReceipts.ended(it, executed = true) }
+                changed()
+                task.completion?.invoke(Result.failure(IllegalStateException(message)))
+                return
+            }
             task.state = if (result.isSuccess) "completed" else "failed"
             task.result = result.getOrNull(); task.error = result.exceptionOrNull()?.message
             task.phase = if (result.isFailure && task.approval) "outcome_unknown" else if (result.isFailure) "failed" else "returned"
-            task.receiptId?.let { id ->
-                when {
-                    result.isSuccess -> taskReceipts.completed(id, task.result)
-                    // An approved call that failed may already have reached the device: unknown, not failed.
-                    task.approval -> taskReceipts.ended(id, executed = true)
-                    else -> taskReceipts.failed(id)
-                }
+            if (result.isFailure) task.receiptId?.let { id ->
+                // An approved call that failed may already have reached the device: unknown, not failed.
+                if (task.approval) taskReceipts.ended(id, executed = true)
+                else taskReceipts.failed(id)
             }
             changed()
             // Only an actual executor failure, after owner/expiry checks, may become

@@ -288,6 +288,27 @@ class ToolTaskReceiptsTest {
         val receipts = runner(store)
         assertEquals("receipt-store", (admitted(receipts) as ToolTaskReceipts.Admission.Rejected).code)
         assertNull(receipts.row(requestId))
+
+        // A successful device reply must not become a successful durable completion
+        // when only the terminal write fails. Keep the earlier running receipt.
+        store.failWrite = false
+        assertTrue(admitted(receipts) is ToolTaskReceipts.Admission.New)
+        assertNull(receipts.started(requestId))
+        val before = store.payload
+        store.failWrite = true
+        assertEquals("receipt-store", receipts.completed(requestId, JSONObject().put("readBack", true)))
+        assertEquals(before, store.payload)
+        assertEquals(TaskReceiptBook.Screen.WORKING, receipts.row(requestId)!!.screen)
+        assertEquals(TaskReceiptBook.Delivery.PENDING, receipts.noteDelivered(requestId)!!.delivery)
+        receipts.ended(requestId, executed = true)
+        assertEquals(before, store.payload)
+
+        store.failWrite = false
+        val restored = runner(store)
+        assertEquals(1, restored.reconcileAfterRestart())
+        assertEquals(TaskReceiptBook.Screen.OUTCOME_UNKNOWN, restored.row(requestId)!!.screen)
+        assertTrue(admitted(restored) is ToolTaskReceipts.Admission.Existing)
+        assertEquals("order", restored.started(requestId))
     }
 
     @Test fun theStoredReceiptCarriesNoArgumentsOrResults() {

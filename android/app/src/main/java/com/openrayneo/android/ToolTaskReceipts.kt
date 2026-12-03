@@ -124,13 +124,13 @@ internal class ToolTaskReceipts(
         return book.transition(id, execution = TaskReceiptBook.Execution.RUNNING)
     }
 
-    /** The tool answered successfully; the verification axis follows its own readback flags. */
-    fun completed(id: String, result: JSONObject?) {
-        val current = book.receipt(id) ?: return
+    /** The tool answered; null means the completion and its evidence were committed. */
+    fun completed(id: String, result: JSONObject?): String? {
+        val current = book.receipt(id) ?: return "unknown-task"
         val verification = if (current.verification == TaskReceiptBook.Verification.NOT_CHECKED)
             verificationOf(result) else null
         val delivery = if (current.delivery == TaskReceiptBook.Delivery.PENDING) deliveryOf(result) else null
-        book.transition(id, execution = TaskReceiptBook.Execution.COMPLETED,
+        return book.transition(id, execution = TaskReceiptBook.Execution.COMPLETED,
             verification = verification, delivery = delivery)
     }
 
@@ -162,8 +162,11 @@ internal class ToolTaskReceipts(
      */
     fun noteDelivered(id: String): Row? {
         val current = book.receipt(id) ?: return null
-        if (current.delivery == TaskReceiptBook.Delivery.PENDING ||
-            current.delivery == TaskReceiptBook.Delivery.ACCEPTED)
+        // A live error response may describe a failed completion write while the
+        // durable receipt is still RUNNING. It cannot settle that receipt's delivery.
+        if ((current.execution.terminal || current.execution == TaskReceiptBook.Execution.OUTCOME_UNKNOWN) &&
+            (current.delivery == TaskReceiptBook.Delivery.PENDING ||
+                current.delivery == TaskReceiptBook.Delivery.ACCEPTED))
             book.transition(id, delivery = TaskReceiptBook.Delivery.DELIVERED)
         return row(book.receipt(id) ?: current)
     }
