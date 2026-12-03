@@ -1,71 +1,71 @@
 {
-  "tag_name": "validation-v1768",
+  "tag_name": "validation-v1818",
   "draft": false,
   "prerelease": true,
-  "body": "## What's Changed\n* Bound labelled hardware trials to service lifetime and preserve causal evidence by @JezCH in https://github.com/JezCH/OpenRayneo/pull/223\n* Classify direct AI by actual request intent and keep connection probes on the selected model (B0) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/230\n* Reject stale queued HUD frames at actual SPP submission after page closure or pause by @JezCH in https://github.com/JezCH/OpenRayneo/pull/231\n* Revalidate automatic memory sends and isolate derived chat context by @JezCH in https://github.com/JezCH/OpenRayneo/pull/232\n* Fence native assistant commands and answers at actual SPP send boundaries by @JezCH in https://github.com/JezCH/OpenRayneo/pull/234\n* Refresh only currently registered weather cities and deliver home weather independently by @JezCH in https://github.com/JezCH/OpenRayneo/pull/236\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v1740...validation-v1768",
+  "body": "## What's Changed\n* Recover a blocked RFCOMM write without replaying ambiguous commands by @JezCH in https://github.com/JezCH/OpenRayneo/pull/239\n* Reject expired native navigation packets at actual SPP submission by @JezCH in https://github.com/JezCH/OpenRayneo/pull/242\n* Fence expired and refused native menu starts across readiness transitions by @JezCH in https://github.com/JezCH/OpenRayneo/pull/241\n* Fence retired LifeLog starts and round controls while preserving ordered stop by @JezCH in https://github.com/JezCH/OpenRayneo/pull/243\n* Detect playback PCM loss after initial capture readiness by @JezCH in https://github.com/JezCH/OpenRayneo/pull/244\n* Fence initialization and recorder readback to their originating connection by @JezCH in https://github.com/JezCH/OpenRayneo/pull/246\n* Retire queued host visibility notifications before actual SPP write by @JezCH in https://github.com/JezCH/OpenRayneo/pull/249\n* Restore stable early media translation and correct rewritten drafts by @JezCH in https://github.com/JezCH/OpenRayneo/pull/248\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v1768...validation-v1818",
   "assets": [
     {
-      "name": "delta-1724-to-1768.orp",
+      "name": "delta-1728-to-1818.orp",
       "state": "uploaded",
-      "size": 11815982,
-      "digest": "sha256:fc14172cf3ad650d49a0754cb2d42273d875ae16bc02c6d27f0a0d7c4214f942",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1768/delta-1724-to-1768.orp"
+      "size": 11832366,
+      "digest": "sha256:0ed3492ae41c81b7b61204f2bb140edc801c86e4feb76e8cb268fc15cf56b126",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1818/delta-1728-to-1818.orp"
     },
     {
-      "name": "delta-1728-to-1768.orp",
+      "name": "delta-1740-to-1818.orp",
       "state": "uploaded",
-      "size": 11815982,
-      "digest": "sha256:fd9fb19adc0657edf3ee65d664d3fb5a9feb3de443e5db69b7271830662e2b83",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1768/delta-1728-to-1768.orp"
+      "size": 11832366,
+      "digest": "sha256:15f8218f1fed86d7ce107609fd35a5ba778ccc0800381e606971b6cb45d1fbc2",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1818/delta-1740-to-1818.orp"
     },
     {
-      "name": "delta-1740-to-1768.orp",
+      "name": "delta-1768-to-1818.orp",
       "state": "uploaded",
-      "size": 11815982,
-      "digest": "sha256:7a7c05f93b2dc93b7b07a4e29f18ed0735bb11529ab7a777f95da0045a658d54",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1768/delta-1740-to-1768.orp"
+      "size": 11832366,
+      "digest": "sha256:db9f8eb5e3489aca66d5f61aca3732c9f0cd063b86add29c7ab2c9582288eed8",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1818/delta-1768-to-1818.orp"
     },
     {
       "name": "mozilla-native-8eada038-r2.sources.tar.gz",
       "state": "uploaded",
       "size": 22653302,
       "digest": "sha256:befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1768/mozilla-native-8eada038-r2.sources.tar.gz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1818/mozilla-native-8eada038-r2.sources.tar.gz"
     },
     {
       "name": "openrayneo-badging.txt",
       "state": "uploaded",
       "size": 7390,
-      "digest": "sha256:69e07f4ed5797bf3247b4e8ea411fb03c9b3000431649777da1e67e234022fe7",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1768/openrayneo-badging.txt"
+      "digest": "sha256:817bf9afb39138baff6decd42bb39e2f4435224a3d0745371224298a7c17cf5b",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1818/openrayneo-badging.txt"
     },
     {
       "name": "openrayneo-certs.txt",
       "state": "uploaded",
       "size": 961,
       "digest": "sha256:502d49893d48652ce89b20428533ad5def8c99036be5624f65cef70b8562178d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1768/openrayneo-certs.txt"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1818/openrayneo-certs.txt"
     },
     {
       "name": "openrayneo-dsh-0.1.12.tgz",
       "state": "uploaded",
       "size": 19625,
       "digest": "sha256:a30b3983af0c16db2efa55f392fa983393464e4b8f97271cf5ef779d08effcec",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1768/openrayneo-dsh-0.1.12.tgz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1818/openrayneo-dsh-0.1.12.tgz"
     },
     {
       "name": "OpenRayneo-validation.apk",
       "state": "uploaded",
-      "size": 1341238116,
-      "digest": "sha256:e386377347ac25c55b0292958f5614b01843121dae5e8acfd112858a33d7fef9",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1768/OpenRayneo-validation.apk"
+      "size": 1341254500,
+      "digest": "sha256:6f7aa266d6e38413ad7e069e6d801f47408819c0bbc7af7b9698f2f4b8cca70a",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1818/OpenRayneo-validation.apk"
     },
     {
       "name": "update-manifest.json",
       "state": "uploaded",
       "size": 1642,
-      "digest": "sha256:2cef72f0d938bd662ecfd266afdd1ca1b9c2f2e8159c55aafc7ae507aed0655f",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1768/update-manifest.json"
+      "digest": "sha256:fb5f5283e9c66621c624ce7617d9ba17a60d7ae5eb9d89e436a3c96f4edf0636",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1818/update-manifest.json"
     }
   ]
 }
