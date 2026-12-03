@@ -11,3 +11,12 @@
 - 克隆已有项目后直接 `focus`，不要再次 `init` 重建已有图。影子库在后续 `commit-node` 时本地初始化；新克隆的旧影子标签没有对应历史，历史基线通过主Git回溯。
 - computer use / browser use 一律委派子代理。用户要求许愿式编程时，交付前由独立代理 code review，修复发现的问题。
 - 回答优先结论与证据；确需使用“不代表／不说明”类边界表述前，先给最可能的两种解释，并说明该边界的具体原因。
+
+## Outcome-driven execution (wearable fork)
+
+- Select work by the user's actual outcome and the earliest unresolved dependency, not by PR count, code volume, or ease of testing. Read the latest main, relevant existing contracts, open overlapping work, and observed device evidence before changing code. Preserve existing approved feature scope and constraints.
+- Prefer a complete input-to-result vertical slice. Keep implementation, required CI, main integration, release, installation, physical HUD, and repeated real-world use distinct. A successful phone write or mocked test does not establish physical-device success. Carry a code change through the existing review and merge gates; never mark the user problem resolved on code evidence alone.
+- When a critical path is blocked by device access, missing provider contracts, or permissions, identify the specific missing evidence and the smallest discriminating experiment. Continue genuinely independent high-value work; do not substitute repeated diagnostics or peripheral polish for the blocked outcome. Stop adding diagnostics when existing evidence already determines the next action.
+- Parallel work is encouraged on disjoint resources. Coordinate one integration owner for shared transport/session/HUD/AI/release contracts; check current base and overlapping changes before merging. Do not bypass required checks or introduce new infrastructure, recurring jobs, costs, or permissions without approval.
+- Use existing tests and the minimum sufficient targeted verification. Preserve observed working behavior and compare against a known version for regressions. Group physical-device checks into useful integrated releases, rather than requiring repetitive user installs for unrelated changes. Preserve data and existing signing/package/firmware boundaries; never circumvent OS approval requirements.
+- Keep durable technical facts in existing canonical files and link to exact commits/checks. Update only changed user outcomes and blockers in the project records; do not create redundant reports or duplicate status snapshots. A historical record is not the current baseline.
