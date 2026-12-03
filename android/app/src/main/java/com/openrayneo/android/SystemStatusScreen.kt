@@ -12,8 +12,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -403,6 +401,7 @@ private fun StatusFilterTile(title: String, count: Int, ink: Color, selected: Bo
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                 if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                else Spacer(Modifier.size(16.dp))
             }
             Text(count.toString(), style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), color = ink)
         }
