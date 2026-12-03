@@ -359,7 +359,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 ContentCard {
                     Text(if (summary.stale) "이전 일일 요약 · 새로 고침 대기" else "일일 요약", style = MaterialTheme.typography.titleMedium)
                     if (summary.stale) Note("연결된 내용이 수정되었습니다. 아래는 이전 요약입니다.")
-                    Text(summary.text)
+                    Text(summary.text, style = opticalReadingStyle())
                 }
             } }
             dayRecords.groupBy { timePeriod(it.createdAt.coerceAtLeast(dayBegin)) }.forEach { (period, periodRecords) ->
@@ -497,13 +497,13 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionLabel(if (record.summaryStale) "이전 요약" else "AI 요약")
                     if (record.summaryStale) Note("내용이 업데이트되었습니다. 요약을 다시 정리하세요.")
-                    Text(record.summary, style = MaterialTheme.typography.bodyLarge)
+                    Text(record.summary, style = opticalReadingStyle())
                 }
             } else if (record.summaryStale) Note("내용이 업데이트되었습니다. 요약을 다시 정리하세요.")
             record.summaries.filter { it.kind != "rolling" }.forEach { summary ->
                 Text(if (summary.kind == "day_end") "${summary.day.ifBlank { "날짜 미기록" }} 일일 요약" else "기록 종료 요약", style = MaterialTheme.typography.titleSmall)
                 if (summary.stale) Note("출처가 수정되어 새로 고침 대기 · 아래는 이전 요약")
-                Text(summary.text)
+                Text(summary.text, style = opticalReadingStyle())
             }
         }
         item(key = "record-actions") {
@@ -547,7 +547,7 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
             OpticalArchiveEntry(onClick = { memoryEdit = memory }) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${memory.subject} · ${KoreanLanguage.memoryKind(memory.kind)}", style = MaterialTheme.typography.titleSmall)
-                    Text(memory.text)
+                    Text(memory.text, style = opticalReadingStyle())
                     val sources = memory.sourceIds.mapNotNull { id -> record.segments.firstOrNull { it.id == id } }
                     Note("연결된 원문 ${sources.size} / ${memory.sourceIds.size}개")
                     if (sources.size < memory.sourceIds.size)
