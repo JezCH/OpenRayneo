@@ -337,9 +337,9 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = destination.open)
-                .padding(vertical = 8.dp, horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                .padding(vertical = 10.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
                     Icon(destination.icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -347,7 +347,8 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
                     Note(destination.subtitle)
                     destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
                 }
-                Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp))
             }
         }
     }

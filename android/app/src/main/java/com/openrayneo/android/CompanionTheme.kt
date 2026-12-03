@@ -14,6 +14,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -164,46 +169,66 @@ internal fun CompanionTheme(appearance: String, content: @Composable () -> Unit)
 
 @Composable
 internal fun GlassesArtwork(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.primary) {
-    Canvas(modifier.semantics { contentDescription = "RayNeo 스마트 안경 윤곽" }) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < .5f
+    // Stylized frontal optical assembly, not a product photograph or CAD.
+    // Left/right geometry shares one mirrored master, under one light direction.
+    Box(modifier.semantics { contentDescription = "RayNeo 스마트 안경 윤곽" }.drawWithCache {
         val w = size.width
         val h = size.height
-        // Original optical schematic, not a photograph or a measured CAD model.
-        val stroke = 1.45.dp.toPx()
-        val quiet = color.copy(alpha = .25f)
-        fun p(x: Float, y: Float) = Offset(w*x,h*y)
-        for (left in listOf(true, false)) {
-            val x = if (left) .08f else .54f
-            val lens = Path().apply {
-                moveTo(w*x,h*.34f)
-                quadraticTo(w*(x+.16f),h*.26f,w*(x+.36f),h*.35f)
-                lineTo(w*(x+.39f),h*.43f)
-                quadraticTo(w*(x+.37f),h*.69f,w*(x+.29f),h*.73f)
-                quadraticTo(w*(x+.13f),h*.8f,w*(x+.045f),h*.68f)
-                quadraticTo(w*x,h*.54f,w*x,h*.34f)
-                close()
+        fun x(v: Float, right: Boolean) = w * (if (right) 1f-v else v)
+        fun y(v: Float) = h*v
+        fun lens(right: Boolean, inner: Boolean): Path = Path().apply {
+            if (inner) {
+                moveTo(x(.105f,right),y(.365f))
+                cubicTo(x(.16f,right),y(.34f),x(.32f,right),y(.34f),x(.421f,right),y(.385f))
+                cubicTo(x(.434f,right),y(.405f),x(.427f,right),y(.61f),x(.389f,right),y(.667f))
+                cubicTo(x(.335f,right),y(.735f),x(.203f,right),y(.735f),x(.156f,right),y(.666f))
+                cubicTo(x(.118f,right),y(.61f),x(.106f,right),y(.48f),x(.105f,right),y(.365f))
+            } else {
+                moveTo(x(.076f,right),y(.32f))
+                cubicTo(x(.16f,right),y(.282f),x(.34f,right),y(.29f),x(.455f,right),y(.348f))
+                cubicTo(x(.47f,right),y(.37f),x(.458f,right),y(.63f),x(.414f,right),y(.703f))
+                cubicTo(x(.345f,right),y(.80f),x(.19f,right),y(.797f),x(.131f,right),y(.704f))
+                cubicTo(x(.082f,right),y(.63f),x(.077f,right),y(.48f),x(.076f,right),y(.32f))
             }
-            drawPath(lens, androidx.compose.ui.graphics.Brush.verticalGradient(
-                listOf(color.copy(alpha=.19f), color.copy(alpha=.025f)), startY=h*.26f,endY=h*.8f))
-            drawPath(lens, color, style=Stroke(stroke))
-            val inner = Path().apply {
-                moveTo(w*(x+.04f),h*.39f)
-                quadraticTo(w*(x+.17f),h*.34f,w*(x+.32f),h*.39f)
-                lineTo(w*(x+.34f),h*.45f)
-            }
-            drawPath(inner, quiet, style=Stroke(.8.dp.toPx()))
+            close()
         }
+        val frames = listOf(lens(false,false),lens(true,false))
+        val lenses = listOf(lens(false,true),lens(true,true))
+        val temples = listOf(false,true).map { right -> Path().apply {
+            moveTo(x(.093f,right),y(.35f))
+            lineTo(x(.031f,right),y(.20f))
+            quadraticTo(x(.024f,right),y(.177f),x(.045f,right),y(.18f))
+            lineTo(x(.208f,right),y(.26f))
+        } }
         val bridge = Path().apply {
-            moveTo(w*.44f,h*.4f); quadraticTo(w*.5f,h*.31f,w*.56f,h*.4f)
+            moveTo(w*.452f,h*.397f)
+            cubicTo(w*.474f,h*.342f,w*.526f,h*.342f,w*.548f,h*.397f)
         }
-        drawPath(bridge,color,style=Stroke(stroke))
-        drawLine(color,p(.08f,.36f),p(.025f,.18f),stroke)
-        drawLine(color,p(.93f,.36f),p(.975f,.18f),stroke)
-        drawLine(quiet,p(.035f,.18f),p(.18f,.27f),.8.dp.toPx())
-        drawLine(quiet,p(.965f,.18f),p(.82f,.27f),.8.dp.toPx())
-        drawLine(quiet,p(.06f,.87f),p(.94f,.87f),.7.dp.toPx())
-        for (x in listOf(.06f,.5f,.94f)) drawLine(quiet,p(x,.84f),p(x,.9f),.7.dp.toPx())
-
-    }
+        val reflection = Brush.linearGradient(
+            listOf(color.copy(alpha = if(dark) .28f else .13f),
+                colors.surfaceContainerHigh.copy(alpha=.35f),color.copy(alpha=.035f)),
+            start=Offset(w*.17f,h*.20f),end=Offset(w*.72f,h*.76f))
+        val rim = Brush.linearGradient(
+            listOf(if(dark) Color(0xFFDFEDF5) else Color(0xFF385163),
+                color,colors.outline,color.copy(alpha=.78f)),
+            start=Offset(w*.14f,h*.19f),end=Offset(w*.78f,h*.82f))
+        val frameStroke=Stroke(1.4.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+        val innerStroke=Stroke(.75.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+        onDrawBehind {
+            temples.forEach { drawPath(it,colors.outline,style=Stroke(2.dp.toPx(),cap=StrokeCap.Round)) }
+            frames.forEach { drawPath(it,colors.surfaceContainerHighest);drawPath(it,rim,style=frameStroke) }
+            lenses.forEach { drawPath(it,reflection);drawPath(it,color.copy(alpha=if(dark) .54f else .66f),style=innerStroke) }
+            drawPath(bridge,rim,style=frameStroke)
+            for(right in listOf(false,true)) {
+                val start=Offset(x(.135f,right),y(.382f))
+                val end=Offset(x(.29f,right),y(.356f))
+                drawLine(if(dark) Color(0xFFDFEDF5).copy(alpha=.58f) else color.copy(alpha=.38f),
+                    start,end,.75.dp.toPx(),StrokeCap.Round)
+            }
+        }
+    })
 }
 
 @Composable
