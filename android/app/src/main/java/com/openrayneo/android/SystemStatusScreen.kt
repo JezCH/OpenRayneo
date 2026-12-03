@@ -23,7 +23,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -364,26 +367,29 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
 }
 
 /** Metrics are the actual filters, rather than separate counters and duplicate chips. */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun StatusFilterBank(total: Int, active: Int, attention: Int, filter: String, select: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val items = listOf(
-        Triple("전체", total, colors.onSurface),
-        Triple("작동 중", active, if (active > 0) OpticalActiveInk() else colors.onSurfaceVariant),
-        Triple("확인 필요", attention, if (attention > 0) colors.tertiary else colors.onSurfaceVariant),
+        "all" to Triple("전체", total, colors.onSurface),
+        "active" to Triple("작동 중", active, if (active > 0) OpticalActiveInk() else colors.onSurfaceVariant),
+        "attention" to Triple("확인 필요", attention, if (attention > 0) colors.tertiary else colors.onSurfaceVariant),
     )
-    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup().semantics { testTagsAsResourceId = true }) {
         if (maxWidth >= 300.dp && LocalDensity.current.fontScale <= 1.3f) {
             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items.forEach { (title, count, ink) ->
-                    StatusFilterTile(title, count, ink, filter == title, true,
+                items.forEach { (key, item) ->
+                    val (title, count, ink) = item
+                    StatusFilterTile(key, title, count, ink, filter == title, true,
                         Modifier.weight(1f).fillMaxHeight()) { select(title) }
                 }
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items.forEach { (title, count, ink) ->
-                    StatusFilterTile(title, count, ink, filter == title, false, Modifier.fillMaxWidth()) { select(title) }
+                items.forEach { (key, item) ->
+                    val (title, count, ink) = item
+                    StatusFilterTile(key, title, count, ink, filter == title, false, Modifier.fillMaxWidth()) { select(title) }
                 }
             }
         }
@@ -391,7 +397,7 @@ private fun StatusFilterBank(total: Int, active: Int, attention: Int, filter: St
 }
 
 @Composable
-private fun StatusFilterTile(title: String, count: Int, ink: Color, selected: Boolean,
+private fun StatusFilterTile(key: String, title: String, count: Int, ink: Color, selected: Boolean,
                              wide: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
@@ -404,16 +410,20 @@ private fun StatusFilterTile(title: String, count: Int, ink: Color, selected: Bo
             else -> colors.surfaceContainerLowest
         })
         .border(if (focused) 2.dp else 1.dp, if (selected || focused) colors.primary else colors.outline, OpticalControlShape)
-        // Use the actual visible title as the accessible name. Only the numeric
-        // child is suppressed, because the live count is already the state description.
+        // Expose the visible name and live count once on the actual control.
+        // Leave selected-state wording to Compose, rather than replacing it
+        // with a count. Stable IDs identify the clickable node in UIAutomator
+        // even if its legacy class name is exposed on a virtual child.
         .selectable(selected = selected, role = Role.RadioButton, interactionSource = interaction,
             indication = LocalIndication.current, onClick = onClick)
-        .semantics { stateDescription = "${count}개" }
+        .testTag("system-status-filter-$key")
+        .semantics { contentDescription = "$title, ${count}개" }
         .padding(horizontal = 8.dp, vertical = 10.dp)
     if (wide) {
         Column(surface, verticalArrangement = Arrangement.SpaceBetween) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Text(title, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f).clearAndSetSemantics {})
                 if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                 else Spacer(Modifier.size(16.dp))
             }
@@ -423,7 +433,8 @@ private fun StatusFilterTile(title: String, count: Int, ink: Color, selected: Bo
         }
     } else {
         Row(surface, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Text(title, style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f).clearAndSetSemantics {})
             Text(count.toString(), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = ink,
                 modifier = Modifier.clearAndSetSemantics {})
             if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
