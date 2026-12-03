@@ -709,10 +709,11 @@ internal class BridgeService : Service() {
     private fun pumpNativeNavigation() {
         val pending = offlinePreparation
         val prepared = preparedNativeRoute as? OfflineNativeRoute
-        if (prepared?.failureReason != null) {
+        val preparationFailure = prepared?.failureReason
+        if (preparationFailure != null) {
             val sid = queuedNativePeerSid
             clearPreparedNativeRoute(preserveVoiceHandoff = true)
-            nativeStartTestStatus = "순정 내비 시작 전 실제 경로 이탈 · 새 경로 요청 필요"
+            nativeStartTestStatus = "순정 내비 시작 전 · $preparationFailure"
             if (sid == null) queueNativeRouteFailureNotice(nativeStartTestStatus)
             sid?.let { rejectNativePresetStart(it, nativeStartTestStatus) }
             notifyUI()
