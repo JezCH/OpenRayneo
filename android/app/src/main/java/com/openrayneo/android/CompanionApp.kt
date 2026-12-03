@@ -456,6 +456,18 @@ internal fun FeatureLink(title: String, subtitle: String, icon: ImageVector, cli
     }
 }
 
+/** Optional background or setup detail; never use for required consent or warnings. */
+@Composable
+internal fun UiDetails(label: String, detail: String) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column {
+        TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "$label 접기" else label)
+        }
+        if (expanded) Note(detail)
+    }
+}
+
 @Composable
 private fun DevicePicker(model: AppModel, actions: UiActions) {
     val s = model.state

@@ -249,7 +249,8 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Checkbox(fastRealtimeHints, { drafts["fastRealtimeHints"] = it.toString() })
             Text("실시간 힌트 화면: 빠른 스트리밍 (도구 없는 답변)")
         }
-        Note("실시간 힌트는 켜짐/꺼짐 모두 도구 없는 질문 경로입니다. 선택하면 작성 중에도 갱신하고, 끄면 최종 힌트만 표시합니다. 새 발화·화면 전환·만료 시 이전 요청을 중단합니다. 기억 조회·실시간 검색·업무 실행은 일반 Agent 화면 또는 직접 깨우기를 사용하세요. 이전 플러그인은 최종 답변만 표시할 수 있습니다.")
+        Note("켜면 답변 작성 중에도 표시하고, 끄면 완성된 답변만 표시합니다.")
+        UiDetails("실시간 힌트 상세", "실시간 힌트는 켜짐/꺼짐 모두 도구 없는 질문 경로입니다. 선택하면 작성 중에도 갱신하고, 끄면 최종 힌트만 표시합니다. 새 발화·화면 전환·만료 시 이전 요청을 중단합니다. 기억 조회·실시간 검색·업무 실행은 일반 Agent 화면 또는 직접 깨우기를 사용하세요. 이전 플러그인은 최종 답변만 표시할 수 있습니다.")
         }
         if (category == 3) {
         SectionLabel("녹음 보존 및 화자 분리")
