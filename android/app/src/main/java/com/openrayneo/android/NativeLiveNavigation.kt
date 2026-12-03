@@ -13,6 +13,9 @@ internal class NativeLiveNavigation(
         val parameters: NativeNavigationStartup.Parameters
         val generation: Long
         val token: String
+        /** Original accepted destination query, not the truncated HUD label.
+         * Manual courses without an explicit destination leave it null. */
+        val requestedDestination: String? get() = null
         /** Non-null only when the authorized full route producer has bound this
          * route to that actual NAVER walking notification. A notification alone
          * cannot construct a Route or supply its identity or map. */
