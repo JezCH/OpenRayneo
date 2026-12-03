@@ -7,7 +7,8 @@ import kotlin.math.*
  * match (parallel paths, loops, crossing) is not a usable navigation fix.
  * Never reinterpret BRouter turn codes as stock RayNeo maneuver codes. */
 internal object OfflineRouteProgress {
-    data class Fix(val point: NaverWalkingCourse.Point, val accuracyMeters: Double, val observedAtMs: Long, val speedMpsX100: Int? = null)
+    data class Fix(val point: NaverWalkingCourse.Point, val accuracyMeters: Double, val observedAtMs: Long,
+                   val speedMpsX100: Int? = null, val travelBearingDegrees: Float? = null)
     data class Progress(val observedAtMs: Long, val remainingMeters: Int,
                         val nextTurn: OfflineWalkingRoute.Turn?, val nextTurnMeters: Int?,
                         val remainingEstimateSeconds: Int?, val lateralMeters: Int,
