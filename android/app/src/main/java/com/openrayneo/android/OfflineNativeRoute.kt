@@ -127,7 +127,8 @@ internal class OfflineNativeRoute(
     private val worker = Executors.newSingleThreadExecutor()
     // Initialized and used only on the route worker, not the service main loop.
     private val matcher by lazy(LazyThreadSafetyMode.NONE) { OfflineRouteProgress.Matcher(course) }
-    private val renderer by lazy(LazyThreadSafetyMode.NONE) { NativeCourseRaster.Renderer(course.course) }
+    private val background = runCatching { OfflineBasemap.selected(context, course.provider) }.getOrNull()
+    private val renderer by lazy(LazyThreadSafetyMode.NONE) { NativeCourseRaster.Renderer(course.course, background) }
     private var watch: AutoCloseable? = null
     private var closed = false
     private var busy = false
@@ -159,6 +160,7 @@ internal class OfflineNativeRoute(
                 }
             }
         } catch (error: Exception) {
+            background?.close()
             worker.shutdownNow()
             throw error
         }
@@ -251,6 +253,7 @@ internal class OfflineNativeRoute(
         progressAnchor = null
         runCatching { watch?.close() }
         watch = null
+        background?.close()
         worker.shutdownNow()
     }
 }
