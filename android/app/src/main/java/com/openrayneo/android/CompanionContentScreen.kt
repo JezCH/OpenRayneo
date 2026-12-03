@@ -188,8 +188,12 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
     }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         OpticalPanel {
-            Text("안경 콘텐츠 상태", style = MaterialTheme.typography.titleLarge)
-            Text(deviceConnectionStatus(model.state).label, style = MaterialTheme.typography.labelLarge)
+            SectionLabel("안경 콘텐츠 상태")
+            OpticalStateLine(deviceConnectionStatus(model.state).label, when {
+                !connected -> OpticalStatusTone.ACTION
+                state.busy -> OpticalStatusTone.WAITING
+                else -> OpticalStatusTone.READY
+            })
             Note(if (connected) state.notice else "안경 연결 후 현재 콘텐츠를 확인하세요. 아래 데이터는 현재 기기 값으로 확인되지 않았습니다.")
             ToolButton(onClick = { model.attempt { model.service().content.refresh() } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text(if (state.busy) "기기 응답 대기 중…" else "안경 콘텐츠 다시 읽기") }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -215,20 +219,24 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 val visibleTodos = state.todos.filter { showCompleted || it.optInt("status") != 1 || it.optString("syncState") == "outcome_unknown" }
                 if (visibleTodos.isEmpty() && state.todos.isNotEmpty()) Note("미완료 할 일이 없습니다.")
                 visibleTodos.forEach { row ->
-                    OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val unknown = row.optString("syncState") == "outcome_unknown"
+                        val completed = row.optInt("status") == 1
                         Text(row.optString("title"), style = MaterialTheme.typography.titleMedium)
-                        Note(if (row.optString("syncState") == "outcome_unknown") "변경 결과 확인 대기" else if (row.optInt("status") == 1) "완료됨" else "미완료")
+                        OpticalStateLine(if (unknown) "변경 결과 확인 대기" else if (completed) "완료됨" else "미완료",
+                            if (unknown) OpticalStatusTone.WAITING else OpticalStatusTone.NEUTRAL)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = {
                                 val name = row.getString("title")
                                 chooseDraft(ContentEditDraft(title = name, id = row.getLong("eventID"), device = device, originalTitle = name))
-                            }, enabled = editable && device != null) { Text("편집") }
+                            }, enabled = editable && device != null, modifier = Modifier.heightIn(min = 48.dp)) { Text("편집") }
                             TextButton(onClick = { model.attempt { model.service().content.run {
                                 model.service().content.todo("update", JSONObject().put("event_id", row.getLong("eventID")).put("completed", row.optInt("status") != 1))
-                            } } }, enabled = editable) { Text(if (row.optInt("status") == 1) "완료 취소" else "완료") }
-                            TextButton(onClick = { reviewDelete(row) }, enabled = editable && device != null) { Text("삭제") }
+                            } } }, enabled = editable, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (row.optInt("status") == 1) "완료 취소" else "완료") }
+                            TextButton(onClick = { reviewDelete(row) }, enabled = editable && device != null, modifier = Modifier.heightIn(min = 48.dp)) { Text("삭제") }
                         }
-                    } }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                 }
                 if (todoEditor || draft.unresolved) OpticalPanel {
                         SectionLabel(if (editId == null) "새 할 일" else "할 일 편집")
@@ -254,7 +262,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 }
                 if (state.schedules.isEmpty()) Note("표시할 일정이 없습니다. 연결 후 콘텐츠를 읽거나 새 일정을 추가하세요.")
                 state.schedules.forEach { row ->
-                    OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(row.optString("title"), style = MaterialTheme.typography.titleMedium)
                         Note(java.time.Instant.ofEpochSecond(row.getLong("startTime")).atZone(ZoneId.systemDefault()).format(formatter) + " — " +
                             java.time.Instant.ofEpochSecond(row.getLong("endTime")).atZone(ZoneId.systemDefault()).format(formatter))
@@ -264,10 +272,11 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                                 val from = java.time.Instant.ofEpochSecond(row.getLong("startTime")).atZone(ZoneId.systemDefault()).format(formatter)
                                 val to = java.time.Instant.ofEpochSecond(row.getLong("endTime")).atZone(ZoneId.systemDefault()).format(formatter)
                                 chooseDraft(ContentEditDraft(name, from, to, row.getLong("eventID"), device, name, from, to))
-                            }, enabled = editable && device != null) { Text("편집") }
-                            TextButton(onClick = { reviewDelete(row) }, enabled = editable && device != null) { Text("삭제") }
+                            }, enabled = editable && device != null, modifier = Modifier.heightIn(min = 48.dp)) { Text("편집") }
+                            TextButton(onClick = { reviewDelete(row) }, enabled = editable && device != null, modifier = Modifier.heightIn(min = 48.dp)) { Text("삭제") }
                         }
-                    } }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                 }
                 if (scheduleEditor || draft.unresolved) OpticalPanel {
                         SectionLabel(if (editId == null) "새 일정" else "일정 편집")
@@ -298,30 +307,63 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 }
             }
             3 -> {
-                TextButton(onClick = locationPermission) { Text("위치 접근 허용") }
-                ToolButton(onClick = { model.attempt { val service = model.service()
-                    service.enableLocationWhileVisible()
-                    service.content.syncWeather()
-                } }, enabled = editable) { Text(if (state.busy) "날씨 동기화 중…" else "현재 위치 날씨 동기화") }
-                state.homeWeather?.let { card ->
-                    Text("홈: ${card.location} · ${card.temp}° · ${card.description}")
+                SectionLabel("현재 위치 날씨")
+                OpticalPanel {
+                    Note(state.weatherStatus)
+                    if (!connected) Note("안경 연결 후 동기화할 수 있습니다.")
+                    else if (state.busy) Note("기기 콘텐츠 작업이 진행 중입니다.")
+                    val home = state.homeWeather
+                    if (home == null) Note("홈 날씨 데이터 없음")
+                    else {
+                        SectionLabel("홈 날씨 · 최근 보존 데이터")
+                        WeatherReading(home.location, home.temp, home.description, home.fetchedAt)
+                    }
+                    Note("저장된 데이터와 안경의 실제 화면 표시는 별개입니다.")
+                    ToolButton(onClick = { model.attempt { val service = model.service()
+                        service.enableLocationWhileVisible()
+                        service.content.syncWeather()
+                    } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text(if (state.busy) "기기 작업 진행 중…" else "현재 위치 날씨 동기화") }
+                    TextButton(onClick = locationPermission, modifier = Modifier.heightIn(min = 48.dp)) { Text("위치 접근 허용") }
                 }
-                state.weather?.let { card ->
-                    SectionLabel("상세 카드 · ${card.location}")
-                    Text("${card.temp}° · ${card.description} · ${card.tempRange}")
-                    if (card.hourly.isNotEmpty()) Note(card.hourly.joinToString("  ") { "${it.label} ${it.temp}°" })
-                    Text("조회 시각: " + java.time.Instant.ofEpochMilli(card.fetchedAt).atZone(ZoneId.systemDefault())
-                        .format(DateTimeFormatter.ofPattern("MM/dd HH:mm")), style = MaterialTheme.typography.bodySmall)
+                SectionLabel("상세 날씨 카드")
+                val detail = state.weather
+                if (detail == null) Note("아직 보존된 상세 날씨 카드가 없습니다.")
+                else OpticalPanel {
+                    WeatherReading(detail.location, detail.temp, detail.description, detail.fetchedAt, detail.tempRange)
+                    if (detail.hourly.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        SectionLabel("시간별 기온")
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            detail.hourly.forEach { hour ->
+                                Column(Modifier.widthIn(min = 56.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(hour.label, style = MaterialTheme.typography.labelMedium)
+                                    Text("${hour.temp}°", style = MaterialTheme.typography.titleMedium)
+                                }
+                            }
+                        }
+                    }
                 }
-                Row {
-                    Checkbox(state.automaticWeather, { model.attempt { model.service().content.setAutomaticWeather(it) } }, enabled = editable)
+                SectionLabel("동기화 설정")
+                OpticalCheckRow(state.automaticWeather, enabled = editable,
+                    onCheckedChange = { model.attempt { model.service().content.setAutomaticWeather(it) } }) {
                     Text("연결 시 및 30분마다 자동 갱신")
                 }
-                Note(state.weatherStatus)
-                Note("Open-Meteo 제공. 홈 날씨와 상세 카드는 휴대폰 현재 위치로 채우고, 안경이 이미 등록한 카드 ID가 있으면 그 카드에 표시합니다. 위치 권한이 없으면 날씨를 보낼 수 없습니다.")
+                Note("Open-Meteo 제공. 홈과 상세 날씨는 휴대폰 현재 위치 기준입니다. 기존 등록 카드 ID를 사용하며 위치 권한이 필요합니다.")
             }
         }
     }
+}
+
+/** Display only the cached reading and its own observation time, not a live HUD claim. */
+@Composable
+private fun WeatherReading(location: String, temp: Int, description: String, fetchedAt: Long, range: String = "") {
+    Text(location, style = MaterialTheme.typography.titleMedium)
+    Text("$temp°", style = MaterialTheme.typography.headlineLarge)
+    Text(description, style = MaterialTheme.typography.bodyLarge)
+    if (range.isNotBlank()) Note(range)
+    Note("조회 시각: " + java.time.Instant.ofEpochMilli(fetchedAt).atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("MM/dd HH:mm")))
 }
 
 @OptIn(ExperimentalLayoutApi::class)
