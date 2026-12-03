@@ -361,9 +361,8 @@ internal enum class OpticalCommand { QUESTION, RECORD, HINT, WAKE, VIDEO, INTERP
 internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: Modifier) {
     Canvas(modifier) {
         val u = size.minDimension
-        // Preserve the 24dp master stroke proportion at other icon sizes,
-        // without allowing it to vanish below one physical pixel.
-        val stroke = (u * 1.65f / 24f).coerceAtLeast(1f)
+        if (u <= 0f) return@Canvas
+        val stroke = opticalGlyphStroke(u)
         translate((size.width-u)/2f, (size.height-u)/2f) {
         fun p(x: Float, y: Float) = Offset(x*u, y*u)
         fun line(x: Float, y: Float, xx: Float, yy: Float) =
@@ -409,7 +408,11 @@ internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: 
             }
             OpticalCommand.VIDEO -> {
                 box(.09f,.17f,.82f,.66f)
-                line(.38f,.32f,.38f,.55f); line(.38f,.55f,.6f,.435f); line(.6f,.435f,.38f,.32f)
+                val play = Path().apply {
+                    moveTo(u*.38f,u*.32f); lineTo(u*.38f,u*.55f)
+                    lineTo(u*.60f,u*.435f); close()
+                }
+                drawPath(play, ink, style = Stroke(stroke, join = androidx.compose.ui.graphics.StrokeJoin.Round))
                 line(.23f,.68f,.43f,.68f); line(.52f,.68f,.77f,.68f)
             }
             OpticalCommand.INTERPRET -> {
@@ -426,8 +429,8 @@ internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: 
                 // Interrupted rails and hollow knobs keep the three controls
                 // distinct even on the smallest icon canvas.
                 for ((x,y) in listOf(.35f to .26f, .67f to .5f, .43f to .74f)) {
-                    line(.10f,y,x-.15f,y); line(x+.15f,y,.90f,y)
-                    circle(x,y,.075f)
+                    line(.10f,y,x-.18f,y); line(x+.18f,y,.90f,y)
+                    circle(x,y,.085f)
                 }
             }
             OpticalCommand.CAPTION -> {
