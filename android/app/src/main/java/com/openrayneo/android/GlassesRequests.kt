@@ -77,11 +77,15 @@ internal class GlassesRequests(private val main: Handler,
         check(Looper.myLooper() != Looper.getMainLooper()) { "기기 요청이 UI를 막아서는 안 됨" }
         val token = operationGeneration; val allowed = operationAllowed
         val window = RequestWindow(token, allowed)
-        val weatherCommand = if (protocol == 15 && type == 18) body?.optString("cmd")?.takeIf {
+        // Launcher replies echo cmd; unrelated commands must not share timeout debt.
+        // Keep the weather-only binary encoding and diagnostic classification separate.
+        val launcherCommand = if (protocol == 15 && type == 18)
+            (body?.opt("cmd") as? String)?.takeIf { it.isNotBlank() } else null
+        val weatherCommand = launcherCommand?.takeIf {
             it in setOf("dashboard_config", "current_weather_update", "weather_update")
-        } else null
+        }
         val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1), window, weatherCommand,
-            RequestCorrelation.Key(protocol, type, weatherCommand))
+            RequestCorrelation.Key(protocol, type, launcherCommand))
         check(main.post {
             if (!window.valid(generation)) {
                 trace(operation, "cancel-before-send", "reason=expired-or-link-or-permission")
