@@ -2421,7 +2421,9 @@ internal class BridgeService : Service() {
                 else "기존 길 안내 요청 처리 중입니다. 다른 목적지로 변경하려면 길찾기 취소 후 다시 요청하세요."
             }
             kakaoChoice?.let { nativeChoiceMatchesRequest(it, request) } == true ->
-                nativeStartTestStatus
+                checkNotNull(kakaoChoice).let { choice ->
+                    "실제 ${if (choice.provider == "tmap") "TMAP" else "카카오"} 목적지 후보 ${choice.places.size}개 · 장소 선택 대기"
+                }
             request == null -> preparedNativeRoute?.let { startPreparedNativeRoute(it.parameters.destination) }
                 ?: "순정 내비 목적지와 실제 경로가 필요합니다. 휴대폰 지도 앱은 열지 않았습니다."
             else -> {
