@@ -249,7 +249,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 if (personFilterId != null) TextButton(onClick = { personFilterId = null }) { Text("인물 선택 해제") }
                 TextButton(onClick = { open("voice-profiles") }) { Text("인물 관리") }
             }
-            if (selectedPerson != null) Note("선택한 인물과 실제 화자 연결이 있는 기록만 표시합니다. 발화에 이름이 언급된 기록은 별도 원문 검색으로 찾으세요.")
+            if (selectedPerson != null) Note("해당 인물이 말한 기록만 표시합니다. 이름 언급은 원문 검색을 이용하세요.")
             else if (personFilterId != null) Note("선택한 인물 정보가 현재 없습니다. 인물 선택을 해제하거나 다시 선택하세요.")
             if (searchActive && chosenTopic == null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(searchAllDates, { searchAllDates = true }, label = { Text("전체 기간") })
@@ -346,7 +346,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         item {
             Text(if (!searchActive) "이 기간의 기록 ${records.size}개" else "검색 결과 ${records.size}개 기록",
                 style = MaterialTheme.typography.titleSmall)
-            if (days.isEmpty()) Note(if (!searchActive) "이 기간에 저장된 기록이 없습니다. 날짜를 바꾸거나 새 기록을 시작하세요."
+            if (days.isEmpty()) Note(if (!searchActive) "이 기간에 기록이 없습니다."
                 else "일치하는 기록이 없습니다. 검색어, 인물 또는 기간을 바꿔 보세요.")
             if (days.isEmpty() && searchActive) TextButton(onClick = { query = ""; personFilterId = null }) { Text("검색 조건 해제") }
         }
@@ -358,7 +358,6 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             summariesByDay[day].orEmpty().forEach { summary -> item {
                 ContentCard {
                     Text(if (summary.stale) "이전 일일 요약 · 새로 고침 대기" else "일일 요약", style = MaterialTheme.typography.titleMedium)
-                    if (summary.stale) Note("연결된 내용이 수정되었습니다. 아래는 이전 요약입니다.")
                     Text(summary.text, style = opticalReadingStyle())
                 }
             } }
@@ -374,7 +373,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                             Note("${row.source.title} · ${recordTime(row)} · 당일 ${daySegments.size}개 원문")
                             if (row.transcriptOnly) Note(if (row.transcriptIncomplete) "전사만 보존 · 누락 구간 복구 불가" else "전사만 보존 · 원본 음성 없음")
                             else if (row.audioPending) Note("원본 음성 저장 또는 복구 확인 중")
-                            else if (row.processingPending) Note("오디오 저장됨, 전사와 화자 분석 보충 대기")
+                            else if (row.processingPending) Note("음성 저장됨 · 전사 대기")
                             if (row.audioIncomplete) Note("원본 음성 일부가 누락되었을 수 있음")
                             if (searchQuery.isNotBlank()) {
                                 Note("검색 일치 내용")
@@ -391,7 +390,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                                     Note("${SimpleDateFormat("HH:mm", Locale.KOREA).format(Date(row.timeOf(segment)))} · ${segment.text}")
                                 }
                             } else MemoryRecordExcerpt(row, daySegments.firstOrNull()?.text)
-                            if (row.summaryStale) Note("귀속이 수정되어 요약 재정리 대기")
+                            if (row.summaryStale) Note("요약 갱신 필요")
                             if (row.derived.any { it.stale }) Note("연결된 Agent 결과를 새로 고쳐야 함")
                         }
                     }

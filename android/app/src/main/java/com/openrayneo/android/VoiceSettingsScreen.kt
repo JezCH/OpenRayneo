@@ -47,7 +47,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         OpticalHeroPanel {
             Text("음성·기억 설정", style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.semantics { heading() })
-            Note("분류를 바꿔도 편집값은 유지됩니다. 아래 저장 버튼으로 적용하세요.")
+            Note("저장 버튼으로 변경사항을 적용하세요.")
             Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val categories = listOf(
                     Triple(1, "언어·재생", OpticalCommand.QUESTION),
@@ -86,7 +86,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 Text(label)
             }
         }
-        Note("AI 화면의 휴대폰 마이크 버튼에 적용됩니다. 기본은 한국어입니다. 앱 내장 음성 모델로 인식하며 인터넷 연결은 필요하지 않습니다. 아래 안경 ASR과 별도 설정입니다.")
+        Note("휴대폰 마이크 언어 · 오프라인 인식")
         SectionLabel("AI 기본 답변 언어")
         val answerLanguage = KoreanLanguage.answerLanguage(drafts["answerLanguage"].orEmpty())
         KoreanLanguage.answerOptions.forEach { (code, label) ->
@@ -121,7 +121,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         Text("목소리 높이 · " + String.format(java.util.Locale.KOREA, "%.2f배", pitch))
         Slider(value = pitch, onValueChange = { drafts["ttsPitch"] = it.toString() }, valueRange = 0.75f..1.25f, steps = 9)
         TextButton(onClick = { drafts["ttsRate"] = "1.0"; drafts["ttsPitch"] = "1.0"; drafts["ttsOutput"] = "headphones" }) { Text("음성 기본값 복원") }
-        Note("저장 후 다음 재생부터 적용됩니다. 실제 출력은 휴대폰의 미디어 연결에 따릅니다.")
+        Note("다음 재생부터 적용됩니다. 휴대폰의 미디어 연결을 따릅니다.")
         }
         if (category == 0) {
         SectionLabel("안경 음성 인식 모델")
@@ -195,7 +195,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Checkbox("ko" in asrLanguages, { toggleLanguage("ko", it) }); Text("한국어")
             Checkbox("en" in asrLanguages, { toggleLanguage("en", it) }); Text("영어")
         }
-        Note("선택하지 않으면 자동 감지합니다. Gemini는 language_hints로 전달하고, 기기 내장은 고른 언어 밖의 결과(예: 잡음을 중국어로 읽은 결과)를 버립니다.")
+        Note("선택하지 않으면 언어를 자동 감지합니다.")
         SectionLabel("안경 순정 자막")
         val dualCaptions = drafts["nativeDualCaptions"] == "true"
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
@@ -223,7 +223,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         Note("종일 기록의 현재 발화는 도구 없는 짧은 선제 힌트로만 처리합니다. 필요할 때만 표시하며 오래된 힌트는 폐기합니다. 기억 조회·실시간 검색·작업이 필요하면 기본 음성 깨우기 후 원하는 내용을 직접 말하세요. 연결된 Agent의 도구 지원 여부와 기존 승인 절차가 적용됩니다. 힌트 추론은 연결한 DSH Go 모델을 사용합니다.")
         }
         SectionLabel("앱 집중 모드 · 알림")
-        Note("아래 두 항목은 저장 버튼과 관계없이 즉시 적용됩니다.")
+        Note("즉시 적용")
         val controlsReady = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
         Row {
             Checkbox(model.state.focusMode, { enabled ->
@@ -237,7 +237,8 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             }, enabled = controlsReady)
             Text("OpenRayneo 안경 알림 전송")
         }
-        Note("안경 집중 모드 켜줘 / 안경 집중 모드 꺼줘 / 안경 집중 모드 상태 알려줘 / 안경 알림 꺼줘 / 안경 알림 켜줘 / 안경 알림 상태 알려줘. 변경은 즉시 적용됩니다. 집중 모드는 새 종일 AI 힌트와 일반 앱 알림을 막고, 이미 대기 중인 선제 힌트를 취소합니다. 안경 알림 전송을 끄면 타이머 안경 알림도 끄지만 휴대폰 타이머 알림은 유지합니다. 직접 요청한 답변, 녹음·전사·요약, 실시간 화면, 내비게이션은 그대로입니다. 이미 전송한 알림과 다른 앱·기기 자체 알림·명시적 테스트 알림은 제어하지 않습니다. 제조사 방해 금지 설정이 아닙니다. 수동 연결 해제·새 기기 선택·서비스 종료 시 기본값으로 돌아갑니다.")
+        Note("자동 힌트와 일반 알림을 제한합니다. 기록과 직접 요청한 답변은 유지됩니다.")
+        UiDetails("집중 모드·알림 상세", "안경 집중 모드 켜줘 / 안경 집중 모드 꺼줘 / 안경 집중 모드 상태 알려줘 / 안경 알림 꺼줘 / 안경 알림 켜줘 / 안경 알림 상태 알려줘. 변경은 즉시 적용됩니다. 집중 모드는 새 종일 AI 힌트와 일반 앱 알림을 막고, 이미 대기 중인 선제 힌트를 취소합니다. 안경 알림 전송을 끄면 타이머 안경 알림도 끄지만 휴대폰 타이머 알림은 유지합니다. 직접 요청한 답변, 녹음·전사·요약, 실시간 화면, 내비게이션은 그대로입니다. 이미 전송한 알림과 다른 앱·기기 자체 알림·명시적 테스트 알림은 제어하지 않습니다. 제조사 방해 금지 설정이 아닙니다. 수동 연결 해제·새 기기 선택·서비스 종료 시 기본값으로 돌아갑니다.")
         val voiceAlwaysOnStart = drafts["voiceAlwaysOnStart"] == "true"
         Row {
             Checkbox(voiceAlwaysOnStart, { drafts["voiceAlwaysOnStart"] = it.toString() })
@@ -249,7 +250,8 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Checkbox(fastRealtimeHints, { drafts["fastRealtimeHints"] = it.toString() })
             Text("실시간 힌트 화면: 빠른 스트리밍 (도구 없는 답변)")
         }
-        Note("실시간 힌트는 켜짐/꺼짐 모두 도구 없는 질문 경로입니다. 선택하면 작성 중에도 갱신하고, 끄면 최종 힌트만 표시합니다. 새 발화·화면 전환·만료 시 이전 요청을 중단합니다. 기억 조회·실시간 검색·업무 실행은 일반 Agent 화면 또는 직접 깨우기를 사용하세요. 이전 플러그인은 최종 답변만 표시할 수 있습니다.")
+        Note("켜면 답변 작성 중에도 표시하고, 끄면 완성된 답변만 표시합니다.")
+        UiDetails("실시간 힌트 상세", "실시간 힌트는 켜짐/꺼짐 모두 도구 없는 질문 경로입니다. 선택하면 작성 중에도 갱신하고, 끄면 최종 힌트만 표시합니다. 새 발화·화면 전환·만료 시 이전 요청을 중단합니다. 기억 조회·실시간 검색·업무 실행은 일반 Agent 화면 또는 직접 깨우기를 사용하세요. 이전 플러그인은 최종 답변만 표시할 수 있습니다.")
         }
         if (category == 3) {
         SectionLabel("녹음 보존 및 화자 분리")

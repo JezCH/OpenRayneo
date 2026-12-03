@@ -112,7 +112,6 @@ internal fun TopicMembership(state: TopicUiState, recordId: String) {
         Note("기록 목록에서 새 주제를 먼저 만들어 주세요.")
         return
     }
-    Note("주제를 누르면 이 기록의 연결만 추가하거나 해제합니다.")
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         state.topics.forEach { topic ->
             val linked = recordId in topic.recordIds

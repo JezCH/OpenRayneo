@@ -76,7 +76,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
             })
             Note("기본 호출 이벤트: " + if (s.available && linked && s.nativeWakeObserved) "현재 연결에서 수신 확인" else "미확인")
             if (continuous && capturing) Note("최근 기록 중 호출: " + s.ambientWakeStatus)
-            Note("안경 기본 호출과 앱 독립 한국어 호출은 별개입니다.")
+            Note("기본 호출과 한국어 호출은 별도 기능입니다.")
             if (!linked) Note("안경 연결이 필요합니다.")
             if (!speechReady) ToolOutlinedButton(onClick = voiceSettings, modifier = Modifier.fillMaxWidth()) { Text("음성 인식 설정") }
             if (dirty) ToolOutlinedButton(onClick = {
@@ -88,7 +88,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
         } }
         item { ContentCard {
             Text("안경 기본 호출", style = MaterialTheme.typography.titleMedium)
-            Note(if (model.config.optBoolean("nativeAutoAnswer")) "자동 응답 허용 · 실제 호출 이벤트와 응답은 별도 확인"
+            Note(if (model.config.optBoolean("nativeAutoAnswer")) "자동 응답 허용 · 호출 미확인"
                 else "앱 자동 응답 꺼짐")
             Note("최근 기본 호출: " + s.nativeWakeStatus)
             ToolOutlinedButton(onClick = deviceSettings, modifier = Modifier.fillMaxWidth()) { Text("안경 마이크·기본 호출 설정") }
@@ -101,13 +101,12 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
         } }
         item { ContentCard {
             Text("독립 한국어 호출 · 1회", style = MaterialTheme.typography.titleMedium)
-            Note("안경 마이크의 로컬 인식으로 호출어를 확인합니다. 한 명령 후 종료.")
             ToolOutlinedButton(onClick = { showOneShot = !showOneShot }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (showOneShot) "1회 호출 설정 접기" else "1회 호출 준비")
             }
             if (showOneShot || s.wakeActive || s.wakePending) {
             Note(if (s.wakeActive) "호출 대기 중" else if (s.wakePending) "질문 응답 대기 중" else s.wakeResult)
-            Note("안경 마이크와 로컬 한국어 음성 인식을 사용합니다. 안경의 내장 깨우기 모델은 바꾸지 않습니다. 한 명령 처리 후 종료합니다.")
+            Note("한국어 호출 · 한 명령 처리 후 종료")
             if (s.wakeActive) Note(s.captionStatus)
             Note("현재 호출어: " + options.label + " · " + options.listenSeconds + "초 대기 / 후속 질문 " + options.followupSeconds + "초")
             Note("예: " + options.phrases.first() + ", 지금 몇 시야")
@@ -147,7 +146,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
         } }
         item { ContentCard {
             Text("기록 중 한국어 호출", style = MaterialTheme.typography.titleMedium)
-            Note(if (continuous) "기록 중 호출 허용 · 실제 기록 세션 별도" else "기록 중 호출 꺼짐")
+            Note(if (continuous) "기록 중 호출 허용" else "기록 중 호출 꺼짐")
             ToolOutlinedButton(onClick = { showContinuous = !showContinuous }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (showContinuous) "기록 호출 설정 접기" else "기록 호출 준비")
             }
@@ -167,10 +166,11 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                 }
                 Note("같은 기록·식별된 화자(또는 실시간 본인 채널)의 최근 질문/답변 최대 3개를 2분 동안 다음 명시 호출에 함께 보냅니다. 화자 미확인 시 맥락을 보내지 않습니다. 작업 도구 없음. 호출을 다시 말해야 합니다.")
             }
-            Note("종일 기록은 안경의 오디오 전송 및 전사 지연에 의존합니다. 빠른 실시간 힌트는 화면을 유지하는 듀얼 마이크 경로를 사용합니다. 두 경로 모두 전사가 끝난 후 호출을 검사하며 별도 120초 제한은 없습니다. 화자 인증 및 작업 도구는 지원하지 않습니다.")
+            Note("기록 중 호출은 화자 인증과 업무 실행을 지원하지 않습니다.")
+            UiDetails("호출 방식 상세", "종일 기록은 안경의 오디오 전송 및 전사 지연에 의존합니다. 빠른 실시간 힌트는 화면을 유지하는 듀얼 마이크 경로를 사용합니다. 두 경로 모두 전사가 끝난 후 호출을 검사하며 별도 120초 제한은 없습니다. 화자 인증 및 작업 도구는 지원하지 않습니다.")
             Note(if (continuous && capturing) "최근 호출 상태: " + s.ambientWakeStatus else "종일 또는 빠른 실시간 기록을 시작해야 호출을 감지합니다.")
             if (s.alwaysOnResumePending) {
-                Note("같은 안경의 자동 재연결 및 이전 기록 저장을 기다리는 중입니다.")
+                Note("안경 재연결 및 기록 복구 대기 중")
             } else if (!s.conversation.running) {
                 ToolButton(onClick = { resumeAfterLink = false; startContinuous = ConversationSource.ALWAYS_ON }, enabled = continuous && linked && speechReady && s.conversation.modelReady && !busy && !dirty) { Text("종일 기록 및 호출 시작") }
                 ToolOutlinedButton(onClick = { startContinuous = ConversationSource.REALTIME }, enabled = continuous && linked && speechReady && s.conversation.modelReady && !busy && !dirty) { Text("빠른 실시간 호출 시작") }

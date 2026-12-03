@@ -192,7 +192,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 val native = s.glasses.session?.nativeSubtitle
                 if (capture.busy) Note("휴대폰 앱에서 시작 · 내부 재생음 전용")
                 else if (native?.phoneOriginated == false) {
-                    Note("안경에서 시작한 순정 자막 · 안경 마이크만 사용")
+                    Note("안경 자막 · 안경 마이크")
                     Note(if (native.captions) "원문 자막 모드입니다. 자동 한국어 번역·재생음은 이 세션에서 시작되지 않습니다." else "한영 통역 요청 · 내부 재생음은 수집하지 않습니다.")
                 } else Note("휴대폰 앱에서 시작 · 안경 마이크 전용")
                 Note(if (capture.busy) capture.detail else if (s.captionActive) s.captionStatus else s.translationStatus)
@@ -225,7 +225,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     enabled = editable && linked && problem == null, modifier = Modifier.fillMaxWidth()) {
                     Text(if (mt.preparing) "자막 준비 중…" else startLabel)
                 }
-                Note("휴대폰에서 직접 시작 · 안경 메뉴를 별도로 누를 필요가 없습니다.")
+                Note("휴대폰에서 시작")
                 if (!ambient) {
                     SectionLabel("재생음 수집 방식")
                     Column(Modifier.selectableGroup()) {
@@ -263,7 +263,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         " · " + labels.first { it.first == capture.options.language }.second +
                         if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
                     if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
-                    if (capture.options.twoPass) Note("고속 2단계 인식 · Nemotron 중간 + SenseVoice 최종")
+                    if (capture.options.twoPass) Note("2단계 인식")
                     Note(if (capture.options.enhancePlayback) "재생음 전처리: 배경음 감소" else "재생음 전처리: 원본 PCM")
                     if (s.captionNeedsAudioCheck) {
                         OpticalStateLine("오디오 확인 필요", OpticalStatusTone.ACTION)
@@ -316,7 +316,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 Note("오디오 권한: " + if (audioGranted) "허용됨" else "미허용")
                 Note("오디오 권한 허용만으로 자막은 시작되지 않습니다.")
                 CaptionCheckboxRow("배경음 감소", enhancePlayback, editable) { enhancePlayback = it }
-                Note("강연·뉴스처럼 깨끗한 재생음은 끄면 원본 PCM을 바로 인식합니다. 음악·효과음이 큰 영상은 켜서 비교하세요.")
+                Note("음악·효과음이 큰 영상에서 켜보세요.")
                 if (backend == MediaCaptionBackend.SHIZUKU.name) Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
             }
             if (!ambient) {

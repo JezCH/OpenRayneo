@@ -72,7 +72,7 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                 Text("참조할 기억", style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.semantics { heading() })
                 Note("과거 기록을 휴대폰에서 먼저 검색합니다. 선택한 전사 일부와 질문만 연결된 AI로 전송합니다. 일반 AI 작업과 달리 도구를 사용하지 않습니다.")
-                Note("자동 추천 범위: 최근 ${days}일 · 최대 ${limit}개. 기기 내 구문·핵심어·일부 조사/띄어쓰기 변형 일치입니다. 의미 추론이나 외부 모델 호출은 하지 않습니다.")
+                Note("자동 추천: 최근 ${days}일 · 최대 ${limit}개 · 기기 내 키워드 검색")
                 if (topics.isFailure) Note("주제 목록을 읽지 못했습니다. 전체 기록 검색만 가능합니다.")
                 if (topics.getOrDefault(emptyList()).isNotEmpty()) {
                     Text("검색할 주제", style = MaterialTheme.typography.labelMedium)
@@ -83,7 +83,7 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                             }, label = { Text(title) }, enabled = !busy)
                         }
                     }
-                    Note("선택한 주제에 직접 연결된 기록만 검색합니다. 주제 이름은 자동 전송하지 않습니다.")
+                    Note("선택한 주제의 기록만 검색합니다. 주제 이름은 전송하지 않습니다.")
                 }
                 ToolOutlinedButton(onClick = { suggest() }, enabled = !busy && question.isNotBlank() && !model.state.migration.busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("질문에 맞는 기억 추천") }

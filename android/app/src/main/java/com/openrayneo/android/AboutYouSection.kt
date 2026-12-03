@@ -15,7 +15,7 @@ internal fun AboutYouSection() {
     val store = remember(context) { AboutYouStore(context) }
     val initial = remember(store) { runCatching { store.read() } }
     SectionLabel("나에 대해 · About You")
-    Note("내가 직접 확정한 소개, 관심 주제, 답변 선호를 대화에서 자동 추출한 기억과 별도로 암호화 저장합니다.")
+    Note("소개·관심사·답변 선호를 암호화해 별도 저장합니다.")
     if (initial.isFailure) {
         Text("개인화 정보를 읽지 못했습니다. 기존 정보는 덮어쓰지 않습니다.", color = MaterialTheme.colorScheme.error)
         return

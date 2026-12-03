@@ -456,6 +456,18 @@ internal fun FeatureLink(title: String, subtitle: String, icon: ImageVector, cli
     }
 }
 
+/** Optional background or setup detail; never use for required consent or warnings. */
+@Composable
+internal fun UiDetails(label: String, detail: String) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column {
+        TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "$label 접기" else label)
+        }
+        if (expanded) Note(detail)
+    }
+}
+
 @Composable
 private fun DevicePicker(model: AppModel, actions: UiActions) {
     val s = model.state
@@ -471,7 +483,7 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
             OpticalPanel {
                 Text(if (ready) "현재 안경 연결" else "안경 연결하기", style = MaterialTheme.typography.headlineSmall)
                 Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.titleSmall)
-        Note("안경을 깨워 휴대폰 가까이 두세요. 기존 페어링은 유지합니다.")
+        Note("안경을 깨워 가까이 두세요. 기존 페어링은 유지됩니다.")
         if (s.glasses.link.lastFailure != null) Note("다른 앱이 연결을 점유한 경우에만 해당 앱의 안경 연결을 종료하고 다시 시도하세요. 페어링·계정·앱 데이터를 삭제하거나 안경을 초기화하지 마세요.")
         Text(s.glasses.link.detail, color = MaterialTheme.colorScheme.primary)
         s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
@@ -561,7 +573,6 @@ private fun NavigationScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("안내 방식", style = MaterialTheme.typography.titleMedium)
-            Note("방향·거리 알림 연동, 계산 경로, 저장 코스는 서로 다른 기능입니다.")
             if (nav.enabled || s.navigationSwitchPending) {
                 OpticalStateLine("네이버 안내 · " + s.navigationStatus,
                     if (s.navigationSwitchPending || instruction == null) OpticalStatusTone.WAITING else OpticalStatusTone.ACTIVE)
@@ -607,7 +618,7 @@ private fun NavigationScreen(
                 ) {
                     GridPreview(frame, "내비게이션 레이아웃 전송 대기")
                 }
-                Note("네이버지도에서 확인된 방향과 거리만 안경으로 보냅니다. 순정 지도 화면과는 별도 기능입니다.")
+                Note("네이버지도 방향·거리 안내 (지도 없음)")
             }
             if (nav.enabled) {
                 SectionLabel("안경 화면")
@@ -747,7 +758,7 @@ private fun NavigationScreen(
         if (diagnosticsExpanded) {
             ContentCard {
                 Text("네이버지도 수신 상태", style = MaterialTheme.typography.titleMedium)
-                Note("알림 분류·방향/거리만 확인하며, 해석할 수 없는 알림의 원문은 저장하지 않습니다.")
+                Note("방향·거리만 확인하며 해석할 수 없는 알림 원문은 저장하지 않습니다.")
                 NavigationFeed.sources.filterKeys { it in model.installedMaps }.forEach { (pkg, label) ->
                     val evidence = s.navigationEvidence.firstOrNull { it.packageName == pkg }
                     val recent = candidates.any { it.packageName == pkg }
@@ -851,7 +862,7 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     ContentCard {
         Text("카카오맵 순정 도보 내비", style = MaterialTheme.typography.titleMedium)
-        Note("실제 도보 경로와 GPS로 안경에 경로선을 표시합니다. 배경지도 없음.")
+        Note("도보 경로선 안내 · 배경지도 없음")
         Note(when {
             saved == null -> "설정을 읽지 못했습니다. 기존 값은 변경하지 않습니다."
             saved?.configured == true -> "카카오 공급자 설정됨 · 실제 경로 요청 결과는 별도"
@@ -899,7 +910,7 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
             modifier = Modifier.fillMaxWidth()) { Text("카카오 도보 안내 시작") }
         if (s.nativeCandidateProvider == "kakao" && s.kakaoCandidates.isNotEmpty()) {
             Text("목적지 후보", style = MaterialTheme.typography.titleMedium)
-            Note("실제 검색 결과입니다. 안경에서 '2번 목적지 선택'처럼 말하거나 아래에서 선택하세요. 2분 후 만료됩니다.")
+            Note("목적지를 선택하세요. 음성 선택 가능 · 2분 후 만료")
             s.kakaoCandidates.forEachIndexed { index, candidate ->
                 ToolOutlinedButton(onClick = { model.attempt { model.service().chooseKakaoCandidate(s.kakaoCandidateToken, candidate.id) } },
                     enabled = idle && unchanged, modifier = Modifier.fillMaxWidth()) {
@@ -934,7 +945,7 @@ private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     ContentCard {
         Text("TMAP 순정 도보 내비", style = MaterialTheme.typography.titleMedium)
-        Note("실제 도보 경로와 GPS로 안경에 경로선을 표시합니다. 배경지도 없음.")
+        Note("도보 경로선 안내 · 배경지도 없음")
         Note(when {
             saved == null -> "설정을 읽지 못했습니다. 기존 값은 변경하지 않습니다."
             saved?.configured == true -> "TMAP 공급자 설정됨 · 실제 경로 요청 결과는 별도"
@@ -982,7 +993,7 @@ private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
             modifier = Modifier.fillMaxWidth()) { Text("TMAP 도보 안내 시작") }
         if (s.nativeCandidateProvider == "tmap" && s.kakaoCandidates.isNotEmpty()) {
             Text("목적지 후보", style = MaterialTheme.typography.titleMedium)
-            Note("실제 검색 결과입니다. 안경에서 '2번 목적지 선택'처럼 말하거나 아래에서 선택하세요. 2분 후 만료됩니다.")
+            Note("목적지를 선택하세요. 음성 선택 가능 · 2분 후 만료")
             s.kakaoCandidates.forEachIndexed { index, candidate ->
                 ToolOutlinedButton(onClick = { model.attempt { model.service().chooseKakaoCandidate(s.kakaoCandidateToken, candidate.id) } },
                     enabled = idle && unchanged, modifier = Modifier.fillMaxWidth()) {

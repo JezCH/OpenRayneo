@@ -35,7 +35,7 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
             Note(state.notice)
         }
         SectionLabel("로컬 Agent 설정")
-        Note("어시스턴트 채팅과 음성 입력은 모두 로컬 Agent가 처리합니다. DSH Go 플러그인이 답변, 짧은 힌트, 작업 전략을 담당하고, 도구 승인과 휴대폰 조작은 DSH Go에서 처리하며, 최종 답변은 OpenRayneo와 안경으로 돌아옵니다.")
+        Note("DSH Go 연결 시 AI 대화와 힌트를 이용할 수 있습니다.")
         Note("휴대폰이 안경의 블루투스 연결을 유지하고, 외부 Agent는 이 엔드포인트를 통해 기기 도구를 호출합니다. 기본값은 꺼짐이며, 켜면 토큰을 가진 로컬 프로그램이 기록을 읽고 안경 콘텐츠를 수정할 수 있습니다.")
         var port by remember(model.config.optString("localAgentPort")) { mutableStateOf(model.config.optString("localAgentPort", "8766")) }
         if (!state.enabled) {
@@ -44,7 +44,7 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
             TextButton(onClick = { model.saveConfig(mapOf("localAgentPort" to port)) }, enabled = port.toIntOrNull() in 1024..65535) { Text("포트 저장") }
         }
         if (!model.bluetoothAllowed) {
-            Note("백그라운드 기기 서비스에는 Android 근처 기기 권한이 필요합니다. 이 버튼은 권한만 요청하며 안경을 스캔하거나 연결하지 않습니다.")
+            Note("근처 기기 권한이 필요합니다. 권한 허용만 진행합니다.")
             ToolButton(onClick = requestBluetoothPermission) { Text("근처 기기 권한 허용") }
         } else ToolButton(onClick = { model.attempt { model.service().enableAgentServer(!state.enabled) } }) { Text(if (state.enabled) "Agent 엔드포인트 끄기" else "로컬 Agent 엔드포인트 켜기") }
         if (state.enabled) {
@@ -55,8 +55,8 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
                 model.notice = "주소와 토큰이 복사됨"
             } }) { Text("주소와 액세스 토큰 복사") }
             TextButton(onClick = { confirmAgentToken = true }) { Text("토큰 재설정 (이전 토큰 무효화)") }
-            Note("DSH Go: openrayneo-dsh 플러그인을 설치하고, 여기서 주소와 액세스 토큰을 복사한 뒤 DSH 채팅 화면에서 '안경 연결'을 누르고 클립보드 읽기를 허용해 자격 증명을 저장하세요. 포트를 바꿨다면 플러그인의 Service URL도 먼저 수정하세요. 두 앱 모두 백그라운드 실행 권한을 유지하세요.")
-            Note("컴퓨터에서 USB로 접근: adb forward tcp:8766 tcp:${state.port}. 이후 컴퓨터의 127.0.0.1:8766으로 요청하세요. 서비스는 휴대폰 로컬 주소에서만 수신하며 LAN에 직접 노출되지 않습니다.")
+            UiDetails("DSH Go 연결 방법", "DSH Go: openrayneo-dsh 플러그인을 설치하고, 여기서 주소와 액세스 토큰을 복사한 뒤 DSH 채팅 화면에서 '안경 연결'을 누르고 클립보드 읽기를 허용해 자격 증명을 저장하세요. 포트를 바꿨다면 플러그인의 Service URL도 먼저 수정하세요. 두 앱 모두 백그라운드 실행 권한을 유지하세요.")
+            UiDetails("USB 연결 방법", "컴퓨터에서 USB로 접근: adb forward tcp:8766 tcp:${state.port}. 이후 컴퓨터의 127.0.0.1:8766으로 요청하세요. 서비스는 휴대폰 로컬 주소에서만 수신하며 LAN에 직접 노출되지 않습니다.")
             Note("로컬 Agent는 기록 조회, 안경 도구 호출, 작업 수령 및 답변 회신을 할 수 있습니다. 기록 동기화는 아래의 별도 엔드포인트를 사용합니다.")
         }
         HorizontalDivider()
@@ -204,7 +204,7 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
                 when { state.busy -> "제어 응답 대기"; state.paused -> "일시정지 상태"; else -> "재생 세션 진행 중" },
                 when { state.busy -> OpticalStatusTone.WAITING; state.paused -> OpticalStatusTone.NEUTRAL; else -> OpticalStatusTone.ACTIVE },
             )
-            Note("안경의 실제 표시 상태는 별도로 확인하세요.")
+            Note("안경 표시 미확인")
             if (selected != state.active || dirty) Note("현재 편집하거나 선택한 원고와 재생 세션은 별개입니다.")
         }
         if (state.smartFollow) {
@@ -225,7 +225,7 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         SectionLabel("저장된 원고")
         if (dirty) OpticalPanel {
             Text("미저장 원고", style = MaterialTheme.typography.titleMedium)
-            Note("화면 이동이나 화면 회전 후에도 편집 내용은 유지됩니다. 앱 종료 후에는 복구되지 않으니 원고를 저장하세요.")
+            Note("앱을 종료하기 전에 원고를 저장하세요.")
             ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = Modifier.fillMaxWidth()) { Text("편집 중인 원고로 이동") }
         }
         ToolOutlinedButton(onClick = { choose() }, modifier = Modifier.fillMaxWidth()) { Text("새 원고 작성") }
@@ -268,7 +268,7 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(if (fullPreview) "원고 미리보기 접기" else "전체 원고 미리보기")
             }
-            Note("휴대폰 미리보기 · 실제 안경 글꼴과 줄바꿈은 다를 수 있습니다.")
+            Note("미리보기 · 실제 안경과 다를 수 있음")
             ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = Modifier.fillMaxWidth()) { Text("원고 수정") }
         }
         SectionLabel("재생 방식")
@@ -279,7 +279,8 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
                 label = { Text("음성 따라 읽기 · 실험") }, modifier = Modifier.heightIn(min = 48.dp))
         }
         if (smartFollow) {
-            Note("설치된 기기 내장 ASR을 선택해야 합니다. 원고와 음성은 외부 AI로 보내지 않으며 음성 기록을 저장하지 않습니다. 다른 화면과 녹음 기능을 먼저 종료하세요. 읽은 내용에 맞춰 원고 위치를 전송합니다. 실패 또는 오디오 중단 시 멈추며 일시정지 후 재개할 수 있습니다. 한국어 전사 정확도와 안경 줄바꿈은 실기기 확인이 필요합니다.")
+            Note("내장 음성 인식 필요 · 원고와 음성은 외부 전송·녹음 저장하지 않음 · 다른 음성 작업 종료 필요")
+            UiDetails("음성 따라 읽기 상세", "설치된 기기 내장 ASR을 선택해야 합니다. 원고와 음성은 외부 AI로 보내지 않으며 음성 기록을 저장하지 않습니다. 다른 화면과 녹음 기능을 먼저 종료하세요. 읽은 내용에 맞춰 원고 위치를 전송합니다. 실패 또는 오디오 중단 시 멈추며 일시정지 후 재개할 수 있습니다. 한국어 전사 정확도와 안경 줄바꿈은 실기기 확인이 필요합니다.")
         } else {
             Text("스크롤 속도 $speed / 10", style = MaterialTheme.typography.titleSmall)
             Slider(speed.toFloat(), { speed = it.toInt() }, valueRange = 1f..10f, steps = 8)
@@ -294,7 +295,7 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             result.onFailure { model.notice = it.message ?: "프롬프터 시작 실패" }
         } } },
             enabled = title.isNotBlank() && text.isNotBlank() && !state.busy && !state.smartFollow && (!smartFollow || state.active == null) && linked, modifier = Modifier.fillMaxWidth()) { Text(if (smartFollow) "저장 후 음성 따라 읽기" else "저장 후 안경에서 재생") }
-        if (!linked) Note("안경 통신 연결 후 재생할 수 있습니다. 원고 저장은 별개입니다.")
+        if (!linked) Note("재생하려면 안경을 연결하세요.")
         }
       }
       if (state.active != null) {
