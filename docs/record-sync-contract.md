@@ -64,8 +64,9 @@
 | `createdAt,endedAt` | Unix 毫秒，endedAt 可空；不是音频样本 offset |
 | `title,segments,summary,summaryStale` | 原文及旧版汇总兼容字段 |
 | `summaries,memories,derived` | 总结快照、记忆与派生 |
-| `processingPending,audioPending` | 尚待处理 / 尚在写原音频，不能因 ASR/模型失败清空进度 |
+| `processingPending,audioPending` | 尚待处理 / 尚在写原音频或待确认恢复，不能因 ASR/模型失败清空进度；audioPending 不代表音频已完整保存 |
 | `audioId,audioSamples,audioChannels` | 音频身份、每声道 16k frames、实际存储声道数 |
+| `audioIncomplete` | 可选 true：已知原音频写入失败，恢复后的可用前缀也不代表完整原音频；旧对象缺字段默认 false（不证明完整） |
 | `speakerPeople,channelPolicy,processingCursors` | 记录内身份映射、声道策略、每路处理游标 |
 | `audioAnchors` | 各收音轮次 PCM offset 与手机接收墙钟映射 |
 
@@ -140,7 +141,7 @@ peer 地址变化需要显式 `resetCursor:true` 并从 0 全量取；旧副本�
 ## 6. 按需音频
 
 `GET /v1/sync/audio?recordId=<URL-encoded UUID>` 返回 `audio/wav`。
-无可用音频 404；仍在写音频 409；只按已知 recordId 解析，不能读取任意文件路径。
+无可用音频 404；仍在写音频或待确认恢复 409；只按已知 recordId 解析，不能读取任意文件路径。
 
 WAV 为 16 kHz PCM16、实际 mono/stereo，双路按 frame 交错：
 `Content-Length = 44 + audioSamples * audioChannels * 2`。
