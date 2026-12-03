@@ -237,6 +237,39 @@ internal class BridgeService : Service() {
     private var queuedNativePeerSid: String? = null
     private var nativeVoiceNavigationWake: String? = null
     private var nativeVoiceNavigationEpoch: String? = null
+    private data class NativeRouteFailureNotice(val wake: String, val epoch: String, val message: String, val deadline: Long)
+    private var nativeRouteFailureNotice: NativeRouteFailureNotice? = null
+
+    // A terminal result of an explicit native voice command may arrive after
+    // the initial answer. Keep it scoped to that wake and actual link epoch.
+    private fun queueNativeRouteFailureNotice(message: String) {
+        val wake = nativeVoiceNavigationWake ?: return
+        val epoch = nativeVoiceNavigationEpoch ?: return
+        if (wake != voiceTransport.wakeId || epoch != nativePresetConsentEpoch || destroyed ||
+            state.disconnecting || state.link.phase != LinkPhase.FULL) return
+        nativeRouteFailureNotice = NativeRouteFailureNotice(wake, epoch, message,
+            SystemClock.elapsedRealtime() + 20_000L)
+    }
+    private fun validNativeRouteFailureNotice(notice: NativeRouteFailureNotice) =
+        !destroyed && foreground && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
+            notice.wake == voiceTransport.wakeId && notice.epoch == nativePresetConsentEpoch &&
+            SystemClock.elapsedRealtime() < notice.deadline
+
+    private fun pollNativeRouteFailureNotice() {
+        val notice = nativeRouteFailureNotice ?: return
+        if (!validNativeRouteFailureNotice(notice)) {
+            nativeRouteFailureNotice = null
+            return
+        }
+        if (!voiceTransport.nativeActive && voiceTransport.source == null &&
+            !conversations.state.running && !conversations.state.stopping &&
+            state.intent == DisplayIntent.Idle && state.session == null &&
+            sendCompanionNotification("길 안내 실패", notice.message, FocusPolicy.Output.DIRECT_ANSWER)) {
+            nativeRouteFailureNotice = null
+            diagnosticEvent("navigation-result", "terminal failure notification queued; HUD unverified")
+        }
+    }
+
     private var resumeAfterNativeNavigation = false
     private class KakaoChoice(val token: String, val places: List<KakaoWalkingRoute.Candidate>,
                               val config: KakaoNativeRouteSettings.Config, val epoch: String,
@@ -449,6 +482,7 @@ internal class BridgeService : Service() {
         val pending = OfflinePreparation(destination, peerSid, nativePresetConsentEpoch,
             NativeRoutePreparationTiming.deadline(SystemClock.elapsedRealtime()), provider)
         kakaoChoice = null
+        nativeRouteFailureNotice = null
         nativeVoiceNavigationWake = null; nativeVoiceNavigationEpoch = null
         offlinePreparation = pending
         diagnosticEvent("route-provider", "request=$provider")
@@ -489,6 +523,7 @@ internal class BridgeService : Service() {
                         .onFailure {
                             diagnosticFailure("navigation-prepare", it)
                             nativeStartTestStatus = "순정 경로 준비 실패 · GPS/연결 상태 확인"
+                            if (pending.peerSid == null && reroute == null) queueNativeRouteFailureNotice(nativeStartTestStatus)
                             pending.peerSid?.let { rejectNativePresetStart(it, nativeStartTestStatus) }
                             notifyUI()
                         }
@@ -508,6 +543,7 @@ internal class BridgeService : Service() {
                     else if (provider == "kakao") "카카오 도보 경로 실패 · " +
                         ((it as? KakaoWalkingRoute.Failure)?.message ?: "GPS 또는 연결 상태 확인")
                         else "오프라인 경로 계산 실패 · BRouter 설치·데이터·GPS 확인"
+                    if (pending.peerSid == null && reroute == null) queueNativeRouteFailureNotice(nativeStartTestStatus)
                     pending.peerSid?.let { rejectNativePresetStart(it, nativeStartTestStatus) }
                     notifyUI()
                 })
@@ -567,7 +603,10 @@ internal class BridgeService : Service() {
         preparedNativeRoute = route
     }
     private fun clearPreparedNativeRoute(preserveVoiceHandoff: Boolean = false) {
-        if (!preserveVoiceHandoff) { nativeVoiceNavigationWake = null; nativeVoiceNavigationEpoch = null; kakaoChoice = null }
+        if (!preserveVoiceHandoff) {
+            nativeVoiceNavigationWake = null; nativeVoiceNavigationEpoch = null; kakaoChoice = null
+            nativeRouteFailureNotice = null
+        }
         offlinePreparation?.future?.cancel(true)
         offlinePreparation = null
         preparedNativeRoute?.let { runCatching { it.close() } }
@@ -1514,6 +1553,7 @@ internal class BridgeService : Service() {
             pollVoiceNavigation()
             pumpNativeNavigation()
             pollKakaoChoice()
+            pollNativeRouteFailureNotice()
             if (resumeAfterNativeNavigation) resumeBackground()
             // Reflect actual source availability on the stock reciprocal
             // feature registry, not merely the peer's navigation profile.
@@ -2589,6 +2629,7 @@ internal class BridgeService : Service() {
             if (nativeRouteWaiting) cancelNativeStartTest()
             nativeVoiceNavigationWake = null; nativeVoiceNavigationEpoch = null
         }
+        if (nativeRouteFailureNotice?.wake != voiceTransport.wakeId) nativeRouteFailureNotice = null
         diagnosticEvent("ai-action", "native wake received")
         nativeWakeStatus = "안경 기본 호출 이벤트 수신"
         // An unsolicited wake while auto-answer is disabled is not an owned
@@ -3293,7 +3334,8 @@ internal class BridgeService : Service() {
         nativeVoiceNavigationEpoch = epoch
         return {
             !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
-                state.ownership == DisplayOwnership.APP && (nativeRouteWaiting || kakaoChoice != null) &&
+                state.ownership == DisplayOwnership.APP && (nativeRouteWaiting || kakaoChoice != null ||
+                    nativeRouteFailureNotice?.let(::validNativeRouteFailureNotice) == true) &&
                 nativeVoiceNavigationWake == wake && nativeVoiceNavigationEpoch == epoch &&
                 nativePresetConsentEpoch == epoch && voiceTransport.wakeId == wake
         }
@@ -4523,7 +4565,10 @@ internal class BridgeService : Service() {
         try { when (name) {
             "navigation_status" -> completion(Result.success(JSONObject().put("following", state.navigation.enabled)
                 .put("notificationPresent", navigation.selected != null)
-                .put("nativeSessionPending", nativeStartProbe != null || nativeRouteWaiting)
+                .put("nativeSessionPending", nativeRouteWaiting || kakaoChoice != null ||
+                    nativeStartProbe?.let { !it.readyObserved && !it.closing } == true)
+                .put("nativeSessionStarted", nativeStartProbe?.let { it.live != null && it.readyObserved && !it.closing } == true)
+                .put("candidateCount", kakaoChoice?.takeIf(::validKakaoChoice)?.places?.size ?: 0)
                 .put("nativeStatus", nativeStartTestStatus)
                 .put("provider", selectedNativeProvider())
                 .put("providerConfigured", configuredNativeProvider())
@@ -4531,7 +4576,8 @@ internal class BridgeService : Service() {
                 .put("locationAvailable", offlineLocationAvailable())
                 .put("stockRasterSupported", nativeNavCapabilities?.raster != null)
                 .put("readiness", nativeNavigationVoiceStatus())
-                .put("status", if (nativeStartProbe != null) nativeStartTestStatus else navigation.status)))
+                .put("status", if (nativeStartProbe != null || nativeRouteWaiting || kakaoChoice != null ||
+                    selectedNativeProvider() != null) nativeStartTestStatus else navigation.status)))
             "native_navigation_start" -> {
                 check(!destroyed && requests.permission()()) { "안경 내비 요청이 취소되었습니다." }
                 val destination = args.optString("destination").trim()
