@@ -265,6 +265,33 @@ def check_caption_workspace(root, size, scale, out, case):
         back_to_root(out, case, "caption-workspace")
         enter_tab("도구")
 
+def clock_field(root, key):
+    tagged = [n for n in root.iter("node") if n.get("package") == PACKAGE
+              and n.get("resource-id") == "local-clock-" + key]
+    assert len(tagged) <= 1, "duplicate clock field identity: " + key
+    if not tagged:
+        return None
+    fields = [n for n in tagged[0].iter("node") if n.get("package") == PACKAGE
+              and n.get("class", "").endswith("EditText") and n.get("enabled") == "true"]
+    assert len(fields) <= 1, "ambiguous clock editor: " + key
+    return fields[0] if fields else None
+
+def seek_clock_field(root, key, size):
+    width, height = map(int, size.split("x"))
+    for direction in (1, -1):
+        for _ in range(24):
+            node = clock_field(root, key)
+            if node is not None:
+                x1, y1, x2, y2 = bounds(node)
+                if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height and x2-x1 >= width*.18 and y2-y1 >= width*.08:
+                    return node, root
+            before = ET.tostring(root)
+            scroll_content(root, size, direction)
+            _, root = tree()
+            if ET.tostring(root) == before:
+                break
+    raise RuntimeError("clock field not visibly usable: " + key)
+
 def check_clock_task(root, size, scale, out, case):
     # Actual disconnected app: preset, numeric edit and execution guard.
     # No device connection, command send, timer or stopwatch start.
@@ -279,38 +306,24 @@ def check_clock_task(root, size, scale, out, case):
         _, root = seek_label(root, "03:00", size, direction=-1)
         _, root = seek_label(root, "설정할 시간: 3분 0초", size)
         save_check(out, case + "-clock-preset", tree()[0])
-        if scale == 1.0:
-            # Both numeric inputs normally share a row; locate the second
-            # editable by actual position, not screen coordinates.
-            for attempt in range(16):
-                fields = [n for n in root.iter("node")
-                          if n.get("package") == PACKAGE
-                          and n.get("class", "").endswith("EditText")
-                          and n.get("enabled") == "true"
-                          and bounds(n)[2] - bounds(n)[0] > int(size.split("x")[0]) * .18
-                          and bounds(n)[3] - bounds(n)[1] > int(size.split("x")[0]) * .08]
-                if len(fields) == 2:
-                    break
-                scroll_content(root, size, -1 if attempt < 8 else 1)
-                _, root = tree()
-            else:
-                raise RuntimeError("both numeric timer fields not visibly usable")
-            second = sorted(fields, key=lambda n: (bounds(n)[1] // 40, bounds(n)[0]))[-1]
-            tap_node(second)
+        # Stacked fields at large font scales need independent viewport searches.
+        for key, value in (("minutes", "4"), ("seconds", "45")):
+            field, root = seek_clock_field(root, key, size)
+            tap_node(field)
             adb("shell", "input", "keyevent", "123")
             adb("shell", "input", "keyevent", "67")
-            adb("shell", "input", "text", "45")
+            adb("shell", "input", "text", value)
             time.sleep(.8)
             raw, root = tree()
-            assert any(n.get("focused") == "true" and "45" in n.get("text", "")
-                       for n in root.iter("node") if n.get("class", "").endswith("EditText")), "numeric edit not visible with IME"
-            save_check(out, case + "-clock-numeric-focused", raw)
+            field = clock_field(root, key)
+            assert field is not None and field.get("focused") == "true" and value in field.get("text", ""), "numeric edit not visible with IME: " + key
+            save_check(out, case + "-clock-" + key + "-focused", raw)
             adb("shell", "input", "keyevent", "4")
             time.sleep(.7)
             _, root = tree()
-            _, root = seek_label(root, "03:45", size, direction=-1)
-            _, root = seek_label(root, "설정할 시간: 3분 45초", size)
-            save_check(out, case + "-clock-numeric-retained", tree()[0])
+        _, root = seek_label(root, "04:45", size, direction=-1, steps=24)
+        _, root = seek_label(root, "설정할 시간: 4분 45초", size, steps=24)
+        save_check(out, case + "-clock-numeric-retained", tree()[0])
         node, root = seek_label(root, "타이머 시작", size)
         parents = {child: parent for parent in root.iter() for child in parent}
         current = node
@@ -323,7 +336,7 @@ def check_clock_task(root, size, scale, out, case):
         assert disabled, "disconnected timer start not disabled"
         _, root = seek_label(root, "스톱워치 초기화", size, steps=22)
         save_check(out, case + "-clock-controls", tree()[0])
-        return {"preset_selected": True, "numeric_edit_checked": scale == 1.0,
+        return {"preset_selected": True, "numeric_edit_checked": True,
                 "disconnected_start_disabled": True, "stopwatch_controls_reachable": True}
     except (AssertionError, RuntimeError, subprocess.SubprocessError):
         save_check(out, case + "-clock-failure-before-back", tree()[0])
