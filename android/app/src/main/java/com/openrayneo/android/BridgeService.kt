@@ -4313,9 +4313,13 @@ internal class BridgeService : Service() {
         cancelScheduledAnswerClear()
         clearAnswerTarget = target
         clearAnswerTask = Runnable {
-            if (clearAnswerTarget == target) {
+            // Identity, not only value: a cancelled timer may have been
+            // replaced by a fresh timer for the same ready session.
+            if (clearAnswerTarget === target) {
                 cancelScheduledAnswerClear()
-                dispatch(target)
+                if (settings.read().optInt("answerClearSeconds", 0).coerceIn(0,3600) == 0)
+                    autoClearFor = null
+                else dispatch(target)
             }
         }.also { main.postDelayed(it, seconds * 1000L) }
     }
