@@ -64,6 +64,9 @@ internal class ConversationController(private val context: Context, private val 
     @Volatile private var transcriptOnly = false
     @Volatile private var transcriptInterrupted = false
     private var stopWriterReady = false // Worker-owned; every retention mode waits for the writer barrier.
+    @Volatile private var rawWriteFailed = false
+    // Worker-owned. Retry the final metadata snapshot once, not each queued segment.
+    private var metadataFailed = false
     @Volatile private var initializedGeneration = -1
     @Volatile private var replaying = false
     @Volatile private var liveBackfill = false
@@ -199,7 +202,7 @@ internal class ConversationController(private val context: Context, private val 
             status = if (mode == ConversationMode.ENROLL) "등록은 지정 채널의 본인 목소리만 수집합니다" else if (only) "기기 내장 전사 · 원본 음성 미보존" else if (source == ConversationSource.REALTIME) "2채널 유지: 채널 1은 기본 본인, 채널 2는 별도 식별" else "혼합/단일 채널 오디오는 전체 화자 식별",
             enrollmentSeconds = 0f, enrollmentReady = false, enrollmentCanConfirm = false, enrollmentTotalSeconds = 0f, decodedSeconds = 0.0))
         worker.post {
-            stopWriterReady = false
+            stopWriterReady = false; rawWriteFailed = false; metadataFailed = false
             config = cfg; samples = 0; captureChannels = 0; roundBaseMS = 0; roundId = wakeId
             selfGate = selfGateFor(source, mode, cfg)
             liveBackfill = false; replaying = false; replayFailed = false; tail?.close(); tail = null; cancelASR()
@@ -211,8 +214,9 @@ internal class ConversationController(private val context: Context, private val 
                 channelPolicy = "pending_actual_channels", audioPending = mode != ConversationMode.ENROLL && !only,
                 processingPending = AudioRetentionPolicy.backfillPending(only, deferredProcessing), transcriptOnly = only)
             savingAudio = mode != ConversationMode.ENROLL && !only
-            if (mode != ConversationMode.ENROLL) record = repository.save(record!!)
+            val persisted = persistActiveRecord()
             initializedGeneration = token
+            if (!persisted) return@post
             main.post { if (token == generation && state.running && !closing) {
                 if (only && deferredProcessing) fail(resourcePauseReason?.let { "기기 보호로 전사 시작 불가: $it" } ?: "기기 내장 전사를 시작할 수 없습니다", token)
                 else try { capture(source, true) } catch (error: Exception) { fail(error.message ?: "음성 수신 시작 실패", token) }
@@ -234,21 +238,23 @@ internal class ConversationController(private val context: Context, private val 
     // Admit audio and enqueue its writer task under the same monitor as stop().
     // Previously an accept could pass the closing check, then enqueue after finish().
     @Synchronized fun accept(left: ShortArray, right: ShortArray) {
-        if (!state.running || closing || replaying || initializedGeneration != generation) return
+        if (!state.running || closing || replaying || rawWriteFailed || initializedGeneration != generation) return
         val token = generation
         writer.post {
-            if (token != generation || (transcriptOnly && deferredProcessing)) return@post
+            if (token != generation || rawWriteFailed || (transcriptOnly && deferredProcessing)) return@post
             val count = if (right.isEmpty()) 1 else 2
             try {
                 if (captureChannels == 0) {
                     captureChannels = count
-                    if (savingAudio) recordings.start(record!!.id, count)
+                    if (savingAudio) try { recordings.start(record!!.id, count) }
+                    catch (_: Exception) { failRawWrite("시작", token); return@post }
                     worker.post { if (token == generation) prepareChannels(count) }
                 }
                 check(captureChannels == count) { "같은 기록 안에서 수신 채널이 바뀌었습니다. 기록을 다시 시작하세요" }
                 val pcm = ConversationPCM(if (count == 2) listOf(resamplers[0].convert(left), resamplers[1].convert(right)) else listOf(resamplers[0].convert(left)))
                 val start = samples
-                if (savingAudio) recordings.appendChannels(pcm)
+                if (savingAudio) try { recordings.appendChannels(pcm) }
+                catch (_: Exception) { failRawWrite("쓰기", token); return@post }
                 // Only the live ASR/speaker path is gated; the saved recording stays raw for later backfill.
                 val live = if (gating) gate.apply(pcm) else pcm
                 samples += pcm.frames
@@ -438,22 +444,36 @@ internal class ConversationController(private val context: Context, private val 
                     record = old.copy(segments = (old.segments + segment).sortedWith(compareBy({ it.beginMS }, { it.sourceChannel })), summaryStale = true,
                         processingPending = replaying || old.processingPending,
                         processingCursors = old.processingCursors + (channel.toString() to maxOf(old.completedFrames(channel), segment.endMS * 16)))
-                    saveRecord()
-                    val token = generation; val source = state.source
-                    if (!replaying) main.post { if (token == generation && state.running) transcript(segment, source) }
-                    if (source != ConversationSource.NATIVE || segment.roundId == roundId) pendingAgent += segment
+                    if (saveRecord()) {
+                        val token = generation; val source = state.source
+                        if (!replaying) main.post { if (token == generation && state.running && !rawWriteFailed) transcript(segment, source) }
+                        if (source != ConversationSource.NATIVE || segment.roundId == roundId) pendingAgent += segment
+                    }
                 }
             }
         }
         drainAgent()
     }
-    private fun saveRecord() {
-        val old = record ?: return
-        if (old.mode != ConversationMode.ENROLL) record = repository.save(old)
+    private fun persistActiveRecord(finalAttempt: Boolean = false): Boolean {
+        val old = record ?: return false
+        if (old.mode == ConversationMode.ENROLL) return true
+        if (metadataFailed && !finalAttempt) return false
+        return try {
+            record = repository.save(old)
+            true
+        } catch (_: Exception) {
+            metadataFailed = true
+            fail("기록 정보 저장 실패 · 저장 공간과 기기 상태를 확인하세요", generation)
+            false
+        }
+    }
+    private fun saveRecord(finalAttempt: Boolean = false): Boolean {
+        if (!persistActiveRecord(finalAttempt)) return false
         publish(state.copy(segments = record!!.segments, records = repository.records, people = repository.people, activeRecord = record))
+        return true
     }
     private fun drainAgent() {
-        if (dispatching || pendingAgent.isEmpty() || !state.running) return
+        if (dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed) return
         if (state.source == ConversationSource.NATIVE) {
             // Never combine old wake segments with a new command or include backfill.
             pendingAgent.removeAll { it.roundId != roundId || it.processingMode == "backfill" }
@@ -576,18 +596,22 @@ internal class ConversationController(private val context: Context, private val 
         // has initialized this generation instead of reading the previous record.
         val enqueueBarrier: () -> Unit = { writer.post {
             if (token != generation) return@post
-            val count = if (savingAudio && captureChannels > 0) recordings.finish() else if (replaying) record!!.audioSamples else samples
+            val count = if (rawWriteFailed) 0L else if (savingAudio && captureChannels > 0) {
+                try { recordings.finish() }
+                catch (_: Exception) { failRawWrite("종료", token); 0L }
+            } else if (replaying) record!!.audioSamples else samples
             savingAudio = false
             worker.post {
                 if (token != generation || !closing) return@post
-                if (liveBackfill && !deferredProcessing) runCatching {
+                if (!rawWriteFailed && liveBackfill && !deferredProcessing) runCatching {
                     while (activeASR.values.all { it.canAcceptAudio() }) { val pcm = tail?.nextBlock() ?: break; val begin = tailSamples; tailSamples += pcm.frames; process(pcm, begin) }
                 }.onFailure { pauseLive(it.message ?: "마무리 후 보충 대기") }
                 val pending = if (liveBackfill) deferredProcessing || tailSamples < count else deferredProcessing || record?.processingPending == true
-                record = record?.copy(audioSamples = AudioRetentionPolicy.storedFrames(transcriptOnly, count),
-                    audioPending = false, endedAt = record?.endedAt ?: System.currentTimeMillis(),
-                    processingPending = AudioRetentionPolicy.backfillPending(transcriptOnly, pending),
-                    transcriptIncomplete = transcriptOnly || record?.transcriptIncomplete == true)
+                record = record?.copy(audioSamples = if (rawWriteFailed) 0L else AudioRetentionPolicy.storedFrames(transcriptOnly, count),
+                    audioPending = rawWriteFailed, endedAt = record?.endedAt ?: System.currentTimeMillis(),
+                    processingPending = AudioRetentionPolicy.backfillPending(transcriptOnly, pending || rawWriteFailed),
+                    transcriptIncomplete = transcriptOnly || record?.transcriptIncomplete == true,
+                    audioIncomplete = rawWriteFailed || record?.audioIncomplete == true)
                 tail?.close(); tail = null; liveBackfill = false
                 stopWriterReady = true
                 engines.values.forEach { it.flush() }; drainSentences(); finishRounds()
@@ -611,12 +635,15 @@ internal class ConversationController(private val context: Context, private val 
             val incomplete = transcriptInterrupted || deferredProcessing || pendingSentences.isNotEmpty()
             record = record?.copy(audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = incomplete)
         } else if (pendingSentences.isNotEmpty()) record = record?.copy(processingPending = true)
-        saveRecord(); val finished = record
-        val finalMessage = if (transcriptOnly) {
+        val persisted = saveRecord(finalAttempt = true); val finished = record
+        val finalMessage = if (!persisted) "기록 정보 저장 실패 · 기존 저장본을 확인하세요"
+        else if (rawWriteFailed) "원본 음성 저장 실패 · 복구 대기 상태로 기록했습니다"
+        else if (metadataFailed) "기록 정보 저장 오류로 중단됨 · 최종 저장본을 확인하세요"
+        else if (transcriptOnly) {
             if (finished?.transcriptIncomplete == true) "완료된 전사만 저장했습니다. 누락 구간은 원본 음성이 없어 복구할 수 없습니다"
             else "완료된 전사를 저장했습니다. 원본 음성은 보존하지 않았습니다"
         } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다" else message
-        if (pendingAgent.isNotEmpty()) {
+        if (persisted && !rawWriteFailed && !metadataFailed && pendingAgent.isNotEmpty()) {
             val input = pendingAgent.toList(); val source = state.source
             val payload = modePolicy.input(source, input, repository.people, previous, previousReply).put("recordId", finished?.id).put("recordRevision", finished?.revision)
             val voice = VoiceRequest(input.joinToString(" ") { it.text }, modePolicy.agentPrompt + "\n" + payload, source, input.lastOrNull()?.roundId,
@@ -627,9 +654,11 @@ internal class ConversationController(private val context: Context, private val 
         }
         stopWriterReady = false
         replaying = false; pendingSentences.clear(); pendingAgent.clear(); resetNativeRecognition(); dispatching = false; engines.values.forEach { it.reset() }; manualSpeakers.clear()
-        publish(state.copy(running = false, stopping = false, reprocessing = false, liveTranscriptOnly = false, segments = finished?.segments.orEmpty(), activeRecord = null, records = repository.records, status = finalMessage))
+        val savedSegments = if (persisted) finished?.segments.orEmpty()
+            else repository.records.firstOrNull { it.id == finished?.id }?.segments.orEmpty()
+        publish(state.copy(running = false, stopping = false, reprocessing = false, liveTranscriptOnly = false, segments = savedSegments, activeRecord = null, records = repository.records, status = finalMessage))
         closing = false
-        if (finished != null && finished.mode != ConversationMode.ENROLL && !finished.processingPending && finished.segments.isNotEmpty()) { enqueueSummary(finished.id, "record_end"); scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON) }
+        if (persisted && !rawWriteFailed && !metadataFailed && finished != null && finished.mode != ConversationMode.ENROLL && !finished.audioPending && !finished.processingPending && finished.segments.isNotEmpty()) { enqueueSummary(finished.id, "record_end"); scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON) }
         val continuation = stopAfter; stopAfter = null; main.post { if (continuation != null) continuation() else stopped() }
     }
     fun saveEnrollment(name: String, self: Boolean, contactUri: String? = null, confirmAllSamples: Boolean = false) { worker.post {
@@ -765,21 +794,31 @@ internal class ConversationController(private val context: Context, private val 
         }
     @Synchronized fun retranscribe(recordId: String) {
         check(!state.running && !closing && state.modelReady) { "먼저 현재 기록을 중지하세요" }
-        val old = repository.records.first { it.id == recordId }; require(!old.transcriptOnly && old.audioSamples > 0)
+        val old = repository.records.first { it.id == recordId }; require(!old.transcriptOnly && !old.audioPending && old.audioSamples > 0)
         val cfg = settings.read(); require(SpeechRounds.ready(context, cfg)) { SpeechRounds.missing(cfg) }
         transcriptOnly = false; transcriptInterrupted = false
         val token = ++generation
         publish(state.copy(running = true, stopping = false, reprocessing = true, liveTranscriptOnly = false, mode = old.mode, source = old.source, status = "채널별 완료 커서에 따라 각각 보충하며 원문과 수동 수정은 유지됩니다",
             error = null, activeRecord = old, segments = old.segments, decodedSeconds = 0.0))
         worker.post {
-            stopWriterReady = false
+            stopWriterReady = false; rawWriteFailed = false; metadataFailed = false
             selfGate = selfGateFor(old.source, old.mode, cfg)
             config = cfg; samples = old.audioSamples; roundId = null; replaying = true; replayFailed = false; replayReadComplete = false; deferredProcessing = false; savingAudio = false
-            pendingSentences.clear(); pendingAgent.clear(); manualSpeakers.clear(); inputThrough.clear(); record = repository.save(old.copy(processingPending = true))
+            pendingSentences.clear(); pendingAgent.clear(); manualSpeakers.clear(); inputThrough.clear(); record = old.copy(processingPending = true)
+            val persisted = persistActiveRecord()
             initializedGeneration = token
+            if (!persisted) return@post
             try { if (!closing) beginBackfill(false) }
             catch (error: Exception) { replayFailed = true; deferredProcessing = true; nextBackfillAt = System.currentTimeMillis() + 60_000; fail(error.message ?: "보충 초기화 실패", generation) }
         }
+    }
+    // Writer thread only. Latch before releasing the stream or requesting stop;
+    // already queued PCM must not touch the failed file again.
+    private fun failRawWrite(stage: String, token: Int) {
+        if (token != generation || rawWriteFailed) return
+        rawWriteFailed = true
+        runCatching { recordings.abandonWrite() }
+        fail("원본 음성 저장 $stage 실패 · 복구가 필요합니다", token)
     }
     private fun fail(message: String, token: Int) {
         if (token != generation || !state.running) return
