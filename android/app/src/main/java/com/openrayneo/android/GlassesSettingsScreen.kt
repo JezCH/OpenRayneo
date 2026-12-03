@@ -47,7 +47,7 @@ internal fun GlassesSettingsScreen(model: AppModel) {
             if (snapshot.loaded) Note("기기 보고값 · " + snapshot.readback.label)
             if (snapshot.loaded && (!connected || snapshot.readback != DeviceReadback.VERIFIED))
                 Note("아래 값은 현재 기기 상태로 확인되지 않았습니다.")
-            Note("기기 보고값과 편집값을 분리해 표시합니다. 편집만으로 안경에 전송되지 않으며 항목별 적용 후 기기 응답을 확인하세요.")
+            Note("항목별로 적용 버튼을 눌러 설정하세요.")
             ToolButton(onClick = { model.attempt { model.service().deviceSettings.refresh() } },
                 enabled = connected && !snapshot.busy, modifier = Modifier.fillMaxWidth()) {
                 Text(if (snapshot.busy) "기기 응답 대기 중…" else "안경 설정 다시 읽기")
@@ -180,7 +180,7 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var enabled by remember(current) { mutableStateOf(current) }
                 SettingsSection("음성 깨우기") {
                     SettingsToggle("안경 어시스턴트 깨우기 허용", enabled, editable, reported = current) { enabled = it }
-                    Note("이 항목은 안경의 깨우기 스위치를 변경합니다. 응답 방식은 '음성 및 프롬프트'에서 설정합니다.")
+                    Note("응답 방식은 '음성 및 프롬프트'에서 설정하세요.")
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.voiceWake(enabled) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("음성 깨우기 적용") }
                 }
             }
@@ -188,7 +188,7 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var enabled by remember(current) { mutableStateOf(current) }
                 SettingsSection("대화 끊기") {
                     SettingsToggle("AI가 말하는 중에 말로 끊기", enabled, editable, reported = current) { enabled = it }
-                    Note("켜면 Hey RayNeo로 깨운 대화에서 AI가 답하는 도중 말을 걸어 답변을 끊고 바로 다음 질문을 할 수 있습니다. 안경 펌웨어 설정입니다.")
+                    Note("AI 답변 중에도 말로 끊고 다음 질문을 할 수 있습니다.")
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.interrupt(enabled) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("대화 끊기 적용") }
                 }
             }
@@ -214,11 +214,9 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                     SettingsChoice("측정 단위", measurement, listOf(1 to "미터법", 2 to "야드파운드법"), editable, reported = currentMeasure) { measurement = it }
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.units(time, temperature, measurement) } },
                         enabled = editable && listOf(time, temperature, measurement).all { it in 1..2 }, modifier = Modifier.fillMaxWidth()) { Text("시간 및 단위 적용") }
-                    Note("날짜 형식은 안경의 현재 설정을 따릅니다.")
                 }
             }
             if (settings.optJSONObject("voiceAssistantConfig") == null || units == null) {
-                Note("음성 깨우기와 단위 옵션은 기기가 해당 설정을 보고한 뒤에 나타납니다. 보고되지 않은 설정은 기본값으로 덮어쓰지 않습니다.")
             }
         }
     }
@@ -250,7 +248,7 @@ private fun SettingsValue(title: String, draft: String, reported: String) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     })
-    if (draft != reported) OpticalStateLine("미적용 편집값 · 적용 후 기기 응답 확인", OpticalStatusTone.ACTION)
+    if (draft != reported) OpticalStateLine("변경사항 미적용", OpticalStatusTone.ACTION)
 }
 
 @Composable

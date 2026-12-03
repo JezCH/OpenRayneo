@@ -90,8 +90,7 @@ internal fun LocalClockScreen(model: AppModel) {
         .imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalStateLine(deviceConnectionStatus(s).label, if (connected) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
-        if (!connected) Note("안경을 완전히 연결하면 시작할 수 있습니다. 시간은 미리 설정할 수 있습니다.")
-        Note("휴대폰에서 실행되며 AI 요청이나 녹음은 없습니다.")
+        if (!connected) Note("안경 연결 후 시작할 수 있습니다.")
         OpticalHeroPanel {
             ClockInstrumentHeading("타이머", OpticalCommand.CLOCK)
             // Draft duration is deliberately not presented as a countdown.

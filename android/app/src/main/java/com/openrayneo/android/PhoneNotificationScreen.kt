@@ -77,7 +77,6 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
                     modifier = Modifier.semantics { heading() })
                 OpticalStateLine(deliveryCondition.first, deliveryCondition.second)
                 if (deliveryCondition.second == OpticalStatusTone.READY) {
-                    Note("실제 알림 전송은 새 알림 및 실행 중인 기능에 따라 결정됩니다.")
                 }
                 if (!model.notificationAllowed) ToolButton(onClick = actions.notificationAccess,
                     modifier = Modifier.fillMaxWidth()) { Text("알림 접근 허용") }
@@ -97,7 +96,7 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
                     },
                 ) {
                     Text("휴대폰 잠금 중 앱 이름 알림", style = MaterialTheme.typography.titleSmall)
-                    Note("화면이 꺼져도 앱 이름만 표시. 본문은 표시하지 않습니다.")
+                    Note("화면이 꺼져도 앱 이름만 표시")
                 }
                 Note("기본은 앱 이름만 표시합니다. 인증·비밀번호 감지는 완전하지 않으므로 민감한 앱의 본문 허용은 끄세요.")
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
