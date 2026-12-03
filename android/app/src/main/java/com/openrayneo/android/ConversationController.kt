@@ -157,16 +157,24 @@ internal class ConversationController(private val context: Context, private val 
                 repository.save(interrupted.copy(endedAt = interrupted.segments.maxOfOrNull { interrupted.endTimeOf(it) } ?: interrupted.createdAt,
                     audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = true))
             }
+            var recoveryFailures = 0
             repository.records.filter { it.audioPending && !it.transcriptOnly }.forEach { interrupted ->
-                val id = interrupted.audioId ?: interrupted.id
-                val count = recordings.recover(id)
-                val channels = if (count > 0) recordings.channelCount(id) else interrupted.audioChannels
-                repository.save(interrupted.copy(audioSamples = count, audioChannels = channels,
-                    channelPolicy = if (interrupted.channelPolicy == "pending_actual_channels") SpeakerChannelPolicy.policy(interrupted.source, channels) else interrupted.channelPolicy,
-                    audioPending = false, processingPending = count > 0,
-                    endedAt = interrupted.endedAt ?: interrupted.timelineAt((count * 1000 / 16000 - 1).coerceAtLeast(0)) + 1))
+                // One unreadable recording is not an ASR model failure. Leave its
+                // audioPending flag and ciphertext intact; never mark it recovered.
+                try {
+                    val id = interrupted.audioId ?: interrupted.id
+                    val count = recordings.recover(id)
+                    val channels = if (count > 0) recordings.channelCount(id) else interrupted.audioChannels
+                    repository.save(interrupted.copy(audioSamples = count, audioChannels = channels,
+                        channelPolicy = if (interrupted.channelPolicy == "pending_actual_channels") SpeakerChannelPolicy.policy(interrupted.source, channels) else interrupted.channelPolicy,
+                        audioPending = false, processingPending = count > 0,
+                        endedAt = interrupted.endedAt ?: interrupted.timelineAt((count * 1000 / 16000 - 1).coerceAtLeast(0)) + 1))
+                } catch (_: Exception) {
+                    recoveryFailures++
+                }
             }
-            publish(state.copy(modelReady = true, records = repository.records)); worker.post(maintenance)
+            publish(state.copy(modelReady = true, records = repository.records,
+                error = if (recoveryFailures > 0) "녹음 $recoveryFailures 건 복구 보류 · 원본 파일을 유지했습니다" else null)); worker.post(maintenance)
         } catch (error: Exception) { publish(state.copy(error = "음성 모델 로드 실패: ${error.message}")) }
     } }
     fun start(mode: ConversationMode, source: ConversationSource, target: VoicePerson? = null, wakeId: String? = null) {
