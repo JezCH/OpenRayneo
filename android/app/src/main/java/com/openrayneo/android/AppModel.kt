@@ -58,6 +58,7 @@ internal data class CompanionState(
     val nativeStartTestCanRun: Boolean = false,
     val nativeRouteCanPrepare: Boolean = false,
     val nativeStartTestPending: Boolean = false,
+    val nativeCandidateProvider: String = "",
     val kakaoCandidateToken: String = "",
     val kakaoCandidates: List<KakaoWalkingRoute.Candidate> = emptyList(),
     val navigationStatus: String = "네이버지도에서 길 안내를 시작하세요",
@@ -386,6 +387,46 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             }
         }
     }
+    var tmapProviderCheckBusy by mutableStateOf(false); private set
+    var tmapProviderCheckStatus by mutableStateOf("TMAP API 독립 검증 미실행"); private set
+    private var tmapProviderCheckGeneration = 0L
+    var tmapSettingsRevision by mutableStateOf(0L); private set
+    fun resetTmapProviderCheck() {
+        check(!tmapProviderCheckBusy)
+        ++tmapSettingsRevision
+        tmapProviderCheckStatus = "TMAP API 독립 검증 미실행 · 설정 변경"
+    }
+    fun checkTmapProvider() = attempt {
+        check(!tmapProviderCheckBusy)
+        val config = TmapNativeRouteSettings.read(context)
+        check(TmapWalkingRoute.validKey(config.key)) { "TMAP API 키를 먼저 저장하세요." }
+        val ticket = ++tmapProviderCheckGeneration
+        tmapProviderCheckBusy = true
+        tmapProviderCheckStatus = "공개 장소 검색과 공식 예제 도보 경로 각각 1회 확인 중"
+        offlineRouteWorker.execute {
+            val poi = runCatching {
+                val candidates = TmapWalkingRoute.searchCandidates(config.key,"홍대입구역")
+                check(candidates.isNotEmpty()) { "목적지 결과 없음" }
+                "장소 검색 성공 · 후보 ${candidates.size}개"
+            }
+            // Independent operations: a POI permission failure must not hide a usable coordinate route.
+            val result = runCatching {
+                val route = TmapWalkingRoute.calculate(config.key,
+                    NaverWalkingCourse.Point(37.556770374096615,126.92365493654832),
+                    NaverWalkingCourse.Point(37.55279861528311,126.92432158129688))
+                val preview = runCatching { NativeCourseRaster.preview(route.course) }
+                "실제 도보 경로 성공 · 좌표 ${route.course.points.size}개 · 안내 ${route.turns.size}개 · PNG 생성 ${if (preview.isSuccess) "성공" else "실패"}"
+            }
+            val poiStatus = poi.getOrElse { "장소 검색 실패 · " + ((it as? TmapWalkingRoute.Failure)?.message ?: "유효한 장소 결과 없음") }
+            val routeStatus = result.getOrElse { "도보 경로 실패 · " + ((it as? TmapWalkingRoute.Failure)?.message ?: "응답 처리 오류") }
+            main.post {
+                if (ticket == tmapProviderCheckGeneration) {
+                    tmapProviderCheckBusy = false
+                    tmapProviderCheckStatus = "$poiStatus\n$routeStatus"
+                }
+            }
+        }
+    }
     var offlineProgress by mutableStateOf<OfflineRouteProgress.Progress?>(null)
         private set
     var offlineProgressBusy by mutableStateOf(false)
@@ -517,7 +558,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                         ++offlineProgressGeneration
                         offlineProgress = null
                         offlineProgressBusy = false
-                        offlineWalkingRoute = null
+                        offlineWalkingRoute = GpxCourseRoute.from(course)
                         walkingCourse = course
                         walkingCourseRaster = preview
                     }, { error = "GPX를 가져오지 못했습니다. UTF-8, 1MB 이하의 연속 코스 파일을 확인하세요." })
@@ -548,6 +589,50 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                         walkingCourse = route.course
                         walkingCourseRaster = preview
                     }, { error = "오프라인 경로를 계산하지 못했습니다. BRouter 설치, 지역 데이터, 도보 프로필 및 좌표를 확인하세요." })
+                }
+            }
+        }
+    }
+    /** Explicit coordinate-based TMAP trial. Keep the key and route in memory;
+     * no automatic request, selected-provider change or paid-plan activation. */
+    fun calculateTmapWalkingRoute(startText: String, endText: String) = attempt {
+        val key = TmapNativeRouteSettings.read(context).key
+        check(!walkingCourseBusy) { "경로 계산 또는 파일 가져오기 진행 중입니다." }
+        check(TmapWalkingRoute.validKey(key)) { "TMAP App Key를 확인하세요." }
+        val start = OfflineWalkingRoute.coordinate(startText)
+        val end = OfflineWalkingRoute.coordinate(endText)
+        stopOfflineTracking()
+        val generation = ++walkingCourseGeneration
+        walkingCourseBusy = true
+        offlineRouteWorker.execute {
+            val result = runCatching {
+                val route = TmapWalkingRoute.calculate(key, start, end)
+                route to runCatching { NativeCourseRaster.preview(route.course) }.getOrNull()
+            }
+            main.post {
+                if (generation == walkingCourseGeneration) {
+                    walkingCourseBusy = false
+                    result.fold({ (route, preview) ->
+                        if (route.usableAt(android.os.SystemClock.elapsedRealtime())) {
+                            ++offlineProgressGeneration
+                            offlineProgress = null
+                            offlineProgressBusy = false
+                            offlineWalkingRoute = route
+                            walkingCourse = route.course
+                            walkingCourseRaster = preview
+                            val expiry = checkNotNull(route.expiresAtElapsedMs)
+                            main.postDelayed({
+                                if (offlineWalkingRoute === route) {
+                                    stopOfflineTracking()
+                                    ++offlineProgressGeneration
+                                    offlineProgressBusy = false
+                                    offlineWalkingRoute = null
+                                    walkingCourse = null
+                                    walkingCourseRaster = null
+                                }
+                            }, (expiry - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                        } else error = "TMAP 경로 사용시간 만료"
+                    }, { error = (it as? TmapWalkingRoute.Failure)?.message ?: "TMAP 도보 경로 처리 실패" })
                 }
             }
         }
@@ -644,6 +729,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             }
         }
         appendLine("[Kakao independent API check] $kakaoProviderCheckStatus")
+        appendLine("[TMAP independent API check] $tmapProviderCheckStatus")
         if (includeDetails) appendLine("Last UI error: $error")
     }
 
@@ -694,6 +780,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 nativeStartTestCanRun = s.nativeStartTestCanRun,
                 nativeRouteCanPrepare = s.nativeRouteCanPrepare,
                 nativeStartTestPending = s.nativeStartTestPending,
+                nativeCandidateProvider = s.nativeCandidateProvider,
                 kakaoCandidateToken = s.kakaoCandidateToken,
                 kakaoCandidates = s.kakaoCandidates,
                 navigationStatus = s.navigation.status,
@@ -946,6 +1033,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         ++kakaoProviderCheckGeneration
+        ++tmapProviderCheckGeneration
         clearWalkingCourse()
         cancelSubscription()
         subscriptionWorker.shutdown()
