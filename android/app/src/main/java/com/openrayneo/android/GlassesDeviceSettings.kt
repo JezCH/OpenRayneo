@@ -306,7 +306,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     private fun sendSettingChange(command: String, type: Int, reply: Int, payload: JSONObject): Boolean {
         return try {
             requests.request(15, type, JSONObject().put("cmd", command).put("payload", payload)) { t, body -> t == reply &&
-                (body.optString("cmd") == command || type == 16 && body.optString("cmd") == "sync_ai_settings") } }
+                (body.optString("cmd") == command || type == 16 && body.optString("cmd") == "sync_ai_settings") }
             false
         } catch (_: IllegalStateException) { true }
     }
