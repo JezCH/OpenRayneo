@@ -6,10 +6,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Bounded, content-free chronological evidence. No raw protocol bytes, text,
- * GPS coordinates, credentials, device IDs, recording data or request IDs. */
-internal class DiagnosticTimeline(initial: List<String> = emptyList(), private val limit: Int = 400, private val categoryLimit: Int = 40) {
+ * GPS coordinates, credentials, device IDs, recording data or request IDs.
+ * A bound that drops events must say so: a missing row is not proof that
+ * nothing happened, so every drop is counted and exported with the rows. */
+internal class DiagnosticTimeline(initial: List<String> = emptyList(), private val limit: Int = 400,
+                                  private val categoryLimit: Int = 40, dropped: Map<String, Int> = emptyMap()) {
     private val rows = ArrayDeque(initial.takeLast(limit))
     private val last = mutableMapOf<String, String>()
+    private val lost = linkedMapOf<String, Int>()
+    init { dropped.forEach { (category, count) -> if (count > 0) lost[category] = count } }
     fun add(at: Long, category: String, detail: String, snapshot: Boolean = false): Boolean {
         val value = detail.replace('\n', ' ').replace('\r', ' ').take(600)
         if (snapshot && last[category] == value) return false
@@ -17,13 +22,67 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
         rows.addLast("$at | $category | $value")
         // Continuous caption/answer writes must not evict all navigation or
         // LifeLog evidence. Retain recent events independently per category.
-        val matching = rows.indices.filter { rows[it].substringAfter(" | ").substringBefore(" | ") == category }
-        matching.dropLast(categoryLimit).asReversed().forEach { rows.removeAt(it) }
-        while (rows.size > limit) rows.removeFirst()
+        val matching = rows.indices.filter { categoryOf(rows[it]) == category }
+        val excess = matching.size - categoryLimit
+        if (excess > 0) {
+            matching.take(excess).asReversed().forEach { rows.removeAt(it) }
+            lost[category] = (lost[category] ?: 0) + excess
+        }
+        // The total bound keeps the most informative rows rather than only the
+        // newest: many chatty categories (caption frames, READY writes, state
+        // snapshots) otherwise push a quiet navigation or link boundary out.
+        while (rows.size > limit) {
+            var victim = 0
+            var victimRank = Int.MAX_VALUE
+            for (index in rows.indices) {
+                val rank = importance(rows[index])
+                // Strict '<' keeps the oldest row of the least important class.
+                if (rank < victimRank) { victimRank = rank; victim = index }
+            }
+            val category = categoryOf(rows[victim])
+            rows.removeAt(victim)
+            lost[category] = (lost[category] ?: 0) + 1
+        }
         return true
     }
     fun entries() = rows.toList()
-    fun clear() { rows.clear(); last.clear() }
+    fun droppedTotal(): Int = lost.values.sum()
+    fun droppedByCategory(): Map<String, Int> = lost.entries
+        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+        .associate { it.key to it.value }
+    fun droppedJson(): JSONObject = JSONObject().also { value -> lost.forEach { (category, count) -> value.put(category, count) } }
+    /** One fixed-vocabulary line for the report header and the persisted read.
+     * `dropped=0` is the only state in which a missing event means "not emitted". */
+    fun windowSummary(): String {
+        val oldest = rows.firstOrNull()?.substringBefore(" | ") ?: "none"
+        val byCategory = droppedByCategory().entries.take(5).joinToString(", ") { "${it.key}=${it.value}" }
+        return "[Diagnostic window] limit=$limit perCategory=$categoryLimit retained=${rows.size} oldest=$oldest" +
+            " dropped=${droppedTotal()}" + (if (byCategory.isEmpty()) "" else " ($byCategory)") +
+            "; a missing event may have been dropped by this bound, not never emitted"
+    }
+    fun clear() { rows.clear(); last.clear(); lost.clear() }
+    companion object {
+        private fun categoryOf(row: String) = row.substringAfter(" | ").substringBefore(" | ")
+        /** 4 user-labelled observation, 3 structural link/navigation boundary,
+         * 2 navigation progress or caption timing, 1 recurring state snapshot. */
+        private fun importance(row: String): Int {
+            val category = categoryOf(row)
+            val detail = row.substringAfter(" | $category | ")
+            return when {
+                category == "link-user-observation" -> 4
+                category in STRUCTURAL -> 3
+                category == "link-spp" && ("event=failure" in detail || "event=connect-success" in detail) -> 3
+                category == "link-decoder" && "event=issue" in detail -> 3
+                category.startsWith("wire-") && " type=1 " in detail -> 3
+                category.startsWith("navigation") || category.startsWith("native-menu-") ||
+                    category.startsWith("wire-") || category in PROGRESS -> 2
+                else -> 1
+            }
+        }
+        private val STRUCTURAL = setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase",
+            "native-gate", "hint-result", "voice-delivery", "route-provider", "navigation-result")
+        private val PROGRESS = setOf("caption-latency", "media-asr-timing")
+    }
 }
 
 /** Separate bounded evidence for a user-labelled A/B/C/D trial. Keep the initial
@@ -192,7 +251,12 @@ internal class DiagnosticTrace(context: Context) {
             val timeline = DiagnosticTimeline(runCatching {
                 val saved = JSONArray(values["events"] as? String ?: "[]")
                 (maxOf(0, saved.length() - 400) until saved.length()).map { saved.getString(it) }
-            }.getOrDefault(emptyList()))
+            }.getOrDefault(emptyList()), dropped = runCatching {
+                // A restored window keeps its own loss record; otherwise an
+                // incomplete saved report would read as a complete one.
+                val saved = JSONObject(values["dropped"] as? String ?: "{}")
+                saved.keys().asSequence().associateWith { saved.optInt(it) }
+            }.getOrDefault(emptyMap()))
             val trials = LinkTrialJournal(runCatching {
                 JSONArray(values["link-trials"] as? String ?: "[]")
             }.getOrDefault(JSONArray()))
@@ -201,10 +265,12 @@ internal class DiagnosticTrace(context: Context) {
 
         fun readPersisted(context: Context): PersistedReport {
             val snapshot = loadSnapshot(context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE).all)
-            return PersistedReport(snapshot.timeline.entries().joinToString("\n"), snapshot.trials.export())
+            return PersistedReport(snapshot.timeline.windowSummary() + "\n" + snapshot.timeline.entries().joinToString("\n"),
+                snapshot.trials.export())
         }
     }
     private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString())
+        .putString("dropped", timeline.droppedJson().toString())
         .putString("link-trials", trials.json().toString()).apply() }
     // Coalesce bursts of state changes into one private metadata write.
     fun event(category: String, detail: String, snapshot: Boolean = false, scope: String = "") {
@@ -219,10 +285,10 @@ internal class DiagnosticTrace(context: Context) {
     fun beginLinkTrial(condition: String, scope: String) { trials.begin(condition, System.currentTimeMillis(), scope); flush() }
     fun endLinkTrial() { trials.end(System.currentTimeMillis()); flush() }
     fun flush() { main.removeCallbacks(write); pending = false; save() }
-    fun export() = timeline.entries().joinToString("\n")
+    fun export() = timeline.windowSummary() + "\n" + timeline.entries().joinToString("\n")
     fun exportLinkTrials() = trials.export()
     fun exportLinkHistory() = timeline.entries().filter { LinkTrialJournal.relevant(it.substringAfter(" | ").substringBefore(" | ")) }.takeLast(100).joinToString("\n")
-    fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); trials.clear(); prefs.edit().remove("events").remove("link-trials").apply() }
+    fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); trials.clear(); prefs.edit().remove("events").remove("dropped").remove("link-trials").apply() }
 }
 
 /** Report wire structure rather than raw JSON or arbitrary capability names. */
