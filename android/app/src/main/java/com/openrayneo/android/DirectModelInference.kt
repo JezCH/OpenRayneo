@@ -168,11 +168,13 @@ internal class DirectModelInference {
      * to a tool-free turn, where no navigation tool could have run at all.
      */
     private fun terminus(answer: String, question: String, evidence: List<String>): String {
-        if (evidence.isNotEmpty()) return withEffectEvidence(answer, evidence)
         val intent = NavigationIntentPolicy.parse(question)
         val destination = intent.destination
-        if (!intent.startRequest || destination == null) return answer
-        return "안경 길 안내는 시작되지 않았습니다 · 목적지: " + destination + "\nAI 설명: " + answer
+        // A location or status read is not a start receipt. A real start returns
+        // directly from runTask, so every plain terminus still lacks a start.
+        if (!intent.startRequest || destination == null) return withEffectEvidence(answer, evidence)
+        return "안경 길 안내는 시작되지 않았습니다 · 목적지: " + destination + "\n" +
+            if (evidence.isEmpty()) "AI 설명: " + answer else withEffectEvidence(answer, evidence)
     }
 
     private fun runTask(taskId: String, profile: AiModelSelection.Profile, requestRoute: TaskClassifier.DirectRoute,
