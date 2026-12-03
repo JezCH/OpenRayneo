@@ -25,29 +25,41 @@ internal fun ScopedHudKeyControls(
 ) {
     val requester = remember { FocusRequester() }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val presses = remember(windowFocused) { ScopedHudKeys.Presses() }
     var focused by remember { mutableStateOf(false) }
     var armed by remember(scopeKey, mode, eligible, windowFocused) { mutableStateOf(false) }
     Text("무음 HUD 키 조작", style = MaterialTheme.typography.labelLarge)
     Note(if (mode == HudKeyMode.PAGES)
         "왼쪽/오른쪽: 미리보기 이동, Enter/가운데/A: 현재 페이지 전송, Esc/B: 키 조작 해제. 이동만으로 전송하지 않습니다."
     else
-        "Enter/가운데/A: 선택한 AI 답변 표시, Esc/왼쪽/B: 해당 AI 답변 닫기. 질문·마이크·업무 승인은 실행하지 않습니다.")
+        "Enter/가운데/A: 선택한 AI 답변 표시, 왼쪽: 해당 답변 닫기, Esc/B: 해당 답변 닫고 키 조작 해제. 질문·마이크·업무 승인은 실행하지 않습니다.")
     Column(Modifier.fillMaxWidth().focusRequester(requester)
-        .onFocusChanged { focused = it.isFocused; if (!focused) armed = false }
+        .onFocusChanged {
+            focused = it.isFocused
+            if (!focused) { armed = false; presses.clear() }
+        }
         .onPreviewKeyEvent { event ->
             val key = event.nativeKeyEvent
+            val physical = key.device?.isVirtual == false
+            val down = key.action == KeyEvent.ACTION_DOWN
+            val repeated = key.repeatCount != 0
+            if (focused && windowFocused && physical &&
+                presses.continuation(key.deviceId, key.keyCode, key.downTime, down, repeated, key.isCanceled))
+                return@onPreviewKeyEvent true
             val command = when (key.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> if (mode == HudKeyMode.PAGES) ScopedHudKeys.Command.PREVIOUS else ScopedHudKeys.Command.HIDE
                 KeyEvent.KEYCODE_DPAD_RIGHT -> if (mode == HudKeyMode.PAGES) ScopedHudKeys.Command.NEXT else null
                 KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BUTTON_A -> ScopedHudKeys.Command.SHOW
-                KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> if (mode == HudKeyMode.PAGES) ScopedHudKeys.Command.DISARM else ScopedHudKeys.Command.HIDE
+                KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> if (mode == HudKeyMode.PAGES) ScopedHudKeys.Command.DISARM else ScopedHudKeys.Command.EXIT
                 else -> null
             }
-            when (ScopedHudKeys.decide(command, ScopedHudKeys.Scope(
+            val decision = ScopedHudKeys.decide(command, ScopedHudKeys.Scope(
                 armed && eligible, focused, windowFocused, busy, canShow, hasPrevious, hasNext, canHide),
-                physical = key.device?.isVirtual == false, unmodified = key.hasNoModifiers(),
-                down = key.action == KeyEvent.ACTION_DOWN, repeated = key.repeatCount != 0,
-                cancelled = key.isCanceled)) {
+                physical = physical, unmodified = key.hasNoModifiers(),
+                down = down, repeated = repeated, cancelled = key.isCanceled)
+            if (decision != ScopedHudKeys.Result.IGNORE && down && !repeated && !key.isCanceled)
+                presses.capture(key.deviceId, key.keyCode, key.downTime)
+            when (decision) {
                 ScopedHudKeys.Result.IGNORE -> false
                 ScopedHudKeys.Result.CONSUME -> true
                 ScopedHudKeys.Result.PREVIOUS -> { previous(); true }
@@ -55,6 +67,7 @@ internal fun ScopedHudKeyControls(
                 ScopedHudKeys.Result.SHOW -> { show(); true }
                 ScopedHudKeys.Result.HIDE -> { hide(); true }
                 ScopedHudKeys.Result.DISARM -> { armed = false; true }
+                ScopedHudKeys.Result.HIDE_AND_DISARM -> { armed = false; hide(); true }
             }
         }.focusable().padding(vertical = 8.dp)) {
         Text(if (armed && focused && windowFocused) "키 입력 대기 중" else "키 입력 비활성",
