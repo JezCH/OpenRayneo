@@ -53,6 +53,9 @@ internal class LiveTranslator(
     val offline = OfflineTranslation(main, changed)
     val mediaTranslation = MediaLocalTranslation(context, main, changed)
     private var conversationTranslationId: String? = null
+    private var nativeDual = false
+    private var nativePreparing = false
+    private var nativePendingFinal: Pair<Long, String>? = null
     private var autoKoreanSession: String? = null
     val automaticKoreanCaptions get() = active && autoKoreanSession != null
     private var autoKoreanPartial = false
@@ -159,6 +162,36 @@ internal class LiveTranslator(
 
     /** On-glasses captions use installed ASR. Translation uses the selected model. */
     fun startNativeSubtitle(settings: JSONObject, request: NativeSubtitleStart) {
+        request.localDualEngine?.let { engine ->
+            val koreanStream = engine in setOf(SpeechEnginePolicy.KOREAN_STREAM, SpeechEnginePolicy.KOREAN_STREAM_72, SpeechEnginePolicy.KOREAN_STREAM_174)
+            val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (koreanStream) "ko" else "ko,en")
+            require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
+            val ready = mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL)
+            startSpeech(speech, captions = false, local = false, bundledBilingual = ready, nativeDualMode = true)
+            if (!ready && active) {
+                val token = generation
+                nativePreparing = true
+                try {
+                    mediaTranslation.prepare(MediaTranslationRoute.BILINGUAL) {
+                        if (token == generation && active && nativeDual) {
+                            nativePreparing = false
+                            if (mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL)) {
+                                val id = java.util.UUID.randomUUID().toString()
+                                mediaTranslation.begin(id, MediaTranslationRoute.BILINGUAL)
+                                conversationTranslationId = id
+                                nativePendingFinal?.let { (sequence, text) -> submitNativeDual(token, sequence, text) }
+                            } else nativePendingFinal = null
+                            status = listening(); changed()
+                        }
+                    }
+                } catch (_: Exception) {
+                    nativePreparing = false
+                    nativePendingFinal = null
+                    status = listening(); changed()
+                }
+            }
+            return
+        }
         if (!request.captions) {
             // Use the already prepared built-in bilingual engine where possible;
             // otherwise preserve the previously configured online model route.
@@ -225,8 +258,10 @@ internal class LiveTranslator(
     private fun startSpeech(speech: JSONObject, captions: Boolean, local: Boolean, mediaId: String? = null,
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",
                             wakeOptions: KoreanWakeOptions? = null, wakeCallback: ((String) -> Unit)? = null,
-                            keywordWake: Boolean = false, bundledBilingual: Boolean = false, autoKorean: Boolean = false) {
+                            keywordWake: Boolean = false, bundledBilingual: Boolean = false, autoKorean: Boolean = false,
+                            nativeDualMode: Boolean = false) {
         stop()
+        nativeDual = nativeDualMode
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
         autoKoreanSession = if (autoKorean) mediaId ?: java.util.UUID.randomUUID().toString() else null
         autoKoreanPartial = false
@@ -297,6 +332,8 @@ internal class LiveTranslator(
         if (oldMedia != null) mediaTranslation.end(oldMedia)
         conversationTranslationId?.let(mediaTranslation::end)
         conversationTranslationId = null
+        if (nativePreparing) mediaTranslation.cancelPreparation()
+        nativePreparing = false; nativeDual = false; nativePendingFinal = null
         mediaTranslate = false; mediaFinalSource = ""; mediaFinalTarget = ""; mediaRenderedSequence = 0
         wakeWindow = null; wakeAction = null; keywordWakeOptions = null
         history.clear(); sourceLine = ""; targetLine = ""
@@ -421,6 +458,7 @@ internal class LiveTranslator(
         mediaTranslate -> "휴대폰 재생음 · 내장 한국어 번역"
         mediaSessionId != null -> "휴대폰 재생음 · 로컬 원문 자막"
         captionOnly -> "듣는 중 · 로컬 자막"
+        nativeDual && conversationTranslationId == null -> if (nativePreparing) "한영 번역 모델 준비 중 · 원문 표시" else "한영 번역 준비 안 됨 · 원문 표시"
         conversationTranslationId != null -> if (mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR) "내장 통역 오류 · 원문 표시" else "듣는 중 · 내장 한영 통역"
         offlineMode -> "듣는 중 · 오프라인 한영 번역"
         else -> LISTENING
@@ -616,8 +654,12 @@ internal class LiveTranslator(
         val sequence = ++latestFinal
         val from = if (isKorean(text)) "Korean" else "English"
         val to = if (from == "Korean") "English" else "Korean"
-        sourceLine = text; targetLine = "…"
+        sourceLine = text; targetLine = if (nativeDual) "" else "…"
         render()
+        if (nativeDual) {
+            submitNativeDual(token, sequence, text)
+            return
+        }
         val localId = conversationTranslationId
         if (localId != null) {
             val accepted = mediaTranslation.submitBilingual(localId, isKorean(text), text) { result ->
@@ -664,6 +706,26 @@ internal class LiveTranslator(
                 })
             }
         }
+    }
+
+    /** Keep one final while loading. Do not replace a newer live hypothesis with an old translation. */
+    private fun submitNativeDual(token: Int, sequence: Long, text: String) {
+        if (token != generation || !active || !nativeDual || sequence != latestFinal) return
+        val id = conversationTranslationId
+        if (id == null) {
+            nativePendingFinal = if (nativePreparing) sequence to text else null
+            return
+        }
+        nativePendingFinal = null
+        if (!sourceFinal || sourceLine != text) return
+        val accepted = mediaTranslation.submitBilingual(id, isKorean(text), text) { result ->
+            if (token != generation || !active || !nativeDual || conversationTranslationId != id ||
+                sequence != latestFinal || !sourceFinal || sourceLine != text) return@submitBilingual
+            targetLine = result.getOrNull()?.takeIf { it.isNotBlank() }?.let { clip(it, TARGET_LIMIT) }.orEmpty()
+            status = if (targetLine.isBlank()) "내장 한영 번역 실패 · 원문 표시" else listening()
+            render(); changed()
+        }
+        if (!accepted) { status = "내장 한영 번역 대기 실패 · 원문 표시"; changed() }
     }
 
     companion object {
