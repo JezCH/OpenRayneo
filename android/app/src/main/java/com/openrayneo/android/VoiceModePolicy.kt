@@ -85,6 +85,11 @@ internal object NativeDirectNavigationPolicy {
     // Observed Korean ASR output: "버거킹을길안네해봐". Normalize
     // the action word only, not the actual destination.
     private fun actionText(question: String) = compact(question).replace("길안네", "길안내")
+        // Normalize only an exact directional command suffix, not a place or a
+        // free-form sentence. Observed ASR may drop "해" and split "길" as "기를".
+        .replace(Regex("(까지|으로|로)(?:기를안내|길안내)봐([.!?。！？]*)$")) {
+            it.groupValues[1] + "길안내해봐" + it.groupValues[2]
+        }
 
     /** Exact standalone object + explicit walking command. No AI round-trip,
      * no place from history and no provider changes. */
@@ -93,7 +98,9 @@ internal object NativeDirectNavigationPolicy {
         val q = java.text.Normalizer.normalize(question, java.text.Normalizer.Form.NFKC)
             .trim().trimEnd('.', '!', '?', '。', '！', '？').trim()
         val match = Regex("^(.{1,120}?)(?:을|를|까지|으로|로)\\s*길\\s*안(?:내|네)(?:를)?\\s*(?:해\\s*봐|해\\s*줘|해\\s*주세요|해\\s*보세요)$")
-            .matchEntire(q) ?: return null
+            .matchEntire(q)
+            ?: Regex("^(.{1,120}?)(?:까지|으로|로)\\s*(?:기를\\s*안내|길\\s*안내)\\s*봐$")
+                .matchEntire(q) ?: return null
         val destination = match.groupValues[1].trim()
         val name = compact(destination)
         if ((name.length < 2 && name != "집") || name in setOf("여기", "거기", "저기", "어디", "길", "지도", "목적지", "이전목적지", "경로", "장소") ||

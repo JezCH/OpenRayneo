@@ -1759,9 +1759,10 @@ internal class BridgeService : Service() {
                 }
                 // Native final ASR is emitted once by submitVoiceRequest, not once per segment.
                 val handled = source != ConversationSource.NATIVE && handleAmbientWake(segment, source)
-                // Do not overwrite an explicit wake prompt or answer with an ordinary transcript.
-                if (!handled && !ambientWakeBusy() && source == ConversationSource.REALTIME && conversationOwnsDisplay) {
-                    cancelRealtimeStream()
+                // An ordinary transcript is not yet an admitted hint request. Keep
+                // the current inference/preview until an eligible new request replaces it.
+                if (!handled && !ambientWakeBusy() && source == ConversationSource.REALTIME && conversationOwnsDisplay &&
+                    realtimeStreamId == null && realtimePreviewRequest == 0L) {
                     dispatch(GlassesEvent.StandbyText(TranslationView(LiveTranslator.clip(segment.text, 80), "듣는 중 · 답이 필요하면 여기에 표시됩니다")))
                 }
             }, ::onConversationStopped)
@@ -3014,11 +3015,6 @@ internal class BridgeService : Service() {
         if (request.source == ConversationSource.NATIVE && !request.backfill) {
             input.put("phoneId", identity.getString("phoneId")).put("conversationKey", identity.getString("conversationKey"))
         }
-        if (request.source == ConversationSource.REALTIME) {
-            cancelRealtimeStream()
-            latestRealtimeRequest = ++nextAnswer
-            input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
-        }
         val navCommand = if (request.source == ConversationSource.NATIVE)
             NaverVoiceCommand.parse(request.text) ?: NativeDirectNavigationPolicy.explicitRequest(request.text) else null
         val navControl = if (request.source == ConversationSource.NATIVE) NaverVoiceCommand.control(request.text) else null
@@ -3214,9 +3210,16 @@ internal class BridgeService : Service() {
             if (payload == null || lifetime == 0L || request.recordId.isNullOrBlank()) return true
             input.put("realtimeHint", true).put("streamHint", stream).put("voiceContext", payload)
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
-            if (!isRealtimeStreamCurrent(input) || !passiveInputGate.accept("REALTIME", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime())) {
+            if (!isRealtimeStreamCurrent(input, requireCurrentRequest = false) ||
+                !passiveInputGate.accept("REALTIME", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime())) {
                 request.retainInAgentContext = false; return true
             }
+            // Only an admitted fresh input may supersede a current hint.
+            // Capture the display revision after cancelRealtimeStream's possible standby update.
+            cancelRealtimeStream()
+            latestRealtimeRequest = ++nextAnswer
+            input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
+            if (!isRealtimeStreamCurrent(input)) { request.retainInAgentContext = false; return true }
             diagnosticEvent("hint-action", "realtime request submitted")
             realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(conversations.modePolicy.proactiveHintPrompt + limit, settings.read().optString("answerLanguage")),
                 kind = "hint", input = input, hintLifetimeMs = lifetime, preview = if (stream) ({ text: String ->
@@ -3406,7 +3409,7 @@ internal class BridgeService : Service() {
         } catch (error: Exception) { nativeChatRequest = null; respond("AI 질문 전송 실패"); notifyUI() }
         return true
     }
-    private fun isRealtimeStreamCurrent(input: JSONObject): Boolean {
+    private fun isRealtimeStreamCurrent(input: JSONObject, requireCurrentRequest: Boolean = true): Boolean {
         val active = conversations.state
         return input.optBoolean("realtimeHint") && focusPolicy.allows(FocusPolicy.Output.PASSIVE_HINT) &&
             !agent.running && !codex.running && !prompterReserved && !translator.active && !voiceTransport.nativeActive &&
@@ -3418,7 +3421,8 @@ internal class BridgeService : Service() {
             active.activeRecord?.id == input.optString("recordId") &&
             input.optString("serviceInstance") == serviceInstance &&
             input.optString("contextKey") == settings.read().optString("nativeConversationKey") &&
-            input.optLong("realtimeRequest") == latestRealtimeRequest && input.optLong("displayRevision", -1) == state.revision &&
+            (!requireCurrentRequest || (input.optLong("realtimeRequest") == latestRealtimeRequest &&
+                input.optLong("displayRevision", -1) == state.revision)) &&
             ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline")) > 0L &&
             input.optBoolean("streamHint") == settings.read().optBoolean("fastRealtimeHints")
     }
