@@ -185,39 +185,33 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             Text("바로 사용", style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
         }
-        item(key = "core-launch-1") {
-            OpticalQuickPair(first = { tileModifier ->
-                OpticalLaunchTile("AI에게 질문", "질문 · PC 작업", OpticalCommand.QUESTION, tileModifier) { navigate(1) }
+        item(key = "core-launch-bank") {
+            OpticalCommandBank(first = { tileModifier ->
+                OpticalLaunchTile("AI에게 질문", "질문 · PC 작업", OpticalCommand.QUESTION, tileModifier, banked = true) { navigate(1) }
             }, second = { tileModifier ->
-                OpticalLaunchTile("회의 기록", entryHint(false, "전사 · 요약"), OpticalCommand.RECORD, tileModifier) {
+                OpticalLaunchTile("회의 기록", entryHint(false, "전사 · 요약"), OpticalCommand.RECORD, tileModifier, banked = true) {
                     enterRecording(ConversationMode.MEETING)
                 }
-            })
-        }
-        item(key = "core-launch-2") {
-            OpticalQuickPair(first = { tileModifier ->
-                OpticalLaunchTile("실시간 힌트", entryHint(true, "대화 중 짧은 도움"), OpticalCommand.HINT, tileModifier) {
+            }, third = { tileModifier ->
+                OpticalLaunchTile("실시간 힌트", entryHint(true, "대화 중 짧은 도움"), OpticalCommand.HINT, tileModifier, banked = true) {
                     enterRecording(ConversationMode.DAILY, hint = true)
                 }
-            }, second = { tileModifier ->
-                OpticalLaunchTile("한국어 호출", "말로 AI 호출", OpticalCommand.WAKE, tileModifier) { open("korean-wake") }
+            }, fourth = { tileModifier ->
+                OpticalLaunchTile("한국어 호출", "말로 AI 호출", OpticalCommand.WAKE, tileModifier, banked = true) { open("korean-wake") }
             })
         }
         item(key = "caption-launch-heading") {
             SectionLabel("실시간 자막 · 휴대폰에서 시작")
         }
-        item(key = "caption-launch-1") {
-            OpticalQuickPair(first = { tileModifier ->
-                OpticalLaunchTile("영상 자막", "유튜브·휴대폰 재생음", OpticalCommand.VIDEO, tileModifier) { open("caption-media-start") }
+        item(key = "caption-launch-bank") {
+            OpticalCommandBank(first = { tileModifier ->
+                OpticalLaunchTile("영상 자막", "유튜브·휴대폰 재생음", OpticalCommand.VIDEO, tileModifier, banked = true) { open("caption-media-start") }
             }, second = { tileModifier ->
-                OpticalLaunchTile("한영 통역", "양방향 통역", OpticalCommand.INTERPRET, tileModifier) { open("caption-bilingual-start") }
-            })
-        }
-        item(key = "caption-launch-2") {
-            OpticalQuickPair(first = { tileModifier ->
-                OpticalLaunchTile("주변 대화 자막", "자동 한국어 자막", OpticalCommand.AMBIENT, tileModifier) { open("caption-ambient-start") }
-            }, second = { tileModifier ->
-                OpticalLaunchTile("자막 설정·진단", "입력 선택 · 실행 상태", OpticalCommand.TUNE, tileModifier) { open("captions") }
+                OpticalLaunchTile("한영 통역", "양방향 통역", OpticalCommand.INTERPRET, tileModifier, banked = true) { open("caption-bilingual-start") }
+            }, third = { tileModifier ->
+                OpticalLaunchTile("주변 대화 자막", "자동 한국어 자막", OpticalCommand.AMBIENT, tileModifier, banked = true) { open("caption-ambient-start") }
+            }, fourth = { tileModifier ->
+                OpticalLaunchTile("자막 설정·진단", "입력 선택 · 실행 상태", OpticalCommand.TUNE, tileModifier, banked = true) { open("captions") }
             })
         }
         item(key = "caption-launch-note") {

@@ -120,26 +120,71 @@ internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector
     }
 }
 
+/** A unified command surface: one enclosure per task group, with clear
+ * physical separators and independently focusable commands. At large text
+ * sizes the same reading order becomes a single column.
+ */
+@Composable
+internal fun OpticalCommandBank(
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+    third: @Composable (Modifier) -> Unit,
+    fourth: @Composable (Modifier) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val slots = listOf(first, second, third, fourth)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = colors.surfaceContainerLow,
+        contentColor = colors.onSurface,
+        border = BorderStroke(1.dp, colors.outline),
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f
+            Column {
+                if (stacked) {
+                    slots.forEachIndexed { index, slot ->
+                        if (index > 0) HorizontalDivider(color = colors.outline)
+                        slot(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    for (index in listOf(0, 2)) {
+                        if (index > 0) HorizontalDivider(color = colors.outline)
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                            slots[index](Modifier.weight(1f).fillMaxHeight())
+                            Box(Modifier.width(1.dp).fillMaxHeight().background(colors.outline))
+                            slots[index + 1](Modifier.weight(1f).fillMaxHeight())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Home command matrix: a single reading plane rather than nine unrelated
  * cards. Individual controls remain explicit, with no clipped text or hidden
  * status. Narrow/large-font layout is handled by OpticalQuickPair.
  */
 @Composable
 internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalCommand,
-    modifier: Modifier, click: () -> Unit) {
+    modifier: Modifier, banked: Boolean = false, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = MaterialTheme.shapes.small
-    // Maintain a true action boundary. A press/focus is a local interaction,
+    val shape = if (banked) androidx.compose.ui.graphics.RectangleShape else MaterialTheme.shapes.small
+    // The bank supplies the idle boundary; each command retains its own press and focus edge. A press/focus is a local interaction,
     // never a claim that a glass/remote service has completed the action.
     Surface(modifier = modifier.heightIn(min = 64.dp).clip(shape)
         .clickable(interactionSource = interaction, indication = LocalIndication.current,
             role = Role.Button, onClick = click),
         shape = shape, color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
         contentColor = colors.onSurface,
-        border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused || pressed) colors.primary else colors.outline)) {
+        border = if (focused || pressed || !banked)
+            BorderStroke(if (focused) 2.dp else 1.dp, if (focused || pressed) colors.primary else colors.outline)
+        else null) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
