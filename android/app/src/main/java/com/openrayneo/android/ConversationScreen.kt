@@ -60,7 +60,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     var dateText by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
     var monthly by rememberSaveable { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val openAudio = state.records.any { it.audioPending }
+    val openAudio = state.records.any { it.audioPending && it.endedAt == null }
     LaunchedEffect(state.running, openAudio) {
         now = System.currentTimeMillis()
         while (state.running || openAudio) {
@@ -373,7 +373,9 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                             Text(row.title, style = MaterialTheme.typography.titleMedium)
                             Note("${row.source.title} · ${recordTime(row)} · 당일 ${daySegments.size}개 원문")
                             if (row.transcriptOnly) Note(if (row.transcriptIncomplete) "전사만 보존 · 누락 구간 복구 불가" else "전사만 보존 · 원본 음성 없음")
+                            else if (row.audioPending) Note("원본 음성 저장 또는 복구 확인 중")
                             else if (row.processingPending) Note("오디오 저장됨, 전사와 화자 분석 보충 대기")
+                            if (row.audioIncomplete) Note("원본 음성 일부가 누락되었을 수 있음")
                             if (searchQuery.isNotBlank()) {
                                 Note("검색 일치 내용")
                                 Text(RecordSearchPolicy.excerpt(row, peopleById, searchQuery), style = MaterialTheme.typography.bodyMedium)
@@ -509,11 +511,13 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
         item(key = "record-actions") {
             SectionLabel("기록 관리")
             if (record.transcriptOnly) Note(if (record.transcriptIncomplete) "완료된 전사만 보존했습니다. 원본 음성이 없어 누락 구간을 복구할 수 없습니다." else "원본 음성을 저장하지 않은 기록입니다. WAV 내보내기와 보충 전사를 사용할 수 없습니다.")
+            else if (record.audioPending) Note(if (record.endedAt != null) "원본 음성 복구 대기 중입니다. 저장된 분량이 확인될 때까지 내보내기와 보충 전사를 사용할 수 없습니다." else "원본 음성 저장 또는 복구 확인 중입니다.")
             else if (record.processingPending) Note("원본 오디오가 저장되었습니다. 전사와 화자 분석은 보충 대기 중이며 완료되면 함께 표시됩니다.")
+            if (record.audioIncomplete) Note("저장 오류로 원본 음성 일부가 누락되었을 수 있습니다. 복구된 분량은 전체 녹음과 다를 수 있습니다.")
             ToolButton(onClick = { model.service().conversations.summarize(record.id) }, enabled = !state.summarizing && record.segments.isNotEmpty()) {
                 Text(if (state.summarizing) "정리 중…" else "요약 및 기억 정리")
             }
-            if (!record.transcriptOnly && record.audioSamples > 0) {
+            if (!record.transcriptOnly && !record.audioPending && record.audioSamples > 0) {
                 Note("${record.audioChannels}채널 원본 오디오 ${record.audioSamples / 16000}초 저장됨. 휴대폰에 암호화 저장되며 컴퓨터는 필요할 때 가져옵니다.")
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ToolOutlinedButton(onClick = { actions.exportRecording(record.id) }, modifier = Modifier.fillMaxWidth()) { Text("원본 음성 내보내기 (WAV)") }
