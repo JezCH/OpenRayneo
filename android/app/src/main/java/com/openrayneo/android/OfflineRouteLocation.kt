@@ -7,7 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
-import android.os.Looper
+import android.location.LocationRequest
 import android.os.SystemClock
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -68,6 +68,14 @@ internal object OfflineRouteLocation {
         manager != null && enabledProviders(manager).isNotEmpty()
     }.getOrDefault(false)
 
+    private fun preciseRequest(duration: Long? = null): LocationRequest =
+        LocationRequest.Builder(1_000L)
+            .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+            .setMinUpdateIntervalMillis(1_000L)
+            .setMaxUpdateDelayMillis(0L)
+            .apply { duration?.let { setDurationMillis(it) } }
+            .build()
+
     private fun precise(context: Context) =
         context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
@@ -121,7 +129,7 @@ internal object OfflineRouteLocation {
                 }
                 // One unavailable provider must not prevent a working one.
                 if (runCatching {
-                    manager.requestLocationUpdates(provider, 1000L, 0f, listener, Looper.getMainLooper())
+                    manager.requestLocationUpdates(provider, preciseRequest(), context.mainExecutor, listener)
                 }.isSuccess) registered.add(listener)
             }
             check(registered.isNotEmpty()) { "위치 갱신 요청 실패" }
@@ -157,7 +165,8 @@ internal object OfflineRouteLocation {
                 else { count(provider + "-cache-" + reason); null }
             }
         }.maxByOrNull { it.second.observedAtMs }
-        if (cached != null && precise(context) && manager.isLocationEnabled) {
+        if (cached != null && precise(context) && manager.isLocationEnabled &&
+            runCatching { manager.isProviderEnabled(cached.first) }.getOrDefault(false)) {
             val now = SystemClock.elapsedRealtime()
             if (now >= cached.second.observedAtMs &&
                 now - cached.second.observedAtMs < NativePhoneGuidance.VALID_FOR_MS) {
@@ -191,7 +200,7 @@ internal object OfflineRouteLocation {
                     }
                 }
                 if (runCatching {
-                    manager.requestLocationUpdates(provider, 1000L, 0f, listener, Looper.getMainLooper())
+                    manager.requestLocationUpdates(provider, preciseRequest(NativeRoutePreparationTiming.GPS_WAIT_MS), context.mainExecutor, listener)
                 }.isSuccess) registered.add(listener) else count(provider + "-registration-failed")
             }
             if (registered.isEmpty()) { report("registration-failed"); return null }
@@ -202,6 +211,7 @@ internal object OfflineRouteLocation {
             val selected = received.get()
             val now = SystemClock.elapsedRealtime()
             if (selected == null || !precise(context) || !manager.isLocationEnabled ||
+                !runCatching { manager.isProviderEnabled(selected.first) }.getOrDefault(false) ||
                 now < selected.second.observedAtMs ||
                 now - selected.second.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS) {
                 report("no-current-fix"); return null
