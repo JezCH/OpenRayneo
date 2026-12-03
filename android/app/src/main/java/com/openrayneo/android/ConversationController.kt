@@ -489,7 +489,8 @@ internal class ConversationController(private val context: Context, private val 
             // truncated command if recognition stalls or exceeds the limit.
             val decision = NativeSpeechEndpoint.decide(now, nativeBatchStart, nativeBatchChange,
                 nativePartialPending, nativePartialAt, nativeSpeechChannels.isNotEmpty(),
-                nativeSpeechChangedAt, nativeFinalHoldUntil)
+                nativeSpeechChangedAt, nativeFinalHoldUntil,
+                attributionPending = pendingSentences.any { it.roundId == wake })
             if (decision.expired) {
                 pendingAgent.clear(); resetNativeRecognition()
                 pauseLive("음성 질문의 마지막 문장 인식이 완료되지 않았습니다. 다시 질문해 주세요")
