@@ -24,6 +24,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         // Monotonic phone-side observations only; not physical speech timestamps.
         val startedAt: Long = 0L, val firstPacketAt: Long = 0L, val firstPcmAt: Long = 0L,
         val lastPacketAt: Long = 0L, val maxPacketGapMs: Long = 0L,
+        val packetRunStartedAt: Long = 0L,
     ) {
         /** Stable milestones, suitable for bounded diagnostic exports; no speech or device identifiers. */
         fun diagnosticTiming(): String {
@@ -45,9 +46,10 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
             error != null -> AudioPhase.FAILED
             receivedPackets == 0L || lastPacketAt <= 0L -> AudioPhase.WAITING_PACKET
             now - lastPacketAt > 3_000L && (lastAudio == 0L || now - lastAudio > 3_000L) -> AudioPhase.WAITING_PACKET
-            lastAudio == 0L && firstPacketAt > 0L && now - firstPacketAt > 3_000L -> AudioPhase.STALLED
-            lastAudio == 0L -> AudioPhase.WAITING_PCM
-            now - lastAudio > 3_000L -> AudioPhase.STALLED
+            // A resumed packet after a quiet interval gets its own PCM wait
+            // window; time spent without packets is not decoder delay.
+            now - maxOf(lastAudio, packetRunStartedAt.takeIf { it > 0L } ?: firstPacketAt) > 3_000L -> AudioPhase.STALLED
+            lastAudio == 0L || lastAudio < packetRunStartedAt -> AudioPhase.WAITING_PCM
             else -> AudioPhase.RECEIVING
         }
         fun summary(now: Long = SystemClock.elapsedRealtime()): String {
@@ -118,7 +120,8 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         state = state.copy(receivedPackets = state.receivedPackets + 1,
             firstPacketAt = if (state.firstPacketAt == 0L) now else state.firstPacketAt,
             lastPacketAt = now, maxPacketGapMs = if (state.lastPacketAt == 0L) 0L else
-                maxOf(state.maxPacketGapMs, now - state.lastPacketAt))
+                maxOf(state.maxPacketGapMs, now - state.lastPacketAt),
+            packetRunStartedAt = if (state.lastPacketAt == 0L || now - state.lastPacketAt > 3_000L) now else state.packetRunStartedAt)
         if (queued.incrementAndGet() > 256) { queued.decrementAndGet(); noteDrop(current); return }
         worker.post {
             try {
