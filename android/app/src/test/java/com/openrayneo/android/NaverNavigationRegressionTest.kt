@@ -11,8 +11,11 @@ class NaverNavigationRegressionTest {
         val kakao = timing.GPS_WAIT_MS + 4L * timing.HTTP_TIMEOUT_MS
         assertTrue(timing.TOTAL_MS > brouter)
         assertTrue(timing.TOTAL_MS > kakao)
-        assertEquals(55_000L, timing.TOTAL_MS)
-        assertEquals(55_100L, timing.deadline(100L))
+        // The explicit initial GNSS wait was increased by 13 seconds.
+        // Keep the existing sequential-provider and scheduler budget checks.
+        assertEquals(25_000L, timing.GPS_WAIT_MS)
+        assertEquals(68_000L, timing.TOTAL_MS)
+        assertEquals(68_100L, timing.deadline(100L))
     }
 
     @Test fun nativeStartWaitsForRealCurrentHostRegistry() {
