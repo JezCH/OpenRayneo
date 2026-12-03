@@ -26,17 +26,25 @@ internal class MeetingAudioStore(context: Context) {
     private var samples = 0L
     @JvmOverloads fun start(id: String, channels: Int = 1) {
         check(output == null); require(channels in 1..2)
-        this.channels = channels
-        output = DataOutputStream(file(id).outputStream().buffered()).also {
-            it.write((if (channels == 1) "ORPCM1" else "ORPCM2").toByteArray())
-            if (channels == 2) it.writeInt(channels)
-            it.flush()
+        // The PCM block buffer below already batches writes. Do not add a
+        // second buffered stream that could retry partially failed ciphertext
+        // on close. CREATE_NEW also prevents truncating an existing record.
+        val stream = DataOutputStream(java.nio.file.Files.newOutputStream(file(id).toPath(),
+            java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE))
+        try {
+            stream.write((if (channels == 1) "ORPCM1" else "ORPCM2").toByteArray())
+            if (channels == 2) stream.writeInt(channels)
+            stream.flush()
+        } catch (error: Exception) {
+            runCatching { stream.close() }
+            throw error
         }
-        recordingId = id; samples = 0; buffer.reset()
+        this.channels = channels
+        output = stream; recordingId = id; samples = 0; buffer.reset()
     }
     fun append(pcm: FloatArray) = appendChannels(ConversationPCM(listOf(pcm)))
     fun appendChannels(pcm: ConversationPCM) {
-        if (output == null) return
+        check(output != null) { "원본 음성 저장 세션이 열려 있지 않습니다" }
         require(pcm.channels.size == channels && pcm.channels.all { it.size == pcm.frames })
         var first = 0
         val blockBytes = 32000 * channels
@@ -57,8 +65,24 @@ internal class MeetingAudioStore(context: Context) {
         output!!.writeInt(bytes.size); output!!.write(bytes); output!!.flush(); buffer.reset()
     }
     fun finish(): Long {
-        if (output != null) { flush(); output!!.writeInt(0); output!!.close() }
-        output = null; recordingId = null; return samples
+        val stream = checkNotNull(output) { "원본 음성 저장 세션이 열려 있지 않습니다" }
+        val count = samples
+        try {
+            stream.use { flush(); it.writeInt(0); it.flush() }
+            return count
+        } finally {
+            clearWriter()
+        }
+    }
+    /** A failed write may have persisted only a prefix. Never retry that
+     * block or append a normal terminator. Leave the file for recovery. */
+    fun abandonWrite() {
+        val stream = output
+        clearWriter()
+        stream?.close()
+    }
+    private fun clearWriter() {
+        output = null; recordingId = null; samples = 0; buffer.reset()
     }
     private fun header(input: DataInput): Int {
         val magic = ByteArray(6); input.readFully(magic)
