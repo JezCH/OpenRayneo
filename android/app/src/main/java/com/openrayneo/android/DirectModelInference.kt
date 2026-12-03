@@ -147,7 +147,7 @@ internal class DirectModelInference {
             result.opt("queued") == true -> "전송 대기·표시 미확인"
             else -> "효과 미확인"
         }
-        return "$"+"label: $"+"status"
+        return "$label: $status"
     }
     private fun effectSummary(evidence: List<String>): String =
         "실행 기록(" + evidence.size + "건): " + evidence.joinToString(" / ") + " · 전체 요청 완료 여부는 별도 확인"
