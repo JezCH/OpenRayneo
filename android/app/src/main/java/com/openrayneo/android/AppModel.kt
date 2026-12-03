@@ -58,6 +58,7 @@ internal data class CompanionState(
     val nativeStartTestCanRun: Boolean = false,
     val nativeRouteCanPrepare: Boolean = false,
     val nativeStartTestPending: Boolean = false,
+    val nativeCandidateProvider: String = "",
     val kakaoCandidateToken: String = "",
     val kakaoCandidates: List<KakaoWalkingRoute.Candidate> = emptyList(),
     val navigationStatus: String = "네이버지도에서 길 안내를 시작하세요",
@@ -386,6 +387,38 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             }
         }
     }
+    var tmapProviderCheckBusy by mutableStateOf(false); private set
+    var tmapProviderCheckStatus by mutableStateOf("TMAP API 독립 검증 미실행"); private set
+    private var tmapProviderCheckGeneration = 0L
+    fun resetTmapProviderCheck() {
+        check(!tmapProviderCheckBusy)
+        tmapProviderCheckStatus = "TMAP API 독립 검증 미실행 · 설정 변경"
+    }
+    fun checkTmapProvider() = attempt {
+        check(!tmapProviderCheckBusy)
+        val config = TmapNativeRouteSettings.read(context)
+        check(config.configured) { "TMAP API 키를 먼저 저장하세요." }
+        val ticket = ++tmapProviderCheckGeneration
+        tmapProviderCheckBusy = true
+        tmapProviderCheckStatus = "공식 예제 좌표로 도보 API 1회 요청 중"
+        offlineRouteWorker.execute {
+            val result = runCatching {
+                val route = TmapWalkingRoute.calculate(config.key,
+                    NaverWalkingCourse.Point(37.556770374096615,126.92365493654832),
+                    NaverWalkingCourse.Point(37.55279861528311,126.92432158129688))
+                val preview = runCatching { NativeCourseRaster.preview(route.course) }
+                "TMAP 실제 경로 성공 · 좌표 ${route.course.points.size}개 · 안내 ${route.turns.size}개 · PNG 생성 ${if (preview.isSuccess) "성공" else "실패"}"
+            }
+            main.post {
+                if (ticket == tmapProviderCheckGeneration) {
+                    tmapProviderCheckBusy = false
+                    tmapProviderCheckStatus = result.getOrElse {
+                        "TMAP 독립 검증 실패 · " + ((it as? TmapWalkingRoute.Failure)?.message ?: "응답 처리 오류")
+                    }
+                }
+            }
+        }
+    }
     var offlineProgress by mutableStateOf<OfflineRouteProgress.Progress?>(null)
         private set
     var offlineProgressBusy by mutableStateOf(false)
@@ -687,6 +720,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             }
         }
         appendLine("[Kakao independent API check] $kakaoProviderCheckStatus")
+        appendLine("[TMAP independent API check] $tmapProviderCheckStatus")
         if (includeDetails) appendLine("Last UI error: $error")
     }
 
@@ -737,6 +771,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 nativeStartTestCanRun = s.nativeStartTestCanRun,
                 nativeRouteCanPrepare = s.nativeRouteCanPrepare,
                 nativeStartTestPending = s.nativeStartTestPending,
+                nativeCandidateProvider = s.nativeCandidateProvider,
                 kakaoCandidateToken = s.kakaoCandidateToken,
                 kakaoCandidates = s.kakaoCandidates,
                 navigationStatus = s.navigation.status,
@@ -989,6 +1024,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         ++kakaoProviderCheckGeneration
+        ++tmapProviderCheckGeneration
         clearWalkingCourse()
         cancelSubscription()
         subscriptionWorker.shutdown()

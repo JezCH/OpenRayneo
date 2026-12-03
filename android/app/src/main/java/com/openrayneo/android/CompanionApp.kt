@@ -548,6 +548,7 @@ private fun NavigationScreen(
     val scope = rememberCoroutineScope()
     val naverSection = remember { BringIntoViewRequester() }
     val kakaoSection = remember { BringIntoViewRequester() }
+    val tmapSection = remember { BringIntoViewRequester() }
     val courseSection = remember { BringIntoViewRequester() }
     val setupSection = remember { BringIntoViewRequester() }
     val diagnosticsSection = remember { BringIntoViewRequester() }
@@ -575,6 +576,7 @@ private fun NavigationScreen(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToolOutlinedButton(onClick = { scope.launch { naverSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("네이버지도 안내") }
                 ToolOutlinedButton(onClick = { scope.launch { kakaoSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("카카오 도보") }
+                ToolOutlinedButton(onClick = { scope.launch { tmapSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("TMAP 도보") }
                 ToolOutlinedButton(onClick = { scope.launch { courseSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("GPX · 오프라인 경로") }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -702,6 +704,10 @@ private fun NavigationScreen(
         Column(Modifier.bringIntoViewRequester(kakaoSection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionLabel("카카오 도보 안내")
             KakaoNativeRoutingSettings(model, actions)
+        }
+        Column(Modifier.bringIntoViewRequester(tmapSection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("TMAP 도보 안내")
+            TmapNativeRoutingSettings(model, actions)
         }
         Column(Modifier.bringIntoViewRequester(courseSection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionLabel("저장 경로 및 오프라인 계산")
@@ -856,7 +862,7 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
             Text(if (providerExpanded) "카카오 API 설정 접기" else "카카오 API 설정")
         }
         if (providerExpanded || model.kakaoProviderCheckBusy || (saved != null && !unchanged)) {
-        Note("카카오를 선택하면 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
+        Note("TMAP 선택을 해제한 상태에서 카카오를 선택하면 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("카카오맵 선택", modifier = Modifier.weight(1f))
             Switch(enabled, { enabled = it }, enabled = saved != null && idle)
@@ -891,7 +897,89 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
         ToolButton(onClick = { model.attempt { model.service().startKakaoNativeNavigation(destination) } },
             enabled = idle && unchanged && saved?.configured == true && destination.isNotBlank(),
             modifier = Modifier.fillMaxWidth()) { Text("카카오 도보 안내 시작") }
-        if (s.kakaoCandidates.isNotEmpty()) {
+        if (s.nativeCandidateProvider == "kakao" && s.kakaoCandidates.isNotEmpty()) {
+            Text("목적지 후보", style = MaterialTheme.typography.titleMedium)
+            Note("실제 검색 결과입니다. 안경에서 '2번 목적지 선택'처럼 말하거나 아래에서 선택하세요. 2분 후 만료됩니다.")
+            s.kakaoCandidates.forEachIndexed { index, candidate ->
+                ToolOutlinedButton(onClick = { model.attempt { model.service().chooseKakaoCandidate(s.kakaoCandidateToken, candidate.id) } },
+                    enabled = idle && unchanged, modifier = Modifier.fillMaxWidth()) {
+                    Column {
+                        Text("${index+1}. ${candidate.name}")
+                        if (candidate.address.isNotBlank()) Text(candidate.address, style = MaterialTheme.typography.bodySmall)
+                        candidate.distanceMeters?.let { Text("검색 기준 거리 ${it}m", style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
+            TextButton(onClick = { model.attempt { model.service().cancelKakaoChoice() } }) { Text("목적지 선택 취소") }
+        }
+        if (s.nativeStartTestPending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelNativeStartTest() } }) { Text("순정 내비 종료·취소") }
+        Note(s.nativeStartTestStatus.ifBlank { "연결 및 경로 준비 대기" })
+    }
+}
+
+@Composable
+private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
+    val context = model.getApplication<android.app.Application>()
+    var saved by remember { mutableStateOf(runCatching { TmapNativeRouteSettings.read(context) }.getOrNull()) }
+    var enabled by remember { mutableStateOf(saved?.enabled == true) }
+    var key by remember { mutableStateOf(saved?.key.orEmpty()) }
+    var destination by remember { mutableStateOf("") }
+    val s = model.state
+    val idle = s.available && !s.nativeStartTestPending && !model.tmapProviderCheckBusy
+    val unchanged = saved?.let { it.enabled == enabled && it.key == key.trim() } == true
+    // Provider credentials are optional setup, not a task-start prerequisite
+    // for every navigation method. Explicit button remains visible when missing.
+    var providerExpanded by rememberSaveable { mutableStateOf(false) }
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    ContentCard {
+        Text("TMAP 순정 도보 내비", style = MaterialTheme.typography.titleMedium)
+        Note("실제 도보 경로와 GPS로 안경에 경로선을 표시합니다. 배경지도 없음.")
+        Note(when {
+            saved == null -> "설정을 읽지 못했습니다. 기존 값은 변경하지 않습니다."
+            saved?.configured == true -> "TMAP 공급자 설정됨 · 실제 경로 요청 결과는 별도"
+            else -> "먼저 TMAP API 설정이 필요합니다."
+        })
+        ToolOutlinedButton(onClick = { providerExpanded = !providerExpanded },
+            modifier = Modifier.fillMaxWidth()) {
+            Text(if (providerExpanded) "TMAP API 설정 접기" else "TMAP API 설정")
+        }
+        if (providerExpanded || model.tmapProviderCheckBusy || (saved != null && !unchanged)) {
+        Note("TMAP을 선택하면 기존 카카오/BRouter 설정을 유지하면서 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("TMAP 선택", modifier = Modifier.weight(1f))
+            Switch(enabled, { enabled = it }, enabled = saved != null && idle)
+        }
+        OutlinedTextField(key, { key = it }, label = { Text("TMAP App Key") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), enabled = saved != null && idle)
+        Note("TMAP Free 상품에서 발급받은 App Key를 입력하세요. 키는 이 휴대폰의 암호화 저장소에만 저장합니다. 유료 API 사용 설정은 하지 않습니다.")
+        ToolOutlinedButton(onClick = { model.attempt { uriHandler.openUri("https://openapi.sk.com/") } },
+            modifier = Modifier.fillMaxWidth()) { Text("TMAP 개발자 앱 관리 열기") }
+        Note("Free 상품과 남은 무료 한도를 먼저 확인하세요. 자동 재탐색은 하지 않습니다. 앱 키를 이 채팅이나 진단 보고서에 공유할 필요는 없습니다.")
+        ToolButton(onClick = { model.attempt {
+            check(!model.state.nativeStartTestPending)
+            check(!model.tmapProviderCheckBusy)
+            val next = TmapNativeRouteSettings.Config(enabled, key.trim())
+            TmapNativeRouteSettings.save(context, next)
+            if (saved != next) model.resetTmapProviderCheck()
+            saved = TmapNativeRouteSettings.read(context)
+            model.service().refreshNativeNavigationSetup()
+        } }, enabled = saved != null && idle && (!enabled || key.isNotBlank()),
+            modifier = Modifier.fillMaxWidth()) { Text("선택 및 API 키 저장") }
+        }
+        Note("안경이나 GPS 없이 TMAP 공식 예제 좌표로 실제 도보 API 1회 호출 및 PNG 생성을 확인합니다. API 쿼터가 소모됩니다.")
+        ToolOutlinedButton(onClick = model::checkTmapProvider,
+            enabled = unchanged && saved?.configured == true && !model.tmapProviderCheckBusy && !s.nativeStartTestPending,
+            modifier = Modifier.fillMaxWidth()) { Text("TMAP API 독립 검증") }
+        if (model.tmapProviderCheckBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        Note(model.tmapProviderCheckStatus)
+        TextButton(onClick = actions.locationPermission) { Text("정확한 위치 권한 허용") }
+        OutlinedTextField(destination, { destination = it }, label = { Text("목적지 이름 또는 위도, 경도") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = idle)
+        Note("경로 요청 시 현재 위치와 목적지를 TMAP에 전송합니다. 검색 결과는 직접 선택하며 경로는 1시간 이내 사용합니다.")
+        ToolButton(onClick = { model.attempt { model.service().startTmapNativeNavigation(destination) } },
+            enabled = idle && unchanged && saved?.configured == true && destination.isNotBlank(),
+            modifier = Modifier.fillMaxWidth()) { Text("TMAP 도보 안내 시작") }
+        if (s.nativeCandidateProvider == "tmap" && s.kakaoCandidates.isNotEmpty()) {
             Text("목적지 후보", style = MaterialTheme.typography.titleMedium)
             Note("실제 검색 결과입니다. 안경에서 '2번 목적지 선택'처럼 말하거나 아래에서 선택하세요. 2분 후 만료됩니다.")
             s.kakaoCandidates.forEachIndexed { index, candidate ->
@@ -950,7 +1038,7 @@ private fun OfflineNativeRoutingSettings(model: AppModel, actions: UiActions, vi
         TextButton(onClick = actions.locationPermission) { Text("정확한 위치 권한 허용") }
         OutlinedTextField(destination, { destination = it }, label = { Text("집·회사 또는 도착 위도, 경도") },
             singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !s.nativeStartTestPending)
-        Note("현재 GPS 위치에서 출발합니다. 카카오가 선택되어 있으면 먼저 카카오 선택을 해제하세요.")
+        Note("현재 GPS 위치에서 출발합니다. TMAP 또는 카카오가 선택되어 있으면 먼저 해당 선택을 해제하세요.")
         ToolButton(onClick = { model.attempt { model.service().startBRouterNativeNavigation(destination) } },
             enabled = wireReady && s.available && unchanged && canResolve && !s.nativeStartTestPending,
             modifier = Modifier.fillMaxWidth()) { Text("BRouter 도보 안내 시작") }

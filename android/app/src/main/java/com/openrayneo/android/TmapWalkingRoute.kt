@@ -2,6 +2,8 @@
 package com.openrayneo.android
 
 import android.os.SystemClock
+import android.content.Context
+import java.net.URLEncoder
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -44,6 +46,68 @@ internal object TmapWalkingRoute {
             append(s); bytes+=n
         }
     }
+    // Always require explicit selection for named POIs, even when one row is returned.
+    internal fun candidates(raw: String): List<KakaoWalkingRoute.Candidate> {
+        val info = JSONObject(raw).getJSONObject("searchPoiInfo")
+        val rows = info.optJSONObject("pois")?.optJSONArray("poi") ?: return emptyList()
+        if (rows.length() > 20) fail("TMAP 장소 응답 범위 오류")
+        fun clean(s: String, limit: Int) = s.filterNot(Char::isISOControl).trim().take(limit)
+        return (0 until rows.length()).mapNotNull { i ->
+            val row = rows.optJSONObject(i) ?: return@mapNotNull null
+            val id = row.optString("id").takeIf { it.length in 1..128 && it.none(Char::isISOControl) } ?: return@mapNotNull null
+            val name = clean(row.optString("name"),120).takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            fun coordinate(latKey: String, lonKey: String): NaverWalkingCourse.Point? {
+                val lat = row.optDouble(latKey); val lon = row.optDouble(lonKey)
+                if (!lat.isFinite() || !lon.isFinite() || lat !in 33.0..39.0 || lon !in 124.0..132.0) return null
+                return NaverWalkingCourse.Point(lat,lon)
+            }
+            val pos = coordinate("pnsLat","pnsLon") ?: coordinate("frontLat","frontLon")
+                ?: return@mapNotNull null
+            val address = clean(listOf("upperAddrName","middleAddrName","lowerAddrName","roadName","firstBuildNo").map { row.optString(it) }.filter { it.isNotBlank() }.joinToString(" "),160)
+            KakaoWalkingRoute.Candidate(id,name,address,pos,null)
+        }.distinctBy { it.id }.take(5)
+    }
+
+    fun calculate(key: String, start: NaverWalkingCourse.Point, destination: String): OfflineWalkingRoute.Route {
+        runCatching { OfflineWalkingRoute.coordinate(destination) }.getOrNull()?.let { return calculate(key,start,it) }
+        if (!validKey(key) || destination.length !in 1..120 || destination.any(Char::isISOControl)) fail("TMAP 키 또는 목적지 확인")
+        val params = mapOf("version" to "1", "searchKeyword" to destination,
+            "page" to "1", "count" to "20", "searchType" to "all", "searchtypCd" to "A",
+            "reqCoordType" to "WGS84GEO", "resCoordType" to "WGS84GEO",
+            "centerLon" to start.longitude.toString(), "centerLat" to start.latitude.toString())
+        val suffix = params.entries.joinToString("&") { (k,v) -> "$k=" + URLEncoder.encode(v,"UTF-8") }
+        val conn = URL("https://apis.openapi.sk.com/tmap/pois?$suffix").openConnection() as HttpURLConnection
+        val places = try {
+            conn.instanceFollowRedirects=false
+            conn.connectTimeout=NativeRoutePreparationTiming.HTTP_TIMEOUT_MS
+            conn.readTimeout=NativeRoutePreparationTiming.HTTP_TIMEOUT_MS
+            conn.requestMethod="GET"
+            conn.setRequestProperty("appKey",key)
+            conn.setRequestProperty("Accept","application/json")
+            when(conn.responseCode) {
+                200 -> Unit
+                204 -> fail("TMAP 장소 검색 결과 없음")
+                401,403 -> fail("TMAP 키 또는 상품 이용 권한 확인")
+                429 -> fail("TMAP 요청 한도 확인")
+                else -> fail("TMAP 장소 검색 요청 실패")
+            }
+            val raw = conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buf); if(n<0) break
+                    if(n==0 || out.size()+n>MAX_BYTES) fail("TMAP 장소 응답 크기 오류")
+                    out.write(buf,0,n)
+                }
+                out.toString("UTF-8")
+            }
+            candidates(raw)
+        } catch(e: Failure) { throw e }
+        catch(_: Exception) { fail("TMAP 장소 연결 또는 응답 규격 오류") }
+        finally { conn.disconnect() }
+        if(places.isEmpty()) fail("TMAP 장소 검색 결과 없음 · 정확한 목적지 또는 좌표 입력")
+        throw KakaoWalkingRoute.ChoiceRequired(places)
+    }
+
     fun calculate(key: String, start: NaverWalkingCourse.Point, end: NaverWalkingCourse.Point): OfflineWalkingRoute.Route {
         if(!validKey(key)) fail("TMAP App Key 형식을 확인하세요.")
         if(meters(start,end) !in 10.0..50_000.0) fail("시험용 도보 요청 범위 10m~50km")
@@ -191,5 +255,21 @@ internal object GpxCourseRoute {
             NaverWalkingCourse.Course(listOf(a,b)).lengthMeters > 100.0
         }) return null
         return OfflineWalkingRoute.Route(course,emptyList(),null,null,"gpx",course.points.last())
+    }
+}
+
+/** User-selected TMAP override. Other provider settings remain intact. */
+internal object TmapNativeRouteSettings {
+    data class Config(val enabled: Boolean = false, val key: String = "") {
+        val configured get() = enabled && TmapWalkingRoute.validKey(key)
+        override fun toString() = "TmapNativeRouteSettings(redacted)"
+    }
+    private fun store(context: Context) = AppSettings(context,"tmap_native_navigation")
+    fun read(context: Context): Config = store(context).readStored().let {
+        Config(it.optBoolean("enabled"),it.optString("key"))
+    }
+    fun save(context: Context, config: Config) {
+        require(!config.enabled || config.configured) { "유효한 TMAP App Key를 입력하세요." }
+        store(context).save(JSONObject().put("enabled",config.enabled).put("key",config.key))
     }
 }
