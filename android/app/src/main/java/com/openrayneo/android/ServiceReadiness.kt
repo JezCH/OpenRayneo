@@ -135,7 +135,10 @@ internal class InitializationLedger {
     /** Record what a finished read found. Only settled outcomes are accepted. */
     @Synchronized fun settle(fact: InitializationFact, outcome: FactOutcome) {
         require(outcome.settled) { "정착되지 않은 사실 상태는 기록하지 않습니다: $outcome" }
-        outcomes[fact] = outcome
+        // A failed subsequent read does not erase an observed fact on this link.
+        // The value itself is owned by the current-link device report handler.
+        if (outcomes[fact] != FactOutcome.REPORTED || outcome == FactOutcome.REPORTED)
+            outcomes[fact] = outcome
     }
 
     /** A connection's read was abandoned or failed before it settled: do not leave facts in flight. */
