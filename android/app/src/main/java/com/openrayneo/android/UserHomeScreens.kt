@@ -120,25 +120,36 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             add(HomeActivityAction("안경 기본 호출 처리 중", "호출 상태 확인") { open("korean-wake") })
     }
     val primaryAction = activityActions.firstOrNull()
-    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
+    val primaryLabel = primaryAction?.action ?: dailyLabel
+    val primaryEnabled = primaryAction?.let { it.enabled && s.available } ?: !c.stopping
+    val runPrimary: () -> Unit = primaryAction?.run ?: { enterRecording(ConversationMode.DAILY) }
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item(key = "current-activity") {
             OpticalHeroPanel {
-                OpticalActivityHeader(activity)
-                Note("음성 인식: " + when {
-                    !s.available -> "서비스 준비 중"
-                    !model.speechConfigured -> "선택한 인식 모델 설정 필요"
-                    SpeechRounds.model(model.config) == null -> "외부 음성 인식 설정됨"
-                    else -> "기기 내장 모델 확보됨"
-                })
-                if (!c.modelReady) Note("기록 엔진 초기화 대기")
-                if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
-                if (primaryAction != null) {
-                    ToolButton(onClick = primaryAction.run, enabled = primaryAction.enabled && s.available,
-                        modifier = Modifier.fillMaxWidth()) { Text(primaryAction.action) }
-                } else {
-                    ToolButton(onClick = { enterRecording(ConversationMode.DAILY) }, enabled = !c.stopping,
-                        modifier = Modifier.fillMaxWidth()) { Text(dailyLabel) }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // Use the approved-for-development sample hierarchy on
+                    // connection/recovery states: clear activity + artwork, then
+                    // an independent full-width action. Only ordinary ready-to-
+                    // record idle may compress to one row.
+                    val compactIdle = primaryAction == null && activity == "대기 중" &&
+                        dailyEntry.kind == SystemStatusPolicy.HomeEntryKind.CONSENT &&
+                        maxWidth >= 300.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f
+                    if (compactIdle) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("현재 활동", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(activity, style = MaterialTheme.typography.titleLarge)
+                        }
+                        OpticalSignature(Modifier.size(48.dp))
+                        ToolButton(onClick = runPrimary, enabled = primaryEnabled,
+                            modifier = Modifier.weight(1.35f)) { Text(primaryLabel) }
+                    } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OpticalActivityHeader(activity)
+                        ToolButton(onClick = runPrimary, enabled = primaryEnabled,
+                            modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
+                    }
                 }
+                if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -165,54 +176,67 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         // Keep the existing media capture state and route; do not restart or
         // switch capture backends automatically when sound is absent or capture fails.
         if (s.realtimeCaptionStatus.phase == SystemStatusPolicy.Phase.ERROR) item {
-            FeatureLink("최근 재생음 자막 오류", s.mediaCaption.detail.ifBlank { "자막 수집 방식과 권한을 확인하세요." }, Icons.Outlined.GraphicEq) { open("caption-media-start") }
+            OpticalRecoveryLink("최근 재생음 자막 오류", s.mediaCaption.detail.ifBlank { "자막 수집 방식과 권한을 확인하세요." }) { open("caption-media-start") }
         }
         if (s.captionNeedsAudioCheck) item {
             FeatureLink("재생음이 감지되지 않음", "실제 재생·앱의 캡처 제한·시스템 승인 범위 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
         }
-        item { SectionLabel("바로 사용") }
-        item {
-            ContentCard {
-                Text("실시간 자막 · 휴대폰에서 시작", style = MaterialTheme.typography.titleMedium)
-                ToolButton(onClick = { open("caption-media-start") }, modifier = Modifier.fillMaxWidth()) {
-                    Text("유튜브·휴대폰 재생음 자막")
-                }
-                OpticalQuickPair(first = { control ->
-                    ToolOutlinedButton(onClick = { open("caption-ambient-start") }, modifier = control) {
-                        Text("주변 대화 · 자동 한국어 자막")
-                    }
-                }, second = { control ->
-                    ToolOutlinedButton(onClick = { open("caption-bilingual-start") }, modifier = control) {
-                        Text("한영 양방향 통역")
-                    }
-                })
-                Note("안경 메뉴의 기존 마이크 자막과 별개입니다. 현재는 입력 하나씩 사용합니다.")
-            }
+        item(key = "core-launch-heading") {
+            Text("바로 사용", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
         }
-        item {
+        item(key = "core-launch-1") {
             OpticalQuickPair(first = { tileModifier ->
-                OpticalQuickTile("AI에게 질문", "질문 · PC 작업", Icons.AutoMirrored.Outlined.Chat, tileModifier) { navigate(1) }
+                OpticalLaunchTile("AI에게 질문", "질문 · PC 작업", OpticalCommand.QUESTION, tileModifier) { navigate(1) }
             }, second = { tileModifier ->
-                OpticalQuickTile("회의 기록", entryHint(false, "전사 · 요약"), Icons.Outlined.GraphicEq, tileModifier) {
+                OpticalLaunchTile("회의 기록", entryHint(false, "전사 · 요약"), OpticalCommand.RECORD, tileModifier) {
                     enterRecording(ConversationMode.MEETING)
                 }
             })
         }
-        item {
+        item(key = "core-launch-2") {
             OpticalQuickPair(first = { tileModifier ->
-                OpticalQuickTile("실시간 힌트", entryHint(true, "대화 중 짧은 도움"), Icons.Outlined.AutoAwesome, tileModifier) {
+                OpticalLaunchTile("실시간 힌트", entryHint(true, "대화 중 짧은 도움"), OpticalCommand.HINT, tileModifier) {
                     enterRecording(ConversationMode.DAILY, hint = true)
                 }
             }, second = { tileModifier ->
-                OpticalQuickTile("한국어 호출", "말로 AI 호출", Icons.Outlined.Mic, tileModifier) { open("korean-wake") }
+                OpticalLaunchTile("한국어 호출", "말로 AI 호출", OpticalCommand.WAKE, tileModifier) { open("korean-wake") }
             })
         }
-        item {
+        item(key = "caption-launch-heading") {
+            SectionLabel("실시간 자막 · 휴대폰에서 시작")
+        }
+        item(key = "caption-launch-1") {
             OpticalQuickPair(first = { tileModifier ->
-                OpticalQuickTile("자막 설정·진단", "입력 선택 · 실행 상태", Icons.Outlined.GraphicEq, tileModifier) { open("captions") }
+                OpticalLaunchTile("영상 자막", "유튜브·휴대폰 재생음", OpticalCommand.VIDEO, tileModifier) { open("caption-media-start") }
             }, second = { tileModifier ->
-                OpticalQuickTile("길 안내", "도보 경로", Icons.Outlined.NearMe, tileModifier) { open("navigation") }
+                OpticalLaunchTile("한영 통역", "양방향 통역", OpticalCommand.INTERPRET, tileModifier) { open("caption-bilingual-start") }
             })
+        }
+        item(key = "caption-launch-2") {
+            OpticalQuickPair(first = { tileModifier ->
+                OpticalLaunchTile("주변 대화 자막", "자동 한국어 자막", OpticalCommand.AMBIENT, tileModifier) { open("caption-ambient-start") }
+            }, second = { tileModifier ->
+                OpticalLaunchTile("자막 설정·진단", "입력 선택 · 실행 상태", OpticalCommand.TUNE, tileModifier) { open("captions") }
+            })
+        }
+        item(key = "caption-launch-note") {
+            Note("안경 메뉴의 기존 마이크 자막과 별개입니다. 현재는 입력 하나씩 사용합니다.")
+        }
+        item(key = "navigation-launch") {
+            OpticalLaunchTile("길 안내", "도보 경로", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
+        }
+        item(key = "speech-status") {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Note("음성 인식: " + when {
+                    !s.available -> "서비스 준비 중"
+                    !model.speechConfigured -> "선택한 인식 모델 설정 필요"
+                    SpeechRounds.model(model.config) == null -> "외부 음성 인식 설정됨"
+                    else -> "기기 내장 모델 확보됨"
+                })
+                if (!c.modelReady) Note("기록 엔진 초기화 대기")
+            }
         }
         item {
             OpticalPanel {
@@ -306,11 +330,12 @@ private data class ToolDestination(
 /** Group related destinations without giving every navigation row its own card. */
 @Composable
 private fun ToolDestinationGroup(title: String, destinations: List<ToolDestination>) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SectionLabel(title)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
         destinations.forEach { destination ->
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = destination.open)
                 .padding(vertical = 8.dp, horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -372,9 +397,14 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
         }
         if (results.isEmpty()) null else group to results
     }
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            OpticalWorkspaceHeading("기능 라이브러리", "안경과 휴대폰의 도구", 3)
+            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("기능 라이브러리", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                Text("전체 ${groups.sumOf { it.second.size }}개", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(),
                 label = { Text("도구 찾기") }, singleLine = true,
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
@@ -423,20 +453,24 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
     val managing = s.glasses.link.reconnectWaiting || s.glasses.link.phase in setOf(
         LinkPhase.FULL, LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING,
     )
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             OpticalHeroPanel {
-                OpticalWorkspaceHeading(model.deviceName, connection.label, 4,
-                    detailColor = if (connection.phase == SystemStatusPolicy.Phase.ERROR) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(battery?.let { "${it}%" } ?: "배터리 미확인", style = if (battery != null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleMedium)
-                        if (battery != null) Note("기기가 보고한 배터리")
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val showArt = maxWidth >= 280.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(model.deviceName, style = MaterialTheme.typography.headlineSmall)
+                            Text(connection.label, style = MaterialTheme.typography.labelLarge,
+                                color = if (connection.phase == SystemStatusPolicy.Phase.ERROR) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(battery?.let { "${it}%" } ?: "배터리 미확인", style = if (battery != null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleSmall)
+                            if (battery != null) Note("기기가 보고한 배터리")
+                        }
+                        if (showArt)
+                            GlassesArtwork(Modifier.width(128.dp).height(78.dp), MaterialTheme.colorScheme.primary)
                     }
-                    if (androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f)
-                        GlassesArtwork(Modifier.width(116.dp).height(66.dp), MaterialTheme.colorScheme.primary)
                 }
                 if (battery != null) {
                     LinearProgressIndicator(progress = { battery / 100f }, modifier = Modifier.fillMaxWidth())

@@ -116,7 +116,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             }
         }) { Text("동의하고 시작") } },
         dismissButton = { TextButton(onClick = { pendingStart = null }) { Text("취소") } })
-    LazyColumn(state = recordListState, modifier = Modifier.imePadding(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(state = recordListState, modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "memory-workspace") {
             val status = recording(s)
             if (liveRecording) {
@@ -143,7 +143,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     }
                 }
             } else OpticalQuickPair(first = { modifier ->
-                Text("저장된 기록 ${state.records.size}개", modifier = modifier, style = MaterialTheme.typography.titleMedium)
+                Text("저장된 기록 ${state.records.size}개", modifier = modifier,
+                    style = MaterialTheme.typography.titleLarge)
             }, second = { modifier ->
                 ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
                     modifier = modifier) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }

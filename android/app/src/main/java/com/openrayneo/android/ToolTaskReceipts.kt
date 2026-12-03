@@ -109,7 +109,9 @@ internal class ToolTaskReceipts(
      * that expired while the phone slept, or a receipt that already finished), else null.
      */
     fun started(id: String): String? {
-        val current = book.receipt(id) ?: return null
+        // Only a recorded task reaches this gate; an unrecorded read bypasses it in the caller.
+        // Missing durable evidence cannot authorize an effect.
+        val current = book.receipt(id) ?: return "unknown-task"
         if (current.execution == TaskReceiptBook.Execution.RUNNING) return null
         return book.transition(id, execution = TaskReceiptBook.Execution.RUNNING)
     }

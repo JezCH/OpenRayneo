@@ -218,7 +218,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
         ) {
             if (keyboardVisible) {
                 Text(destinationLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-            } else OpticalAiStatus(phase, if (scrollWorkspace) "" else statusDetail, Modifier.weight(1f))
+            } else OpticalAiStatus(phase, if (scrollWorkspace || !configured) "" else statusDetail, Modifier.weight(1f))
             if (running) IconButton(onClick = { model.attempt { model.service().cancelAnswer(source) } }) {
                 Icon(Icons.Outlined.Stop, "현재 AI 요청 취소")
             }
@@ -260,8 +260,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (mobile) {
-                    if (model.aiLegacy) Box {
+                val modeControl: @Composable () -> Unit = {
+                    if (mobile && model.aiLegacy) Box {
                         TextButton(onClick = { showModeMenu = true }, enabled = !running) {
                             Text(if (executeTask) "업무 실행 ▾" else "일반 대화 ▾")
                         }
@@ -273,15 +273,28 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                     }
                 }
-                if (!inputReady && !running) {
-                    Text(when {
+                val inputStatus: @Composable (Modifier) -> Unit = { field ->
+                    if (!inputReady && !running) Text(when {
                         !s.available -> "서비스 준비 중 · 초안 유지"
                         !mobile && !model.aiLegacy -> "PC 이력만 확인 가능 · 전송 불가"
                         !configured -> "연결 설정 필요 · 초안 유지"
                         mobile && !model.aiReady -> "AI 연결 확인 필요 · 초안 유지"
                         !mobile && !s.computerConnected -> "PC 재연결 필요 · 초안 유지"
                         else -> "전송 불가 · 초안 유지"
-                    }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+                    }, modifier = field, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    if (mobile && model.aiLegacy && !inputReady && !running && maxWidth >= 300.dp &&
+                        androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            modeControl()
+                            inputStatus(Modifier.weight(1f))
+                        }
+                    } else Column {
+                        modeControl()
+                        inputStatus(Modifier.fillMaxWidth())
+                    }
                 }
                 Row(
                     verticalAlignment = if (constrained && keyboardVisible) Alignment.CenterVertically else Alignment.Bottom,
@@ -411,6 +424,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             modifier = Modifier.fillMaxWidth()) {
                             Text(if (mobile) "AI 연결 설정" else "컴퓨터 연결 설정")
                         }
+                        if (statusDetail.isNotBlank()) Note(statusDetail)
                         Note(if (mobile) "모델을 연결하기 전에도 질문을 작성할 수 있습니다."
                             else "Codex 연결 후 PC 작업을 보낼 수 있습니다.")
                     }

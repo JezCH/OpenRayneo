@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -142,19 +143,24 @@ internal fun CompanionTheme(appearance: String, content: @Composable () -> Unit)
         typography =
             Typography().let {
                 it.copy(
-                    // Keep system Korean glyph coverage and scalable sp. Neutral tracking avoids
-                    // inherited decorative Latin spacing in Korean headings.
-                    headlineLarge = it.headlineLarge.copy(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
-                    headlineMedium = it.headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
-                    headlineSmall = it.headlineSmall.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-                    titleLarge = it.titleLarge.copy(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-                    titleMedium = it.titleMedium.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-                    titleSmall = it.titleSmall.copy(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
-                    bodyLarge = it.bodyLarge.copy(fontSize = 16.sp, lineHeight = 25.sp),
-                    bodyMedium = it.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp),
-                    bodySmall = it.bodySmall.copy(fontSize = 13.sp, lineHeight = 20.sp),
-                    labelLarge = it.labelLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                    labelMedium = it.labelMedium.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                    // Explicit sans-serif role, retaining platform glyph fallback and fontScale.
+                    // OEMs may still map this family to the user's system font.
+                    // A bundled, licensed Korean family requires a verified binary first.
+                    displayLarge = it.displayLarge.copy(fontFamily = FontFamily.SansSerif),
+                    displayMedium = it.displayMedium.copy(fontFamily = FontFamily.SansSerif),
+                    displaySmall = it.displaySmall.copy(fontFamily = FontFamily.SansSerif),
+                    labelSmall = it.labelSmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.sp),
+                    headlineLarge = it.headlineLarge.copy(fontFamily = FontFamily.SansSerif, fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+                    headlineMedium = it.headlineMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+                    headlineSmall = it.headlineSmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+                    titleLarge = it.titleLarge.copy(fontFamily = FontFamily.SansSerif, fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+                    titleMedium = it.titleMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+                    titleSmall = it.titleSmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+                    bodyLarge = it.bodyLarge.copy(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 25.sp),
+                    bodyMedium = it.bodyMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, lineHeight = 22.sp),
+                    bodySmall = it.bodySmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 13.sp, lineHeight = 20.sp),
+                    labelLarge = it.labelLarge.copy(fontFamily = FontFamily.SansSerif, fontSize = 14.sp, lineHeight = 20.sp),
+                    labelMedium = it.labelMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 12.sp, lineHeight = 18.sp),
                 )
             },
         content = content,
@@ -166,48 +172,42 @@ internal fun GlassesArtwork(modifier: Modifier = Modifier, color: Color = Materi
     Canvas(modifier.semantics { contentDescription = "RayNeo 스마트 안경 윤곽" }) {
         val w = size.width
         val h = size.height
-        // Static product schematic, not a live sensor or a photorealistic hardware claim.
-        drawLine(color.copy(alpha = .16f), Offset(w*.04f,h*.81f), Offset(w*.96f,h*.81f), .8.dp.toPx())
-        drawCircle(color.copy(alpha = .045f), minOf(w * .32f, h * .46f), Offset(w * .5f, h * .5f))
-        for (left in listOf(.14f, .55f)) {
-            drawRoundRect(
-                brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                    listOf(color.copy(alpha = .14f), color.copy(alpha = .025f)),
-                    startY = h*.4f, endY = h*.74f),
-                topLeft = Offset(w*left, h*.4f), size = Size(w*.31f,h*.34f),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w*.05f),
-            )
-        }
-        val stroke = Stroke(1.7.dp.toPx())
-        drawRoundRect(
-            color,
-            Offset(w * .14f, h * .4f),
-            Size(w * .31f, h * .34f),
-            androidx.compose.ui.geometry.CornerRadius(w * .05f),
-            style = stroke,
-        )
-        drawRoundRect(
-            color,
-            Offset(w * .55f, h * .4f),
-            Size(w * .31f, h * .34f),
-            androidx.compose.ui.geometry.CornerRadius(w * .05f),
-            style = stroke,
-        )
-        val bridge =
-            Path().apply {
-                moveTo(w * .45f, h * .49f)
-                quadraticTo(w * .5f, h * .38f, w * .55f, h * .49f)
+        // Original optical schematic, not a photograph or a measured CAD model.
+        val stroke = 1.45.dp.toPx()
+        val quiet = color.copy(alpha = .25f)
+        fun p(x: Float, y: Float) = Offset(w*x,h*y)
+        for (left in listOf(true, false)) {
+            val x = if (left) .08f else .54f
+            val lens = Path().apply {
+                moveTo(w*x,h*.34f)
+                quadraticTo(w*(x+.16f),h*.26f,w*(x+.36f),h*.35f)
+                lineTo(w*(x+.39f),h*.43f)
+                quadraticTo(w*(x+.37f),h*.69f,w*(x+.29f),h*.73f)
+                quadraticTo(w*(x+.13f),h*.8f,w*(x+.045f),h*.68f)
+                quadraticTo(w*x,h*.54f,w*x,h*.34f)
+                close()
             }
-        drawPath(bridge, color, style = stroke)
-        drawLine(color, Offset(w * .14f, h * .46f), Offset(w * .04f, h * .22f), stroke.width)
-        drawLine(color, Offset(w * .86f, h * .46f), Offset(w * .96f, h * .22f), stroke.width)
-        drawLine(
-            color.copy(alpha = .3f),
-            Offset(w * .2f, h * .49f),
-            Offset(w * .31f, h * .49f),
-            2.dp.toPx(),
-        )
-        drawCircle(color, 2.8.dp.toPx(), Offset(w * .8f, h * .46f))
+            drawPath(lens, androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(color.copy(alpha=.19f), color.copy(alpha=.025f)), startY=h*.26f,endY=h*.8f))
+            drawPath(lens, color, style=Stroke(stroke))
+            val inner = Path().apply {
+                moveTo(w*(x+.04f),h*.39f)
+                quadraticTo(w*(x+.17f),h*.34f,w*(x+.32f),h*.39f)
+                lineTo(w*(x+.34f),h*.45f)
+            }
+            drawPath(inner, quiet, style=Stroke(.8.dp.toPx()))
+        }
+        val bridge = Path().apply {
+            moveTo(w*.44f,h*.4f); quadraticTo(w*.5f,h*.31f,w*.56f,h*.4f)
+        }
+        drawPath(bridge,color,style=Stroke(stroke))
+        drawLine(color,p(.08f,.36f),p(.025f,.18f),stroke)
+        drawLine(color,p(.93f,.36f),p(.975f,.18f),stroke)
+        drawLine(quiet,p(.035f,.18f),p(.18f,.27f),.8.dp.toPx())
+        drawLine(quiet,p(.965f,.18f),p(.82f,.27f),.8.dp.toPx())
+        drawLine(quiet,p(.06f,.87f),p(.94f,.87f),.7.dp.toPx())
+        for (x in listOf(.06f,.5f,.94f)) drawLine(quiet,p(x,.84f),p(x,.9f),.7.dp.toPx())
+
     }
 }
 
@@ -272,7 +272,14 @@ internal fun ToolButton(
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit,
 ) {
-    Button(onClick, modifier.heightIn(min = 50.dp), enabled, shape = OpticalControlShape, content = content)
+    // Primary actions use a quiet titanium reading plane; saturated cyan is
+    // reserved for the optical mark and meaningful selected/ready states.
+    val dark = MaterialTheme.colorScheme.background == Night.background
+    Button(onClick, modifier.heightIn(min = 50.dp), enabled, shape = OpticalControlShape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (dark) Color(0xFFE7F2FA) else Color(0xFF17384B),
+            contentColor = if (dark) Color(0xFF142333) else Color.White),
+        content = content)
 }
 
 @Composable

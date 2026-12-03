@@ -3,6 +3,7 @@ package com.openrayneo.android
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -35,7 +37,7 @@ import androidx.compose.ui.unit.sp
 // Keep optical geometry for the focal plane, not every button or content group.
 internal val OpticalFrameShape = RoundedCornerShape(topStart = 8.dp, topEnd = 18.dp, bottomEnd = 8.dp, bottomStart = 18.dp)
 internal val OpticalControlShape = RoundedCornerShape(10.dp)
-private val OpticalFocalShape = CutCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 6.dp, bottomStart = 18.dp)
+private val OpticalFocalShape = RoundedCornerShape(14.dp)
 private val FrameTabs = listOf("홈", "AI", "기억", "도구", "기기")
 
 @Composable
@@ -45,20 +47,19 @@ internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boole
     Column(Modifier.fillMaxWidth().background(colors.background)
         .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         Row(Modifier.fillMaxWidth().heightIn(min = if (dense) 48.dp else 56.dp)
-            .padding(horizontal = 16.dp, vertical = 3.dp),
+            .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (isDetail) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "뒤로") }
             else Box(Modifier.size(if (dense) 28.dp else 36.dp), contentAlignment = Alignment.Center) {
                 OpticalFrameGlyph(FrameTabs.indexOf(title).coerceAtLeast(0), colors.primary,
                     Modifier.size(if (dense) 22.dp else 30.dp))
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                if (!dense && !isDetail) Text("OPENRAYNEO", style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant, letterSpacing = 1.4.sp, fontWeight = FontWeight.Medium)
-                Text(title, style = if (dense || isDetail) MaterialTheme.typography.titleLarge
-                    else MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.semantics { heading() })
-            }
+            Text(title, style = if (dense || isDetail) MaterialTheme.typography.titleLarge
+                else MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f).semantics { heading() })
+            if (!dense && !isDetail && title == "홈")
+                Text("OPENRAYNEO", style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium)
             if (!isDetail) IconButton(onClick = settings) { Icon(Icons.Outlined.Settings, "설정") }
         }
         HorizontalDivider(color = colors.outlineVariant)
@@ -69,7 +70,7 @@ internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boole
 @Composable
 internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow)
+    Column(Modifier.fillMaxWidth().background(colors.background)
         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
         HorizontalDivider(color = colors.outlineVariant)
         Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp)) {
@@ -86,12 +87,10 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                         if (index == 1 && pending > 0) Badge { Text(pending.toString()) }
                     }) {
                         Box(
-                            Modifier.padding(top = 3.dp).size(width = 42.dp, height = 30.dp)
-                                .background(if (active) colors.primaryContainer else Color.Transparent,
-                                    RoundedCornerShape(topStart = 6.dp, topEnd = 12.dp, bottomEnd = 6.dp, bottomStart = 12.dp)),
+                            Modifier.padding(top = 3.dp).size(width = 42.dp, height = 30.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            OpticalFrameGlyph(index, if (active) colors.onPrimaryContainer else ink, Modifier.size(24.dp))
+                            OpticalFrameGlyph(index, ink, Modifier.size(24.dp))
                         }
                     }
                     Text(label, color = ink, style = MaterialTheme.typography.labelMedium,
@@ -106,6 +105,11 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
 /** Original line glyphs: aperture, AI, archive, instrument grid and glasses. */
 @Composable
 internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Modifier) {
+    if (index == 0) {
+        Icon(painter = painterResource(R.drawable.refraction_mark), contentDescription = null,
+            tint = color, modifier = modifier)
+        return
+    }
     Canvas(modifier) {
         val w = size.width; val h = size.height
         val stroke = size.minDimension * .068f
@@ -120,22 +124,9 @@ internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Mo
             drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round))
         }
         when (index) {
-            0 -> {
-                // Aperture: one optical axis, two opposing precision surfaces.
-                val lens = Path().apply {
-                    moveTo(w*.16f,h*.50f); quadraticTo(w*.33f,h*.08f,w*.64f,h*.13f)
-                    quadraticTo(w*.84f,h*.15f,w*.88f,h*.34f)
-                    moveTo(w*.84f,h*.50f); quadraticTo(w*.67f,h*.92f,w*.36f,h*.87f)
-                    quadraticTo(w*.16f,h*.85f,w*.12f,h*.66f)
-                }
-                drawPath(lens, color, style = Stroke(stroke, cap = StrokeCap.Round))
-                drawCircle(color, w*.16f, center, style = Stroke(stroke))
-                line(.09f,.50f,.24f,.50f); line(.76f,.50f,.91f,.50f)
-            }
             1 -> {
-                drawArc(color, 120f, 120f, false, p(.08f,.10f), Size(w*.78f,h*.8f), style=Stroke(stroke, cap=StrokeCap.Round))
-                drawArc(color, -60f, 120f, false, p(.14f,.10f), Size(w*.78f,h*.8f), style=Stroke(stroke, cap=StrokeCap.Round))
-                drawCircle(color,w*.09f,center)
+                outline(.16f to .5f,.5f to .16f,.84f to .5f,.5f to .84f,.16f to .5f)
+                line(.5f,.37f,.5f,.63f); line(.37f,.5f,.63f,.5f)
             }
             2 -> {
                 outline(.13f to .28f,.5f to .08f,.87f to .28f,.5f to .48f,.13f to .28f)
@@ -162,13 +153,12 @@ internal fun OpticalHeroPanel(content: @Composable ColumnScope.() -> Unit) {
     // A restrained optical edge is isolated from the opaque reading plane.
     // No dynamic light, blur or shader behind text.
     Column(Modifier.fillMaxWidth().clip(OpticalFocalShape)
-        .background(colors.surfaceContainerLow)) {
-        Box(Modifier.fillMaxWidth().height(3.dp).background(
-            Brush.horizontalGradient(listOf(colors.primary, colors.primary, colors.outlineVariant,
-                colors.surfaceContainerLow))))
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        .background(colors.surfaceContainerLow)
+        .border(1.dp, colors.outlineVariant, OpticalFocalShape)) {
+        Box(Modifier.fillMaxWidth(.45f).height(2.dp).background(
+            Brush.horizontalGradient(listOf(colors.primary, colors.primary.copy(alpha = 0f)))))
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
-        HorizontalDivider(color = colors.outlineVariant)
     }
 }
 

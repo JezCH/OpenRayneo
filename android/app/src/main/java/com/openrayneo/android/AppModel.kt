@@ -628,9 +628,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             appendLine("OpenRayneo diagnostic report v1 · service unavailable")
             appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
             appendLine("Persisted metadata only; current service state unavailable.")
-            val saved = DiagnosticTrace(context)
-            appendLine("[Labelled link trials]"); appendLine(saved.exportLinkTrials())
-            appendLine(saved.export())
+            val saved = DiagnosticTrace.readPersisted(context)
+            appendLine("[Labelled link trials]"); appendLine(saved.linkTrials)
+            appendLine(saved.timeline)
         }
         if (includeAi) {
             appendLine("[Optional visible phone and PC AI conversation, retained only]")

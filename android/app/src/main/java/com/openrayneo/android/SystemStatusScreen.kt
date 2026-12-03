@@ -234,7 +234,7 @@ private fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
     val pending = s.aiApprovalCount
     Surface(onClick = open, color = MaterialTheme.colorScheme.background) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {

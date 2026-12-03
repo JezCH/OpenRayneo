@@ -5,6 +5,9 @@ package com.openrayneo.android
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** A failed, non-sensitive read may be reported to the model as data, never as authority. */
+internal class RecoverableToolReadFailure : IllegalStateException("조회 결과를 확인하지 못했습니다")
+
 internal object CompanionTools {
     private fun field(type: String, description: String) = JSONObject().put("type", type).put("description", description)
     private fun definition(name: String, description: String, required: List<String> = emptyList(), vararg properties: Pair<String, JSONObject>): JSONObject =
@@ -64,5 +67,8 @@ internal object CompanionTools {
     fun requiresReview(name: String) = name !in setOf("navigation_status", "device_read", "todo_read", "schedule_read",
         "location_current", "weather_current", "weather_search_cities", "dashboard_read",
         "record_query", "about_you_read", "memory_search", "memory_reference")
+    // Only reads inspected at the actual executor boundary. No sensitive read, write,
+    // display operation or unknown future tool is eligible for automatic replanning.
+    fun allowsReadRecovery(name: String) = name in setOf("navigation_status", "device_read", "dashboard_read", "weather_search_cities")
     fun mutates(name: String) = name in setOf("todo_add", "todo_update", "todo_delete", "schedule_add", "schedule_update", "schedule_delete")
 }
