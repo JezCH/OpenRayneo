@@ -5,15 +5,29 @@ package com.openrayneo.android
 internal object ExternalHudText {
     const val MAX_INPUT = 4000
     const val PAGE_LENGTH = 100
+    private val graphemes = Regex("\\X")
+
     fun pages(input: String): List<String> {
         require(input.length <= MAX_INPUT)
         val clean = input.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
         if (clean.isBlank()) return emptyList()
+        // Preserve extended grapheme clusters, including decomposed Hangul and emoji.
+        val boundaries = graphemes.findAll(clean).map { it.range.last + 1 }.toList()
         val result = mutableListOf<String>()
         var start = 0
         while (start < clean.length) {
-            var end = minOf(start + PAGE_LENGTH, clean.length)
+            val limit = minOf(start + PAGE_LENGTH, clean.length)
+            // A single pathological cluster can exceed the wire limit. Only then
+            // fall back to a code-point-safe split; never discard the remaining text.
+            var end = boundaries.lastOrNull { it > start && it <= limit } ?: limit
             if (end < clean.length && Character.isHighSurrogate(clean[end - 1]) && Character.isLowSurrogate(clean[end])) end--
+            if (end < clean.length) {
+                // Prefer a nearby word boundary without turning long words into
+                // lots of short pages or altering the original spaces.
+                val word = boundaries.lastOrNull { it >= start + PAGE_LENGTH - 20 && it <= end &&
+                    clean[it - 1].isWhitespace() && !clean[it].isWhitespace() }
+                if (word != null && clean.substring(start, word).isNotBlank()) end = word
+            }
             val page = clean.substring(start, end)
             if (page.isNotBlank()) result.add(page)
             start = end

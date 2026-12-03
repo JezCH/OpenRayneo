@@ -124,7 +124,11 @@ internal class MainActivity : ComponentActivity() {
             }
         }
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (PhoneLocation.allowed(this)) model.attempt { model.service().enableLocationWhileVisible() }
+        if (PhoneLocation.allowed(this)) model.attempt {
+            val service = model.service()
+            service.enableLocationWhileVisible()
+            service.content.onLocationPermissionGranted()
+        }
     }
     private val importFile =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -141,13 +145,9 @@ internal class MainActivity : ComponentActivity() {
         pendingMediaCaption = null
         val data = result.data
         if (options != null && result.resultCode == RESULT_OK && data != null)
-            model.attempt { model.service().startMediaCaption(options, result.resultCode, data) }
+            model.attempt { model.service().startRealtimeCaption(RealtimeCaptionRequest.Media(options), result.resultCode, data) }
         else if (result.resultCode == RESULT_OK) model.error = "미디어 자막 요청이 변경되었습니다. 다시 시작하세요."
         else model.notice = "미디어 캡처 승인이 취소되었습니다."
-    }
-    private val mediaRecordPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && pendingMediaCaption != null) launchMediaConsent()
-        else { pendingMediaCaption = null; model.error = "내부 재생음 수집에는 Android 오디오 권한이 필요합니다." }
     }
     private fun launchMediaConsent() {
         try {
@@ -157,12 +157,18 @@ internal class MainActivity : ComponentActivity() {
     }
     private fun requestMediaCaption(options: MediaCaptionOptions) = model.attempt {
         check(pendingMediaCaption == null) { "시스템 캡처 승인 대기 중입니다." }
-        model.service().checkMediaCaption(options)
+        model.service().checkRealtimeCaption(RealtimeCaptionRequest.Media(options))
+        check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            "실시간 자막에서 오디오 권한을 먼저 별도로 허용하세요."
+        }
+        if (options.backend == MediaCaptionBackend.SHIZUKU) {
+            check(ShizukuPlayback.status() == ShizukuPlayback.Status.READY) { ShizukuPlayback.status().detail }
+            model.service().startRealtimeCaption(RealtimeCaptionRequest.Media(options))
+            return@attempt
+        }
         pendingMediaCaption = options
-        try {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) launchMediaConsent()
-            else mediaRecordPermission.launch(Manifest.permission.RECORD_AUDIO)
-        } catch (failure: Exception) { pendingMediaCaption = null; throw failure }
+        try { launchMediaConsent() }
+        catch (failure: Exception) { pendingMediaCaption = null; throw failure }
     }
 
     private var naverAssociationPending = false

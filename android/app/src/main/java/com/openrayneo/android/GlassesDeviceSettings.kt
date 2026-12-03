@@ -2,10 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
 
 internal data class DeviceSettingsState(val status: JSONObject = JSONObject(), val settings: JSONObject = JSONObject(),
-    val loaded: Boolean = false, val busy: Boolean = false, val notice: String = "안경 연결 후 설정 읽기",
+    val loaded: Boolean = false, val busy: Boolean = false,
+    /** True only while a setting write is in progress; a read-only readback keeps it false so a
+     * surface that already holds its own facts is not held back by that read (A01). */
+    val mutating: Boolean = false, val notice: String = "안경 연결 후 설정 읽기",
     val readback: DeviceReadback = DeviceReadback.NONE,
     val initialization: DeviceInitialization = DeviceInitialization())
 internal fun JSONObject.deviceInt(key: String): Int? = (opt(key) as? Number)?.toInt()
@@ -17,25 +22,61 @@ internal fun JSONObject.deviceFlag(key: String): Boolean? = when (val value = op
 internal class GlassesDeviceSettings(private val requests: GlassesRequests, private val changed: () -> Unit) {
     @Volatile var state = DeviceSettingsState(); private set
     private val reported = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val main = Handler(Looper.getMainLooper())
     private var revision = 0L
+    // Facts belong to one authenticated connection. A settlement posted from the read worker must
+    // not land on the next connection's ledger after a disconnect.
+    private var connectionEpoch = 0L
+    /** Delivered on the main thread for every initialization fact this connection settles. */
+    var factObserver: (InitializationFact, FactOutcome) -> Unit = { _, _ -> }
+    private fun report(fact: InitializationFact, outcome: FactOutcome, epoch: Long = connectionEpoch) {
+        if (!outcome.settled) return
+        main.post { if (!closed && epoch == connectionEpoch) factObserver(fact, outcome) }
+    }
+    // Read-only recorder (0x0e) re-reads for this connection; main-thread bookkeeping only.
+    private var recorderAttempts = 0
+    private var recorderReadbackScheduled = false
+    private var closed = false
     /** Two independent, correlated business replies from this connection.
      * A rejected or timed-out read does not make the transport disconnect,
      * and a successful socket write does not become device-readback success. */
     fun refresh(initialize: Boolean = false, completed: () -> Unit = {}) {
         check(!state.busy) { "현재 기기 작업을 기다리세요" }
         val token = ++revision
+        // Capture on the owner thread before enqueueing, not when the worker finishes.
+        val epoch = connectionEpoch
         state = state.copy(busy = true, readback = DeviceReadback.PENDING, notice = "안경 상태와 설정을 각각 읽는 중…"); changed()
         requests.perform({
-            // A native subtitle/hint may arrive as soon as SPP opens.
-            // Prioritize the current-link settings (including mic permission)
-            // before optional clock sync or a status read that can wait 6 s
-            // per transport. Observe updates the state on the main thread
-            // immediately when the actual reply arrives.
+            // A native subtitle/hint may arrive as soon as SPP opens, and the stock menu start
+            // is admitted on the microphone flag alone. Read the two facts a surface can act on
+            // first (settings, then the recorder state) and publish each as it settles, so the
+            // remaining optional reads cannot hold that surface back (A01).
             val settings = runCatching {
                 if (initialize) readLauncherSnapshot(4, "request_general_settings", "generalSettings",
                     prefer = { it.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") != null })
                 else readSettingsForVoice()
             }.getOrNull()
+            report(InitializationFact.SETTINGS,
+                if (settings?.length()?.let { it > 0 } == true) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
+            // Query only: never start, stop, resume, import, or delete the
+            // device's native recording. Firmware 0x09 type 1 is read-only.
+            // observeRecorder receives the actual reports in arrival order on
+            // the main thread; never overwrite a newer report with an older
+            // query result when the remaining initialization finishes.
+            val recorder = runCatching {
+                requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
+                    type == 5 && body.optInt("action", -1) == 2 &&
+                        NativeRecorderState.from(body.deviceInt("state")) != NativeRecorderState.UNKNOWN
+                }
+            }.getOrNull()?.let { NativeRecorderState.from(it.deviceInt("state")) }?.takeIf { it.confirmed }
+            report(InitializationFact.RECORDER, if (recorder != null) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
+            val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }.getOrNull()
+            val battery = (status?.opt("battery") as? Number)?.toDouble()
+            val brightness = (status?.opt("brightness") as? Number)?.toDouble()
+            val meaningfulStatus = battery?.let { it in 0.0..100.0 && it == it.toInt().toDouble() } == true ||
+                brightness?.let { it in 1.0..17.0 && it == it.toInt().toDouble() } == true
+            report(InitializationFact.STATUS, if (meaningfulStatus) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
+            val readback = DeviceReadback.from(meaningfulStatus, settings?.length()?.let { it > 0 } == true)
             // Clock sync is a documented send-only command, not an ACK or
             // evidence that firmware applied the clock. No account or pairing writes.
             val clock = if (initialize) runCatching {
@@ -46,31 +87,15 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 requests.request(15, 5, JSONObject().put("cmd", "sync_time")
                     .put("payload", payload(data = data.toString())), wait = false)
             }.isSuccess else null
-            val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }.getOrNull()
-            val battery = (status?.opt("battery") as? Number)?.toDouble()
-            val brightness = (status?.opt("brightness") as? Number)?.toDouble()
-            val meaningfulStatus = battery?.let { it in 0.0..100.0 && it == it.toInt().toDouble() } == true ||
-                brightness?.let { it in 1.0..17.0 && it == it.toInt().toDouble() } == true
-            val readback = DeviceReadback.from(meaningfulStatus, settings?.length()?.let { it > 0 } == true)
-            // Query only: never start, stop, resume, import, or delete the
-            // device's native recording. Firmware 0x09 type 1 is read-only.
-            // observeRecorder receives the actual reports in arrival order on
-            // the main thread; never overwrite a newer report with an older
-            // query result when the remaining initialization finishes.
-            runCatching {
-                requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
-                    type == 5 && body.optInt("action", -1) == 2 &&
-                        NativeRecorderState.from(body.deviceInt("state")) != NativeRecorderState.UNKNOWN
-                }
-            }
             val version = runCatching {
                 requests.request(0x09, 1, null) { type, body ->
                     type == 1 && body.opt("OsVersion") is String && body.optString("OsVersion").isNotBlank()
                 }?.optString("OsVersion")?.takeIf { it.length in 1..128 }
             }.getOrNull()
+            report(InitializationFact.FIRMWARE, if (version != null) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
             Triple(readback, clock, version)
         }) { result ->
-            if (token == revision) {
+            if (!closed && token == revision && epoch == connectionEpoch) {
                 val actual = result.getOrNull()
                 val readback = actual?.first ?: DeviceReadback.FAILED
                 val previous = state.initialization
@@ -80,7 +105,43 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                         actual?.third ?: previous.firmwareVersion,
                         previous.recorder))
                 changed()
+                refreshRecorderIfUnconfirmed()
                 completed()
+            }
+        }
+    }
+
+    /** Ask once more, read-only, while the glasses' own recorder state is unread.
+     * Bounded by [RecorderReadbackPolicy]; a confirmed state ends the sequence. */
+    fun refreshRecorderIfUnconfirmed() {
+        if (closed || recorderReadbackScheduled) return
+        val delay = RecorderReadbackPolicy.nextDelayMs(state.initialization.recorder, recorderAttempts) ?: return
+        recorderReadbackScheduled = true
+        val epoch = connectionEpoch
+        main.postDelayed({
+            if (closed || epoch != connectionEpoch) return@postDelayed
+            if (state.initialization.recorder.confirmed) { recorderReadbackScheduled = false; return@postDelayed }
+            recorderAttempts++
+            runCatching { queryRecorderState(epoch) }.onFailure {
+                recorderReadbackScheduled = false
+                refreshRecorderIfUnconfirmed()
+            }
+        }, delay)
+    }
+
+    /** Firmware 0x0e type 5 action 1 is a read-only query; the report is action 2. */
+    private fun queryRecorderState(epoch: Long) {
+        requests.perform({
+            requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
+                type == 5 && body.optInt("action", -1) == 2 &&
+                    NativeRecorderState.from(body.deviceInt("state")) != NativeRecorderState.UNKNOWN
+            }
+        }) {
+            if (!closed && epoch == connectionEpoch) {
+                recorderReadbackScheduled = false
+                // GlassesRequests.receive invokes observeRecorder before matching a reply.
+                // A completion may arrive after a newer recorder report: never reapply it.
+                refreshRecorderIfUnconfirmed()
             }
         }
     }
@@ -91,12 +152,25 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         val actual = NativeRecorderState.from(body.deviceInt("state"))
         if (actual == NativeRecorderState.UNKNOWN) return
         state = state.copy(initialization = state.initialization.copy(recorder = actual))
+        report(InitializationFact.RECORDER, FactOutcome.REPORTED)
         changed()
     }
-    fun disconnected() { revision++; state = DeviceSettingsState(); reported.clear(); changed() }
-    private fun readAll() {
-        checkNotNull(readLauncherSnapshot(1, "request_general_status", "generalStatus")) { "안경 상태 회신 없음" }
-        checkNotNull(readSettingsForVoice()) { "안경 설정 회신 없음" }
+    fun disconnected() {
+        connectionEpoch++
+        revision++; state = DeviceSettingsState(); reported.clear()
+        recorderAttempts = 0; recorderReadbackScheduled = false
+        main.removeCallbacksAndMessages(null)
+        changed()
+    }
+    /** Service teardown: no pending readback may touch a closed request queue. */
+    fun close() {
+        closed = true; recorderReadbackScheduled = false
+        main.removeCallbacksAndMessages(null)
+    }
+    private fun readAll(): Pair<JSONObject, JSONObject> {
+        val status = checkNotNull(readLauncherSnapshot(1, "request_general_status", "generalStatus")) { "안경 상태 회신 없음" }
+        val settings = checkNotNull(readSettingsForVoice()) { "안경 설정 회신 없음" }
+        return status to settings
     }
     fun brightness(value: Int) { require(value in 1..17); apply("brightness_change", 2, 3, payload(value), "brightness") { it.status.deviceInt("brightness") == value } }
     fun display(height: Int, distance: Int) {
@@ -228,13 +302,34 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     private fun applyBlocking(command: String, type: Int, reply: Int, payload: JSONObject, field: String,
                               matches: (DeviceSettingsState) -> Boolean): String {
         val before = System.nanoTime()
-        var acknowledgementMissing = false
-        try { requests.request(15, type, JSONObject().put("cmd", command).put("payload", payload)) { t, body -> t == reply &&
-            (body.optString("cmd") == command || type == 16 && body.optString("cmd") == "sync_ai_settings") } }
-        catch (error: IllegalStateException) { acknowledgementMissing = true }
+        val acknowledgementMissing = sendSettingChange(command, type, reply, payload)
         readAll()
         return if ((reported[field] ?: 0) < before) "전송됨, 기기가 아직 새 값을 보고하지 않음"
             else if (matches(state)) "안경 재조회로 확인됨" else if (acknowledgementMissing) "변경 응답을 받지 못했고 현재 재조회 값이 요청과 다름" else "기기 재조회 값이 요청과 다릅니다. 현재 값을 확인하세요"
+    }
+    private fun sendSettingChange(command: String, type: Int, reply: Int, payload: JSONObject): Boolean {
+        return try {
+            requests.request(15, type, JSONObject().put("cmd", command).put("payload", payload)) { t, body -> t == reply &&
+                (body.optString("cmd") == command || type == 16 && body.optString("cmd") == "sync_ai_settings") }
+            false
+        } catch (_: IllegalStateException) { true }
+    }
+    /** Compare the actual read replies, never the merged UI cache or a write ACK.
+     * A false readBack is deliberately not a claim that no effect happened. */
+    private fun applyToolBlocking(command: String, type: Int, reply: Int, payload: JSONObject,
+                                  matches: (JSONObject, JSONObject) -> Boolean?): JSONObject {
+        val acknowledgementMissing = sendSettingChange(command, type, reply, payload)
+        val (status, settings) = readAll()
+        val matched = matches(status, settings)
+        val message = when (matched) {
+            true -> "안경 재조회로 확인됨"
+            false -> if (acknowledgementMissing) "변경 응답을 받지 못했고 현재 재조회 값이 요청과 다름"
+                else "기기 재조회 값이 요청과 다릅니다. 현재 값을 확인하세요"
+            null -> "전송됨, 기기가 아직 새 값을 보고하지 않음"
+        }
+        return JSONObject().put("message", message).put("status", status).put("settings", settings)
+            .put("readBack", matched == true)
+            .put("readBackState", when (matched) { true -> "matched"; false -> "mismatch"; null -> "unreported" })
     }
     /** Read from the current request's reply, not cached state or an acknowledgement echo. */
     private fun readStatusIntForVoice(key: String, range: IntRange): Int? {
@@ -365,39 +460,55 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             else -> "요청한 밝기와 다릅니다. 현재 ${actual}단계입니다."
         }
     }
-    fun readForTool(): JSONObject { readAll(); return JSONObject().put("status", state.status).put("settings", state.settings) }
+    fun readForTool(): JSONObject {
+        val (status, settings) = readAll()
+        return JSONObject().put("status", status).put("settings", settings)
+    }
     fun tool(name: String, args: JSONObject, completion: (Result<JSONObject>) -> Unit) {
         requests.perform({
             readAll()
-            val message = when (name) {
+            when (name) {
                 "device_brightness" -> {
                     val value = args.getInt("value"); require(value in 1..17)
-                    applyBlocking("brightness_change", 2, 3, payload(value), "brightness") { it.status.deviceInt("brightness") == value }
+                    applyToolBlocking("brightness_change", 2, 3, payload(value)) { status, _ ->
+                        exactInt(status.opt("brightness"))?.takeIf { it in 1..17 }?.let { it == value }
+                    }
                 }
                 "device_display" -> {
                     val height = args.getInt("height"); val distance = args.getInt("distance"); require(height in 1..6 && distance in 1..3)
-                    applyBlocking("display_config", 5, 6, payload(data = JSONObject().put("height", height).put("distance", distance).toString()), "displayConfig") {
-                        it.settings.optJSONObject("displayConfig")?.let { v -> v.deviceInt("height") == height && v.deviceInt("distance") == distance } == true }
+                    applyToolBlocking("display_config", 5, 6, payload(data = JSONObject().put("height", height).put("distance", distance).toString())) { _, settings ->
+                        val display = settings.optJSONObject("displayConfig")
+                        val actualHeight = exactInt(display?.opt("height"))?.takeIf { it in 1..6 }
+                        val actualDistance = exactInt(display?.opt("distance"))?.takeIf { it in 1..3 }
+                        if (actualHeight == null || actualDistance == null) null
+                        else actualHeight == height && actualDistance == distance
+                    }
                 }
                 else -> error("알 수 없는 기기 도구: $name")
             }
-            JSONObject().put("message", message).put("status", state.status).put("settings", state.settings)
         }, completion)
     }
     private fun perform(work: () -> String) {
         check(!state.busy) { "현재 기기 작업을 기다리세요" }
         val token = ++revision
-        state = state.copy(busy = true, notice = "안경과 동기화 중…"); changed()
+        state = state.copy(busy = true, mutating = true, notice = "안경과 동기화 중…"); changed()
         requests.perform(work) { result ->
             if (token == revision) {
-                state = state.copy(busy = false, notice = result.getOrElse { it.message ?: "기기 작업 실패" }); changed()
+                state = state.copy(busy = false, mutating = false, notice = result.getOrElse { it.message ?: "기기 작업 실패" }); changed()
             }
         }
     }
     fun observe(type: Int, body: JSONObject) {
         val now = System.nanoTime()
-        body.optJSONObject("generalStatus")?.let { data -> data.keys().forEach { reported[it] = now }; state = state.copy(status = merge(state.status, data)) }
-        body.optJSONObject("generalSettings")?.let { data -> data.keys().forEach { reported[it] = now }; state = state.copy(settings = merge(state.settings, data), loaded = true) }
+        // Any report of a fact for this connection settles it, whatever read asked for it.
+        body.optJSONObject("generalStatus")?.takeIf { it.length() > 0 }?.let { data ->
+            data.keys().forEach { reported[it] = now }; state = state.copy(status = merge(state.status, data))
+            report(InitializationFact.STATUS, FactOutcome.REPORTED)
+        }
+        body.optJSONObject("generalSettings")?.takeIf { it.length() > 0 }?.let { data ->
+            data.keys().forEach { reported[it] = now }; state = state.copy(settings = merge(state.settings, data), loaded = true)
+            report(InitializationFact.SETTINGS, FactOutcome.REPORTED)
+        }
         val command = body.optString("cmd"); val payload = body.optJSONObject("payload")
         if (payload != null && command in setOf("sync_ai_settings", "system_unints_config", "system_units_config") && type in setOf(6,17)) {
             val raw = payload.opt("data")

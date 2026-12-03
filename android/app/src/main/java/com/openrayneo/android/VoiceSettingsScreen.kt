@@ -4,13 +4,14 @@ package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -21,39 +22,45 @@ import org.json.JSONObject
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
+internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     var error by remember { mutableStateOf<String?>(null) }
-    val jumps = remember { List(6) { BringIntoViewRequester() } }
+    var category by rememberSaveable { mutableIntStateOf(initialCategory) }
+    var showStorage by rememberSaveable { mutableStateOf(false) }
+    var showExamples by rememberSaveable { mutableStateOf(false) }
+    var showCalibration by rememberSaveable { mutableStateOf(false) }
+    val scroll = rememberScrollState()
     val jumpScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().imePadding()) {
-      Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("음성 및 기억 설정", style = MaterialTheme.typography.headlineSmall)
-        Text("앱 빌드 ${BuildConfig.GIT_COMMIT} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall)
-        Note("음성 특징과 화자 처리는 이 기기에서 실행되며 ASR과 기록 요약은 설정한 서비스를 사용합니다. 답변, 짧은 힌트, 작업 판단은 휴대폰 로컬 Agent가 맡고 키는 Android Keystore로 암호화 저장됩니다.")
-        Note("아래 항목을 눌러 이동하세요. 변경한 음성·언어·기억 설정은 화면 아래 저장 버튼을 눌러 적용합니다.")
+      Column(Modifier.weight(1f).verticalScroll(scroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Note("분류를 바꿔도 편집값은 유지됩니다. 아래 저장 버튼으로 적용하세요.")
         OpticalPanel {
-            SectionLabel("설정 바로가기")
+            SectionLabel("설정 분류")
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 maxItemsInEachRow = 3,
             ) {
-                listOf("음성 모델", "언어·재생", "호출·알림", "녹음·화자", "기억·개인화", "요약 모델").forEachIndexed { index, title ->
-                    OutlinedButton(onClick = { jumpScope.launch { jumps[index].bringIntoView() } },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) { Text(title) }
+                listOf(1 to "언어·재생", 0 to "음성 모델", 2 to "호출·알림", 3 to "녹음·화자", 4 to "기억·개인화", 5 to "요약 모델").forEach { (index, title) ->
+                    FilterChip(selected = category == index, onClick = {
+                        category = index
+                        jumpScope.launch { scroll.scrollTo(0) }
+                    }, label = { Text(title) }, modifier = Modifier.heightIn(min = 48.dp))
                 }
             }
         }
-        Box(Modifier.bringIntoViewRequester(jumps[1])) { SectionLabel("언어 및 음성 재생") }
+        if (category == 1) {
+        SectionLabel("언어 및 음성 재생")
         SectionLabel("휴대폰 음성 질문 언어")
         val phoneLanguage = KoreanLanguage.phoneInput(drafts["phoneSpeechLanguage"].orEmpty())
         KoreanLanguage.phoneInputOptions.forEach { (code, label) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(phoneLanguage == code, { drafts["phoneSpeechLanguage"] = code })
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                selected = phoneLanguage == code, role = Role.RadioButton, onClick = { drafts["phoneSpeechLanguage"] = code }),
+                verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(phoneLanguage == code, onClick = null)
+                Spacer(Modifier.width(12.dp))
                 Text(label)
             }
         }
@@ -61,8 +68,11 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
         SectionLabel("AI 기본 답변 언어")
         val answerLanguage = KoreanLanguage.answerLanguage(drafts["answerLanguage"].orEmpty())
         KoreanLanguage.answerOptions.forEach { (code, label) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(answerLanguage == code, { drafts["answerLanguage"] = code })
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                selected = answerLanguage == code, role = Role.RadioButton, onClick = { drafts["answerLanguage"] = code }),
+                verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(answerLanguage == code, onClick = null)
+                Spacer(Modifier.width(12.dp))
                 Text(label)
             }
         }
@@ -73,7 +83,13 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
         val output = drafts["ttsOutput"].orEmpty().let { if (it == "media") "media" else "headphones" }
         Text("음성 재생 출력 경로")
         listOf("headphones" to "이어폰 경로 확인 후 재생 (기본)", "media" to "휴대폰 미디어 출력 허용").forEach { (code, label) ->
-            Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(output == code, { drafts["ttsOutput"] = code }); Text(label) }
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                selected = output == code, role = Role.RadioButton, onClick = { drafts["ttsOutput"] = code }),
+                verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(output == code, onClick = null)
+                Spacer(Modifier.width(12.dp))
+                Text(label, modifier = Modifier.weight(1f))
+            }
         }
         Note("이어폰 기본 모드는 미디어 경로를 확인하고 변경 시 재생을 중지합니다. Bluetooth 스피커도 이어폰과 같은 A2DP 유형일 수 있고 경로 전환 순간의 소리를 완전히 차단한다고 보장할 수 없습니다. 무음이 필수인 장소에서는 HUD만 사용하세요.")
         val rate = drafts["ttsRate"]?.toFloatOrNull()?.takeIf { it.isFinite() && it in 0.75f..1.5f } ?: 1f
@@ -84,15 +100,19 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
         Slider(value = pitch, onValueChange = { drafts["ttsPitch"] = it.toString() }, valueRange = 0.75f..1.25f, steps = 9)
         TextButton(onClick = { drafts["ttsRate"] = "1.0"; drafts["ttsPitch"] = "1.0"; drafts["ttsOutput"] = "headphones" }) { Text("음성 기본값 복원") }
         Note("저장 후 다음 재생부터 적용됩니다. 실제 출력은 휴대폰의 미디어 연결에 따릅니다.")
-        Box(Modifier.bringIntoViewRequester(jumps[0])) { SectionLabel("안경 음성 인식 모델") }
+        }
+        if (category == 0) {
+        SectionLabel("안경 음성 인식 모델")
         val engine = SpeechRounds.engine(JSONObject().put("asrEngine", drafts["asrEngine"].orEmpty()))
         Column {
-            listOf("cloud" to "클라우드 (Bailian Qwen)", "nemotron" to "기기 내장 · 실시간 다국어 (Nemotron)", "stream" to "기기 내장 · 실시간 한국어 (zipformer)",
-                "local" to "기기 내장 · 문장 단위 (SenseVoice)").forEach { (key, label) ->
+            SpeechEnginePolicy.options().forEach { (key, label) ->
                 Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(engine == key, { drafts["asrEngine"] = key }); Text(label) }
             }
         }
-        Note("기본 한국어는 Zipformer, 한국어·영어 혼합은 Nemotron 또는 SenseVoice를 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. 실제 정확도와 지연은 기기·환경에 따라 달라집니다.")
+        Note("기본은 기기 내장 한국어 Zipformer입니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice는 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
+        SpeechEnginePolicy.replaced(drafts["asrEngine"].orEmpty())?.let {
+            Note("저장된 음성 엔진 '$it'은(는) 더 이상 실행되지 않습니다. 중국 클라우드로 음성을 보내던 경로를 없앴기 때문에 기기 내장 한국어 엔진으로 바뀝니다. 저장을 누르면 설정도 정리됩니다.")
+        }
         val context = LocalContext.current
         SpeechRounds.model(JSONObject().put("asrEngine", engine))?.let { local ->
             var access by remember { mutableStateOf(android.os.Environment.isExternalStorageManager()) }
@@ -107,8 +127,12 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
                 Text(if (local.downloading) "${(local.progress * 100).toInt()}% 진행 중…"
                     else "${local.title} 모델 내려받기 (${local.size}, Wi-Fi 권장" + if (access) ", 공용 폴더에 저장)" else ")")
             }
-            // Bundled models require no broad storage permission or manual file management.
+            // Internal/bundled models remain the ordinary path; broad access is optional.
             if (!local.bundled(context)) {
+            ToolOutlinedButton(onClick = { showStorage = !showStorage }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showStorage) "모델 파일 및 백업 접기" else "모델 파일 및 백업 · 고급")
+            }
+            if (showStorage) {
             val movable = remember(local, local.downloading, access, recheck) { local.movable(context) }
             if (movable) ToolOutlinedButton(onClick = { local.moveToShared(context.applicationContext) }, enabled = !local.downloading, modifier = Modifier.fillMaxWidth()) {
                 Text("앱 내부 모델을 공용 폴더로 옮기기 (백업용)")
@@ -120,6 +144,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
                     android.net.Uri.parse("package:" + context.packageName)))
             }, modifier = Modifier.fillMaxWidth()) { Text("공용 모델 폴더 사용 허용 (모든 파일 접근)") }
             else if (!installed) ToolOutlinedButton(onClick = { recheck++ }, modifier = Modifier.fillMaxWidth()) { Text("복사한 폴더 다시 확인") }
+            }
             if (!access) LaunchedEffect(Unit) {
                 // Pick up the permission when the user returns from system settings.
                 while (true) { kotlinx.coroutines.delay(1000); if (android.os.Environment.isExternalStorageManager()) { access = true; break } }
@@ -133,12 +158,10 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
             Checkbox(keepLoaded, { drafts["asrKeepLoaded"] = it.toString() }); Text("기기 내장 ASR 모델을 항상 메모리에 유지")
         }
         Note("켜면 고른 기기 내장 모델을 미리 올려 두어 깨울 때 불러오기 지연(Nemotron은 수 초)이 없습니다. 휴대폰 메모리를 계속 차지합니다(Nemotron 약 700MB, SenseVoice 약 250MB). 끄면 1분 동안 쓰지 않을 때 내립니다.")
-        if (engine == "cloud") {
-            SectionLabel("클라우드 음성 인식 (선택)")
-            Note("이 엔진을 선택하면 음성이 외부 ASR 서비스로 전송됩니다.")
-            VoiceField(model, "asrKey", "API Key", secret = true)
-            VoiceField(model, "asrUrl", "WSS 주소", "wss://dashscope.aliyuncs.com/api-ws/v1/inference")
-            VoiceField(model, "asrModel", "모델", "qwen-audio-3.1-asr-flash-message")
+        if (engine == SpeechEnginePolicy.GEMINI) {
+            SectionLabel("Gemini 실시간 음성 인식 (선택)")
+            Note("무료 API 키로 Gemini 3.5 전사 모델을 사용합니다. 이 엔진을 선택하면 음성이 Google로 전송되며 인터넷 연결이 필요합니다.")
+            VoiceField(model, "geminiKey", "Gemini API Key", secret = true)
         }
         val asrLanguages = drafts["asrLanguage"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         fun toggleLanguage(code: String, on: Boolean) {
@@ -150,17 +173,35 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
             Checkbox("ko" in asrLanguages, { toggleLanguage("ko", it) }); Text("한국어")
             Checkbox("en" in asrLanguages, { toggleLanguage("en", it) }); Text("영어")
         }
-        Note("선택하지 않으면 자동 감지합니다. 클라우드는 language_hints로 전달하고, 기기 내장은 고른 언어 밖의 결과(예: 잡음을 중국어로 읽은 결과)를 버립니다.")
-        Box(Modifier.bringIntoViewRequester(jumps[2])) { SectionLabel("기본 호출 및 알림") }
+        Note("선택하지 않으면 자동 감지합니다. Gemini는 language_hints로 전달하고, 기기 내장은 고른 언어 밖의 결과(예: 잡음을 중국어로 읽은 결과)를 버립니다.")
+        SectionLabel("안경 순정 자막")
+        val dualCaptions = drafts["nativeDualCaptions"] == "true"
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+            selected = dualCaptions, role = Role.Checkbox, onClick = { drafts["nativeDualCaptions"] = (!dualCaptions).toString() }),
+            verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(dualCaptions, onCheckedChange = null)
+            Spacer(Modifier.width(12.dp))
+            Text("한·영 이중 자막 자동 전환 (실험)", modifier = Modifier.weight(1f))
+        }
+        Note("다음 안경 자막 시작부터 적용됩니다. 설치된 로컬 음성 모델로만 동작하며, 번역 모델 준비 중에는 원문을 표시합니다. 준비된 로컬 인식 모델이 없으면 기존 자막 모드를 유지합니다. 별도 음성 전송이나 자동 다운로드는 하지 않습니다.")
+        }
+        if (category == 2) {
+        SectionLabel("기본 호출 및 알림")
         val auto = drafts["nativeAutoAnswer"] == "true"
         Row { Checkbox(auto, { drafts["nativeAutoAnswer"] = it.toString() }); Text("음성 깨우기로 깨우면 자동 응답") }
+        ToolOutlinedButton(onClick = { showExamples = !showExamples }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (showExamples) "음성 명령 예시 접기" else "지원 음성 명령 및 동작 예시")
+        }
+        if (showExamples) {
         Note("기본 음성 깨우기에서 한국어 안경 배터리·밝기·화면 높이/거리·자동 절전 명령은 기기에서 바로 처리합니다. 다른 질문은 자연어 그대로 AI에 전달합니다. 연결된 Agent에서 실제 조회·작업이 필요한 명시적 요청만 도구 경로로 넘기며, 쓰기 작업에는 기존 승인 절차가 적용됩니다. 별도 호출 접두어는 필요하지 않습니다.")
         Note("휴대폰 기반 타이머·스톱워치: 안경 타이머 5분 시작해줘 / 안경 타이머 남은 시간 알려줘 / 안경 타이머 취소해줘 / 안경 스톱워치 시작해줘 / 안경 스톱워치 시간 알려줘 / 안경 스톱워치 중지해줘 / 안경 스톱워치 초기화해줘. 숫자와 시간·분·초 단위의 전사를 지원합니다.")
         Note("안경 내장 기능이 아니라 연결 서비스의 타이머 1개와 스톱워치입니다. 타이머 완료는 휴대폰 알림과 연결 중인 안경 알림으로 요청합니다. 절전 중 알림은 늦어질 수 있고 서비스 종료·수동 연결 해제·기기 변경 시 초기화됩니다. 중요 안전 알람으로 사용하지 마세요. 스톱워치 재시작은 이전 측정값에 이어서 계산합니다.")
         Note("예: 안경 자동 밝기 상태 알려줘 / 안경 화면 높이를 5단계로 설정해줘 / 안경 화면 거리 3단계로 맞춰줘 / 안경 자동 절전 시간을 60초로 설정해줘. 높이 1~6, 거리 1~3, 절전 5·10·15·25·40·60·120초. 자동 화면 밝기는 조회만 지원합니다.")
         Note("예: 안경 배터리 얼마야 / 안경 밝기 몇 단계야 / 안경 밝기 올려줘 / 안경 밝기 내려줘 / 안경 밝기 7단계로 설정해줘. 밝기는 한 단계씩 또는 1~17단계로 조절하며, 안경의 재조회 결과를 확인합니다.")
         Note("종일 기록의 현재 발화는 도구 없는 짧은 선제 힌트로만 처리합니다. 필요할 때만 표시하며 오래된 힌트는 폐기합니다. 기억 조회·실시간 검색·작업이 필요하면 기본 음성 깨우기 후 원하는 내용을 직접 말하세요. 연결된 Agent의 도구 지원 여부와 기존 승인 절차가 적용됩니다. 힌트 추론은 연결한 DSH Go 모델을 사용합니다.")
+        }
         SectionLabel("앱 집중 모드 · 알림")
+        Note("아래 두 항목은 저장 버튼과 관계없이 즉시 적용됩니다.")
         val controlsReady = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
         Row {
             Checkbox(model.state.focusMode, { enabled ->
@@ -187,10 +228,16 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
             Text("실시간 힌트 화면: 빠른 스트리밍 (도구 없는 답변)")
         }
         Note("실시간 힌트는 켜짐/꺼짐 모두 도구 없는 질문 경로입니다. 선택하면 작성 중에도 갱신하고, 끄면 최종 힌트만 표시합니다. 새 발화·화면 전환·만료 시 이전 요청을 중단합니다. 기억 조회·실시간 검색·업무 실행은 일반 Agent 화면 또는 직접 깨우기를 사용하세요. 이전 플러그인은 최종 답변만 표시할 수 있습니다.")
-        Box(Modifier.bringIntoViewRequester(jumps[3])) { SectionLabel("녹음 보존 및 화자 분리") }
+        }
+        if (category == 3) {
+        SectionLabel("녹음 보존 및 화자 분리")
         val voiceGate = drafts["glassesVoiceGate"] != "false"
         Row { Checkbox(voiceGate, { drafts["glassesVoiceGate"] = it.toString() }); Text("종일 기록: 안경 음성 감지(VPU/VAD) 구간만 인식") }
         Note("안경이 말소리로 표시한 구간만 ASR에 보내고 나머지는 무음 처리해 잡음 전사를 줄입니다. 원본 저장 모드의 오디오는 그대로입니다. 기록 화면의 감지 비율이 0%에 가깝다면 꺼 주세요.")
+        ToolOutlinedButton(onClick = { showCalibration = !showCalibration }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (showCalibration) "음성 감도 조정 접기" else "음성 감도 및 중복 전사 조정 · 고급")
+        }
+        if (showCalibration) {
         SectionLabel("Hey RayNeo: 답변 중 말로 끊기 감도")
         Note("안경 설정의 \"대화 끊기\"가 켜져 있을 때, 답변 중 마이크 소리가 기준보다 큰 상태가 정해진 시간 이상 이어지면 바로 끊습니다(글자 인식을 기다리지 않음). 앱 로그의 \"대화 끊기 진단: 답변 중 마이크 최대 N dBFS\"로 답변 소리 크기를 보고 맞추세요.")
         GateSlider(drafts, "bargeInLevelDb", "감지 기준 소리 크기", -30f, -60f..-10f, 49, { "${it.toInt()} dBFS" },
@@ -205,6 +252,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
             "주변이 시끄러워 잡음에도 무음 처리되면 올리고(예: -40), 작게 말할 때 걸러지지 않으면 내리세요.")
         GateSlider(drafts, "selfVoiceHoldMs", "말이 끝난 뒤 유지 시간", 300f, 0f..1000f, 9, { "${it.toInt()} ms" },
             "본인 말 끝부분이 채널 2에 남으면 늘리고, 바로 이어지는 상대 말이 잘리면 줄이세요.")
+        }
         val autoMemory = SummaryDispatchPolicy.autoEnabled(drafts["memoryAutoSummary"].orEmpty())
         Row { Checkbox(autoMemory, { drafts["memoryAutoSummary"] = it.toString() }); Text("롤링·하루 마감·기록 종료 요약 자동 생성") }
         Note("끄고 음성 설정을 저장하면 새 자동 요약 요청을 보내지 않습니다. 수동 요약은 가능하며 이미 전송된 요청은 취소되지 않을 수 있습니다. ASR·Agent 전송 설정과는 별개입니다.")
@@ -224,32 +272,39 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
         Note("일반 2채널 동시 처리: 채널 1은 기본 본인, 채널 2는 별도 식별. 종일 기록과 기타 모노 오디오는 전체 화자 식별. 이 옵션은 직접 등록에만 쓰이며 기록 정책은 바뀌지 않습니다.")
         VoiceField(model, "audioChannel", "등록 진단 채널: 0/1 채널 1, 2 채널 2", "0")
         VoiceField(model, "speakerThreshold", "목소리 매칭 임계값 (내 목소리로 보정 필요)", "0.7")
-        Box(Modifier.bringIntoViewRequester(jumps[4])) { SectionLabel("기억 추천 및 개인화") }
+        }
+        if (category == 4) {
+        SectionLabel("기억 추천 및 개인화")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(drafts["memorySuggestOnSend"] == "true", { drafts["memorySuggestOnSend"] = it.toString() })
             Text("질문 작성 중 관련 기록 자동 추천")
         }
         Note("기본 켜짐. 작성 중 휴대폰 내부 검색으로 관련 기록이 있을 때만 추천 버튼을 표시합니다. 일반 전송은 방해하지 않으며, 선택·동의하지 않은 기록은 AI에 보내지 않습니다.")
         Text("추천할 기록 기간")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AutomaticMemoryPolicy.days.forEach { n -> FilterChip(drafts["memorySuggestionDays"] == n.toString(), { drafts["memorySuggestionDays"] = n.toString() }, label = { Text("${n}일") }) }
         }
         Text("최대 추천 개수")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AutomaticMemoryPolicy.limits.forEach { n -> FilterChip(drafts["memorySuggestionLimit"] == n.toString(), { drafts["memorySuggestionLimit"] = n.toString() }, label = { Text("${n}개") }) }
         }
         TextButton(onClick = { drafts["memorySuggestOnSend"] = "true"; drafts["memorySuggestionDays"] = "30"; drafts["memorySuggestionLimit"] = "3" }) { Text("기억 추천 기본값 복원") }
-        AboutYouSection()
-        OrdinaryContextButton()
-        Box(Modifier.bringIntoViewRequester(jumps[5])) { SectionLabel("기록 요약 모델") }
+        ToolOutlinedButton(onClick = openPersonalization, modifier = Modifier.fillMaxWidth()) {
+            Text("나에 대해 · 개인화 정보 관리")
+        }
+        Note("개인화 정보와 자동 참조는 별도 화면에서 저장합니다. 이 화면의 음성·기억 편집값은 그대로 유지됩니다.")
+        }
+        if (category == 5) {
+        SectionLabel("기록 요약 모델")
         if (model.aiLegacy) {
             VoiceField(model, "modelUrl", "기존 요약 모델 서비스 주소")
             VoiceField(model, "modelName", "기존 요약 모델 이름")
             VoiceField(model, "modelKey", "기존 요약 모델 API Key", secret = true)
         } else Note("요약 모델: " + AiModelSelection.label(model.config) + " · 설정의 모델 선택에서 변경")
         StructuredVoicePrompt(model, "memoryPrompt", "기억 귀속 및 정리", ConversationPrompts.memory)
-        Note("실시간 번역(한국어 ↔ 영어)도 이 모델과 위에서 고른 ASR 엔진을 사용합니다.")
-        Note("이 모델은 앱 내 기록 요약에 사용됩니다.원문, 화자, 서술 대상은 따로 저장되며 가져올 수 있는 모든 전사는 장기 보관됩니다.")
+        Note("실시간 자막의 한영 번역도 이 모델과 위에서 고른 ASR 엔진을 사용합니다.")
+        Note("이 모델은 앱 내 기록 요약에 사용됩니다. 원문, 화자, 서술 대상은 따로 저장됩니다.")
+        }
       }
       HorizontalDivider()
       Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
@@ -264,6 +319,11 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions) {
             else if (drafts["selfVoiceMarginDb"].orEmpty().isNotBlank() && drafts["selfVoiceMarginDb"]?.toDoubleOrNull()?.let { it in 0.0..30.0 } != true) error = "본인 목소리 판단 기준은 0~30 dB여야 함"
             else if (drafts["answerClearSeconds"].orEmpty().isNotBlank() && drafts["answerClearSeconds"]?.toIntOrNull() !in 0..3600) error = "화면 지우기 지연은 0~3600초여야 함"
             else { error = null; model.saveVoiceDrafts(voiceKeys + listOf("modelUrl", "modelName", "modelKey")) }
+            if (error != null) {
+                category = 3
+                showCalibration = true
+                jumpScope.launch { scroll.scrollTo(0) }
+            }
         }, modifier = Modifier.fillMaxWidth()) { Text("변경한 음성·기억 설정 저장") }
         }
       }

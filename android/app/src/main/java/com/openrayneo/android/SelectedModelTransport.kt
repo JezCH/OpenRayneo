@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import android.content.Context
+import java.io.File
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
@@ -10,11 +12,54 @@ import org.json.JSONObject
 
 /** Single transport contract for all app-owned remote text inference.
  * The immutable profile belongs to the caller's selected model. No fallback. */
-internal object SelectedModelTransport {
-    data class Answer(val text: String, val reportedModel: String?)
+internal object SelectedModelTransport : LlmPort {
     private const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
+    // Default answer size on an endpoint that declares no output parameter. It is reserved and,
+    // where the provider publishes one (CapabilityRegistry.outputCap), sent as that parameter, so
+    // the answer can never come back larger than the free bucket it was checked against.
+    const val DEFAULT_ANSWER_TOKENS = 512
+    private const val BUDGET_LEDGER_FILE = "free_budget_ledger.txt"
 
-    fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request {
+    /** Bound to the app's private storage once, before the first request. */
+    @Volatile private var admission = FreeModelAdmission()
+    @Volatile private var durable = false
+
+    /**
+     * Gives the free budget a durable home so today's spend and a 429 cooldown survive a restart.
+     * Only the ledger is stored: provider ids, timestamps and token counts, never a key or text.
+     */
+    @Synchronized
+    fun initialize(context: Context) {
+        if (durable) return
+        admission = FreeModelAdmission(store = FileDurableTextStore(File(context.filesDir, BUDGET_LEDGER_FILE)))
+        durable = true
+    }
+
+    /** Diagnostics only: what the free budget remembers, including a ledger that failed closed. */
+    fun budget(provider: String): FreeModelAdmission.Snapshot? =
+        runCatching { admission.snapshot(provider) }.getOrNull()
+
+    /** The provider a profile resolves to, under the same rule the request path uses. */
+    fun routeOf(profile: AiModelSelection.Profile): FreeModelAdmission.Route = admission.routeOf(profile)
+
+    /** Free-budget state before a call ([ModelRouter] judges candidates with it), null if unmanaged. */
+    fun quota(provider: String): FreeModelAdmission.Quota? = runCatching { admission.quota(provider) }.getOrNull()
+
+    /**
+     * What the router measures a request against before choosing a provider: the same conservative
+     * estimate the admission will reserve, computed from the messages the call will send.
+     */
+    fun estimate(messages: JSONArray): Int = admission.estimateTokens(messages.toString())
+
+    override fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request =
+        request(profile, messages, DEFAULT_ANSWER_TOKENS)
+
+    /**
+     * [answerTokens] is what this call is allowed to produce. The default fits a spoken hint or a
+     * tool proposal; a call that legitimately needs a longer answer (a session summary) asks for
+     * it, so the reservation and the provider's own bound stay the same number.
+     */
+    fun request(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int): Request {
         if (profile.id == AiModelSelection.CHATGPT_PLAN) {
             require(profile.url == AiModelSelection.GPT_URL && profile.key.isEmpty())
             val body = subscriptionBody(profile.model, messages)
@@ -24,25 +69,70 @@ internal object SelectedModelTransport {
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         }
         val body = JSONObject().put("model", profile.model).put("stream", false).put("messages", messages)
-        return Request.Builder().url(MobileModelEndpoint.resolve(profile.url, profile.key))
+        // 0-won admission: a free provider's published request/token budget is reserved before
+        // the request leaves the phone, and a blocked supply chain is refused here. Every other
+        // endpoint returns Unmanaged and keeps the previous behaviour exactly.
+        val route = admission.route(profile.id, profile.url, profile.model)
+        val answerBudget = route.answerBudget(answerTokens)
+        // Only a parameter the registry has verified for this provider is written, and with the
+        // exact amount that is reserved. An unverified provider gets a body identical to before.
+        if (route.kind == FreeModelAdmission.Kind.FREE && route.outputCapParam != null && answerBudget > 0)
+            body.put(route.outputCapParam, answerBudget)
+        val reservation = when (val outcome = admission.admit(route, body.toString(), answerTokens)) {
+            is FreeModelAdmission.Outcome.Refused ->
+                throw ModelCallRefusal(ModelCallRefusal.of(outcome.code), outcome.code, outcome.message)
+            is FreeModelAdmission.Outcome.Managed -> outcome.reservation
+            FreeModelAdmission.Outcome.Unmanaged -> null
+        }
+        val builder = Request.Builder().url(MobileModelEndpoint.resolve(profile.url, profile.key))
             .apply { if (profile.key.isNotBlank()) header("Authorization", "Bearer ${profile.key}") }
-            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        if (reservation != null) builder.tag(FreeModelAdmission.Reservation::class.java, reservation)
+        return builder.post(body.toString().toRequestBody("application/json".toMediaType())).build()
     }
 
-    fun read(response: Response): Answer {
+    override fun read(response: Response): LlmPort.Answer {
         if (response.request.url.toString() == AiModelSelection.GPT_URL + "/responses") {
             check(response.isSuccessful) { "ChatGPT 구독 응답 실패 (HTTP ${response.code})" }
             return readSubscription(checkNotNull(response.body).source())
         }
-        check(response.isSuccessful) { "선택 모델 응답 실패 (HTTP ${response.code})" }
+        val route = admission.routeForHost(response.request.url.host)
+        if (!response.isSuccessful) {
+            val reason = admission.noteFailure(route, response.code,
+                runCatching { response.header("Retry-After")?.trim()?.toLong() }.getOrNull())
+            // Keep the fixed prefix DshRelay maps to a diagnostic category, and add only the
+            // operational next step - never a provider body, URL, key or conversation text.
+            throw ModelCallRefusal(TransportFailure.ofHttp(response.code) ?: TransportFailure.SERVER,
+                reason ?: "http-${response.code}", failureMessage(response.code, reason))
+        }
         val source = checkNotNull(response.body).source()
         check(!source.request(MAX_RESPONSE_BYTES + 1)) { "AI 응답 길이 초과" }
         val body = JSONObject(source.readUtf8())
+        val usage = body.optJSONObject("usage")?.let { row ->
+            FreeModelAdmission.Usage(
+                if (row.has("prompt_tokens")) row.optInt("prompt_tokens") else null,
+                if (row.has("completion_tokens")) row.optInt("completion_tokens") else null
+            )
+        }
+        admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), usage)
         val choice = body.getJSONArray("choices").getJSONObject(0)
-        check(choice.optString("finish_reason") == "stop") { "AI 답변 미완료" }
-        return Answer(choice.getJSONObject("message").getString("content").trim().ifBlank { error("빈 AI 답변") },
-            body.optString("model").takeIf { it.isNotBlank() })
+        val finish = choice.optString("finish_reason")
+        check(finish == "stop") {
+            // A cut answer is reported as itself: it must never be shown as a finished one, and
+            // the reservation it was charged against stayed honest either way.
+            if (finish == "length") "답변이 상한에서 잘렸습니다 · 문맥을 줄여 다시 시도하세요" else "AI 답변 미완료"
+        }
+        return LlmPort.Answer(choice.getJSONObject("message").getString("content").trim().ifBlank { error("빈 AI 답변") },
+            body.optString("model").takeIf { it.isNotBlank() }, usage)
     }
+
+    private fun failureMessage(status: Int, reason: String?): String =
+        "선택 모델 응답 실패 (HTTP $status)" + when (reason) {
+            "too-large" -> " · 무료 모델이 요청 크기를 거절했습니다. 문맥을 줄여 다시 시도하세요"
+            "cooling-down" -> " · 무료 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요"
+            "payment" -> " · 무료 제공자가 결제를 요구합니다. 호출하지 않습니다"
+            "auth" -> " · 무료 모델 인증을 확인하세요"
+            else -> ""
+        }
 
     /** The subscription route is deliberately isolated from paid Chat Completions.
      * No paid service tier, unsupported parameters, tools, or stored response IDs. */
@@ -59,11 +149,11 @@ internal object SelectedModelTransport {
 
     /** Accept only a terminal completed event. A partial response must not be
      * displayed as a finished answer or committed to attributed memory. */
-    fun readSubscription(source: okio.BufferedSource): Answer {
+    fun readSubscription(source: okio.BufferedSource): LlmPort.Answer {
         var remaining = MAX_RESPONSE_BYTES
         val data = StringBuilder()
         val delta = StringBuilder()
-        fun finishEvent(): Answer? {
+        fun finishEvent(): LlmPort.Answer? {
             if (data.isEmpty()) return null
             val event = JSONObject(data.toString())
             data.setLength(0)
@@ -96,7 +186,7 @@ internal object SelectedModelTransport {
                     }
                     val answer = (if (texts.isNotEmpty()) texts.joinToString("\n") else delta.toString()).trim()
                     check(answer.isNotBlank()) { "빈 ChatGPT 구독 응답" }
-                    Answer(answer, response.optString("model").takeIf { it.isNotBlank() })
+                    LlmPort.Answer(answer, response.optString("model").takeIf { it.isNotBlank() })
                 }
                 else -> null
             }

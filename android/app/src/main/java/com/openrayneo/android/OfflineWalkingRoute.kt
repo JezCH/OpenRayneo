@@ -19,36 +19,21 @@ import kotlin.math.*
  * background location or automatic provider switch in OpenRayneo. */
 internal object OfflineWalkingRoute {
     private val component = ComponentName("btools.routingapp", "btools.routingapp.BRouterService")
-    // BRouter Formatter.getJsonCommandIndex(timode=2), pinned ff7b616d.
-    // These are semantic instructions, NOT RayNeo wire integers.
-    enum class Maneuver(val label: String) {
-        STRAIGHT("직진"), LEFT("좌회전"), SLIGHT_LEFT("왼쪽 방향"), SHARP_LEFT("급좌회전"),
-        RIGHT("우회전"), SLIGHT_RIGHT("오른쪽 방향"), SHARP_RIGHT("급우회전"),
-        KEEP_LEFT("왼쪽 길 유지"), KEEP_RIGHT("오른쪽 길 유지"),
-        UTURN_LEFT("왼쪽 유턴"), UTURN_RIGHT("오른쪽 유턴"), UTURN("유턴"),
-        ROUNDABOUT("회전교차로"), ROUNDABOUT_LEFT("회전교차로(반대 방향)"),
-        EXIT_LEFT("왼쪽 출구"), EXIT_RIGHT("오른쪽 출구")
-    }
+    /** Only checks the public service is installed and accessible; local map
+     * coverage and actual route calculation remain per-request checks. */
+    @Suppress("DEPRECATION")
+    fun serviceAvailable(context: Context): Boolean = runCatching {
+        val info = context.packageManager.getServiceInfo(component, 0)
+        info.enabled && info.exported && info.applicationInfo.enabled &&
+            (info.permission.isNullOrEmpty() || context.checkSelfPermission(info.permission) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }.getOrDefault(false)
     data class Turn(val pointIndex: Int, val sourceCode: Int, val exit: Int,
-                    val nextDistanceMeters: Double, val angleDegrees: Int) {
-        val maneuver: Maneuver? get() = when(sourceCode) {
-            1 -> Maneuver.STRAIGHT; 2 -> Maneuver.LEFT; 3 -> Maneuver.SLIGHT_LEFT
-            4 -> Maneuver.SHARP_LEFT; 5 -> Maneuver.RIGHT; 6 -> Maneuver.SLIGHT_RIGHT
-            7 -> Maneuver.SHARP_RIGHT; 8 -> Maneuver.KEEP_LEFT; 9 -> Maneuver.KEEP_RIGHT
-            10 -> Maneuver.UTURN_LEFT; 11 -> Maneuver.UTURN_RIGHT
-            13 -> Maneuver.ROUNDABOUT; 14 -> Maneuver.ROUNDABOUT_LEFT
-            15 -> Maneuver.UTURN; 17 -> Maneuver.EXIT_LEFT; 18 -> Maneuver.EXIT_RIGHT
-            else -> null
-        }
-        val instruction: String? get() = maneuver?.let {
-            if(sourceCode==13 || sourceCode==14) {
-                if((sourceCode==13 && exit in 1..32) || (sourceCode==14 && exit in -32..-1))
-                    "회전교차로 ${kotlin.math.abs(exit)}번 출구" else null
-            } else if(exit==0) it.label else null
-        }
-    }
+                    val nextDistanceMeters: Double, val angleDegrees: Int,
+                    val instruction: String? = null, val nativeManeuver: Int? = null)
     class Route(val course: NaverWalkingCourse.Course, val turns: List<Turn>,
                 val pointTimesSeconds: List<Double>?, val estimatedSeconds: Double?,
+                val provider: String = "brouter",
                 val requestedEnd: NaverWalkingCourse.Point? = null) {
         override fun toString() = "OfflineWalkingRoute(points=${course.points.size})"
     }
@@ -90,14 +75,14 @@ internal object OfflineWalkingRoute {
         val bound = context.bindService(Intent().setComponent(component), connection, Context.BIND_AUTO_CREATE)
         check(bound) { "BRouter 설치 및 오프라인 데이터 준비가 필요합니다." }
         try {
-            check(ready.await(5, TimeUnit.SECONDS)) { "BRouter 연결 시간 초과" }
+            check(ready.await(NativeRoutePreparationTiming.BIND_WAIT_MS, TimeUnit.MILLISECONDS)) { "BRouter 연결 시간 초과" }
             val service = checkNotNull(remote.get()) { "BRouter 연결 실패" }
             val input = Bundle().apply {
                 putDoubleArray("lats", doubleArrayOf(start.latitude, end.latitude))
                 putDoubleArray("lons", doubleArrayOf(start.longitude, end.longitude))
                 putString("v", "foot"); putString("fast", "1")
                 putString("trackFormat", "json"); putString("timode", "2")
-                putString("maxRunningTime", "30")
+                putString("maxRunningTime", NativeRoutePreparationTiming.BROUTER_SECONDS.toString())
             }
             val raw = service.getTrackFromParams(input)
             check(raw != null && raw.length in 1..1_048_576 && raw.trimStart().startsWith("{")) {
@@ -165,6 +150,6 @@ internal object OfflineWalkingRoute {
             (0 until seq.length()).map { i -> requireNotNull(number(seq.opt(i))).also { require(it in 0.0..604800.0) } }
                 .also { require(it.zipWithNext().all { (x,y) -> x <= y }) }
         }
-        return Route(course,turns,times,total,end)
+        return Route(course,turns,times,total, requestedEnd = end)
     }
 }

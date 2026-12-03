@@ -74,6 +74,7 @@ CRC16-XMODEM 覆盖从 sequence 到 payload 末尾的整个 body。
 入站 AA55 且 bit 0 置位时，发送同 sequence/business 的空 55AA：body 长度 4、flags 0、正确 CRC。
 不对 ACK 再 ACK。官方 ACK 等待约 5 秒；超时是本次发送失败，不授权自动重放控制操作。
 sequence 是每设备的 16 位序号；等待者至少按设备和序号关联，不能跨重连接收迟到结果。
+JSON 命令（0x0f、0x0e、0x09）的 `TransportMessage` 没有请求 ID，入站业务回复的 16 位帧 sequence 也没有证据表明重复请求的 sequence，因此不要求设备回显 sequence，也不为此新增字段。等待者只按 protocol 与正文匹配，并且不把已经超时的请求的迟到回复当成下一次请求的结果：帧已实际发送的请求最多期待一次回复，它在有界的 lease 内保持“未答复”，其间到达的匹配回复只有在同一值再次出现时才可使用；两个不同的值说明回复无法归属，结果记为未确认并要求重新读取（A05，`RequestCorrelation`）。内部 sequence 已恢复的 0x20 系列继续按内部 sequence 关联。
 transport ACK 只证明传输层确认，业务回复和实际执行仍须各自确认。
 
 BLE 与 SPP 各自持有接收缓冲和半帧状态，但均接受业务帧。
@@ -310,6 +311,7 @@ Launcher `0x0f`：type 1/4 查询 general status/settings，2/3 状态变更，5
 Dashboard `data` 内容与布局分开：`dashboard_update` 只序列化 `{simple_mode,widgets}`，不补造 widgets_data 写入。
 组件线值 weather1/todo2/schedule3/stock4/email5/worldClock6；simple_mode0/1/2。
 城市/股票/邮箱/时钟身份随各自完整 `*_update` 内容发送；`payload.value` 为结果0成功/1无新数据/2网络错/3服务错/4未授权。
+Android 详细天气只用当前定位一张卡：`widgets_data.weather.location_ids` 非空时复用其中首个已注册 ID（已证实的显示路径），为空时以本应用固定 ID `current` 注册，发送后重新读取 ID 向量确认卡片是否被采用；不提供城市搜索/绑定。
 删除天气组件仅移除布局并停本地刷新，未恢复“空列表清除最后城市”的固件合同。
 `glass_preview` type24 是入站页面报告，不是控制/截图；data 的 `scence` 优先于 scene，原索引需按场景转换。
 
@@ -360,3 +362,19 @@ Beta 关闭官方登录、上传、云记忆/音频、固件联网下载、反�
 
 SDK 源、Dart VM 指令边界与对象池统一保留在 [JADX](../analysis/reverse-2026-11-03/jadx/)、
 [Blutter](../analysis/reverse-2026-11-03/blutter-output/)；原始抓包高于字段猜测，实际 sender 高于仅名称/字符串。
+
+## 13. 原生导航证据分级（A07）
+
+原生内导航的状态不能用一个布尔值表示。Android 侧把证据分成三级（`NativeNavigationEvidence.kt`），
+每一级只由本级证据达成，低一级不会因完成而被当作高一级：
+
+| 级别 | 证据 | 不能当作 |
+| --- | --- | --- |
+| 仅尝试 `ATTEMPTED` | 已准备真实供给路径、已写出 `0x06 app.navigation.main 1.0.0.0`、已写出 `0x20` START_REQUEST（socket 写入完成） | 眼镜受理、开始成功 |
+| 眼镜回信 `VERIFIED` | 本连接收到 `0x31` 能力回信（phoneGuidance/guidance/raster）、`0x20` type2 code0 且 profile 字段一致、`0x20` type4 含 runtime_version | 路线/地图已发送、屏幕已显示 |
+| 功能确认 `FEATURE_READY` | 在上一级之上，已写出注册路线的 guidance 帧（不是 raster view 请求），并收到与本会话 sid/route_revision/route_generation/route_token 相关的 `0x32 reason=HUD_FIRST_FRAME`；`0x36 COMMITTED` 另记 | 镜片实体画面（本进程无法观察，始终标注未确认） |
+
+同一连接内，一次重查、一次失败的 STATUS 或已关闭的诊断会话都不清除眼镜已回信的证据
+（记录保持最高级别，`NavigationEvidenceLatch`）；连接改变时全部清除，与初始化事实相同。
+能力重查期间保留上次回信作为证据，但所有写入门控只使用本次连接已回信的值
+（`verifiedNativeNavCapabilities`，查询中为 null），因此旧 profile 不会打开新的变更。

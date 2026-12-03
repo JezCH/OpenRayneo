@@ -19,10 +19,16 @@ import javax.crypto.spec.GCMParameterSpec
 internal class ConversationRepository(context: Context) {
     private val folder = File(context.filesDir, "conversations").apply { mkdirs() }
     private val alias = "openrayneo.conversations"
-    var people = read("people")?.optJSONArray("people")?.let { a -> List(a.length()) { VoicePerson.parse(a.getJSONObject(it)) } } ?: emptyList()
+    // A11: each file is settled on its own, so one damaged file cannot keep the service from starting.
+    private val loaded = ConversationArchive(folder, ::read).load(::readPeople) { ConversationRecord.parse(it) }
+    // A11 for the Agent outbox: same folder, same key, opened once per process.
+    private val outboxArchive = RelayOutboxArchive(folder, ::read)
+    private var outboxLoad: RelayOutboxArchive.Loaded? = null
+    /** Files set aside or awaiting a retry; the phone shows this instead of failing to open records. */
+    val recovery = loaded.recovery
+    var people = loaded.people ?: emptyList()
         private set
-    var records: List<ConversationRecord> = folder.listFiles().orEmpty().filter { it.name.startsWith("session-") && it.name.endsWith(".enc") }
-        .map { ConversationRecord.parse(checkNotNull(read(it.name.removeSuffix(".enc")))) }.sortedByDescending { it.createdAt }
+    var records: List<ConversationRecord> = loaded.records.sortedByDescending { it.createdAt }
         private set
 
     private var sequence = (records.map { it.changeSequence } + people.map { it.changeSequence }).maxOrNull() ?: 0L
@@ -168,9 +174,21 @@ internal class ConversationRepository(context: Context) {
         JSONArray(records.filter { row -> row.createdAt < to && (row.endedAt ?: if (row.audioPending) System.currentTimeMillis() else row.segments.maxOfOrNull { row.endTimeOf(it) } ?: row.createdAt) > from &&
             (id.isBlank() || row.id == id) && (text.isBlank() || row.title.contains(text, true) || row.segments.any { it.text.contains(text, true) } ||
             row.derived.any { it.text.contains(text, true) || it.tags.any { tag -> tag.contains(text, true) } }) }.map { it.json().apply { remove("speakerSamples") } })
+    private fun readPeople(value: JSONObject): List<VoicePerson> =
+        value.getJSONArray("people").let { a -> List(a.length()) { VoicePerson.parse(a.getJSONObject(it)) } }
     private fun Long?.orEmptyLong() = this ?: 0L
-    @Synchronized fun readAgentOutbox(): JSONArray = read("agent-outbox")?.optJSONArray("items") ?: JSONArray()
-    @Synchronized fun saveAgentOutbox(items: JSONArray) = write("agent-outbox", JSONObject().put("items", items))
+    /**
+     * A11: the outbox file is settled on its own, so a file that no longer opens cannot keep the
+     * bridge service (and every AI path behind it) from starting. Opened once per process.
+     */
+    @Synchronized fun openAgentOutbox(): RelayOutboxArchive.Loaded =
+        outboxLoad ?: outboxArchive.load { recovery.keyUnavailable }.also { outboxLoad = it }
+    @Synchronized fun saveAgentOutbox(items: JSONArray) {
+        // Bytes this process could not read are the only copy of the tasks they hold: a write would
+        // rename them to `.bak` and put a fresh, empty outbox in their place. The next start retries.
+        if (outboxLoad?.recovery?.writeBlocked == true) return
+        write("agent-outbox", JSONObject().put("items", items))
+    }
     @Synchronized private fun read(name: String): JSONObject? {
         val file = AtomicFile(File(folder, "$name.enc"))
         if (!file.baseFile.exists() && !File(folder, "$name.enc.bak").exists()) return null

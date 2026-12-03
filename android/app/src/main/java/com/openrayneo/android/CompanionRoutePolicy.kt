@@ -21,22 +21,28 @@ internal object CompanionRoutePolicy {
         "agent-api" to "AI 연결 및 동기화",
         "navigation" to "길 안내",
         "display-controls" to "안경 화면 및 오디오",
-        "translation" to "실시간 번역",
-        "captions" to "주변 대화 자막",
-        "media-captions" to "유튜브·미디어 자막",
+        "translation" to "실시간 자막",
+        "captions" to "실시간 자막",
+        "media-captions" to "실시간 자막",
         "korean-wake" to "한국어 호출",
         "korean-glyphs" to "한글 표시 검사",
         "phone-notifications" to "휴대폰 알림",
         "record-migration" to "기존 기록 가져오기",
     )
 
+    // Internal entry variants focus an existing workspace, not new screens or external links.
+    // Each entry has its own saveable navigation state; editable data remains ViewModel-owned.
+    private val focusedEntries = mapOf("voice-asr" to "voice-settings", "content-tasks" to "content",
+        "caption-media-start" to "captions", "caption-ambient-start" to "captions", "caption-bilingual-start" to "captions")
+
     fun title(target: String, validation: Boolean = false): String? =
-        titles[target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
+        titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
 
     fun open(stack: List<String>, target: String, validation: Boolean = false): List<String> {
         if (title(target, validation) == null) return stack
-        val existing = stack.indexOf(target)
-        return if (existing >= 0) stack.take(existing + 1) else stack + target
+        val canonical = if (target in setOf("translation", "media-captions")) "captions" else target
+        val existing = stack.indexOfFirst { it == canonical || (canonical == "captions" && it in setOf("translation", "media-captions")) }
+        return if (existing >= 0) stack.take(existing) + canonical else stack + canonical
     }
 
     fun back(stack: List<String>): List<String> = stack.dropLast(1)

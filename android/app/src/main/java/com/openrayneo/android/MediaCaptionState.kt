@@ -2,9 +2,21 @@
 package com.openrayneo.android
 
 internal enum class MediaCaptionScope { YOUTUBE, ALL_MEDIA }
-internal data class MediaCaptionOptions(val scope: MediaCaptionScope = MediaCaptionScope.YOUTUBE, val language: String = "en",
-                                        val translateToKorean: Boolean = true) {
-    init { require(language in setOf("en", "ja", "zh", "ko")) }
+internal enum class MediaCaptionBackend { PROJECTION, SHIZUKU }
+internal enum class KoreanMediaModel(val engine: String?, val label: String) {
+    DEFAULT(null, "기존 모델"), FAST("stream72", "Zipformer 72M · 실험"), ACCURATE("stream174", "Zipformer 174M · 실험")
+}
+internal data class MediaCaptionOptions(val scope: MediaCaptionScope = MediaCaptionScope.ALL_MEDIA, val language: String = "auto",
+                                        val translateToKorean: Boolean = true,
+                                        val backend: MediaCaptionBackend = MediaCaptionBackend.PROJECTION,
+                                        val koreanModel: KoreanMediaModel = KoreanMediaModel.DEFAULT,
+                                        val twoPass: Boolean = false,
+                                        val enhancePlayback: Boolean = true) {
+    init {
+        require(language in setOf("auto", "en", "ja", "zh", "ko"))
+        require(koreanModel == KoreanMediaModel.DEFAULT || (language == "ko" && !translateToKorean))
+        require(!twoPass || (language == "auto" && translateToKorean))
+    }
 }
 internal enum class MediaCapturePhase { IDLE, STARTING, CAPTURING, STOPPING, ERROR }
 internal data class MediaCaptionState(

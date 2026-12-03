@@ -4,7 +4,14 @@ package com.openrayneo.android
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -17,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -106,7 +114,7 @@ internal fun OnboardingScreen(
                         Text(if (model.state.conversation.modelReady) "음성 인식 준비됨" else "음성 인식 설정 필요", style = MaterialTheme.typography.titleMedium)
                         Note("한국어·다국어 음성 모델이 내장되어 별도 다운로드가 필요하지 않습니다. 처음 사용할 때 앱이 준비합니다.")
                         if (!model.state.conversation.modelReady)
-                            ToolOutlinedButton(onClick = { configure("voice-settings") }, modifier = Modifier.fillMaxWidth()) { Text("음성 상태 확인") }
+                            ToolOutlinedButton(onClick = { configure("voice-asr") }, modifier = Modifier.fillMaxWidth()) { Text("음성 상태 확인") }
                         Note("원본 음성 보존 및 AI 전송 범위는 음성·기억 설정에서 확인할 수 있습니다.")
                     }
                 }
@@ -247,8 +255,9 @@ internal fun SettingsScreen(
     replay: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (AppUpdate.supported) SettingsGroup {
             SettingsRow("앱 업데이트", model.updateCheck.summary, Icons.Outlined.Settings) { open("app-update") }
@@ -319,13 +328,17 @@ internal fun SettingsScreen(
         }
         SectionLabel("화면 모드")
         OpticalPanel {
-            listOf("system" to "시스템 설정 따르기", "light" to "라이트", "dark" to "다크").forEach { (key, title) ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(
-                        selected = model.appearance == key,
-                        onClick = { model.changeAppearance(key) },
-                    )
-                    TextButton(onClick = { model.changeAppearance(key) }) { Text(title) }
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                listOf("system" to "시스템 설정 따르기", "light" to "라이트", "dark" to "다크").forEach { (key, title) ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(selected = model.appearance == key,
+                            role = Role.RadioButton, onClick = { model.changeAppearance(key) })
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        RadioButton(selected = model.appearance == key, onClick = null)
+                        Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -344,8 +357,8 @@ internal fun SettingsScreen(
 private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(content = content)
@@ -354,14 +367,32 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 private fun SettingsRow(title: String, summary: String, icon: ImageVector, click: () -> Unit) {
-    ListItem(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = click),
-        headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },
-        supportingContent = { Text(summary) },
-        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Icon(Icons.Outlined.ChevronRight, null) },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    )
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val frame = if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier
+    // One aligned reading plane; the whole row remains an action.
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(OpticalControlShape)
+            .background(if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
+            .then(frame)
+            .clickable(interactionSource = interaction, indication = androidx.compose.foundation.LocalIndication.current,
+                role = Role.Button, onClick = click)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = colors.primary, modifier = Modifier.size(23.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Text(summary, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        }
+        Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+    }
+    HorizontalDivider(Modifier.padding(start = 56.dp, end = 12.dp), color = colors.outlineVariant)
 }
 
 @Composable
@@ -479,13 +510,19 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
     val s = model.state
     var bleOnly by rememberSaveable { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
+    var showTechnical by rememberSaveable { mutableStateOf(false) }
+    var showExport by rememberSaveable { mutableStateOf(false) }
+    var showTrials by rememberSaveable { mutableStateOf(false) }
     val ready = s.glasses.link.phase in setOf(LinkPhase.FULL, LinkPhase.BLE_ONLY)
+    val busyLink = s.glasses.disconnecting || s.glasses.link.reconnectWaiting ||
+        s.glasses.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
+    val activeTrial = if (s.available) runCatching { model.service().activeLinkTrial }.getOrNull() else null
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         OpticalPanel {
-            Text("현재 연결 상태", style = MaterialTheme.typography.titleLarge)
+            Text("현재 연결 상태", style = MaterialTheme.typography.titleMedium)
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.titleMedium)
             Note(if (s.available) "통신: " + s.glasses.link.detail else "서비스 상태 미확인")
             if (s.available) {
@@ -494,30 +531,41 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
             }
             Note("통신·기기 응답·실제 안경 표시와 음성 수신은 별개입니다.")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("최근 연결 종료 및 복구", style = MaterialTheme.typography.titleMedium)
-            OfficialAppConnectionControls()
-            val health = if (s.available) runCatching { model.service().connectionHealth }.getOrDefault("진단 준비 중") else "진단 준비 중"
-            Note(health)
-            if (s.available) {
-                Note(model.service().connection.linkEvidence)
-                Note(model.service().capabilityStatus)
-                Note(model.service().peerCapabilityStatus)
-                Note(model.service().nativeMenuDiagnostics)
-                TextButton(enabled = s.glasses.link.phase == LinkPhase.FULL,
-                    onClick = { model.service().probeNativeNavigation() }) {
-                    Text("순정 내비 지원 조회 (실험)")
+            if (activeTrial != null) {
+                Note("실기 비교 시험 진행 중")
+                TextButton(onClick = { model.attempt { model.service().markLinkDiagnostic("trial-end"); model.notice = "실기 관찰 기록 완료" } }) {
+                    Text("현재 비교 시험 종료")
                 }
             }
-            Note("최근 연결 종료와 복구 기록입니다. 이전 서비스 종료 기록 누락은 앱 업데이트, 재부팅, 강제 종료 등으로 정상 종료 기록이 남지 않았음을 뜻합니다. 음성·대화·기기 주소는 저장하지 않습니다.")
-            TextButton(onClick = {
-                context.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("연결 진단", if (s.available)
-                        listOf(health, model.service().connection.linkEvidence, model.service().capabilityStatus,
-                            model.service().peerCapabilityStatus, model.service().nativeMenuDiagnostics,
-                            model.service().hostVisibilityStatus, model.service().nativeWakeStatus).joinToString("\n") else health))
-                model.notice = "연결 진단 복사됨"
-            }) { Text("연결 진단만 복사") }
+            Text("다음 조치", style = MaterialTheme.typography.titleMedium)
+            when {
+                !model.bluetoothAllowed -> {
+                    Note("안경 검색에 필요한 근처 기기 권한을 허용하세요.")
+                    ToolButton(onClick = actions.scan, modifier = Modifier.fillMaxWidth()) { Text("근처 기기 허용 후 스캔") }
+                    TextButton(onClick = actions.appSettings) { Text("앱 권한 설정 열기") }
+                }
+                !s.available -> Note("연결 서비스 준비 중입니다. 준비되면 안경을 검색할 수 있습니다.")
+                busyLink -> Note("연결 또는 해제 진행 중입니다. 아래 연결 반환에서 중지할 수 있습니다.")
+                s.glasses.link.phase == LinkPhase.BLE_ONLY -> Note("일부 통신만 연결되었습니다. 연결을 반환하고 일반 안경 연결로 다시 시도하세요.")
+                ready -> Note("통신이 연결되었습니다. 표시나 음성 문제가 있으면 아래 기능 확인에서 시험하세요.")
+                else -> {
+                    Note("안경을 깨운 뒤 가까이에 두고 검색하세요. 다른 앱이 안경을 사용 중이면 연결 상태를 먼저 확인하세요.")
+                    ToolButton(onClick = actions.scan, modifier = Modifier.fillMaxWidth()) { Text("안경 다시 찾기") }
+                    s.devices.forEach { device ->
+                        ToolOutlinedButton(onClick = { model.connect(device, false) },
+                            modifier = Modifier.fillMaxWidth()) { Text("${device.name} 연결") }
+                    }
+                }
+            }
+            if (s.available) s.glasses.link.lastFailure?.let { Note("최근 연결 문제: $it") }
+            ConnectionReleaseControls(model)
+            OfficialAppConnectionControls()
         }
+        ToolOutlinedButton(onClick = { showExport = !showExport }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (showExport) "진단 보고서 접기" else "진단 보고서 만들기 · 복사/저장")
+        }
+        // Keep export drafts, launcher and confirmation composed across disclosure.
+        DiagnosticExportPanel(model, visible = showExport)
         ContentCard {
             Text("알림 읽기", style = MaterialTheme.typography.titleMedium)
             Note(if (model.notificationAllowed) "시스템 권한 허용됨" else "시스템 권한 미허용")
@@ -530,20 +578,19 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                             .SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
                             .format(java.util.Date(s.notificationSnapshotAt))
                 )
-            ToolOutlinedButton(
+            if (!model.notificationAllowed) ToolButton(onClick = actions.notificationAccess,
+                modifier = Modifier.fillMaxWidth()) { Text("알림 접근 허용") }
+            else ToolOutlinedButton(
                 onClick = {
                     model.attempt {
                         NavigationNotifications.requestConnection(model.getApplication())
                     }
                 },
-                enabled = model.notificationAllowed,
-            ) {
-                Text("알림 읽기 복구")
-            }
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("알림 읽기 복구") }
         }
         ContentCard {
-            Text(model.deviceName, style = MaterialTheme.typography.titleLarge)
-            Text("기능 시험 및 복구", style = MaterialTheme.typography.titleMedium)
+            Text("기능 확인 및 복구", style = MaterialTheme.typography.titleMedium)
             Note("시험 명령을 보내도 실제 안경 출력은 직접 확인해야 합니다.")
             ToolOutlinedButton(
                 onClick = { model.attempt { model.service().connection.sendTestNotification() } },
@@ -559,19 +606,74 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
             ) {
                 Text("오디오 디코딩 재시작 (페이지 유지)")
             }
-            ConnectionReleaseControls(model)
         }
         ContentCard {
+            Text("실기 연결 비교 시험", style = MaterialTheme.typography.titleMedium)
+            Note(if (activeTrial == null) "공식 앱/자체 앱 조건을 비교할 때만 사용합니다." else "진행 중인 실기 시험 있음")
+            ToolOutlinedButton(onClick = { showTrials = !showTrials },
+                enabled = activeTrial == null, modifier = Modifier.fillMaxWidth()) {
+                Text(if (activeTrial != null) "시험 진행 중 · 아래에서 종료" else if (showTrials) "연결 비교 시험 접기" else "연결 비교 시험 열기")
+            }
+            if (s.available && (showTrials || activeTrial != null)) {
+                Note("진행 중인 시험: " + when (activeTrial) { "official-only" -> "A 공식 앱만"; "own-only" -> "B 자체 앱만"; "coexistence-observed" -> "C 두 앱 연결 관찰"; else -> "없음" })
+                Note("연결 조건을 먼저 선택한 뒤 연결을 시작하세요. 조건별 초기 통신과 최근 실패가 별도로 보존됩니다. 순정 기능 실행 직전에 시험 항목, 직후 실제 안경 결과를 기록하고 시험을 종료하세요. 버튼은 연결을 변경하지 않습니다.")
+                listOf(
+                    "official-only" to "시험 A 시작: 공식 앱만",
+                    "own-only" to "시험 B 시작: 자체 앱만",
+                    "coexistence-observed" to "시험 C 시작: 두 앱 연결 관찰",
+                    "test-caption" to "시험 항목: 순정 자막",
+                    "test-hint" to "시험 항목: 순정 AI 힌트",
+                    "test-wake" to "시험 항목: 기본 음성 호출",
+                    "test-nav" to "시험 항목: 순정 내비",
+                    "official-app-required-on-hud" to "결과: 공식 앱 연결 안내가 나타남",
+                    "native-feature-worked-on-hud" to "결과: 실제 순정 기능 작동",
+                    "native-feature-no-result" to "결과: 무응답 또는 기능 미작동",
+                    "trial-end" to "현재 시험 종료"
+                ).forEach { (key, label) ->
+                    TextButton(enabled = activeTrial != null || key in setOf("official-only", "own-only", "coexistence-observed"), onClick = {
+                        model.attempt { model.service().markLinkDiagnostic(key); model.notice = "실기 관찰 기록 완료" }
+                    }) { Text(label) }
+                }
+            }
+            if (showTrials || activeTrial != null) TextButton(onClick = {
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("연결 진단", if (s.available)
+                        model.service().linkDiagnosticReport() else model.diagnosticReport(false, false)))
+                model.notice = "연결 진단 복사됨"
+            }) { Text("A/B 연결 진단 전체 복사") }
+        }
+        ContentCard {
+            Text("통신 세부 정보", style = MaterialTheme.typography.titleMedium)
+            ToolOutlinedButton(onClick = { showTechnical = !showTechnical }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showTechnical) "통신 세부 정보 접기" else "통신 세부 정보 및 고급 진단 보기")
+            }
+            if (showTechnical) {
+            val health = if (s.available) runCatching { model.service().connectionHealth }.getOrDefault("진단 준비 중") else "진단 준비 중"
+            Note(health)
+            if (s.available) {
+                Note(model.service().connection.linkEvidence)
+                Note(model.service().capabilityStatus)
+                Note(model.service().peerCapabilityStatus)
+                Note(model.service().nativeMenuDiagnostics)
+                TextButton(enabled = s.glasses.link.phase == LinkPhase.FULL,
+                    onClick = { model.service().probeNativeNavigation() }) {
+                    Text("순정 내비 지원 조회 (실험)")
+                }
+            }
+            Note("최근 연결 종료와 복구 기록입니다. 이전 서비스 종료 기록 누락은 앱 업데이트, 재부팅, 강제 종료 등으로 정상 종료 기록이 남지 않았음을 뜻합니다. 음성·대화·기기 주소는 저장하지 않습니다.")
+            }
+        }
+        if (showTechnical) ContentCard {
             Text("고급 연결 진단", style = MaterialTheme.typography.titleMedium)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(bleOnly, { bleOnly = it }, enabled = !ready)
+                Switch(bleOnly, { bleOnly = it }, enabled = !ready && !busyLink)
                 Text("BLE 진단 전용", Modifier.padding(start = 12.dp))
             }
             Note("연결 문제 해결 전용입니다. 내비게이션과 어시스턴트 표시는 완전한 연결이 필요합니다.")
             if (bleOnly) {
-                ToolOutlinedButton(onClick = actions.scan, enabled = !ready) { Text("기기 스캔") }
+                ToolOutlinedButton(onClick = actions.scan, enabled = !ready && !busyLink) { Text("기기 스캔") }
                 s.devices.forEach { device ->
-                    TextButton(onClick = { model.connect(device, true) }, enabled = !ready) {
+                    TextButton(onClick = { model.connect(device, true) }, enabled = s.available && model.bluetoothAllowed && !ready && !busyLink) {
                         Text("진단 연결 ${device.name}")
                     }
                 }
@@ -600,5 +702,75 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
             Text(if (showLogs) "연결 로그 접기" else "연결 로그 보기 · ${s.logs.size}개")
         }
         if (showLogs) OpticalPanel { Note(s.logs.joinToString("\n").ifBlank { "연결 로그 없음" }) }
+    }
+}
+
+// User explicitly previews the exact export. No automatic transfer, storage
+// permission, microphone recording, extra endpoint or new AI history retention.
+@Composable
+private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
+    val context = LocalContext.current
+    var includeDetails by remember { mutableStateOf(false) }
+    var includeAi by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<String?>(null) }
+    var pendingFile by remember { mutableStateOf<String?>(null) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val report = pendingFile
+        pendingFile = null
+        if (uri != null && report != null) model.attempt {
+            checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter(Charsets.UTF_8).use { it.write(report) }
+            model.notice = "진단 파일 저장 완료 · ChatGPT에 첨부할 수 있습니다"
+        }
+    }
+    if (visible) ContentCard {
+        Text("전체 기능 진단 내보내기", style = MaterialTheme.typography.titleMedium)
+        Note("문제를 재현한 뒤 보고서를 만들면 연결·순정 내비·라이프로그·실시간 자막·실시간 답변의 단계와 최근 최대 400개 진단 이력이 포함됩니다. 기본 보고서는 음성 원문, 위치, 인증 정보 없이 생성됩니다.")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(includeDetails, { includeDetails = it })
+            Text("현재 오류 메시지와 기존 앱 로그 포함")
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(includeAi, { includeAi = it })
+            Text("기존 AI 지시·답변 원문 포함")
+        }
+        Note("선택 항목에는 개인 정보가 있을 수 있으므로 미리보기를 확인한 뒤 직접 저장하거나 복사하세요. 기존 로그의 오류 내용에 민감 정보가 남아 있을 수 있습니다. 기록하지 않도록 설정한 질문과 원본 녹음은 새로 저장하지 않습니다.")
+        ToolButton(onClick = {
+            model.attempt { preview = model.diagnosticReport(includeDetails, includeAi) }
+        }) { Text("진단 보고서 미리보기") }
+        TextButton(enabled = model.state.available, onClick = { confirmClear = true }) { Text("진단 이력만 초기화") }
+    }
+    if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false },
+        title = { Text("진단 이력 초기화") },
+        text = { Text("기능 진단 이벤트만 삭제합니다. AI 대화와 라이프로그 기록은 변경하지 않습니다.") },
+        confirmButton = { TextButton(onClick = { model.attempt { model.service().clearDiagnosticTrace() }; confirmClear = false }) { Text("초기화") } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("취소") } })
+    preview?.let { report ->
+        AlertDialog(onDismissRequest = { preview = null },
+            title = { Text("전송 전 보고서 확인") },
+            text = {
+                val parts = remember(report) { report.lines().flatMap { line -> if (line.isEmpty()) listOf("") else line.chunked(3000) } }
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(parts.size) { index -> Text(parts[index], style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                pendingFile = report
+                launcher.launch("OpenRayneo-diagnostics-${System.currentTimeMillis()}.txt")
+            }) { Text("파일 저장") } },
+            dismissButton = {
+                Row {
+                    val clipboardSafe = remember(report) { report.toByteArray(Charsets.UTF_8).size <= 180_000 }
+                    TextButton(enabled = clipboardSafe, onClick = {
+                        model.attempt {
+                            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("OpenRayneo diagnostics", report))
+                            model.notice = "진단 보고서 복사됨"; preview = null
+                        }
+                    }) { Text(if (clipboardSafe) "복사" else "파일 저장 필요") }
+                    TextButton(onClick = { preview = null }) { Text("닫기") }
+                }
+            })
     }
 }

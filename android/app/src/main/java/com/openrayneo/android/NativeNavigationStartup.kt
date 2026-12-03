@@ -11,6 +11,34 @@ import java.util.UUID
  * sending guidance or a map. A separately consented, stationary START/READY/END
  * diagnostic may test session negotiation without sending route data. */
 internal object NativeNavigationStartup {
+    /** A real configured or prepared provider plus current-link registry write.
+     * The peer's START_REPLY remains the only evidence of admission. */
+    fun hostRegistered(source: Boolean, written: Boolean, pending: Boolean, dirty: Boolean) =
+        source && written && !pending && !dirty
+
+    internal class WriteDeadline {
+        companion object {
+            const val WRITE_MS = 15_000L
+            const val REPLY_MS = 5_000L
+        }
+        enum class Expiry { WRITE, REPLY }
+        private var queuedAt: Long? = null
+        private var writtenAt: Long? = null
+        fun submitted(now: Long) {
+            check(queuedAt == null)
+            queuedAt = now
+        }
+        fun written(now: Long) {
+            check(queuedAt != null && writtenAt == null)
+            writtenAt = now
+        }
+        fun expired(now: Long): Expiry? {
+            val sent = writtenAt
+            if (sent != null) return if (now - sent >= REPLY_MS) Expiry.REPLY else null
+            val queued = queuedAt ?: return null
+            return if (now - queued >= WRITE_MS) Expiry.WRITE else null
+        }
+    }
     /** Close an existing matching peer SID, not a fabricated successful start.
      * Stock 0x105c91d2 -> 0x10740ea4 validates current SID and normal end reason.
      * No peer acknowledgement is implied by writing this packet. */
@@ -19,6 +47,20 @@ internal object NativeNavigationStartup {
         return ProtocolCodec.display(0x20, sequence, 3, JSONObject().put("sid", sid)
             .put("reason_code", 2).put("text", "MOBILE_APP_CLOSE").toString())
     }
+    /** Terminal negative reply to a validated glasses-originated preset.
+     * Stock 1.0.6.11 START_REPLY parser 0x107610b0 accepts code 0..15;
+     * 0x10741fa6/0x107420ee sends nonzero non-confirmation codes through
+     * the terminal rejection path. Generic code 15, not a guessed
+     * provider-specific or firmware-version error. No successful profile. */
+    fun rejectInitialPresetFrame(sequence: Int, sid: String, reason: String): ByteArray {
+        require(sequence in 0..65535)
+        require(sid.matches(Regex("(?i)([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")))
+        require(reason.isNotBlank() && reason.toByteArray(Charsets.UTF_8).size <= 128 &&
+            reason.none(Char::isISOControl))
+        return ProtocolCodec.display(0x20, sequence, 2, JSONObject().put("sid", sid)
+            .put("code", 15).put("text", reason).toString())
+    }
+
     internal enum class Profile(val map: String, val scene: String) {
         RASTER_FRAME("REMOTE_RASTER_FRAME_V1", "NONE"),
         VECTOR_TILE("REMOTE_VECTOR_TILE_V1", "ROUTE_SCENE_V1"),
@@ -47,11 +89,23 @@ internal object NativeNavigationStartup {
         fun json() = profileJson().put("travel_mode", travelMode).put("locale", locale)
             .put("region", region).put("unit_system", unitSystem).put("driving_side", drivingSide)
             .put("area", area).put("destination_name", destination)
-        fun matchesProfile(body: JSONObject) = body.opt("engine_profile") == "PHONE_GUIDANCE_V1" &&
-            body.opt("map_profile") == profile.map && body.opt("route_scene_profile") == profile.scene
-        fun matchesReply(body: JSONObject) = matchesProfile(body) && body.opt("travel_mode") == travelMode &&
-            body.opt("locale") == locale && body.opt("region") == region &&
-            body.opt("unit_system") == unitSystem && body.opt("driving_side") == drivingSide
+        // Report only known field names and missing/mismatch status, never peer
+        // values, identifiers, coordinates or destination data.
+        fun mismatchFields(body: JSONObject, reply: Boolean): List<String> {
+            val expected = linkedMapOf<String, Any>("engine_profile" to "PHONE_GUIDANCE_V1",
+                "map_profile" to profile.map, "route_scene_profile" to profile.scene)
+            if (reply) expected.putAll(mapOf("travel_mode" to travelMode, "locale" to locale,
+                "region" to region, "unit_system" to unitSystem, "driving_side" to drivingSide))
+            return expected.mapNotNull { (key, value) ->
+                when {
+                    !body.has(key) || body.isNull(key) -> "$key:missing"
+                    body.opt(key) != value -> "$key:mismatch"
+                    else -> null
+                }
+            }
+        }
+        fun matchesProfile(body: JSONObject) = mismatchFields(body, reply = false).isEmpty()
+        fun matchesReply(body: JSONObject) = mismatchFields(body, reply = true).isEmpty()
         override fun toString() = "Parameters(profile=" + profile.name + ")"
     }
 
@@ -77,16 +131,18 @@ internal object NativeNavigationStartup {
             private set
         var incompatibleReady = false
             private set
+        private var startMismatch = emptyList<String>()
+        private var readyMismatch = emptyList<String>()
         val startupEvidence: String get() =
             "START_REPLY " + when {
                 startAccepted -> "확인"
                 presetReplySent -> "응답 송신"
                 rejectionCode != null -> "거부($rejectionCode)"
-                incompatibleStartReply -> "규격 불일치"
+                incompatibleStartReply -> "규격 불일치(" + startMismatch.joinToString(",") + ")"
                 else -> "미수신"
             } + " / GLASS_READY " + when {
                 glassReady -> "확인"
-                incompatibleReady -> "규격 불일치"
+                incompatibleReady -> "규격 불일치(" + readyMismatch.joinToString(",") + ")"
                 else -> "미수신"
             }
 
@@ -102,6 +158,44 @@ internal object NativeNavigationStartup {
         private var lastGuidanceAt = -1L
         private var rasterLimits: NativeNavigationCapabilities.RasterLimits? = null
         private var raster: NativeRasterTransfer? = null
+
+        // Latched, correlated peer milestones; neither is proof of physical pixels.
+        var hudFirstFrameMs: Long? = null
+            private set
+        var mapCommitObserved = false
+            private set
+        val displayEvidence: String get() =
+            "HUD 첫 프레임 회신 " + (hudFirstFrameMs?.let { "확인(${it}ms)" } ?: "미확인") +
+                " / PNG 저장 회신 " + (if (mapCommitObserved) "확인" else "미확인") +
+                " / 실물 화면 미확인"
+
+        private fun uint(body: JSONObject, key: String): Long? = when (val n = body.opt(key)) {
+            is Int -> n.toLong().takeIf { it >= 0 }
+            is Long -> n.takeIf { it in 0..0xffffffffL }
+            else -> null
+        }
+
+        /** Stock 1.0.6.11 0x105C6A40..0x105C6CA4 status serializer,
+         * UI 0x108BFEAC -> 0x10737C5C first-frame milestone. Require
+         * the active route and already emitted guidance, not just a SID. */
+        private fun receiveFirstHudFrame(message: ProtocolCodec.Message) {
+            if (phase != Phase.READY && phase != Phase.SCENE_ACCEPTED) return
+            if (message.version != 1 || message.type != 0x32 || message.mode != 1L ||
+                message.sequence != 0L || message.audio?.isNotEmpty() == true) return
+            val text = message.json ?: return
+            if (text.length !in 1..8192) return
+            val body = runCatching { JSONObject(text) }.getOrNull() ?: return
+            val active = route ?: return
+            if (body.opt("sid") != sid || !parameters.matchesProfile(body) ||
+                uint(body, "route_revision") != active.revision ||
+                uint(body, "route_generation") != active.generation ||
+                body.opt("route_token") != active.token ||
+                body.opt("reason") != "HUD_FIRST_FRAME") return
+            val guidance = uint(body, "last_guidance_seq") ?: return
+            if (guidance !in 1L until nextGuidanceSequence) return
+            val elapsed = uint(body, "hud_first_frame_ms") ?: return
+            if (hudFirstFrameMs == null) hudFirstFrameMs = elapsed
+        }
 
         /** Use only limits from this authenticated connection's actual 0x31 reply. */
         fun configureRaster(capabilities: NativeNavigationCapabilities) {
@@ -153,6 +247,10 @@ internal object NativeNavigationStartup {
         }
         fun receive(message: ProtocolCodec.Message) {
             if (phase == Phase.NEW || phase == Phase.ENDED) return
+            if (message.type == 0x32) {
+                receiveFirstHudFrame(message)
+                return
+            }
             if (message.type == 3) {
                 if (peerEndReason(message) != null) {
                     phase = Phase.ENDED
@@ -175,7 +273,8 @@ internal object NativeNavigationStartup {
                             phase = Phase.REJECTED
                             return
                         }
-                        if (!parameters.matchesReply(reply)) {
+                        startMismatch = parameters.mismatchFields(reply, reply = true)
+                        if (startMismatch.isNotEmpty()) {
                             incompatibleStartReply = true
                             return
                         }
@@ -184,8 +283,10 @@ internal object NativeNavigationStartup {
                     4 -> {
                         val response = body(message, 4) ?: return
                         val runtime = response.opt("runtime_version") as? String
-                        if (!parameters.matchesProfile(response) || runtime.isNullOrBlank() ||
-                            runtime.toByteArray(Charsets.UTF_8).size > 128) {
+                        readyMismatch = parameters.mismatchFields(response, reply = false) +
+                            if (runtime.isNullOrBlank() || runtime.toByteArray(Charsets.UTF_8).size > 128)
+                                listOf("runtime_version:missing/invalid") else emptyList()
+                        if (readyMismatch.isNotEmpty()) {
                             incompatibleReady = true
                             return
                         }
@@ -194,6 +295,8 @@ internal object NativeNavigationStartup {
                 }
                 if ((startAccepted || presetReplySent) && glassReady) phase = Phase.READY
             } else if (phase == Phase.READY && raster?.receive(message) == true) {
+                if (message.type == 0x36 && raster?.state == NativeRasterTransfer.State.COMMITTED)
+                    mapCommitObserved = true
                 return
             } else if (phase == Phase.SCENE_PENDING && scene?.committed(message) == true) {
                 phase = Phase.SCENE_ACCEPTED

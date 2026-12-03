@@ -5,6 +5,7 @@ package com.openrayneo.android
 import android.annotation.SuppressLint
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -13,8 +14,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Handler
 
-/** A previously authenticated pair waits silently for a connectable advertisement.
- * No periodic connection attempts while the glasses are absent, no retry-count cutoff.
+/** A previously authenticated pair gets one bounded direct reconnect after losing a live link,
+ * then waits silently for a connectable advertisement. No periodic direct attempts while absent.
  * Explicit disconnect, scan or service stop cancels the in-memory recovery permission.
  */
 @SuppressLint("MissingPermission")
@@ -25,6 +26,9 @@ internal class ConnectionSupervisor(
     private val discovered: (RayneoConnection.Device) -> Unit,
     private val received: (ProtocolCodec.Frame, String) -> Unit,
     private val report: (String) -> Unit,
+    private val nativeHostSupport: () -> Boolean = { false },
+    private val bleHostCapabilityWritten: () -> Unit = {},
+    private val linkEvidenceEvent: (String, String) -> Unit = { _, _ -> },
 ) : RayneoConnection.Listener {
     val transport = RayneoConnection(context, this)
     var state = LinkState(); private set
@@ -37,6 +41,9 @@ internal class ConnectionSupervisor(
     private var watchScheduled = false
     private var watching = false
     private var connectedAt = 0L
+    // Armed only by loss of a previously FULL link, not an initial restore,
+    // absent-device scan, or subsequent connection failure. Consumed once.
+    private var fastReconnectPending = false
     private val remembered = AppSettings(context, "last_authenticated_glasses")
     private var restoreAttempted = false
     private val history = ConnectionHealth(context)
@@ -45,9 +52,17 @@ internal class ConnectionSupervisor(
     private val retry = Runnable { watchScheduled = false; startWatch() }
     private val adapterChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (closed || intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            if (closed) return
+            val action = intent.action ?: return
+            if (action != BluetoothAdapter.ACTION_STATE_CHANGED) {
+                if (action in setOf(BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED)) {
+                    runCatching { intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)?.let { transport.observeAcl(it, action) } }
+                }
+                return
+            }
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
                 BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
+                    fastReconnectPending = false
                     main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
                     // Android may turn the adapter off without delivering the final GATT/socket callback.
                     // Invalidate both transports here; onState retains a previously authenticated target.
@@ -62,7 +77,11 @@ internal class ConnectionSupervisor(
         }
     }
     init {
-        context.registerReceiver(adapterChanges, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), Context.RECEIVER_EXPORTED)
+        context.registerReceiver(adapterChanges, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED)
+        }, Context.RECEIVER_EXPORTED)
     }
     private fun publish(next: LinkState) {
         if (state != next) { state = next; changed(state) }
@@ -108,7 +127,7 @@ internal class ConnectionSupervisor(
         catch (failure: Exception) { transport.abortConnection(failure.message ?: "초기 연결 실패") }
     }
     fun cancelRetries() {
-        target = null; waiting = false; automatic = false; failures = 0
+        target = null; waiting = false; automatic = false; failures = 0; fastReconnectPending = false
         main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
     }
     fun disconnect() { cancelRetries(); transport.disconnect() }
@@ -136,12 +155,28 @@ internal class ConnectionSupervisor(
         history.event("자동 복구 실패", reason)
         report(reason)
         failures = (failures + 1).coerceAtMost(cooldowns.lastIndex)
-        scheduleWatch(cooldowns[failures], reason)
+        scheduleWatch(if (fastReconnectPending) 1_000L else cooldowns[failures], reason)
     }
     private fun startWatch() {
         val expected = target ?: return
         if (closed || !waiting || automatic || !adapterEnabled()) return
+        if (fastReconnectPending) {
+            fastReconnectPending = false
+            val bonded = runCatching {
+                val adapter = context.getSystemService(BluetoothManager::class.java).adapter
+                adapter.getRemoteDevice(checkNotNull(expected.classicAddress)).bondState == BluetoothDevice.BOND_BONDED
+            }.getOrDefault(false)
+            if (bonded) {
+                transport.stopPresenceWatch()
+                watching = false; waiting = false; automatic = true
+                linkEvidenceEvent("link-lifecycle", "event=bounded-direct-reconnect after=live-link-loss")
+                runCatching { transport.connect(expected, automatic = true) }
+                    .onFailure { transport.abortConnection(it.message ?: "직접 재연결 실패") }
+                return
+            }
+        }
         watching = true
+        linkEvidenceEvent("link-lifecycle", "event=presence-watch-start")
         runCatching {
             transport.watchPresence(expected, { device ->
                 if (!closed && waiting && target === expected && !automatic) {
@@ -164,7 +199,7 @@ internal class ConnectionSupervisor(
         val wasReady = state.phase == LinkPhase.FULL
         if (ready) {
             val recovered = automatic
-            waiting = false; automatic = false; failures = 0; main.removeCallbacks(retry)
+            waiting = false; automatic = false; failures = 0; fastReconnectPending = false; main.removeCallbacks(retry)
             watchScheduled = false; watching = false
             if (!bleOnly && !wasReady) {
                 connectedAt = android.os.SystemClock.elapsedRealtime()
@@ -175,10 +210,19 @@ internal class ConnectionSupervisor(
             publish(LinkState(if (bleOnly) LinkPhase.BLE_ONLY else LinkPhase.FULL, text))
             return
         }
+        // The transport may recover only the failed SPP socket while keeping
+        // authenticated BLE. Treat this as a real data-link loss for session
+        // cleanup and capture policy, with normal fallback on failure.
+        if (busy && wasReady && target?.classicAddress != null) {
+            history.event("연결 끊김", text, ((android.os.SystemClock.elapsedRealtime() - connectedAt).coerceAtLeast(0L) / 1000), active = false)
+            automatic = true; failures = 0; fastReconnectPending = adapterEnabled()
+            publish(LinkState(LinkPhase.CONNECTING, text, text, reconnectWaiting = true))
+            return
+        }
         if (!busy && target?.classicAddress != null && (wasReady || automatic)) {
             if (wasReady) {
                 history.event("연결 끊김", text, ((android.os.SystemClock.elapsedRealtime() - connectedAt).coerceAtLeast(0L) / 1000), active = false)
-                failures = 0; scheduleWatch(1_000, text)
+                failures = 0; fastReconnectPending = adapterEnabled(); scheduleWatch(1_000, text)
             }
             else retryWatch(text)
             return
@@ -197,4 +241,7 @@ internal class ConnectionSupervisor(
     }
     override fun onFrame(frame: ProtocolCodec.Frame, source: String) = received(frame, source)
     override fun onLog(text: String) = report(text)
+    override fun navigationHostSupported(): Boolean = nativeHostSupport()
+    override fun onBleHostCapabilityWritten() = bleHostCapabilityWritten()
+    override fun onLinkEvidence(category: String, detail: String) = linkEvidenceEvent(category, detail)
 }

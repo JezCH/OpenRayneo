@@ -34,9 +34,12 @@ internal data class CompanionState(
     val recordSync: AgentServerState = AgentServerState(notice = "근거리 동기화가 꺼져 있음"),
     val migration: MigrationState = MigrationState(),
     val phoneEphemeral: Boolean = false,
+    val phoneMemoryAttachment: MemoryAttachmentTrace? = null,
     val chatContinuity: ChatContinuity.State = ChatContinuity.State(),
     val chatContinuityError: String = "",
     val chatContinuityBusy: Boolean = false,
+    /** A11: what the last open of the Agent outbox had to set aside or retry. */
+    val outboxRecovery: RelayOutboxRecovery = RelayOutboxRecovery(),
     val nativeWakeAvailable: Boolean = false,
     val nativeWakeObserved: Boolean = false,
     val devices: List<RayneoConnection.Device> = emptyList(),
@@ -44,6 +47,7 @@ internal data class CompanionState(
     val navigationEvidence: List<NavigationFeed.SourceEvidence> = emptyList(),
     val navigationSwitchPending: Boolean = false,
     val navigationSwitchStatus: String = "",
+    val nativeNavigationReadiness: String = "",
     val nativePresetStatus: String = "",
     val nativePresetPending: Boolean = false,
     val nativePresetHandoffEnabled: Boolean = false,
@@ -52,7 +56,10 @@ internal data class CompanionState(
     val nativePresetSyncedRevision: Int? = null,
     val nativeStartTestStatus: String = "",
     val nativeStartTestCanRun: Boolean = false,
+    val nativeRouteCanPrepare: Boolean = false,
     val nativeStartTestPending: Boolean = false,
+    val kakaoCandidateToken: String = "",
+    val kakaoCandidates: List<KakaoWalkingRoute.Candidate> = emptyList(),
     val navigationStatus: String = "네이버지도에서 길 안내를 시작하세요",
     val notificationConnected: Boolean = false,
     val phoneQuestion: String = "",
@@ -77,6 +84,7 @@ internal data class CompanionState(
     val mediaTranslation: LocalMediaTranslationState = LocalMediaTranslationState(),
     val translationActive: Boolean = false,
     val captionActive: Boolean = false,
+    val automaticKoreanCaptions: Boolean = false,
     val captionStatus: String = "실시간 자막 꺼짐",
     val translationStatus: String = "실시간 번역 꺼짐",
     val offlineReady: Boolean = false,
@@ -95,7 +103,59 @@ internal data class CompanionState(
     val notificationReadStatus: String = "알림 리스너 서비스 대기 중",
     val notificationSnapshotAt: Long = 0,
     val notificationReadPhase: NotificationReadPhase = NotificationReadPhase.DISCONNECTED,
-)
+) {
+    // Derived UI facts: no new persisted or independently mutable state.
+    val hasFullLink get() = available && glasses.link.phase == LinkPhase.FULL && !glasses.disconnecting
+    val linkRecoveryInProgress get() = available && (glasses.link.reconnectWaiting || glasses.disconnecting ||
+        glasses.link.phase in setOf(LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING))
+    val recordingActive get() = conversation.running || conversation.stopping || alwaysOnResumePending
+    val aiApprovalCount get() = approvals.size + agentReviews.size
+    val aiActiveToolCount get() = agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
+    val aiAttentionCount get() = agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
+    val aiHasWorkAttention get() = available && (aiApprovalCount > 0 || aiActiveToolCount > 0 || aiAttentionCount > 0)
+    val realtimeCaptionActive get() = translationActive && !wakeActive
+    val playbackObservation get() = SystemStatusPolicy.playback(mediaCaption.phase.name, mediaCaption.samples.toLong(), mediaCaption.heardNonzero)
+    val captionNeedsAudioCheck get() = available && realtimeCaptionActive && mediaCaption.busy &&
+        SystemStatusPolicy.playbackNeedsCheck(playbackObservation, mediaCaption.samples.toLong())
+    val captionStopEnabled get() = available && realtimeCaptionActive && mediaCaption.phase != MediaCapturePhase.STOPPING
+    val captionStopLabel get() = if (mediaCaption.phase == MediaCapturePhase.STOPPING) "자막 종료 중…" else "실시간 자막 종료"
+    val realtimeCaptionLabel get() = "실시간 자막 · " + when {
+        mediaCaption.busy -> playbackObservation.status.label
+        glasses.session?.nativePaused == true -> "일시정지"
+        automaticKoreanCaptions -> "주변 대화 한국어 자동 번역"
+        captionActive -> "주변 대화 원문"
+        else -> "주변 대화 번역"
+    }
+    val realtimeCaptionStatus: SystemStatusPolicy.Status get() {
+        return when {
+            !available -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.UNKNOWN, "미확인")
+            // Capture startup/shutdown can precede or outlive translator.active.
+            mediaCaption.phase == MediaCapturePhase.STARTING || mediaCaption.phase == MediaCapturePhase.STOPPING -> playbackObservation.status
+            realtimeCaptionActive && mediaCaption.busy -> playbackObservation.status
+            realtimeCaptionActive && glasses.session?.nativePaused == true -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.WAITING, "일시정지")
+            realtimeCaptionActive -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.ACTIVE, "자막 세션 작동 중")
+            mediaTranslation.preparing || offlinePreparing -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.BUSY, "준비 중")
+            mediaCaption.phase == MediaCapturePhase.ERROR -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.ERROR, "최근 재생음 오류")
+            else -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.OFF, "꺼짐")
+        }
+    }
+    val captionWorkspace get() = if (mediaCaption.busy || realtimeCaptionStatus.phase == SystemStatusPolicy.Phase.ERROR) "caption-media-start" else "captions"
+
+    // Existing conservative Home recording guards, paired with the actual
+    // workspace that can resolve them instead of sending every conflict to Memory.
+    val recordingConflictRoute: String? get() = when {
+        recordingActive -> "records"
+        wakeActive || wakePending || nativeWakeAvailable -> "korean-wake"
+        translationActive || captionActive || mediaCaption.busy -> captionWorkspace
+        teleprompter.active != null || teleprompter.busy -> "teleprompter"
+        glasses.navigation.enabled -> "navigation"
+        phoneRunning || computerRunning -> "ai"
+        migration.busy -> "record-migration"
+        mediaTranslation.preparing || offlinePreparing -> "captions"
+        speechPlaying || glasses.session != null || glasses.intent != DisplayIntent.Idle -> "display-controls"
+        else -> null
+    }
+}
 
 internal class AppModel(application: Application) : AndroidViewModel(application) {
     private val context = application
@@ -115,7 +175,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     ) // Application-bound service; the binding and observer are released in onCleared.
     private var bridge: BridgeService? = null
     private var bound = false
-    private var hostVisible = false
+    @Volatile private var hostVisible = false
     fun setHostVisible(visible: Boolean) {
         hostVisible = visible
         if (!visible) stopOfflineTracking()
@@ -228,6 +288,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     var externalHudDraft by mutableStateOf("")
     var externalHudIncoming by mutableStateOf<String?>(null)
     var externalHudOpen by mutableStateOf(false)
+    // A one-shot foreground navigation intention, not persisted work or consent.
+    var aiWorkOpenRequested by mutableStateOf(false)
+    var memorySourceOpenRequested by mutableStateOf<MemoryAttachmentTrace.Source?>(null)
     var externalHudTransfer by mutableStateOf(ExternalHudTransfer())
         private set
     private var externalHudTransferSequence = 0L
@@ -269,11 +332,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     val contentEditorDrafts = ContentEditorDrafts()
     private val formBaseline = mutableMapOf<String, String>()
     val recommendedPending get() = FeatureDefaults.recommendedChanges { config.optString(it) }.isNotEmpty()
-    val recommendedEditable get() = state.available && !state.migration.busy &&
-        !state.conversation.running && !state.conversation.stopping && !state.alwaysOnResumePending &&
-        !state.nativeWakeAvailable && !state.wakeActive && !state.wakePending && !state.translationActive &&
-        !state.phoneRunning && !state.computerRunning && !state.teleprompter.busy && state.teleprompter.active == null &&
-        state.glasses.intent == DisplayIntent.Idle && state.glasses.session == null
+    val recommendedEditable get() = state.available && state.recordingConflictRoute == null
     fun applyRecommendedSettings() = attempt {
         check(recommendedEditable) { "다른 기능을 종료한 후 권장 설정을 적용하세요" }
         val stored = settings.readStored()
@@ -294,6 +353,39 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     var offlineWalkingRoute by mutableStateOf<OfflineWalkingRoute.Route?>(null)
         private set
     private val offlineRouteWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    var kakaoProviderCheckBusy by mutableStateOf(false); private set
+    var kakaoProviderCheckStatus by mutableStateOf("카카오 API 독립 검증 미실행"); private set
+    private var kakaoProviderCheckGeneration = 0L
+    fun resetKakaoProviderCheck() {
+        check(!kakaoProviderCheckBusy)
+        kakaoProviderCheckStatus = "카카오 API 독립 검증 미실행 · 설정 변경"
+    }
+    // Explicit one-call check with the public documented example, not personal GPS.
+    fun checkKakaoProvider() = attempt {
+        check(!kakaoProviderCheckBusy) { "카카오 API 확인 진행 중" }
+        val config = KakaoNativeRouteSettings.read(context)
+        check(config.configured) { "카카오 API 키를 먼저 저장하세요." }
+        val ticket = ++kakaoProviderCheckGeneration
+        kakaoProviderCheckBusy = true
+        kakaoProviderCheckStatus = "공식 예제 좌표로 실제 도보 경로 요청 중"
+        offlineRouteWorker.execute {
+            val result = runCatching {
+                val route = KakaoWalkingRoute.calculate(config.key,
+                    NaverWalkingCourse.Point(37.394776627382875, 127.11119669891646),
+                    "37.4199323570413,127.12629039752096")
+                val preview = runCatching { NativeCourseRaster.preview(route.course) }
+                "카카오 실제 경로 성공 · 좌표 ${route.course.points.size}개 · 안내 ${route.turns.size}개 · PNG 생성 ${if (preview.isSuccess) "성공" else "실패"}"
+            }
+            main.post {
+                if (ticket == kakaoProviderCheckGeneration) {
+                    kakaoProviderCheckBusy = false
+                    kakaoProviderCheckStatus = result.getOrElse {
+                        "카카오 독립 검증 실패 · " + ((it as? KakaoWalkingRoute.Failure)?.message ?: "응답 처리 오류")
+                    }
+                }
+            }
+        }
+    }
     var offlineProgress by mutableStateOf<OfflineRouteProgress.Progress?>(null)
         private set
     var offlineProgressBusy by mutableStateOf(false)
@@ -303,37 +395,17 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         private set
     var offlineLiveMini by mutableStateOf<ByteArray?>(null)
         private set
-    private var offlineNativeSample: OfflineNativeRoute.Sample? = null
-    /** Only a caller with verified canonical wire values may construct a native
-     * producer. The foreground GPS preview does not implicitly start the HUD. */
-    internal fun prepareOfflineNativeRoute(parameters: NativeNavigationStartup.Parameters,
-                                           wire: OfflineNativeRoute.WireMapping): OfflineNativeRoute {
-        val route=checkNotNull(offlineWalkingRoute)
-        check(offlineTracking && hostVisible)
-        val ticket=offlineTrackingGeneration
-        return OfflineNativeRoute(route,parameters,wire) {
-            offlineNativeSample.takeIf {
-                offlineTracking && hostVisible && ticket==offlineTrackingGeneration &&
-                    offlineWalkingRoute===route
-            }
-        }
-    }
     private var offlineWatch: AutoCloseable? = null
-    private var offlineTrackingGeneration=0L
+    @Volatile private var offlineTrackingGeneration=0L
+    private var previewRerouteBudget=0
+    private val previewTerminal=OfflineRouteProgress.TerminalTracker()
+    private var previewAnchor: OfflineRouteProgress.Anchor?=null
+    private var lastPreviewFix=-1L
+    var offlineRerouting by mutableStateOf(false); private set
+    var offlineRerouteStatus by mutableStateOf(""); private set
     private var trackingWorkerBusy=false
     private var latestFix: OfflineRouteProgress.Fix?=null
     private var fixRevision=0L
-    private var lastFixObservedAt=-1L
-    private var lastDeviationAt=-1L
-    private var firstDeviationAt=-1L
-    private var deviationCount=0
-    private var lastRerouteAt=-1L
-    private var autoOfflineReroute=false
-    var offlineRerouting by mutableStateOf(false)
-        private set
-    var offlineRerouteStatus by mutableStateOf("")
-        private set
-    private fun resetDeviation() { deviationCount=0; firstDeviationAt=-1L; lastDeviationAt=-1L }
     private var trackingExpiry: Runnable?=null
     fun stopOfflineTracking() {
         ++offlineTrackingGeneration
@@ -342,16 +414,15 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         offlineTracking=false
         latestFix=null
         ++fixRevision
-        lastFixObservedAt=-1L
-        lastRerouteAt=-1L
-        autoOfflineReroute=false
+        lastPreviewFix=-1L
+        previewRerouteBudget=0
+        previewTerminal.reset()
+        previewAnchor=null
         offlineRerouting=false
         offlineRerouteStatus=""
-        resetDeviation()
         trackingExpiry?.let(main::removeCallbacks)
         trackingExpiry=null
         offlineLiveMini=null
-        offlineNativeSample=null
         offlineProgress=null
     }
     fun startOfflineTracking(autoReroute: Boolean = false) = attempt {
@@ -361,21 +432,23 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         offlineProgress=null
         offlineLiveMini=null
         offlineTracking=true
-        autoOfflineReroute=autoReroute && route.requestedEnd!=null
+        previewRerouteBudget=if(autoReroute && route.provider=="brouter" && route.requestedEnd!=null) 1 else 0
+        previewTerminal.reset()
+        previewAnchor=null
+        lastPreviewFix=-1L
         offlineRerouteStatus=""
-        resetDeviation()
         try {
             offlineWatch=OfflineRouteLocation.watch(context) { fix ->
                 if(ticket==offlineTrackingGeneration && offlineTracking && hostVisible) {
                     if(fix==null) {
                         ++fixRevision
                         latestFix=null
-                        resetDeviation()
+                        previewAnchor=null
+                        previewTerminal.reset()
                         offlineProgress=null
                         offlineLiveMini=null
-                        offlineNativeSample=null
-                    } else if(fix.observedAtMs>lastFixObservedAt) {
-                        lastFixObservedAt=fix.observedAtMs
+                    } else if(fix.observedAtMs>lastPreviewFix) {
+                        lastPreviewFix=fix.observedAtMs
                         latestFix=fix
                         offlineWalkingRoute?.let { processOfflineFix(it,ticket) }
                     }
@@ -390,36 +463,31 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         if(trackingWorkerBusy || !offlineTracking || ticket!=offlineTrackingGeneration) return
         val fix=latestFix ?: return
         val revision=fixRevision
+        val anchor=previewAnchor
         latestFix=null
         trackingWorkerBusy=true
         offlineRouteWorker.execute {
             val result=runCatching {
-                val assessment=OfflineRouteProgress.assess(route,fix,android.os.SystemClock.elapsedRealtime())
-                assessment to assessment.progress?.let {
-                    OfflineNativeRoute.Sample(route,it,fix,
-                        NativeCourseRaster.render(route.course,NativeRasterFrame.View.MINI,fix.point),
-                        NativeCourseRaster.render(route.course,NativeRasterFrame.View.OVERVIEW,fix.point))
-                }
+                val assessment=OfflineRouteProgress.assess(route,fix,android.os.SystemClock.elapsedRealtime(),anchor)
+                assessment to assessment.progress?.let { NativeCourseRaster.render(route.course,NativeRasterFrame.View.MINI,fix.point) }
             }.getOrNull()
             main.post {
                 trackingWorkerBusy=false
                 if(ticket==offlineTrackingGeneration && offlineTracking && hostVisible && offlineWalkingRoute===route) {
                     val age=android.os.SystemClock.elapsedRealtime()-fix.observedAtMs
-                    val fresh=revision==fixRevision && result!=null && age in 0 until NativePhoneGuidance.VALID_FOR_MS
-                    val progress=if(fresh) result?.first?.progress else null
-                    val sample=if(fresh) result?.second else null
-                    if(progress!=null && sample!=null) {
-                        resetDeviation()
-                        offlineRerouteStatus=""
+                    val assessment=result?.first?.takeIf { revision==fixRevision && age in 0 until NativePhoneGuidance.VALID_FOR_MS }
+                    val progress=assessment?.progress
+                    if(progress!=null) {
+                        previewAnchor=assessment.anchor
+                        previewTerminal.observe(assessment,fix.observedAtMs,android.os.SystemClock.elapsedRealtime())
                         offlineProgress=progress
-                        offlineLiveMini=sample.miniPng
-                        offlineNativeSample=sample
+                        offlineLiveMini=result.second
+                        if(!offlineRerouting) offlineRerouteStatus=""
                         trackingExpiry?.let(main::removeCallbacks)
                         val expiry=Runnable {
                             if(ticket==offlineTrackingGeneration && offlineProgress===progress) {
                                 offlineProgress=null
                                 offlineLiveMini=null
-                                offlineNativeSample=null
                             }
                         }
                         trackingExpiry=expiry
@@ -427,21 +495,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                     } else {
                         offlineProgress=null
                         offlineLiveMini=null
-                        offlineNativeSample=null
-                        if(fresh && result?.first?.confidentlyOffRoute==true) {
-                            if(lastDeviationAt<0 || fix.observedAtMs-lastDeviationAt>4_000L) resetDeviation()
-                            if(deviationCount==0) firstDeviationAt=fix.observedAtMs
-                            lastDeviationAt=fix.observedAtMs
-                            deviationCount++
-                            offlineRerouteStatus="경로 이탈 확인 중"
-                            val now=android.os.SystemClock.elapsedRealtime()
-                            if(autoOfflineReroute && deviationCount>=3 && fix.observedAtMs-firstDeviationAt>=2_000L &&
-                                (lastRerouteAt<0 || now-lastRerouteAt>=30_000L)) {
-                                rerouteOffline(route,fix,ticket)
-                            }
-                        } else {
-                            resetDeviation()
-                            offlineRerouteStatus="경로 위 위치를 확인할 수 없음 · 안내 보류"
+                        if(assessment==null) { previewTerminal.reset(); previewAnchor=null }
+                        else {
+                            val terminal=previewTerminal.observe(assessment,fix.observedAtMs,android.os.SystemClock.elapsedRealtime())
+                            offlineRerouteStatus=if(assessment.confidentlyOffRoute) "경로 이탈 확인 중 · 안내 보류"
+                                else "경로 위 위치 미확인 · 안내 보류"
+                            if(terminal==OfflineRouteProgress.Terminal.OFF_ROUTE && previewRerouteBudget>0)
+                                reroutePreview(route,fix,ticket)
                         }
                     }
                 }
@@ -449,34 +509,36 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             }
         }
     }
-    /** Explicitly enabled foreground tracking only. Reuse the same local provider
-     * and original requested destination; never reroute ambiguous GPS fixes. */
-    private fun rerouteOffline(route: OfflineWalkingRoute.Route, fix: OfflineRouteProgress.Fix, ticket: Long) {
+    /** Opt-in, foreground preview only; one replacement per preview session.
+     * Never start a native session, switch provider or extend GPS freshness. */
+    private fun reroutePreview(route: OfflineWalkingRoute.Route, fix: OfflineRouteProgress.Fix, ticket: Long) {
         val end=route.requestedEnd ?: return
-        if(trackingWorkerBusy || !offlineTracking || ticket!=offlineTrackingGeneration) return
-        lastRerouteAt=android.os.SystemClock.elapsedRealtime()
-        resetDeviation()
+        if(route.provider!="brouter" || previewRerouteBudget<=0 || trackingWorkerBusy ||
+            !offlineTracking || !hostVisible || ticket!=offlineTrackingGeneration) return
+        previewRerouteBudget--
+        previewTerminal.reset()
+        previewAnchor=null
         trackingWorkerBusy=true
         offlineRerouting=true
-        offlineRerouteStatus="BRouter 경로 재계산 중"
+        offlineRerouteStatus="BRouter 미리보기 경로 재계산 중"
         offlineRouteWorker.execute {
             val result=runCatching {
+                val age=android.os.SystemClock.elapsedRealtime()-fix.observedAtMs
+                check(ticket==offlineTrackingGeneration && hostVisible && age in 0 until NativePhoneGuidance.VALID_FOR_MS)
                 val updated=OfflineWalkingRoute.calculate(context,fix.point,end)
-                updated to NativeCourseRaster.preview(updated.course)
+                updated to runCatching { NativeCourseRaster.preview(updated.course) }.getOrNull()
             }
             main.post {
                 trackingWorkerBusy=false
                 if(ticket==offlineTrackingGeneration && offlineTracking && hostVisible && offlineWalkingRoute===route) {
                     offlineRerouting=false
                     result.fold({ (updated,preview) ->
-                        offlineNativeSample=null
+                        ++fixRevision
                         offlineWalkingRoute=updated
                         walkingCourse=updated.course
                         walkingCourseRaster=preview
-                        offlineRerouteStatus="새 경로 확보 · 유효한 GPS 위치 대기"
-                    }, {
-                        offlineRerouteStatus="재탐색 실패 · 기존 경로 유지, 안내 보류"
-                    })
+                        offlineRerouteStatus="새 경로 확보 · 실제 GPS 위치 대기"
+                    }, { offlineRerouteStatus="재탐색 실패 · 기존 경로 유지 · 안내 보류" })
                 }
                 if(offlineTracking) offlineWalkingRoute?.let { processOfflineFix(it,offlineTrackingGeneration) }
             }
@@ -537,15 +599,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
     }
     fun calculateOfflineWalkingRoute(startText: String, endText: String) = attempt {
-        calculateOfflineRoute(OfflineWalkingRoute.coordinate(startText),
-            OfflineWalkingRoute.coordinate(endText), false, false)
+        calculateOfflinePreview(OfflineWalkingRoute.coordinate(startText), OfflineWalkingRoute.coordinate(endText), false)
     }
     fun calculateOfflineFromCurrentPosition(endText: String, autoReroute: Boolean) = attempt {
         check(hostVisible) { "앱 화면에서 시작하세요." }
-        calculateOfflineRoute(null, OfflineWalkingRoute.coordinate(endText), true, autoReroute)
+        calculateOfflinePreview(null, OfflineWalkingRoute.coordinate(endText), autoReroute)
     }
-    private fun calculateOfflineRoute(start: NaverWalkingCourse.Point?, end: NaverWalkingCourse.Point,
-                                      beginTracking: Boolean, autoReroute: Boolean) {
+    private fun calculateOfflinePreview(start: NaverWalkingCourse.Point?, end: NaverWalkingCourse.Point, autoReroute: Boolean) {
         check(!walkingCourseBusy) { "경로 계산 또는 파일 가져오기 진행 중입니다." }
         stopOfflineTracking()
         val trackingTicket = offlineTrackingGeneration
@@ -553,29 +613,34 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         walkingCourseBusy = true
         offlineRouteWorker.execute {
             val result = runCatching {
-                val origin = start ?: OfflineRouteLocation.current(context)
-                    ?.takeIf { it.accuracyMeters.isFinite() && it.accuracyMeters in 0.0..25.0 }?.point
-                    ?: error("현재 위치를 확인하지 못했습니다. 정확한 위치 권한과 GPS를 확인하세요.")
+                val origin = start ?: run {
+                    check(hostVisible && trackingTicket==offlineTrackingGeneration) { "현재 위치 요청 취소" }
+                    val fix = checkNotNull(OfflineRouteLocation.current(context)) { "현재 위치 미확인" }
+                    check(hostVisible && trackingTicket==offlineTrackingGeneration) { "현재 위치 요청 취소" }
+                    fix.point
+                }
                 val route = OfflineWalkingRoute.calculate(context, origin, end)
                 route to runCatching { NativeCourseRaster.preview(route.course) }.getOrNull()
             }
             main.post {
                 if (generation == walkingCourseGeneration) {
                     walkingCourseBusy = false
-                    result.fold({ (route, preview) ->
-                        ++offlineProgressGeneration
-                        offlineProgress = null
-                        offlineProgressBusy = false
-                        offlineWalkingRoute = route
-                        walkingCourse = route.course
-                        walkingCourseRaster = preview
-                        if(beginTracking && hostVisible && trackingTicket==offlineTrackingGeneration)
-                            startOfflineTracking(autoReroute)
-                    }, { failure ->
-                        error = if(start==null && failure.message?.startsWith("현재 위치를 확인하지 못했습니다.")==true)
-                            "현재 위치를 확인하지 못했습니다. 정확한 위치 권한과 GPS를 확인하세요."
-                        else "오프라인 경로를 계산하지 못했습니다. BRouter 설치, 지역 데이터, 도보 프로필 및 좌표를 확인하세요."
-                    })
+                    // An exited preview cannot publish a GPS-derived route or start tracking.
+                    if(start!=null || (hostVisible && trackingTicket==offlineTrackingGeneration)) {
+                        result.fold({ (route, preview) ->
+                            ++offlineProgressGeneration
+                            offlineProgress = null
+                            offlineProgressBusy = false
+                            offlineWalkingRoute = route
+                            walkingCourse = route.course
+                            walkingCourseRaster = preview
+                            if(start==null) startOfflineTracking(autoReroute)
+                        }, { failure ->
+                            error = if(failure.message=="현재 위치 미확인")
+                                "현재 위치를 확인하지 못했습니다. 정확한 위치 권한과 GPS를 확인하세요."
+                            else "오프라인 경로를 계산하지 못했습니다. BRouter 설치, 지역 데이터, 도보 프로필 및 좌표를 확인하세요."
+                        })
+                    }
                 }
             }
         }
@@ -623,7 +688,12 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
 
     init {
+        // A silent self-update restarts the process on the new version; settle that request
+        // (and any install session still running) before any screen asks about an update.
+        attempt { AppUpdateInstall.restore(context) }
         attempt { ChatGptSubscription.initialize(context); subscriptionInfo = ChatGptSubscription.status() }
+        // Free-model spend and a 429 cooldown must outlive the process (G1-A2).
+        attempt { SelectedModelTransport.initialize(context) }
         attempt {
             config = settings.read()
             resetFormDrafts()
@@ -642,8 +712,32 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         try {
             action()
         } catch (failure: Exception) {
+            bridge?.diagnosticUiFailure(failure)
             error = failure.message ?: "작업이 완료되지 않았습니다. 다시 시도하세요"
         }
+    }
+
+    fun diagnosticReport(includeDetails: Boolean, includeAi: Boolean): String = buildString {
+        val current = bridge
+        if (current != null) appendLine(current.diagnosticReport(includeDetails, includeAi))
+        else {
+            appendLine("OpenRayneo diagnostic report v1 · service unavailable")
+            appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
+            appendLine("Persisted metadata only; current service state unavailable.")
+            val saved = DiagnosticTrace.readPersisted(context)
+            appendLine("[Labelled link trials]"); appendLine(saved.linkTrials)
+            appendLine(saved.timeline)
+        }
+        if (includeAi) {
+            appendLine("[Optional visible phone and PC AI conversation, retained only]")
+            val mobile = phoneHistory + if (!state.phoneEphemeral && state.phoneQuestion.isNotBlank()) listOf(ChatRecord(state.phoneQuestion, state.phoneAnswer)) else emptyList()
+            val computer = computerHistory + if (state.computerQuestion.isNotBlank()) listOf(ChatRecord(state.computerQuestion, state.computerAnswer)) else emptyList()
+            listOf("phone" to mobile, "computer" to computer).forEach { (source, turns) ->
+                turns.takeLast(30).forEach { turn -> appendLine("source=$source\nQ: ${turn.question.take(4000)}\nA: ${turn.answer.take(6000)}") }
+            }
+        }
+        appendLine("[Kakao independent API check] $kakaoProviderCheckStatus")
+        if (includeDetails) appendLine("Last UI error: $error")
     }
 
     fun service(): BridgeService = checkNotNull(bridge) { "연결 서비스를 준비 중입니다. 잠시 후 다시 시도하세요" }
@@ -670,9 +764,11 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 recordSync = s.recordSync.state,
                 migration = s.migration.state,
                 phoneEphemeral = s.agent.ephemeral,
+                phoneMemoryAttachment = s.agent.memoryAttachmentTrace,
                 chatContinuity = s.chatContinuity.state,
                 chatContinuityError = s.chatContinuity.error,
                 chatContinuityBusy = s.chatContinuityBusy,
+                outboxRecovery = s.agent.harness.recovery,
                 nativeWakeAvailable = s.voiceTransport.nativeActive,
                 nativeWakeObserved = s.voiceTransport.nativeWakeObserved,
                 devices = s.devices.values.toList(),
@@ -680,6 +776,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 navigationEvidence = s.navigation.evidence,
                 navigationSwitchPending = s.navigationSwitchPending,
                 navigationSwitchStatus = s.navigationSwitchStatus,
+                nativeNavigationReadiness = s.nativeNavigationReadiness,
                 nativePresetStatus = s.nativePresetStatus,
                 nativePresetPending = s.nativePresetPending,
                 nativePresetHandoffEnabled = s.nativePresetHandoffEnabled,
@@ -688,7 +785,10 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 nativePresetSyncedRevision = s.nativePresetSyncedRevision,
                 nativeStartTestStatus = s.nativeStartTestStatus,
                 nativeStartTestCanRun = s.nativeStartTestCanRun,
+                nativeRouteCanPrepare = s.nativeRouteCanPrepare,
                 nativeStartTestPending = s.nativeStartTestPending,
+                kakaoCandidateToken = s.kakaoCandidateToken,
+                kakaoCandidates = s.kakaoCandidates,
                 navigationStatus = s.navigation.status,
                 notificationConnected = s.navigation.connected,
                 phoneQuestion = s.agent.question,
@@ -713,7 +813,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 speechPlaying = s.speechOutput.speaking,
                 speechStatus = s.speechOutput.status,
                 mediaCaption = s.mediaCaptionState,
-                mediaAsrStatus = s.translator.status,
+                mediaAsrStatus = listOf(s.translator.status, s.translator.mediaTimingSummary()).filter { it.isNotBlank() }.joinToString("\n"),
                 mediaFinalCount = s.translator.mediaFinalCount,
                 mediaTranslation = s.translator.mediaTranslation.state,
                 translationActive = s.translator.active || s.mediaCaptionState.busy,
@@ -725,6 +825,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 hostVisibilityStatus = s.hostVisibilityStatus,
                 recordingVisibilityStatus = s.recordingVisibilityStatus,
                 capabilityStatus = s.capabilityStatus,
+                automaticKoreanCaptions = s.translator.automaticKoreanCaptions,
                 captionActive = s.translator.active && s.translator.captionOnly && !s.translator.wakeActive && !s.mediaCaptionState.busy,
                 captionStatus = if (s.mediaCaptionState.busy) "미디어 자막 사용 중" else if (s.translator.captionOnly) s.translator.status else "실시간 자막 꺼짐",
                 translationStatus = if (s.translator.captionOnly) "실시간 번역 꺼짐" else s.translator.status,
@@ -771,8 +872,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
 
     fun saveConfig(values: Map<String, String>) = attempt {
         check(!state.migration.busy || !values.containsKey("memoryAutoSummary") || !SummaryDispatchPolicy.autoEnabled(values.getValue("memoryAutoSummary"))) { "기록 이전 중에는 자동 요약을 켤 수 없습니다" }
-        val stored = settings.readStored()
-        val old = settings.effective(stored)
+        val baseline = settings.readStored()
+        val stored = JSONObject(baseline.toString())
+        val old = settings.effective(baseline)
         values.forEach { (key, value) -> stored.put(key, value.trim()) }
         val updated = settings.effective(stored)
         if (values.keys.any { it in setOf("wakePhrases", "wakeSeconds", "wakeFollowSeconds") }) {
@@ -781,7 +883,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 updated.optString("wakeFollowSeconds", "12").toIntOrNull() ?: 0)
             check(!state.wakeActive && !state.wakePending) { "호출을 중지한 후 설정을 변경하세요" }
         }
-        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
+        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", "nativeDualCaptions").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
         values["answerLanguage"]?.let { require(KoreanLanguage.answerOptions.any { option -> option.first == it }) { "지원하는 답변 언어를 선택하세요" } }
         values["memorySuggestOnSend"]?.let { require(it in setOf("true", "false")) }
         values["memorySuggestionDays"]?.let { require(it.toIntOrNull() in AutomaticMemoryPolicy.days) }
@@ -805,12 +907,32 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         if (computerChanged) { updated.remove("codexThread"); stored.remove("codexThread") }
         updated.remove("amapKey"); stored.remove("amapKey")
         updated.remove("amapConsent"); stored.remove("amapConsent")
+        // Validation can consult service state, so keep it outside the settings lock.
+        // Commit just the requested keys against the latest stored document, never a stale
+        // whole snapshot. Refuse a concurrent change to the fields used by validation.
+        val checkedKeys = values.keys.toMutableSet()
+        if (checkedKeys.any { it in setOf("wakePhrases", "wakeSeconds", "wakeFollowSeconds") })
+            checkedKeys.addAll(setOf("wakePhrases", "wakeSeconds", "wakeFollowSeconds"))
+        if (checkedKeys.any { it in setOf(AiModelSelection.KEY, AiModelSelection.PROFILES) })
+            checkedKeys.addAll(setOf(AiModelSelection.KEY, AiModelSelection.PROFILES))
+        if (checkedKeys.any { it in setOf("codexUrl", "codexToken", "codexCwd") })
+            checkedKeys.addAll(setOf("codexUrl", "codexToken", "codexCwd"))
+        val committed = settings.effective(settings.editStored { current ->
+            check(checkedKeys.all { key ->
+                current.has(key) == baseline.has(key) &&
+                    current.opt(key)?.toString() == baseline.opt(key)?.toString()
+            }) { "설정이 다른 작업에서 변경되었습니다 · 다시 열어 확인하세요" }
+            values.forEach { (key, value) -> current.put(key, value.trim()) }
+            if (computerChanged) current.remove("codexThread")
+            current.remove("amapKey"); current.remove("amapConsent")
+        })
+        config = committed
+        // Only clear the old conversation after the configuration change is saved.
         if (mobileChanged) {
             if (bridge != null) service().clearAgent() else ChatContinuityStore.open(context).clear()
         }
-        settings.save(stored)
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
-        if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
+        if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
         if (old.optString("fastRealtimeHints") != updated.optString("fastRealtimeHints")) bridge?.cancelRealtimeStream()
         if (listOf("audioRetention", "asrEngine").any { old.optString(it) != updated.optString(it) }) bridge?.cancelAlwaysOnRecovery()
         if (mobileChanged) phoneHistory = emptyList()
@@ -818,10 +940,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             bridge?.closeCodex()
             computerHistory = emptyList()
         }
-        config = updated
         if (selectionChanged) bridge?.aiModelChanged()
         bridge?.conversations?.configurationChanged()
-        bridge?.let { LocalModels.keepResident(it, updated) }
+        bridge?.let { LocalModels.keepResident(it, committed) }
         resetFormDrafts()
         notice = "설정이 암호화되어 저장됨"
     }
@@ -850,7 +971,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     companion object {
         val configurationKeys = listOf("modelUrl", "modelName", "modelKey", "mobileAgentBackend", "localAgentPort", "codexUrl", "codexCwd", "codexToken",
-            "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel",
+            "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel",
             "speakerThreshold", "voiceRoutingPrompt", "memoryPrompt", "memoryAutoSummary", "answerClearSeconds", "answerMaxChars", "saveMeetingAudio", "audioRetention", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     }
 
@@ -862,7 +983,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             if (mobile) ChatRecord(state.phoneQuestion, state.phoneAnswer)
             else ChatRecord(state.computerQuestion, state.computerAnswer)
         val oldWasEphemeral = state.phoneEphemeral
-        service().submitAnswer(source, text, allowTools = !mobile || executeTask)
+        service().submitAnswer(source, text, allowTools = !mobile || executeTask || !aiLegacy)
         if (mobile) {
             if (old.question.isNotBlank() && !oldWasEphemeral) phoneHistory = (phoneHistory + old).takeLast(30)
             phoneDraft = ""
@@ -872,12 +993,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun sendMemoryQuestion(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String> = emptyMap()): Boolean {
+    fun sendMemoryQuestion(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String>,
+        topicId: String?, consent: MemoryConsentPolicy.Consent): Boolean {
         var submitted = false
         attempt {
             val old = ChatRecord(state.phoneQuestion, state.phoneAnswer)
             val oldWasEphemeral = state.phoneEphemeral
-            service().submitMemoryQuestion(question.trim(), selected, profile)
+            service().submitMemoryQuestion(question.trim(), selected, profile, topicId, consent)
             if (old.question.isNotBlank() && !oldWasEphemeral) phoneHistory = (phoneHistory + old).takeLast(30)
             phoneDraft = ""
             submitted = true
@@ -916,6 +1038,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        ++kakaoProviderCheckGeneration
         clearWalkingCourse()
         cancelSubscription()
         subscriptionWorker.shutdown()

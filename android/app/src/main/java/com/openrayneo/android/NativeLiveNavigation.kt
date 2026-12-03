@@ -3,7 +3,8 @@ package com.openrayneo.android
 
 /** A real route source must supply correlated, fresh navigation and rendered map
  * observations. Notification-only HUD text and place-search coordinates do not
- * satisfy this contract. All calls are serialized on the service main loop. */
+ * satisfy this contract. All mutations are serialized on the service main loop;
+ * only canWrite reads the published write ticket from the transport worker. */
 internal class NativeLiveNavigation(
     val session: NativeNavigationStartup.Session,
     val route: Route
@@ -12,22 +13,33 @@ internal class NativeLiveNavigation(
         val parameters: NativeNavigationStartup.Parameters
         val generation: Long
         val token: String
+        /** Non-null only when the authorized full route producer has bound this
+         * route to that actual NAVER walking notification. A notification alone
+         * cannot construct a Route or supply its identity or map. */
+        val naverWalkNotificationKey: String? get() = null
         /** Latest real observation for this route; null if not available. */
         fun observation(): Observation?
+        /** Terminal source failure after real observations, not a guess from missing GPS. */
+        val failureReason: String? get() = null
         fun close()
     }
     class Observation(val guidance: NativePhoneGuidance.Snapshot,
                       val miniPng: ByteArray?, val overviewPng: ByteArray?)
-    class Write(val packet: ByteArray, val raster: NativeRasterTransfer.Write? = null)
+    class Write(val packet: ByteArray, val observedAtMs: Long,
+                val raster: NativeRasterTransfer.Write? = null)
     private var lastGuidance = -1L
     private var lastMapAt = -1L
     private var lastView = -1L
-    private var inFlight: Write? = null
+    @Volatile private var inFlight: Write? = null
     private var deadline = 0L
-    private var closed = false
+    @Volatile private var closed = false
     private var lastFreshAt = -1L
     private var arrivalSent = false
-    var failure: String? = null
+    private var preferRaster = false
+    /** A07: a route-registering guidance frame completed its socket write on this session. */
+    var guidanceWriteCompleted = false
+        private set
+    @Volatile var failure: String? = null
         private set
 
     /** Returns at most one packet, never renews an old observation's TTL. */
@@ -41,36 +53,73 @@ internal class NativeLiveNavigation(
             if (now >= deadline) failure = "순정 내비 전송 시간 초과"
             return null
         }
+        route.failureReason?.let { failure = it; return null }
         if (session.rasterState == NativeRasterTransfer.State.FAILED) {
             failure = "순정 지도 전송 거부 또는 시간 초과"
             return null
         }
         if (arrivalSent) return null
-        val guidance = observation?.guidance
-        val write = if (guidance != null && guidance.observedAtMs > lastGuidance) {
+        // Do not start or continue transmitting stale pixels after the live
+        // source expires. A partially transmitted expired frame is not reused.
+        // A fresh terminal observation does not send stale image data.
+        // Let it finish the route even when an older partial image expired.
+        val freshArrival = observation?.guidance?.let {
+            it.arrival && it.observedAtMs > lastGuidance
+        } == true
+        if (!freshArrival && session.rasterState == NativeRasterTransfer.State.SENDING &&
+            (lastMapAt < 0 || now - lastMapAt >= NativePhoneGuidance.VALID_FOR_MS)) {
+            failure = "순정 지도 원본 갱신 중단"
+            return null
+        }
+        if (observation == null) return null
+        val guidance = observation.guidance
+        val newGuidance = guidance.observedAtMs > lastGuidance
+        fun guidanceWrite(): Write {
             val packet = session.guidanceFrame(sequence, route.generation, route.token, guidance, now)
             lastGuidance = guidance.observedAtMs
             arrivalSent = guidance.arrival
-            Write(packet)
-        } else {
+            preferRaster = true
+            return Write(packet, guidance.observedAtMs)
+        }
+        fun rasterWrite(): Write? {
             val view = session.rasterView
-            if (view != null && observation != null &&
-                (view.generation != lastView || observation.guidance.observedAtMs > lastMapAt)) {
+            if (view != null && (view.generation != lastView || guidance.observedAtMs > lastMapAt)) {
                 val png = if (view.view == NativeRasterFrame.View.MINI) observation.miniPng else observation.overviewPng
                 if (png != null && session.submitRaster(view, png)) {
                     lastView = view.generation
-                    lastMapAt = observation.guidance.observedAtMs
+                    lastMapAt = guidance.observedAtMs
                 }
             }
-            session.nextRasterWrite(sequence, now)?.let { Write(it.packet, it) }
+            return session.nextRasterWrite(sequence, now)?.let {
+                preferRaster = false
+                // A fragment belongs to the observation used to render this PNG,
+                // not the newer GPS sample that happens to be available now.
+                Write(it.packet, if (it.statusQuery) guidance.observedAtMs else lastMapAt, it)
+            }
+        }
+        // First guidance registers the route; arrival must not wait behind
+        // image fragments. Afterwards alternate when both are available so
+        // a continuously updating provider cannot starve requested map frames.
+        val write = when {
+            newGuidance && (lastGuidance < 0 || guidance.arrival || !preferRaster) -> guidanceWrite()
+            else -> rasterWrite() ?: if (newGuidance) guidanceWrite() else null
         }
         if (write != null) { inFlight = write; deadline = now + 5_000L }
         return write
     }
+    /** Check immediately before the actual SPP socket submission. Never
+     * refresh a queued packet's TTL or send a previous route after close. */
+    fun canWrite(write: Write, now: Long): Boolean =
+        !closed && failure == null && inFlight === write && write.observedAtMs >= 0L &&
+            now >= write.observedAtMs && now - write.observedAtMs < NativePhoneGuidance.VALID_FOR_MS
+
     fun written(write: Write, success: Boolean, now: Long) {
         if (closed || inFlight !== write) return
         inFlight = null
         write.raster?.let { session.rasterWritten(it, success, now) }
+        // A raster view/PNG write is display traffic, not the route registration a guidance
+        // frame performs; only the latter counts as guidance evidence (A07).
+        if (success && write.raster == null) guidanceWriteCompleted = true
         if (!success) failure = "순정 내비 전송 실패"
     }
     val arrived get() = arrivalSent && inFlight == null && failure == null
