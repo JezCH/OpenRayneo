@@ -25,6 +25,12 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         val startedAt: Long = 0L, val firstPacketAt: Long = 0L, val firstPcmAt: Long = 0L,
         val lastPacketAt: Long = 0L, val maxPacketGapMs: Long = 0L,
     ) {
+        /** Stable milestones, suitable for bounded diagnostic exports; no speech or device identifiers. */
+        fun diagnosticTiming(): String {
+            val receive = if (startedAt > 0L && firstPacketAt >= startedAt) firstPacketAt - startedAt else -1L
+            val decode = if (firstPacketAt > 0L && firstPcmAt >= firstPacketAt) firstPcmAt - firstPacketAt else -1L
+            return "startToPacketMs=$receive packetToPcmMs=$decode maxPacketGapMs=${if (receivedPackets > 1L) maxPacketGapMs else -1L}"
+        }
         fun timingSummary(): String {
             if (startedAt == 0L) return "현재 디코더 측정 없음"
             val receive = if (firstPacketAt >= startedAt) "${firstPacketAt - startedAt}ms" else "대기"
