@@ -21,13 +21,36 @@ internal object DirectMediaModel {
     @Volatile private var activeCall: okhttp3.Call? = null
     fun cancelDownload() { activeCall?.cancel() }
 
+    private fun verified(file: File, cancelled: () -> Boolean): Boolean {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var bytes = 0L
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                check(!cancelled()) { "번역 모델 검증 취소" }
+                val count = input.read(buffer)
+                if (count < 0) break
+                bytes += count
+                if (bytes > BYTES) return false
+                digest.update(buffer, 0, count)
+            }
+        }
+        check(!cancelled()) { "번역 모델 검증 취소" }
+        val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return bytes == BYTES && file.length() == BYTES && hash == SHA256
+    }
+
     fun prepare(context: Context, cancelled: () -> Boolean,
                 progress: (LocalMediaTranslationPhase, Long, Long) -> Unit): String {
         check(BuildConfig.DIRECT_MT_ENABLED) { "직접 번역 네이티브 빌드가 필요합니다" }
         val folder = File(context.noBackupFilesDir, "direct-mt/$REVISION")
         check(folder.isDirectory || folder.mkdirs()) { "번역 모델 폴더 생성 실패" }
         val target = File(folder, NAME)
-        if (target.isFile && target.length() == BYTES) return target.absolutePath
+        // Size alone is not an integrity check: a damaged same-length cache
+        // must never enter the native runtime. Keep the old file until a new
+        // complete, verified private cache is ready for atomic replacement.
+        if (target.isFile && target.length() == BYTES && verified(target, cancelled))
+            return target.absolutePath
         check(!cancelled()) { "번역 모델 준비 취소" }
         if (folder.usableSpace < BYTES + 64L * 1024 * 1024) throw IOException("번역 모델 저장공간 부족")
         val partial = File(folder, "$NAME.part")
