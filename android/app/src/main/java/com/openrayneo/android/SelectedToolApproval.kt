@@ -33,7 +33,12 @@ internal object SelectedToolApproval {
                 // SelectedModelToolTransport.decode; do not invent a place or provider.
                 val request = NativeDirectNavigationPolicy.decode(
                     JSONObject().put("route", "native_navigation").put("destination", args.optString("destination")).toString(), question)
-                request != null && !request.naverRequested && !q.contains("카카오")
+                // Broad model proposals retain the normal review path. The
+                // no-review exception requires the whole parsed current destination,
+                // not an arbitrary substring of a longer place or request.
+                val intent = NavigationIntentPolicy.parse(question)
+                request != null && !request.naverRequested && !q.contains("카카오") &&
+                    intent.startRequest && intent.destination?.let { compact(it) == compact(request.destination) } == true
             }
             else -> false
         }
