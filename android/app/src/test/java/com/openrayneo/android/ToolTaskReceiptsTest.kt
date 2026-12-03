@@ -149,6 +149,16 @@ class ToolTaskReceiptsTest {
         assertEquals(TaskReceiptBook.Screen.COMPLETED, receipts.row(requestId)!!.screen)
         assertEquals(TaskReceiptBook.Verification.UNKNOWN,
             ToolTaskReceipts.verificationOf(JSONObject().put("readBack", JSONObject())))
+        assertEquals(TaskReceiptBook.Verification.UNKNOWN,
+            ToolTaskReceipts.verificationOf(JSONObject().put("readBack", "true").put("persisted", true)))
+        assertEquals(TaskReceiptBook.Verification.UNKNOWN,
+            ToolTaskReceipts.verificationOf(JSONObject().put("persisted", "true")))
+        assertEquals(TaskReceiptBook.Verification.UNKNOWN,
+            ToolTaskReceipts.verificationOf(JSONObject().put("started", "true")))
+        assertEquals(TaskReceiptBook.Verification.UNKNOWN,
+            ToolTaskReceipts.verificationOf(JSONObject().put("started", true).put("pending", "false")))
+        assertEquals(TaskReceiptBook.Verification.UNKNOWN,
+            ToolTaskReceipts.verificationOf(JSONObject().put("queued", true)))
     }
 
     @Test fun aStartThatIsStillPendingIsUnknownAndAStartThatHappenedIsVerified() {
@@ -175,7 +185,8 @@ class ToolTaskReceiptsTest {
     }
 
     @Test fun aRefusedNotificationIsAFailedDeliveryAndSaysSo() {
-        val receipts = runner()
+        val store = MemoryStore()
+        val receipts = runner(store)
         receipts.admit("req-notify-00001", ToolTaskReceipts.Channel.EXTERNAL_AGENT, "show_notification",
             JSONObject().put("title", "t").put("body", "b"), now + 40_000)
         receipts.started("req-notify-00001")
@@ -184,6 +195,13 @@ class ToolTaskReceiptsTest {
         assertEquals(TaskReceiptBook.Screen.COMPLETED, row.screen)
         assertEquals(TaskReceiptBook.Delivery.FAILED, row.delivery)
         assertEquals("기기로 전송되지 않았습니다", row.detail)
+        assertTrue(row.needsAttention)
+        // Reading the HTTP receipt is not evidence that the glasses received the notification.
+        assertEquals(TaskReceiptBook.Delivery.FAILED, receipts.noteDelivered("req-notify-00001")!!.delivery)
+        val restored = runner(store).row("req-notify-00001")!!
+        assertEquals(TaskReceiptBook.Delivery.FAILED, restored.delivery)
+        assertTrue(restored.needsAttention)
+        assertEquals("기기로 전송되지 않았습니다", restored.detail)
     }
 
     @Test fun aFailedApprovedCallIsUnknownBecauseItMayHaveReachedTheDevice() {

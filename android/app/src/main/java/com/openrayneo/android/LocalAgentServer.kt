@@ -63,21 +63,29 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val live = tasks.values.filter { it.approval && it.phase != "awaiting_approval" }
             .map { task ->
                 val result = task.result
+                val verification = ToolTaskReceipts.verificationOf(result)
+                val delivery = ToolTaskReceipts.deliveryOf(result)
                 val status = when {
                     task.phase == "executing" -> "실행 중"
                     task.phase == "not_executed" -> "미실행"
                     task.phase == "outcome_unknown" -> "결과 미확인"
-                    result?.optBoolean("duplicate") == true -> "중복 요청 · 재조회 필요"
-                    result?.optBoolean("readBack") == true -> "기기 재조회 확인"
-                    result?.optBoolean("persisted") == true -> "로컬 저장 확인"
-                    result?.has("readBack") == true -> "기기 결과 미확인"
-                    result?.has("queued") == true -> if (result.optBoolean("queued")) "전송 대기열 등록 · 표시 미확인" else "전송 안 됨"
+                    task.phase == "failed" -> "실패"
+                    result?.opt("duplicate") == true -> "중복 요청 · 재조회 필요"
+                    delivery == TaskReceiptBook.Delivery.FAILED -> "전송 안 됨"
+                    verification == TaskReceiptBook.Verification.VERIFIED -> when {
+                        result?.has("readBack") == true -> "기기 재조회 확인"
+                        result?.opt("persisted") == true -> "로컬 저장 확인"
+                        else -> "효과 확인"
+                    }
+                    verification == TaskReceiptBook.Verification.FAILED -> "효과 실패"
+                    result?.opt("queued") == true -> "전송 대기열 등록 · 표시 미확인"
+                    verification == TaskReceiptBook.Verification.UNKNOWN -> "기기 결과 미확인"
                     else -> "도구 응답 반환 · 결과 별도 확인"
                 }
                 val cancel = AiWorkQueuePolicy.canCancel(task.approval, task.state == "running", task.phase == "executing")
-                val attention = task.phase == "outcome_unknown" || result?.optBoolean("duplicate") == true ||
-                    (result?.has("readBack") == true && !result.optBoolean("readBack")) ||
-                    (result?.has("queued") == true && !result.optBoolean("queued"))
+                val attention = task.phase == "outcome_unknown" || result?.opt("duplicate") == true ||
+                    verification == TaskReceiptBook.Verification.UNKNOWN || verification == TaskReceiptBook.Verification.FAILED ||
+                    delivery == TaskReceiptBook.Delivery.FAILED
                 Receipt(task.id, task.name, status, if (task.phase == "outcome_unknown") "이미 실행된 변경이 있을 수 있습니다. 재조회하세요." else "", task.createdAt,
                     when { cancel -> AiWorkQueuePolicy.Kind.ACTIVE; attention -> AiWorkQueuePolicy.Kind.ATTENTION; else -> AiWorkQueuePolicy.Kind.HISTORY }, cancel)
             }

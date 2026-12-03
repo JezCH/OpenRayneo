@@ -47,7 +47,7 @@ internal class ToolTaskReceipts(
         val verification: TaskReceiptBook.Verification = TaskReceiptBook.Verification.NOT_CHECKED
     ) {
         val needsAttention: Boolean get() = verification == TaskReceiptBook.Verification.UNKNOWN ||
-            delivery == TaskReceiptBook.Delivery.FAILED
+            verification == TaskReceiptBook.Verification.FAILED || delivery == TaskReceiptBook.Delivery.FAILED
 
         /** Fixed guidance per screen word: never a copied server message. */
         val detail: String get() = when (screen) {
@@ -157,13 +157,13 @@ internal class ToolTaskReceipts(
      *
      * A tool that answered was [TaskReceiptBook.Delivery.ACCEPTED] (accepted for delivery to the
      * caller), which is not the same as the caller having it; that state settles here too. A
-     * delivery the device refused ([TaskReceiptBook.Delivery.FAILED]) still learns that the receipt
-     * was read back, so it settles as well; the refusal itself stays in the verification axis.
+     * delivery the device refused ([TaskReceiptBook.Delivery.FAILED]) remains refused. Returning
+     * that receipt over HTTP is not a successful device delivery; do not erase that evidence.
      */
     fun noteDelivered(id: String): Row? {
         val current = book.receipt(id) ?: return null
-        if (current.delivery != TaskReceiptBook.Delivery.DELIVERED &&
-            current.delivery != TaskReceiptBook.Delivery.EXPIRED)
+        if (current.delivery == TaskReceiptBook.Delivery.PENDING ||
+            current.delivery == TaskReceiptBook.Delivery.ACCEPTED)
             book.transition(id, delivery = TaskReceiptBook.Delivery.DELIVERED)
         return row(book.receipt(id) ?: current)
     }
@@ -222,16 +222,22 @@ internal class ToolTaskReceipts(
          */
         fun verificationOf(result: JSONObject?): TaskReceiptBook.Verification? = when {
             result == null -> null
+            result.has("queued") && result.opt("queued") != true ->
+                TaskReceiptBook.Verification.UNKNOWN
             result.has("readBack") ->
-                if (result.optBoolean("readBack")) TaskReceiptBook.Verification.VERIFIED
+                if (result.opt("readBack") == true) TaskReceiptBook.Verification.VERIFIED
                 else TaskReceiptBook.Verification.UNKNOWN
-            result.optBoolean("persisted") -> TaskReceiptBook.Verification.VERIFIED
+            result.has("persisted") ->
+                if (result.opt("persisted") == true) TaskReceiptBook.Verification.VERIFIED
+                else TaskReceiptBook.Verification.UNKNOWN
             result.has("started") -> when {
-                !result.optBoolean("started") && result.optBoolean("pending") -> TaskReceiptBook.Verification.UNKNOWN
-                result.optBoolean("started") && result.optBoolean("pending") -> TaskReceiptBook.Verification.UNKNOWN
-                result.optBoolean("started") -> TaskReceiptBook.Verification.VERIFIED
-                else -> TaskReceiptBook.Verification.FAILED
+                result.has("pending") && result.opt("pending") != false -> TaskReceiptBook.Verification.UNKNOWN
+                result.opt("started") == true -> TaskReceiptBook.Verification.VERIFIED
+                result.opt("started") == false -> TaskReceiptBook.Verification.FAILED
+                else -> TaskReceiptBook.Verification.UNKNOWN
             }
+            // Queue acceptance is not a device readback or proof of display.
+            result.has("queued") -> TaskReceiptBook.Verification.UNKNOWN
             else -> null
         }
 
@@ -242,9 +248,7 @@ internal class ToolTaskReceipts(
          */
         fun deliveryOf(result: JSONObject?): TaskReceiptBook.Delivery? = when {
             result == null -> null
-            result.has("queued") ->
-                if (result.optBoolean("queued")) TaskReceiptBook.Delivery.ACCEPTED
-                else TaskReceiptBook.Delivery.FAILED
+            result.opt("queued") == false -> TaskReceiptBook.Delivery.FAILED
             else -> TaskReceiptBook.Delivery.ACCEPTED
         }
     }
