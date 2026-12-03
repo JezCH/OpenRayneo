@@ -7,7 +7,7 @@ import java.util.UUID
 
 /** Native assistant and LifeLog wire ownership. No account login or official cloud relay. */
 internal class GlassesVoiceTransport(
-    private val write: (ByteArray, (Result<Unit>) -> Unit) -> Unit,
+    private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
     private val wake: () -> Unit, private val beginRound: () -> Unit,
     private val endRound: (Boolean) -> Unit, private val audio: (ByteArray) -> Unit,
     /** Per-frame speech flags (vpuMask | vadMask) of an always-on batch, delivered before its audio. */
@@ -23,6 +23,9 @@ internal class GlassesVoiceTransport(
     // Real type-1 frames only. Follow-up turns and local software wake do not
     // masquerade as a firmware wake. This is evidence for the current link.
     var nativeWakeObserved = false; private set
+    // Native assistant controls have no wake identity on several wire types.
+    // Retire the local ticket at a real turn boundary before queued bytes leave SPP.
+    private val nativeWrites = DisplayWriteFence()
     private var nativeCode = 0
     private var sequence = 0x7100
     private var lifeTask: String? = null
@@ -60,7 +63,12 @@ internal class GlassesVoiceTransport(
     }
     fun stop() {
         val previous = source; source = null; lifeTask = null
-        if (previous == ConversationSource.NATIVE) send(0x0d, 2, JSONObject().put("rc", 2))
+        if (previous == ConversationSource.NATIVE) {
+            nativeWrites.invalidateSession()
+            // A real type8 already ended the peer page. Do not enqueue a
+            // capture-stop command after that terminal event.
+            if (nativeActive) send(0x0d, 2, JSONObject().put("rc", 2))
+        }
         if (previous == ConversationSource.ALWAYS_ON) send(0x0f, 20, JSONObject().put("cmd", "life_log_switch")
             .put("payload", JSONObject().put("value", 0).put("mode", 0).put("data", "")))
     }
@@ -69,10 +77,11 @@ internal class GlassesVoiceTransport(
      * Do not send an unsolicited stop or alter the physical connection. */
     fun declineUnownedWake() {
         if (source != null) return
+        nativeWrites.invalidateSession()
         resetNavigationExit()
         nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null
     }
-    fun disconnected() { resetNavigationExit(); source = null; nativeActive = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null }
+    fun disconnected() { nativeWrites.invalidateSession(); resetNavigationExit(); source = null; nativeActive = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null }
     fun receive(frame: ProtocolCodec.Frame) {
         if (frame.protocol == 0x0f) {
             val message = ProtocolCodec.message(frame.payload); val body = message.json?.let(::JSONObject) ?: return
@@ -91,6 +100,7 @@ internal class GlassesVoiceTransport(
             1 -> {
                 val code = body.optInt("rc")
                 if (code !in 1..6) { trace("지원되지 않는 안경 깨우기 이벤트 rc=$code"); return }
+                nativeWrites.invalidateSession()
                 resetNavigationExit()
                 nativeWakeObserved = true
                 nativeActive = true; nativeCode = code; wakeId = UUID.randomUUID().toString()
@@ -100,7 +110,7 @@ internal class GlassesVoiceTransport(
             3 -> if (source == ConversationSource.NATIVE && !navigationExit.owns(wakeId) &&
                 NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply))
                 message.audio?.let(audio)
-            8 -> { resetNavigationExit(); nativeActive = false; if (source == ConversationSource.NATIVE) endRound(true) }
+            8 -> { nativeWrites.invalidateSession(); resetNavigationExit(); nativeActive = false; if (source == ConversationSource.NATIVE) endRound(true) }
             11 -> {
                 if (navigationExit.sent(wakeId)) return // await real type 8 even if route was canceled
                 if (navigationExit.owns(wakeId) && nativeActive && navigationExitAllowed?.invoke() == true) {
@@ -110,6 +120,7 @@ internal class GlassesVoiceTransport(
                 }
                 if (navigationExit.owns(wakeId)) resetNavigationExit()
                 if (NativeAnswerTurnPolicy.advance(nativeActive, lastReply, advancedReply, body.optString("sid"))) {
+                    nativeWrites.invalidateSession()
                     advancedReply = lastReply
                     wakeId = UUID.randomUUID().toString()
                     finalSent = null
@@ -143,6 +154,7 @@ internal class GlassesVoiceTransport(
     fun asr(text: String, expectedWake: String) {
         if (text.isBlank() || !nativeActive || wakeId != expectedWake || navigationExit.owns(expectedWake) || finalSent == expectedWake) return
         if (!NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply)) return
+        nativeWrites.invalidateContent()
         finalSent = expectedWake
         send(0x0d, 4, JSONObject().put("rc", 1))
         send(0x0d, 5, JSONObject().put("text", text).put("final", true))
@@ -176,6 +188,8 @@ internal class GlassesVoiceTransport(
                 }
             }
         }
+        // A queued live hypothesis must not follow a final answer.
+        nativeWrites.invalidateContent()
         // Exactly as upstream: close capture before presenting the answer.
         sendReply(2, JSONObject().put("rc", 2))
         val body = JSONObject().put("sub", "workflow").put("vendor", "OpenRayneo").put("uuid", client)
@@ -188,13 +202,22 @@ internal class GlassesVoiceTransport(
     }
     private fun send(protocol: Int, type: Int, body: JSONObject, completed: ((Boolean) -> Unit)? = null) {
         val control = !(protocol == 0x0d && type == 5 && !body.optBoolean("final"))
+        // Scope this change to native assistant messages only. LifeLog switch
+        // and round controls retain their existing delivery/stop contract.
+        val current = if (protocol == 0x0d && type in setOf(2, 4, 5, 7, 9, 12, 32))
+            nativeWrites.ticket(content = !control) else { { true } }
         val meta = "0x${protocol.toString(16)} type=$type rc=${body.optInt("rc", -1)}"
         if (control) { trace("음성 이벤트 송신 $meta"); diagnostic("tx $meta") }
-        try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, body.toString())) { result ->
+        try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, body.toString()), current) { result ->
+            if (!current()) {
+                if (control) diagnostic("write $meta superseded")
+                return@write
+            }
             if (control) diagnostic("write $meta success=${result.isSuccess}")
             completed?.invoke(result.isSuccess)
             result.onFailure { failure("안경 음성 제어 전송 실패: ${it.message}") }
         } } catch (error: Exception) {
+            if (!current()) return
             diagnostic("write $meta failed")
             completed?.invoke(false)
             failure("안경 음성 제어 전송 실패: ${error.message}")
