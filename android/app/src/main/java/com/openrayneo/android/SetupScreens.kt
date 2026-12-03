@@ -112,7 +112,7 @@ internal fun OnboardingScreen(
                 2 -> {
                     OpticalPanel {
                         Text(if (model.state.conversation.modelReady) "음성 인식 준비됨" else "음성 인식 설정 필요", style = MaterialTheme.typography.titleMedium)
-                        Note("한국어·다국어 음성 모델이 내장되어 별도 다운로드가 필요하지 않습니다. 처음 사용할 때 앱이 준비합니다.")
+                        Note("음성 모델 내장 · 추가 다운로드 불필요")
                         if (!model.state.conversation.modelReady)
                             ToolOutlinedButton(onClick = { configure("voice-asr") }, modifier = Modifier.fillMaxWidth()) { Text("음성 상태 확인") }
                         Note("원본 음성 보존 및 AI 전송 범위는 음성·기억 설정에서 확인할 수 있습니다.")
@@ -173,7 +173,6 @@ internal fun OnboardingScreen(
                                 Text("상태 알림 허용")
                             }
                         }
-                    Note("'설정 → 사용 안내 다시 보기'에서 언제든 여기로 돌아올 수 있습니다.")
                 }
             }
         }
@@ -549,7 +548,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                 s.glasses.link.phase == LinkPhase.BLE_ONLY -> Note("일부 통신만 연결되었습니다. 연결을 반환하고 일반 안경 연결로 다시 시도하세요.")
                 ready -> Note("통신이 연결되었습니다. 표시나 음성 문제가 있으면 아래 기능 확인에서 시험하세요.")
                 else -> {
-                    Note("안경을 깨운 뒤 가까이에 두고 검색하세요. 다른 앱이 안경을 사용 중이면 연결 상태를 먼저 확인하세요.")
+                    Note("안경을 깨워 가까이 두세요. 다른 앱의 연결을 확인하세요.")
                     ToolButton(onClick = actions.scan, modifier = Modifier.fillMaxWidth()) { Text("안경 다시 찾기") }
                     s.devices.forEach { device ->
                         ToolOutlinedButton(onClick = { model.connect(device, false) },

@@ -90,7 +90,7 @@ internal fun RecordMigrationScreen(model: AppModel) {
                 supportingText = { Text(if (token.isNotBlank() && !validCredential)
                     "전용 토큰을 다시 복사하세요. 공백 없는 ASCII 문자 16~256자가 필요합니다."
                     else "기존 앱에서 복사한 전용 토큰을 붙여넣으세요.") })
-            Note("토큰은 이번 이전 과정에만 사용하며 설정이나 파일에 저장하지 않습니다.")
+            Note("토큰은 이전에만 사용하며 저장하지 않습니다.")
             ToolButton(onClick = {
                 val p = validPort ?: return@ToolButton
                 model.attempt { model.service().previewMigration(p, credential) }
@@ -106,7 +106,7 @@ internal fun RecordMigrationScreen(model: AppModel) {
             Note(state.status)
             if (state.busy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Note("완료·실패 수는 실제 처리 결과입니다. 전체 진행률은 확인되지 않습니다.")
+                Note("전체 진행률 미확인")
             }
             if (state.prepared || state.busy || state.records > 0 || state.people > 0) {
                 OpticalQuickPair(first = { modifier ->
