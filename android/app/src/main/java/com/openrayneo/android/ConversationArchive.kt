@@ -6,6 +6,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 
+/** A missing/unusable archive key is not evidence of damaged ciphertext. */
+internal class ArchiveKeyUnavailableException(cause: Throwable? = null) :
+    IOException("기존 기록 암호화 키를 확인할 수 없습니다 · 원본 파일 보존", cause)
+
 /**
  * What happened to the encrypted archive while it was opened.
  *
@@ -58,6 +62,10 @@ internal class ConversationArchive(
         val sessions = sessionNames()
         val firstPeople = readOutcome("people", parsePeople)
         val firstRecords = sessions.map { it to readOutcome(it, parseRecord) }
+        // A definite key lookup failure applies even to a single record or
+        // people-only archive. Do not move or promote any unread ciphertext.
+        if (firstPeople is ReadOutcome.KeyUnavailable || firstRecords.any { it.second is ReadOutcome.KeyUnavailable })
+            return Loaded(null, emptyList(), ConversationRecovery(keyUnavailable = true, quarantined = keptAside()))
         val damagedRecords = firstRecords.count { it.second is ReadOutcome.Damaged }
         // The same key and the same writer produced people and every session, so a uniform failure
         // across more than one record points at the key, not at those files.
@@ -80,7 +88,7 @@ internal class ConversationArchive(
                            recovered: MutableList<String>, unreadable: MutableList<String>): T? = when (first) {
         is ReadOutcome.Ok -> first.value
         ReadOutcome.Absent -> null
-        is ReadOutcome.Retry -> { unreadable += name; null }
+        is ReadOutcome.Retry, ReadOutcome.KeyUnavailable -> { unreadable += name; null }
         is ReadOutcome.Damaged -> {
             // Keep the damaged bytes first, then let the previous save stand in for them.
             if (!setAside(name)) { unreadable += name; null }
@@ -101,13 +109,15 @@ internal class ConversationArchive(
             exists(name) -> ReadOutcome.Retry("파일을 읽지 못함")
             else -> ReadOutcome.Absent
         }
-    } catch (error: IOException) { ReadOutcome.Retry(reason(error)) }
+    } catch (_: ArchiveKeyUnavailableException) { ReadOutcome.KeyUnavailable }
+    catch (error: IOException) { ReadOutcome.Retry(reason(error)) }
     catch (error: Exception) { ReadOutcome.Damaged(reason(error)) }
 
     private fun reason(error: Exception) = error.message ?: error.javaClass.simpleName
 
     private fun sessionNames(): List<String> = folder.listFiles().orEmpty().map { it.name }
-        .filter { it.startsWith("session-") && it.endsWith(SUFFIX) }.map { it.removeSuffix(SUFFIX) }.sorted()
+        .filter { it.startsWith("session-") && (it.endsWith(SUFFIX) || it.endsWith(SUFFIX + BACKUP)) }
+        .map { it.removeSuffix(BACKUP).removeSuffix(SUFFIX) }.distinct().sorted()
 
     private fun exists(name: String) = file(name).exists() || backup(name).exists()
 
@@ -153,6 +163,7 @@ internal class ConversationArchive(
         class Ok<T>(val value: T) : ReadOutcome<T>
         class Damaged(val reason: String) : ReadOutcome<Nothing>
         class Retry(val reason: String) : ReadOutcome<Nothing>
+        object KeyUnavailable : ReadOutcome<Nothing>
         object Absent : ReadOutcome<Nothing>
     }
 
