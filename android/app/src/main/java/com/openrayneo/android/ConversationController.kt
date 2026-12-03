@@ -559,7 +559,7 @@ internal class ConversationController(private val context: Context, private val 
         closing = true; publish(state.copy(stopping = true, status = if (transcriptOnly) "기기 내장 전사 마무리 중…" else "모든 채널을 저장하고 채널별 전사 마무리를 기다리는 중…"))
         val token = generation
         val source = state.source
-        if (!state.reprocessing) main.post { if (token == generation && closing) capture(source, false) }
+        if (!state.reprocessing) main.post { if (token == generation) capture(source, false) }
         // The worker initialization task was enqueued before stop acquired this
         // monitor. For an immediate stop, defer the writer barrier until that task
         // has initialized this generation instead of reading the previous record.
@@ -615,8 +615,9 @@ internal class ConversationController(private val context: Context, private val 
             main.post { if (contextGeneration == agentContextGeneration) request(voice) }
         }
         stopWriterReady = false
-        replaying = false; pendingSentences.clear(); pendingAgent.clear(); resetNativeRecognition(); dispatching = false; engines.values.forEach { it.reset() }; manualSpeakers.clear(); closing = false
+        replaying = false; pendingSentences.clear(); pendingAgent.clear(); resetNativeRecognition(); dispatching = false; engines.values.forEach { it.reset() }; manualSpeakers.clear()
         publish(state.copy(running = false, stopping = false, reprocessing = false, liveTranscriptOnly = false, segments = finished?.segments.orEmpty(), activeRecord = null, records = repository.records, status = finalMessage))
+        closing = false
         if (finished != null && finished.mode != ConversationMode.ENROLL && !finished.processingPending && finished.segments.isNotEmpty()) { enqueueSummary(finished.id, "record_end"); scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON) }
         val continuation = stopAfter; stopAfter = null; main.post { if (continuation != null) continuation() else stopped() }
     }
