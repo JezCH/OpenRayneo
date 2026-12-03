@@ -185,6 +185,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             automaticContext = automaticContext, memoryAllowed = memoryAllowed, direct = useDirect,
             state = if (useDirect) "running" else "queued", answerRetained = answerRetained)
         synchronized(lock) {
+            check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
             expireHints()
             if (request.hintDeadline > 0L && !request.explicitHint) {
                 // Ambient updates may coalesce, but must never replace an explicit review or diagnostic.
@@ -217,7 +218,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             // Never hand a direct request to the DSH poller. The selected profile
             // is immutable for this request, and replies from a previous selection are discarded.
             val valid = {
-                synchronized(lock) { requests[id] === request && request.state == "running" &&
+                synchronized(lock) { current() && requests[id] === request && request.state == "running" &&
                     SystemClock.elapsedRealtime() < request.hintDeadline } &&
                     runCatching { AiModelSelection.direct(selectedConfig()) == profile &&
                         (memoryAllowed == null || memoryAllowed()) }.getOrDefault(false)
@@ -244,7 +245,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 alternates = alternates) { result ->
                 main.post {
                     val accepted = synchronized(lock) {
-                        if (requests[id] !== request || request.state != "running") false
+                        if (!current() || requests[id] !== request || request.state != "running") false
                         else if (!valid()) {
                             cancelHint(request, if (memoryAllowed != null)
                                 "기억 전송 동의 또는 원본 상태가 변경되었거나 요청이 만료되었습니다 · 이미 전송한 자료는 회수되지 않습니다"
@@ -299,7 +300,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         complete(result.map { it.text })
                         // Match the relay path: delivered means the completion callback
                         // returned, not that a physical HUD displayed the answer.
-                        if (result.isSuccess) synchronized(lock) { request.delivered = true; persist(writeOutbox = false) }
+                        if (result.isSuccess) synchronized(lock) {
+                            if (current()) { request.delivered = true; persist(writeOutbox = false) }
+                        }
                     }
                 }
             }
@@ -310,6 +313,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         if (!current()) return@post
         request.complete(Result.success(request.answer.orEmpty()))
         synchronized(lock) {
+            if (!current()) return@synchronized
             request.delivered = true
             receipts().noteDelivered(request.id)
             // The callback already returned; do not crash the service or execute it again
