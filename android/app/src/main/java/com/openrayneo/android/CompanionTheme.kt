@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -163,11 +164,11 @@ internal fun CompanionTheme(appearance: String, content: @Composable () -> Unit)
                     titleLarge = it.titleLarge.copy(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
                     titleMedium = it.titleMedium.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
                     titleSmall = it.titleSmall.copy(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
-                    bodyLarge = it.bodyLarge.copy(fontSize = 16.sp, lineHeight = 25.sp),
-                    bodyMedium = it.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp),
-                    bodySmall = it.bodySmall.copy(fontSize = 13.sp, lineHeight = 20.sp),
-                    labelLarge = it.labelLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                    labelMedium = it.labelMedium.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                    bodyLarge = it.bodyLarge.copy(fontSize = 16.sp, lineHeight = 25.sp, letterSpacing = 0.1.sp),
+                    bodyMedium = it.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp, letterSpacing = 0.1.sp),
+                    bodySmall = it.bodySmall.copy(fontSize = 13.sp, lineHeight = 20.sp, letterSpacing = 0.1.sp),
+                    labelLarge = it.labelLarge.copy(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.sp),
+                    labelMedium = it.labelMedium.copy(fontSize = 12.sp, lineHeight = 18.sp, letterSpacing = 0.sp),
                 )
             },
         content = content,
@@ -277,6 +278,14 @@ internal fun GlassesArtwork(modifier: Modifier = Modifier, color: Color = Materi
         }
     })
 }
+
+/** Stable, long-form phone reading surface; never use for streaming or edit controls.
+ * The text and locale remain untouched; the platform handles paragraph breaks.
+ */
+@Composable
+internal fun opticalReadingStyle() = MaterialTheme.typography.bodyLarge.copy(
+    lineHeight = 26.sp, letterSpacing = 0.sp, lineBreak = LineBreak.Paragraph,
+)
 
 @Composable
 internal fun SectionLabel(text: String) {
