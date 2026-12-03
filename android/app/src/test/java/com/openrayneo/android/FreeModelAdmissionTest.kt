@@ -14,10 +14,10 @@ class FreeModelAdmissionTest {
         FreeModelAdmission({ now }, providers)
     private fun groq(a: FreeModelAdmission) = a.route(custom, "https://api.groq.com/openai/v1", "openai/gpt-oss-120b")
 
-    @Test fun legacyLoopbackAndChatGptPlanKeepTheirExistingBehaviour() {
+    @Test fun unmanagedLoopbackAndChatGptPlanKeepTheirExistingBehaviour() {
         val a = admission()
         for ((id, url) in listOf(
-            AiModelSelection.LEGACY to "https://api.groq.com/openai/v1",
+            AiModelSelection.LEGACY to "https://example.org/v1",
             custom to "http://127.0.0.1:8080/v1",
             custom to "https://api.openai.com/v1",
             AiModelSelection.CHATGPT_PLAN to AiModelSelection.GPT_URL
@@ -149,13 +149,59 @@ class FreeModelAdmissionTest {
             a.route(custom, "https://openrouter.ai/api/v1", "meta/llama-3.3-70b:free").kind)
     }
 
-    @Test fun blockedSupplyChainIsRefusedForNewSelectionsButNotForLegacy() {
+    @Test fun blockedSupplyChainIsRefusedForNewAndLegacySelections() {
         val a = admission()
         for (url in listOf("https://api.deepseek.com/v1", "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "https://api.moonshot.cn/v1", "https://api.minimaxi.com/v1")) {
-            assertEquals(FreeModelAdmission.Kind.BLOCKED, a.route(custom, url, "any").kind)
+            for (id in listOf(custom, AiModelSelection.LEGACY)) {
+                val route = a.route(id, url, "any")
+                assertEquals(FreeModelAdmission.Kind.BLOCKED, route.kind)
+                assertTrue(route.supplyChainBlocked)
+                assertTrue(a.admit(route, "hi") is FreeModelAdmission.Outcome.Refused)
+            }
         }
-        assertEquals(FreeModelAdmission.Kind.UNMANAGED, a.route(AiModelSelection.LEGACY, "https://api.deepseek.com/v1", "any").kind)
+    }
+
+    @Test fun legacyAndCustomProfilesShareKnownProviderAdmission() {
+        val a = admission()
+        val legacy = AiModelSelection.LEGACY
+        val url = "https://openrouter.ai/api/v1"
+        for (id in listOf(custom, legacy)) {
+            assertEquals(FreeModelAdmission.Kind.BLOCKED, a.route(id, url, "openrouter/free").kind)
+            assertEquals(FreeModelAdmission.Kind.BLOCKED, a.route(id, url, "anthropic/claude-opus").kind)
+            assertTrue(a.admit(a.route(id, url, "meta/llama-3.3-70b:free"), "hi") is FreeModelAdmission.Outcome.Managed)
+        }
+        assertEquals(2, a.snapshot("openrouter").dayRequests)
+    }
+
+    @Test fun knownModelFamiliesAreBlockedEvenOnLocalOrUnmanagedEndpoints() {
+        val a = admission()
+        for (id in listOf(custom, AiModelSelection.LEGACY)) {
+            for (url in listOf("http://localhost:8080/v1", "https://example.org/v1",
+                "https://api.groq.com/openai/v1")) {
+                for (model in listOf("qwen3-8b", "GLM4.5", "ernie5", "tngtech/deepseek-r1",
+                    "qwen/qwen3-8b", "moonshotai/kimi-k2")) {
+                    val route = a.route(id, url, model)
+                    assertEquals("$id $model", FreeModelAdmission.Kind.BLOCKED, route.kind)
+                    assertTrue(route.supplyChainBlocked)
+                    assertTrue(a.admit(route, "hi") is FreeModelAdmission.Outcome.Refused)
+                }
+            }
+        }
+        assertEquals(FreeModelAdmission.Kind.UNMANAGED,
+            a.route(custom, "http://localhost:8080/v1", "gemma4").kind)
+        assertEquals(FreeModelAdmission.Kind.FREE,
+            a.route(custom, "https://openrouter.ai/api/v1", "thinkingmachines/inkling-small:free").kind)
+        assertEquals(0, a.snapshot("groq").dayRequests)
+    }
+
+    @Test fun absoluteDnsNamesCannotSkipKnownProviderOrBlockedHostChecks() {
+        val a = admission()
+        assertEquals(FreeModelAdmission.Kind.BLOCKED,
+            a.route(AiModelSelection.LEGACY, "https://api.deepseek.com./v1", "any").kind)
+        assertEquals(FreeModelAdmission.Kind.FREE,
+            a.route(custom, "https://api.groq.com./openai/v1", "openai/gpt-oss-120b").kind)
+        assertEquals("groq", a.routeForHost("api.groq.com.")?.provider)
     }
 
     @Test fun koreanTextIsEstimatedAboveItsRealTokenizerSize() {
