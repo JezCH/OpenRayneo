@@ -246,15 +246,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
         }
     }
     val assistantComposer: @Composable () -> Unit = {
-        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = OpticalFrameShape) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column(
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                Row(Modifier.fillMaxWidth().height(2.dp)) {
-                    Box(Modifier.weight(.25f).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
-                    Box(Modifier.weight(.75f).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
-                }
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),

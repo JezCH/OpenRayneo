@@ -8,6 +8,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.foundation.Image
@@ -15,8 +19,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -122,15 +128,24 @@ internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector
 internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalCommand,
     modifier: Modifier, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(modifier = modifier.heightIn(min = 64.dp)
-        .clickable(role = Role.Button, onClick = click),
-        shape = MaterialTheme.shapes.small, color = colors.surfaceContainerLow,
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = MaterialTheme.shapes.small
+    // Maintain a true action boundary. A press/focus is a local interaction,
+    // never a claim that a glass/remote service has completed the action.
+    Surface(modifier = modifier.heightIn(min = 64.dp).clip(shape)
+        .clickable(interactionSource = interaction, indication = LocalIndication.current,
+            role = Role.Button, onClick = click),
+        shape = shape, color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
         contentColor = colors.onSurface,
-        border = BorderStroke(1.dp, colors.outlineVariant)) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused || pressed) colors.primary else colors.outline)) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OpticalCommandGlyph(symbol, colors.primary, Modifier.size(26.dp))
+            Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                OpticalCommandGlyph(symbol, colors.primary, Modifier.size(24.dp))
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
