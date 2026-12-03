@@ -966,12 +966,15 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
     val course = model.walkingCourse
     val offline = model.offlineWalkingRoute
     var offlineExpanded by remember { mutableStateOf(false) }
+    var tmapExpanded by remember { mutableStateOf(false) }
+    // App Key is intentionally not rememberSaveable or persisted.
+    var tmapKey by remember { mutableStateOf("") }
     // Coordinates are not rememberSaveable or stored in app settings.
     var start by remember { mutableStateOf("") }
     var end by remember { mutableStateOf("") }
     ContentCard {
         Text("도보 경로 데이터", style = MaterialTheme.typography.titleMedium)
-        Note("네이버지도 저장 코스에서 내려받은 GPX를 선택하세요. 파일에 기록된 좌표를 가져오며, 파일의 출처나 보행 가능 여부를 자동 검증하지는 않습니다. 현재 실시간 길 안내 또는 안경 순정 내비 시작 기능은 아닙니다.")
+        Note("네이버지도 저장 코스 등 실제 GPX를 선택하세요. 좌표가 충분히 촘촘한 연속 코스는 실측 GPS로 따라갈 수 있습니다. 회전 지시·ETA·자동 재탐색은 없으며 출처와 보행 가능 여부를 직접 확인해야 합니다.")
         ToolButton(onClick = { picker.launch("*/*") }, enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth()) { Text("GPX 코스 가져오기") }
         ToolOutlinedButton(onClick = { offlineExpanded = !offlineExpanded }, enabled = !model.walkingCourseBusy,
             modifier = Modifier.fillMaxWidth()) { Text(if (offlineExpanded) "오프라인 계산 접기" else "BRouter 오프라인 경로 계산 (선택형)") }
@@ -982,11 +985,35 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
             ToolButton(onClick = { model.calculateOfflineWalkingRoute(start, end) },
                 enabled = !model.walkingCourseBusy && start.isNotBlank() && end.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("입력 좌표로 오프라인 경로 계산") }
         }
+        ToolOutlinedButton(onClick = { tmapExpanded = !tmapExpanded; if (!tmapExpanded) tmapKey = "" },
+            enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth()) {
+            Text(if (tmapExpanded) "TMAP 시험 접기" else "TMAP 실제 도보 경로 (선택형)")
+        }
+        if (tmapExpanded) {
+            Note("TMAP Free 상품 App Key를 직접 입력하세요. 요청 시 입력한 두 좌표가 TMAP으로 전송됩니다. 1회 명시 요청만 수행하며 자동 재요청·유료 상품 가입·기본 공급자 변경은 하지 않습니다. 무료 상품과 남은 한도를 먼저 확인하세요.")
+            OutlinedTextField(tmapKey, { tmapKey = it }, label = { Text("TMAP App Key (저장하지 않음)") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(start, { start = it }, label = { Text("출발 위도, 경도") }, singleLine = true,
+                enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(end, { end = it }, label = { Text("도착 위도, 경도") }, singleLine = true,
+                enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
+            ToolButton(onClick = { model.calculateTmapWalkingRoute(tmapKey.trim(), start, end); tmapKey = "" },
+                enabled = !model.walkingCourseBusy && TmapWalkingRoute.validKey(tmapKey.trim()) &&
+                    start.isNotBlank() && end.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                Text("TMAP 실제 경로 요청 (1회)")
+            }
+        }
         if (model.walkingCourseBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         if (course != null) {
             if (offline != null) {
-                Note("BRouter / © OpenStreetMap contributors · 네이버 경로가 아닙니다.")
-                Note("실제 계산된 회전 지점 ${offline.turns.size}개 · " +
+                Note(when (offline.provider) {
+                    "gpx" -> "사용자가 가져온 GPX · 실제 코스 좌표 · 지도 공급사 미검증"
+                    "tmap" -> "TMAP 도보 경로 · 시험용 1시간 이내 사용 · TMAP 제공 경로 데이터"
+                    else -> "BRouter / © OpenStreetMap contributors · 네이버 경로가 아닙니다."
+                })
+                Note(if (offline.provider == "gpx") "코스 추종 전용 · 회전 지시 및 ETA 없음" else
+                    "실제 계산된 회전 지점 ${offline.turns.size}개 · " +
                     (offline.estimatedSeconds?.let { "엔진 예상 소요 시간 ${kotlin.math.ceil(it / 60).toInt()}분" } ?: "예상 시간 미제공"))
                 DisposableEffect(model) { onDispose { model.stopOfflineTracking() } }
                 ToolOutlinedButton(onClick = { model.checkOfflineRoutePosition() },
@@ -1002,9 +1029,11 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
                     model.service().startCalculatedOfflineNativeRoute(offline)
                 } }, enabled = wireReady && model.state.nativeRouteCanPrepare &&
                     !model.state.nativeStartTestPending && !model.walkingCourseBusy && !model.offlineProgressBusy,
-                    modifier = Modifier.fillMaxWidth()) { Text("계산한 경로로 안경 순정 도보 내비 시작") }
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(if (offline.provider == "gpx") "GPX 코스 따라가기 · 안경 시작" else "계산한 경로로 안경 순정 도보 내비 시작")
+                }
                 Note(if (wireReady)
-                    "BRouter 계산 경로와 실측 GPS를 사용합니다. 사용자가 종료할 때까지 전경 위치 서비스에서 GPS를 사용하며, 자동 재탐색·배경지도는 제공하지 않습니다."
+                    "선택한 실제 경로와 실측 GPS를 사용합니다. 전경 위치 서비스가 필요하며 수동 시험에서는 자동 재탐색·배경지도를 제공하지 않습니다. GPX는 회전 지시·ETA가 없습니다."
                     else "순정 도보 이동수단·안내 상태의 정확한 통신값 확인 전에는 안경 전송을 차단합니다.")
                 if(model.offlineTracking && model.offlineLiveMini==null) Note("유효한 경로상 GPS 위치 대기 중")
                 model.offlineLiveMini?.let { bytes ->
@@ -1025,7 +1054,7 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
                     progress.nextTurnMeters?.let { Note("다음 엔진 회전 지점까지 ${it}m") }
                     progress.remainingEstimateSeconds?.let { Note("경로 시간 자료 기준 남은 예상 시간 ${kotlin.math.ceil(it / 60.0).toInt()}분") }
                 }
-            } else Note("사용자가 가져온 GPX 파일")
+            } else Note("사용자가 가져온 GPX 파일 · 미리보기 전용 (경로 길이 또는 좌표 간격 확인 필요)")
             Text("${course.points.size}개 좌표 · ${"%.2f".format(java.util.Locale.KOREA, course.lengthMeters / 1000.0)} km", style = MaterialTheme.typography.titleLarge)
             val preview = model.walkingCourseRaster
             if (preview != null) {
@@ -1049,7 +1078,7 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
             } else Note("순정 크기 PNG를 생성하지 못했습니다. 원본 코스 좌표는 유지됩니다.")
             val geometry = remember(course) { course.nativeGeometry() }
             Note(if (geometry == null) "순정 장면 규격에 맞지 않는 좌표 수 또는 범위 · 원본 코스는 보존됩니다." else "순정 장면용 경로 형상 준비 · 세션 및 실제 안내 연동 필요")
-            Note("정적 코스 이미지에는 배경지도와 실시간 위치가 없습니다. 명시적으로 순정 내비를 시작한 실제 계산 경로만 안경 전송 대상으로 사용할 수 있습니다.")
+            Note("정적 코스 이미지에는 배경지도와 실시간 위치가 없습니다. 실제 좌표가 확보되고 명시적으로 시작한 경로만 안경 전송 대상으로 사용합니다.")
             ToolOutlinedButton(onClick = model::clearWalkingCourse, modifier = Modifier.fillMaxWidth()) { Text("불러온 코스 지우기") }
         }
     }
