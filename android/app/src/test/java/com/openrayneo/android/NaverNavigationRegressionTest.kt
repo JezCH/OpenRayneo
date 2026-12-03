@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NaverNavigationRegressionTest {
+    @Test fun realtimeNavigationTicketNeverSurvivesReplacementOrLinkChange() {
+        val ticket = RealtimeNavigationTicket("actual-link", 40_000L)
+        assertTrue(ticket.valid(ticket, "actual-link", 39_999L))
+        assertFalse(ticket.valid(ticket, "actual-link", 40_000L))
+        assertFalse(ticket.valid(null, "actual-link", 1L))
+        assertFalse(ticket.valid(RealtimeNavigationTicket("actual-link", 40_000L), "actual-link", 1L))
+        assertFalse(ticket.valid(ticket, "other-link", 1L))
+    }
+
     @Test fun routePreparationDeadlineCoversSequentialProviderStages() {
         val timing = NativeRoutePreparationTiming
         val brouter = timing.GPS_WAIT_MS + timing.BIND_WAIT_MS + timing.BROUTER_SECONDS * 1000L
