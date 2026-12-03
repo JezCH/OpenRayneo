@@ -266,7 +266,14 @@ internal fun ToolButton(
     enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit,
 ) {
-    Button(onClick, modifier.heightIn(min = 50.dp), enabled, shape = OpticalControlShape, content = content)
+    // Primary actions use a quiet titanium reading plane; saturated cyan is
+    // reserved for the optical mark and meaningful selected/ready states.
+    val dark = MaterialTheme.colorScheme.background == Night.background
+    Button(onClick, modifier.heightIn(min = 50.dp), enabled, shape = OpticalControlShape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (dark) Color(0xFFE7F2FA) else Color(0xFF17384B),
+            contentColor = if (dark) Color(0xFF142333) else Color.White),
+        content = content)
 }
 
 @Composable

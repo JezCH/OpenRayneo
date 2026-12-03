@@ -133,11 +133,11 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                         maxWidth >= 300.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f
                     if (compactIdle) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OpticalSignature(Modifier.size(44.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("현재 활동", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(activity, style = MaterialTheme.typography.titleLarge)
                         }
+                        OpticalSignature(Modifier.size(48.dp))
                         ToolButton(onClick = runPrimary, enabled = primaryEnabled,
                             modifier = Modifier.weight(1.35f)) { Text(primaryLabel) }
                     } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -173,7 +173,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         // Keep the existing media capture state and route; do not restart or
         // switch capture backends automatically when sound is absent or capture fails.
         if (s.realtimeCaptionStatus.phase == SystemStatusPolicy.Phase.ERROR) item {
-            FeatureLink("최근 재생음 자막 오류", s.mediaCaption.detail.ifBlank { "자막 수집 방식과 권한을 확인하세요." }, Icons.Outlined.GraphicEq) { open("caption-media-start") }
+            OpticalRecoveryLink("최근 재생음 자막 오류", s.mediaCaption.detail.ifBlank { "자막 수집 방식과 권한을 확인하세요." }) { open("caption-media-start") }
         }
         if (s.captionNeedsAudioCheck) item {
             FeatureLink("재생음이 감지되지 않음", "실제 재생·앱의 캡처 제한·시스템 승인 범위 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }

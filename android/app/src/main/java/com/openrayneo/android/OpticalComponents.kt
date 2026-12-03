@@ -50,7 +50,7 @@ internal fun OpticalPanel(content: @Composable ColumnScope.() -> Unit) {
 internal fun OpticalSignature(modifier: Modifier = Modifier) {
     val dark = MaterialTheme.colorScheme.background.luminance() < .5f
     Image(
-        painter = painterResource(if (dark) R.drawable.optical_idle_dark else R.drawable.optical_idle_light),
+        painter = painterResource(if (dark) R.drawable.refraction_dark else R.drawable.refraction_light),
         contentDescription = null,
         modifier = modifier,
     )
@@ -60,7 +60,7 @@ internal fun OpticalSignature(modifier: Modifier = Modifier) {
 internal fun OpticalActivityHeader(activity: String) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
-        val artSize = if (maxWidth >= 288.dp) 56.dp else 48.dp
+        val artSize = if (maxWidth >= 288.dp) 68.dp else 56.dp
         if (wide) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("현재 활동", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -124,7 +124,8 @@ internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalC
     Surface(modifier = modifier.heightIn(min = 64.dp)
         .clickable(role = Role.Button, onClick = click),
         shape = MaterialTheme.shapes.small, color = colors.surfaceContainerLow,
-        contentColor = colors.onSurface) {
+        contentColor = colors.onSurface,
+        border = BorderStroke(1.dp, colors.outlineVariant)) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -133,6 +134,26 @@ internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalC
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
+        }
+    }
+}
+
+/** Compact error/recovery surface. Full real reason is retained; no fake status. */
+@Composable
+internal fun OpticalRecoveryLink(title: String, detail: String, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .clickable(role = Role.Button, onClick = onClick),
+        color = colors.background, contentColor = colors.onSurface) {
+        Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.width(2.dp).fillMaxHeight().background(colors.error))
+            Column(Modifier.weight(1f).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = colors.error)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
+                modifier = Modifier.padding(end = 4.dp).size(20.dp))
         }
     }
 }
