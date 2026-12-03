@@ -5,6 +5,9 @@ package com.openrayneo.android
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
@@ -241,6 +244,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
         }
         }
     }
+    val composerInteraction = remember { MutableInteractionSource() }
+    val composerFocused by composerInteraction.collectIsFocusedAsState()
     val assistantComposer: @Composable () -> Unit = {
         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium,
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
@@ -295,7 +300,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     TextField(
                         draft,
                         { if (mobile) model.phoneDraft = it else model.computerDraft = it },
-                        Modifier.weight(1f),
+                        Modifier.weight(1f).border(
+                            width = if (composerFocused) 2.dp else 1.dp,
+                            color = if (composerFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            shape = OpticalControlShape,
+                        ),
+                        interactionSource = composerInteraction,
                         placeholder = { Text(if (mobile) (if (executeTask) "실행할 업무를 입력하세요…" else "AI에게 질문하세요…") else "컴퓨터에 맡길 작업…") },
                         maxLines = if (constrained && keyboardVisible) 2 else if (keyboardVisible) 3 else 5,
                         shape = OpticalControlShape,
@@ -488,36 +498,37 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                     } else if (answer.isNotBlank()) {
                         if (status.isNotBlank()) Note(status)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = {
-                                model.attempt { model.service().speakKorean(answer) }
-                            }, enabled = !s.speechPlaying && !s.conversation.running && !s.translationActive && !s.nativeWakeAvailable && !s.teleprompter.smartFollow) { Text("한국어로 듣기") }
-                            if (s.speechPlaying) TextButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 중지") }
-                        }
-                        Note(s.speechStatus + " · 기본은 이어폰 경로 확인 후 재생합니다. 무음이 필요한 장소에서는 HUD만 사용하세요.")
-                        FlowRow(
-                            Modifier.padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ToolOutlinedButton(
-                                onClick = {
-                                    model.attempt { model.service().revealAnswer(source) }
-                                },
-                                enabled = s.glasses.link.phase == LinkPhase.FULL,
-                            ) {
-                                Text("안경에 표시")
-                            }
-                            val context = LocalContext.current
-                            TextButton(
-                                onClick = {
+                        // One response work surface; HUD remains an explicit user action.
+                        // Listening and stopping keep the original audio ownership guards.
+                        val context = LocalContext.current
+                        Column(Modifier.fillMaxWidth().padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Text("답변 사용", style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OpticalQuickPair(first = { control ->
+                                ToolButton(
+                                    onClick = {
+                                        model.attempt { model.service().revealAnswer(source) }
+                                    },
+                                    enabled = s.glasses.link.phase == LinkPhase.FULL,
+                                    modifier = control,
+                                ) { Text("안경에 표시") }
+                            }, second = { control ->
+                                ToolOutlinedButton(onClick = {
                                     context
                                         .getSystemService(ClipboardManager::class.java)
                                         .setPrimaryClip(ClipData.newPlainText("답변", answer))
                                     model.notice = "답변이 복사됨"
-                                }
-                            ) {
-                                Text("복사")
+                                }, modifier = control) { Text("복사") }
+                            })
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    model.attempt { model.service().speakKorean(answer) }
+                                }, enabled = !s.speechPlaying && !s.conversation.running && !s.translationActive && !s.nativeWakeAvailable && !s.teleprompter.smartFollow) { Text("한국어로 듣기") }
+                                if (s.speechPlaying) TextButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 중지") }
                             }
+                            Note(s.speechStatus + " · 기본은 이어폰 경로 확인 후 재생합니다. 무음이 필요한 장소에서는 HUD만 사용하세요.")
                         }
                     } else {
                         Note(status.ifBlank { "이 요청에 표시할 답변이 없습니다." })
@@ -664,17 +675,20 @@ private fun AgentProbeCard(model: AppModel) {
 @Composable
 private fun ConversationTurn(question: String, answer: String) {
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Surface(
-            modifier = Modifier.align(Alignment.End).widthIn(max = 320.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = OpticalFrameShape,
-        ) {
-            SelectionContainer {
-                Text(
-                    question,
-                    Modifier.padding(16.dp),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("질문", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.End))
+            Surface(
+                modifier = Modifier.align(Alignment.End).widthIn(max = 320.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.medium,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                SelectionContainer {
+                    Text(question, Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.bodyLarge)
+                }
             }
         }
         if (answer.isNotBlank())
