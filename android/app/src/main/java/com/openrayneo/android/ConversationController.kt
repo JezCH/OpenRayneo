@@ -559,7 +559,10 @@ internal class ConversationController(private val context: Context, private val 
         closing = true; publish(state.copy(stopping = true, status = if (transcriptOnly) "기기 내장 전사 마무리 중…" else "모든 채널을 저장하고 채널별 전사 마무리를 기다리는 중…"))
         val token = generation
         val source = state.source
-        if (!state.reprocessing) main.post { if (token == generation) capture(source, false) }
+        // This cleanup is queued before the writer barrier and before any later
+        // live capture callback. Even a newer background replay must not cause
+        // the old live capture to remain open. Use its captured source.
+        if (!state.reprocessing) main.post { capture(source, false) }
         // The worker initialization task was enqueued before stop acquired this
         // monitor. For an immediate stop, defer the writer barrier until that task
         // has initialized this generation instead of reading the previous record.
@@ -776,7 +779,7 @@ internal class ConversationController(private val context: Context, private val 
         publish(state.copy(error = message)); stop()
     }
     private fun publish(next: ConversationState) { state = next; main.post(changed) }
-    fun close() {
+    @Synchronized fun close() {
         worker.removeCallbacks(maintenance)
         if (state.running && !closing) stop()
         val teardown: () -> Unit = { writer.post { worker.post {
