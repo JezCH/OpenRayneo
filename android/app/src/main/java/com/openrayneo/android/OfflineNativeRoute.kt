@@ -181,7 +181,7 @@ internal class OfflineNativeRoute(
                 // Nonterminal output still requires both real PNGs; no fake map.
                 val observation = guidance?.let {
                     runCatching {
-                        val mini = renderer.render(NativeRasterFrame.View.MINI, fix.point)
+                        val mini = renderer.render(NativeRasterFrame.View.MINI, fix.point, fix.travelBearingDegrees)
                         val full = renderer.render(NativeRasterFrame.View.OVERVIEW, fix.point)
                         diagnostic("raster-ready miniBytes=${mini.size} overviewBytes=${full.size}")
                         NativeLiveNavigation.Observation(it, mini, full)
