@@ -734,7 +734,7 @@ def main():
                     find_tab(root, title)
                 visible = labels(root)
                 required = {0: ("현재 활동",), 1: ("AI에 연결해야", "AI 연결 대기", "무엇을 도와드릴까요?", "질문 입력 가능", "연결 또는 설정 확인", "서비스 상태 미확인"),
-                            2: ("기억 및 음성 기록", "저장된 기록"), 3: ("기능 라이브러리",),
+                            2: ("기억 및 음성 기록", "저장된 기록"), 3: ("전체 도구",),
                             4: ("RayNeo iO", "통신 및 기기 응답", "안경 사용 및 설정")}[index]
                 if not any(any(expected in label for label in visible) for expected in required):
                     raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")
