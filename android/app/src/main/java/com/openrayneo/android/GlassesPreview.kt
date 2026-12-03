@@ -102,12 +102,12 @@ internal fun GlassesOutputPreview(state: GlassesState) {
     // The green optical plane is reserved for the exact written payload.
     // Phone-side connection/status text is never presented as HUD content.
     val tone = when {
-        state.disconnecting || session?.phase == PagePhase.CLOSING -> OpticalStatusTone.WAITING
+        state.disconnecting -> OpticalStatusTone.WAITING
         state.ownership == DisplayOwnership.YIELDED -> OpticalStatusTone.NEUTRAL
         state.link.phase != LinkPhase.FULL -> OpticalStatusTone.ACTION
         state.error != null -> OpticalStatusTone.ERROR
         session == null -> OpticalStatusTone.NEUTRAL
-        session.nativePaused -> OpticalStatusTone.WAITING
+        session.phase == PagePhase.CLOSING || session.nativePaused -> OpticalStatusTone.WAITING
         content == null || session.content != content -> OpticalStatusTone.WAITING
         else -> OpticalStatusTone.NEUTRAL
     }
