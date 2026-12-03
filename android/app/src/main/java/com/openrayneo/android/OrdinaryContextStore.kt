@@ -43,7 +43,8 @@ internal class OrdinaryContextStore(context: Context) {
     /** Search off the UI thread and outside the relay lock. Only the bounded
      * selected sources are rechecked at subsequent transmission boundaries. */
     fun prepare(lease: OrdinaryContextPolicy.Grant, question: String, wearable: Boolean,
-                repository: ConversationRepository, destinationAllowed: () -> Boolean): OrdinaryContextPolicy.Prepared<JSONObject>? {
+                repository: ConversationRepository, onMaterialized: () -> Unit = {},
+                destinationAllowed: () -> Boolean): OrdinaryContextPolicy.Prepared<JSONObject>? {
         fun grantCurrent() = destinationAllowed() && read() == lease
         if (!lease.allows(wearable) || question.isBlank() || question.length > 2000 || !grantCurrent()) return null
         fun profile() = OrdinaryContextPolicy.profile(lease, AboutYouPolicy.shareableFields(AboutYouStore(app).read()))
@@ -73,7 +74,7 @@ internal class OrdinaryContextStore(context: Context) {
         }
         // No second search: validate only these exact selected fields and source
         // versions. New records or expanded topics cannot enter this payload.
-        return OrdinaryContextPolicy.Prepared(payload) {
+        return OrdinaryContextPolicy.Prepared(payload, onMaterialized = onMaterialized) {
             grantCurrent() &&
                 (checkedFields.isEmpty() || profile().let { now -> checkedFields.all { (key, value) -> now[key] == value } }) &&
                 (verified.hits.isEmpty() || MemoryReferenceSearch.current(verified, eligibleRecords(linkedRecords()))) &&

@@ -10,7 +10,7 @@ import org.json.JSONObject
 /** The companion exposes tools and facts; the phone's external Agent owns all response semantics. */
 internal class MobileAgent(private val settings: AppSettings, private val repository: ConversationRepository,
     private val continuity: ChatContinuity,
-    private val ordinaryContext: (String) -> (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)?,
+    private val ordinaryContext: (String) -> OrdinaryContextPolicy.Turn<JSONObject>?,
     private val restored: (String, String, JSONObject) -> Unit, private val changed: () -> Unit,
     private val tool: SelectedToolExecutor,
     private val finalAnswer: (String, String) -> Unit) {
@@ -71,14 +71,21 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
                 requestId = null; running = false
                 result.fold({ reply ->
                     if ((reply.isBlank() || reply.trim() == "[PASS]") && !allowTools) { status = "AI가 답변을 반환하지 않았습니다"; changed(); finalAnswer(text, ""); return@fold }
-                    if (ordinaryChat && input?.optBoolean("directUsedTools") != true) {
+                    val memoryIncluded = auto?.mayIncludeMemory == true
+                    if (ChatContinuity.reusable(ordinaryChat, input?.optBoolean("directUsedTools") == true, memoryIncluded)) {
                         continuity.remember(continuityTicket, "phone", text, reply)
                         if (!continuity.state.enabled) {
                             chatHistory.add(text.take(1000) to reply.take(1800))
                             while (chatHistory.size > 4) chatHistory.removeAt(0)
                         }
                     }
-                    answer = reply; status = if (allowTools && !directTools) "외부 Agent 작업 응답 완료" else "AI 답변 완료"; changed(); finalAnswer(text, reply)
+                    answer = reply
+                    status = when {
+                        memoryIncluded -> "AI 답변 완료 · 자동 기억 첨부 답변은 다음 대화 맥락에 저장하지 않음"
+                        allowTools && !directTools -> "외부 Agent 작업 응답 완료"
+                        else -> "AI 답변 완료"
+                    }
+                    changed(); finalAnswer(text, reply)
                 },
                     { error -> status = error.message?.take(180) ?: "AI 요청을 완료하지 못했습니다. 연결 상태와 서비스 설정을 확인하세요"; changed(); finalAnswer(text, "") })
             }

@@ -3144,7 +3144,7 @@ internal class BridgeService : Service() {
                         respond(result.exceptionOrNull()?.message?.take(180) ?: "AI 요청 실패 또는 만료")
                         return@submit
                     }
-                    if (!input.optBoolean("directUsedTools")) {
+                    if (ChatContinuity.reusable(unmixed, input.optBoolean("directUsedTools"), auto?.mayIncludeMemory == true)) {
                         chatContinuity.remember(continuityTicket, "glasses", request.text, reply)
                         if (!chatContinuity.state.enabled) {
                             nativeChatHistory.add(request.text.take(1000) to reply.take(1800))
@@ -3202,10 +3202,12 @@ internal class BridgeService : Service() {
                     return@submit
                 }
                 val reply = checkNotNull(decision.answer)
-                chatContinuity.remember(continuityTicket, "glasses", request.text, reply)
-                if (unmixed && !chatContinuity.state.enabled) {
-                    nativeChatHistory.add(request.text.take(1000) to reply.take(1800))
-                    while (nativeChatHistory.size > 4) nativeChatHistory.removeAt(0)
+                if (ChatContinuity.reusable(unmixed, false, auto?.mayIncludeMemory == true)) {
+                    chatContinuity.remember(continuityTicket, "glasses", request.text, reply)
+                    if (!chatContinuity.state.enabled) {
+                        nativeChatHistory.add(request.text.take(1000) to reply.take(1800))
+                        while (nativeChatHistory.size > 4) nativeChatHistory.removeAt(0)
+                    }
                 }
                 deliverExternalVoice(request.text, reply, input)
                 notifyUI()
@@ -4090,15 +4092,15 @@ internal class BridgeService : Service() {
             pendingAnswers.remove(source); dispatch(GlassesEvent.CancelAnswer(source)); throw error
         }
     }
-    private fun ordinaryContextProvider(question: String, wearable: Boolean): (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? {
+    private fun ordinaryContextProvider(question: String, wearable: Boolean): OrdinaryContextPolicy.Turn<JSONObject>? {
         if (destroyed || migration.state.busy || question.isBlank() || question.length > 2000) return null
         val store = OrdinaryContextStore(this)
         val grant = runCatching { store.read() }.getOrNull() ?: return null
         if (!grant.allows(wearable)) return null
         val target = runCatching { memoryConsentTarget() }.getOrNull() ?: return null
         val repository = conversations.repository
-        return {
-            store.prepare(grant, question, wearable, repository) {
+        return OrdinaryContextPolicy.Turn { materialized ->
+            store.prepare(grant, question, wearable, repository, onMaterialized = materialized) {
                 !destroyed && !migration.state.busy && runCatching {
                     val current = memoryConsentTarget()
                     current == target && current.receiver === target.receiver
