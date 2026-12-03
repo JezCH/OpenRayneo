@@ -3,14 +3,7 @@
 package com.openrayneo.android
 
 import android.content.Intent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -19,13 +12,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
@@ -73,7 +62,7 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
     ) {
         item {
             OpticalPanel {
-                NotificationSwitchRow(
+                OpticalSwitchRow(
                     checked = enabled,
                     onCheckedChange = {
                         PhoneNotificationForwarding.setEnabled(context, it)
@@ -100,7 +89,7 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
         item {
             SectionLabel("개인정보 및 잠금 화면")
             OpticalPanel {
-                NotificationSwitchRow(
+                OpticalSwitchRow(
                     checked = lockedMetadata,
                     onCheckedChange = {
                         PhoneNotificationForwarding.setLockedMetadata(context, it)
@@ -149,7 +138,7 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
         }
         items(choices, key = { it.first }) { (pkg, name) ->
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                NotificationSwitchRow(
+                OpticalSwitchRow(
                     checked = pkg in allowed,
                     onCheckedChange = { selected ->
                         allowed = if (selected) allowed + pkg else allowed - pkg
@@ -189,35 +178,5 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
             if (filter != "all") TextButton(onClick = { filter = "all" },
                 modifier = Modifier.heightIn(min = 48.dp)) { Text("전체 앱 보기") }
         }
-    }
-}
-
-/** Settings are permissions, not proof of delivery. The switch owns the whole
- * row, with a separate pressed surface and visible keyboard focus. */
-@Composable
-private fun NotificationSwitchRow(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val pressed by interaction.collectIsPressedAsState()
-    val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.small
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .clip(shape)
-            .background(if (pressed) colors.surfaceContainerHigh else Color.Transparent)
-            .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
-            .toggleable(value = checked, role = Role.Switch,
-                interactionSource = interaction, indication = LocalIndication.current,
-                onValueChange = onCheckedChange)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
-        Switch(checked = checked, onCheckedChange = null)
     }
 }
