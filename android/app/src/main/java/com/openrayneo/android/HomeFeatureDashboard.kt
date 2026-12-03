@@ -93,7 +93,7 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
             mic != true || firmwareWake != true -> "안경 마이크·기본 호출 설정 확인"
             !speechReady -> "기록 엔진·음성 인식 설정 확인"
             else -> aiSetup
-        }, activeDetail = "안경 기본 호출 음성 처리 · " + model.aiStatus, waitingDetail = "기본 펌웨어 호출 대기")
+        }, activeDetail = "안경 기본 호출 음성 처리 · " + model.aiStatus, waitingDetail = "호출 대기")
     val ambientStatus = FeatureStatusPolicy.resolve(ambient, linked && speechReady && ai && receiver && mic != false,
         active = ambient && capturesAmbient && speechReady && ai && receiver && mic != false && c.error == null && receiving,
         waiting = true, blocker = if (mic == false) "안경 마이크 꺼짐" else null,
@@ -108,9 +108,8 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
         activeDetail = "빠른 실시간 힌트 경로 · " + model.aiStatus, waitingDetail = "실시간 기록 시작 필요")
     OpticalPanel {
         Text("기능 제어판", style = MaterialTheme.typography.titleMedium)
-        Note("스위치는 사용 허용 설정입니다. 실제 실행 여부와 필요한 준비는 아래 상태에서 확인하세요.")
         Note("선택 AI: " + AiModelSelection.label(cfg) + " · " + selectedAiStatus(model).label)
-        if (!editing && captureBusy) Note("다른 기능을 사용 중입니다. 호출·힌트 설정을 바꾸려면 먼저 해당 기능을 종료하세요.")
+        if (!editing && captureBusy) Note("진행 중인 기능을 종료한 뒤 설정을 변경하세요.")
         FeatureStateRow("기본 AI 호출", nativeStatus,
             when { !linked -> connectionAction; mic != true || firmwareWake != true -> "안경 마이크·기본 호출 설정"; !speechReady -> "음성 설정"; !ai || !receiver -> "AI 연결 상태"; else -> "호출 설정" },
             { when { !linked -> resolveConnection(); mic != true || firmwareWake != true -> open("device-settings"); !speechReady -> open("voice-asr"); !ai || !receiver -> open(aiRoute); else -> open("korean-wake") } },

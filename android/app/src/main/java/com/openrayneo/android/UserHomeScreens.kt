@@ -188,7 +188,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             OpticalRecoveryLink("최근 재생음 자막 오류", s.mediaCaption.detail.ifBlank { "자막 수집 방식과 권한을 확인하세요." }) { open("caption-media-start") }
         }
         if (s.captionNeedsAudioCheck) item {
-            FeatureLink("재생음이 감지되지 않음", "실제 재생·앱의 캡처 제한·시스템 승인 범위 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
+            FeatureLink("재생음이 감지되지 않음", "재생 및 캡처 권한 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
         }
         item(key = "core-launch-heading") {
             Text("바로 사용", style = MaterialTheme.typography.titleMedium,
@@ -224,7 +224,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             })
         }
         item(key = "caption-launch-note") {
-            Note("안경 메뉴의 기존 마이크 자막과 별개입니다. 현재는 입력 하나씩 사용합니다.")
+            Note("자막 입력은 한 번에 하나만 사용할 수 있습니다.")
         }
         item(key = "navigation-launch") {
             OpticalLaunchTile("길 안내", "도보 경로", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
@@ -408,7 +408,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
             ),
         "생활 및 업무" to listOf(
                 ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
-                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · GPX · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, status = if (visible && s.glasses.navigation.enabled) "길 안내 세션 사용 중" else null) { open("navigation") },
+                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · GPX · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
                 ToolDestination("할 일 · 일정 · 날씨", "할 일 목록 · 일정 확인 · 날씨 관리", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
                 ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
             ),
@@ -461,7 +461,7 @@ internal fun ConnectionReleaseControls(model: AppModel) {
         }
         Note("자체 앱 연결과 기록 자동 복구를 종료합니다. 페어링·계정·저장 기록은 유지됩니다.")
     } else if (s.available && link.phase == LinkPhase.DISCONNECTED) {
-        Note("검증 앱은 안경 연결 및 자동 재연결 대기 상태가 아닙니다. 공식 앱에서 연결할 수 있습니다. 검증 앱으로 돌아올 때는 공식 앱의 안경 연결을 먼저 끊으세요.")
+        Note("공식 앱에서 연결할 수 있습니다. 돌아올 때 공식 앱 연결을 먼저 해제하세요.")
     } else Note("연결 상태 확인 중")
     Note("두 앱의 동시 제어는 검증되지 않았습니다. 앱 전환 시 연결과 자동 재연결을 먼저 종료하세요.")
 }
@@ -506,7 +506,7 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                     else -> s.glasses.link.detail
                 })
                 if (linked) Note("표시 세션: " + s.glasses.displayDescription)
-                if (linked) Note("통신 및 기기 응답 확인은 실제 안경 표시·음성 수신 성공과 별개입니다.")
+                if (linked) Note("안경 표시·음성 수신 미확인")
                 ToolButton(onClick = { if (managing) open("display-controls") else connect() },
                     modifier = Modifier.fillMaxWidth()) { Text(if (managing) "연결 관리" else "안경 연결") }
                 if (!linked || s.glasses.link.lastFailure != null) {
