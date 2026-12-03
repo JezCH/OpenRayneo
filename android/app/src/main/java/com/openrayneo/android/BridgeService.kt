@@ -276,7 +276,8 @@ internal class BridgeService : Service() {
     private var resumeAfterNativeNavigation = false
     private class KakaoChoice(val token: String, val places: List<KakaoWalkingRoute.Candidate>,
                               val provider: String, val key: String, val epoch: String,
-                              val deadline: Long, var announce: Boolean)
+                              val deadline: Long, var announce: Boolean,
+                              val requestedDestination: String, val settingsCurrent: () -> Boolean)
     private var kakaoChoice: KakaoChoice? = null
     val kakaoCandidateToken get() = kakaoChoice?.token.orEmpty()
     val kakaoCandidates get() = kakaoChoice?.places.orEmpty()
@@ -284,7 +285,7 @@ internal class BridgeService : Service() {
     private fun validKakaoChoice(choice: KakaoChoice) = !destroyed && foreground &&
         state.link.phase == LinkPhase.FULL && !state.disconnecting &&
         choice.epoch == nativePresetConsentEpoch && SystemClock.elapsedRealtime() < choice.deadline &&
-        selectedNativeProvider() == choice.provider &&
+        choice.settingsCurrent() && selectedNativeProvider() == choice.provider &&
         when (choice.provider) {
             "kakao" -> runCatching { KakaoNativeRouteSettings.read(this).let { it.configured && it.key == choice.key } }.getOrDefault(false)
             "tmap" -> runCatching { TmapNativeRouteSettings.read(this).let { it.configured && it.key == choice.key } }.getOrDefault(false)
@@ -324,7 +325,8 @@ internal class BridgeService : Service() {
         val place = choice.places.singleOrNull { it.id == id }
             ?: return "검색 목록에 없는 목적지입니다."
         val originatingVoiceEpoch = nativeRouteVoiceEpoch
-        val status = requestOfflineNativeRoute(place.name, NaverVoiceCommand.Mode.WALK, selectedKakao = place)
+        val status = requestOfflineNativeRoute(choice.requestedDestination, NaverVoiceCommand.Mode.WALK,
+            selectedKakao = place, choiceSettingsCurrent = choice.settingsCurrent)
             ?: "선택한 경로 공급자를 먼저 설정하세요."
         if (nativeRouteWaiting && originatingVoiceEpoch == nativePresetConsentEpoch)
             nativeRouteVoiceEpoch = originatingVoiceEpoch
@@ -478,10 +480,12 @@ internal class BridgeService : Service() {
     }
     private fun requestOfflineNativeRoute(destination: String, mode: NaverVoiceCommand.Mode, peerSid: String? = null,
                                           reroute: OfflineReroute? = null,
-                                          selectedKakao: KakaoWalkingRoute.Candidate? = null): String? {
+                                          selectedKakao: KakaoWalkingRoute.Candidate? = null,
+                                          choiceSettingsCurrent: (() -> Boolean)? = null): String? {
         val selection = nativeProviderSelection()
         val provider = selection.provider ?: return selection.problem
-        if (selectedKakao != null && (provider !in setOf("kakao", "tmap") || reroute != null || peerSid != null))
+        if (selectedKakao != null && (provider !in setOf("kakao", "tmap") || reroute != null ||
+                peerSid != null || choiceSettingsCurrent?.invoke() != true))
             return "선택한 목적지와 공급자가 일치하지 않습니다."
         if (reroute != null && (peerSid != null || reroute.epoch != nativePresetConsentEpoch || reroute.provider != provider))
             return "재탐색 취소 · 연결 또는 공급자 변경"
@@ -526,7 +530,8 @@ internal class BridgeService : Service() {
                             it.enabled && (reroute != null || it.resolve(destination) == point)
                         }
                         else -> false
-                    } && (!usesSavedPreset || NativeNavigationPresets.read(this).resolve(destination) == target)
+                    } && (!usesSavedPreset || NativeNavigationPresets.read(this).resolve(destination) == target) &&
+                    (choiceSettingsCurrent?.invoke() != false)
             }.getOrDefault(false)
         }
         kakaoChoice = null
@@ -584,7 +589,8 @@ internal class BridgeService : Service() {
                 result.fold({ course ->
                     diagnosticEvent("route-provider", "success=$provider points=${course.course.points.size} steps=${course.turns.size}")
                     runCatching { prepareCalculatedRoute(course, destination, wire, pending.peerSid, requiresProviderSelection = true,
-                        rerouteBudget = if (reroute == null && provider != "tmap") 1 else 0) }
+                        rerouteBudget = if (reroute == null && provider != "tmap") 1 else 0,
+                        displayDestination = selectedKakao?.name ?: destination) }
                         .onFailure {
                             diagnosticFailure("navigation-prepare", it)
                             nativeStartTestStatus = "순정 경로 준비 실패 · GPS/연결 상태 확인"
@@ -595,7 +601,8 @@ internal class BridgeService : Service() {
                 }, {
                     if (it is KakaoWalkingRoute.ChoiceRequired && (kakao != null || tmap != null) && pending.peerSid == null && reroute == null) {
                         kakaoChoice = KakaoChoice(java.util.UUID.randomUUID().toString(), it.candidates, provider, (kakao?.key ?: checkNotNull(tmap).key), pending.epoch,
-                            SystemClock.elapsedRealtime() + 120_000L, nativeRouteVoiceEpoch == pending.epoch)
+                            SystemClock.elapsedRealtime() + 120_000L, nativeRouteVoiceEpoch == pending.epoch,
+                            pending.destination, pending.settingsCurrent)
                         nativeStartTestStatus = "실제 ${if (provider == "tmap") "TMAP" else "카카오"} 목적지 후보 ${it.candidates.size}개 · 장소 선택 대기"
                         diagnosticEvent("route-provider", "$provider candidate selection count=${it.candidates.size}")
                         notifyUI()
@@ -627,10 +634,11 @@ internal class BridgeService : Service() {
     }
     private fun prepareCalculatedRoute(course: OfflineWalkingRoute.Route, destination: String,
                                        wire: OfflineNativeRoute.Wire, peerSid: String? = null,
-                                       requiresProviderSelection: Boolean = false, rerouteBudget: Int = 0) {
+                                       requiresProviderSelection: Boolean = false, rerouteBudget: Int = 0,
+                                       displayDestination: String = destination) {
         val params = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
             wire.travelMode, "ko-KR", "KR", wire.unitSystem, wire.drivingSide, "overseas",
-            destination.takeIf { it.toByteArray(Charsets.UTF_8).size <= 96 } ?: "선택한 도보 경로")
+            displayDestination.takeIf { it.toByteArray(Charsets.UTF_8).size <= 96 } ?: "선택한 도보 경로")
         val route = OfflineNativeRoute(this, course, params, wire, requiresProviderSelection,
             diagnostic = { stage ->
                 val category = when {
@@ -2377,6 +2385,11 @@ internal class BridgeService : Service() {
             preparedNativeRoute?.let { liveNativeSourceMatches(it) && nativeRouteMatchesRequest(it, request) } == true
     }
 
+    private fun nativeChoiceMatchesRequest(choice: KakaoChoice, request: NaverVoiceCommand.Request?): Boolean =
+        validKakaoChoice(choice) && (request == null || (!request.naverRequested &&
+            request.mode in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED) &&
+            choice.requestedDestination == request.destination))
+
     private fun requestNativeNavigation(request: NaverVoiceCommand.Request?): String {
         realtimeNavigationHandoff = null
         diagnosticEvent("navigation-action", "explicit start; destinationSpecified=${request != null}")
@@ -2407,6 +2420,8 @@ internal class BridgeService : Service() {
                 if (nativePendingMatchesRequest(request)) nativeStartTestStatus
                 else "기존 길 안내 요청 처리 중입니다. 다른 목적지로 변경하려면 길찾기 취소 후 다시 요청하세요."
             }
+            kakaoChoice?.let { nativeChoiceMatchesRequest(it, request) } == true ->
+                nativeStartTestStatus
             request == null -> preparedNativeRoute?.let { startPreparedNativeRoute(it.parameters.destination) }
                 ?: "순정 내비 목적지와 실제 경로가 필요합니다. 휴대폰 지도 앱은 열지 않았습니다."
             else -> {
@@ -4890,15 +4905,15 @@ internal class BridgeService : Service() {
                         probe.live?.route?.let { nativeRouteMatchesRequest(it, request) && liveNativeSourceMatches(it) } == true
                 }
                 val matchingPending = connected && nativePendingMatchesRequest(request)
-                val currentChoice = kakaoChoice?.takeIf(::validKakaoChoice)
+                val currentChoice = kakaoChoice?.takeIf { connected && nativeChoiceMatchesRequest(it, request) }
                 val newChoice = currentChoice != null && currentChoice !== previousChoice
                 val acceptedNewRoute = !wasWaiting && previousProbe == null &&
                     (matchingPending || newChoice || matchingProbe != null)
                 completion(Result.success(JSONObject()
                     .put("acceptedNewRoute", acceptedNewRoute)
                     .put("started", matchingProbe?.readyObserved == true)
-                    .put("pending", matchingPending || newChoice ||
-                        (request == null && currentChoice != null) || matchingProbe?.let { !it.readyObserved } == true)
+                    .put("pending", matchingPending || currentChoice != null ||
+                        matchingProbe?.let { !it.readyObserved } == true)
                     .put("status", status)))
             }
             "stop_navigation_mirroring" -> { stopNavigation(); completion(Result.success(JSONObject().put("following", false).put("mapNavigationChanged", false).put("provider", "naver").put("gaodeNavigationChanged", false))) }
