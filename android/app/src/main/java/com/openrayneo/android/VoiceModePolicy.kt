@@ -146,6 +146,13 @@ internal object NativeDirectNavigationPolicy {
 }
 
 
+/** A realtime recording release is a bounded, single-owner handoff, not a route
+ * or permission to replay the command on a later link. */
+internal class RealtimeNavigationTicket(val epoch: String, val deadline: Long) {
+    fun valid(current: RealtimeNavigationTicket?, currentEpoch: String, now: Long): Boolean =
+        current === this && currentEpoch == epoch && now < deadline
+}
+
 /** One terminal navigation acknowledgement, bound to the actual current wake.
  * Type 11 may arrive twice or not at all; only one exit request is allowed. */
 internal class NativeNavigationExitGate {
