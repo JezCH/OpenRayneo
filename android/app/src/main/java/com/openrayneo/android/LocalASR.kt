@@ -724,6 +724,9 @@ internal class StreamASR(private val context: Context, private val source: Local
     private var recognizer: OnlineRecognizer? = null
     private var stream: OnlineStream? = null
     private var denoiser: OnlineSpeechDenoiser? = null
+    // Model input includes denoiser flush output and synthetic tail silence.
+    // Source frames are the original 16 kHz PCM admitted to this round.
+    private var sourceFrames = 0L
     private var fed = 0L
     private var sentenceStart = 0L
     private var nativeVad: Vad? = null
@@ -753,6 +756,7 @@ internal class StreamASR(private val context: Context, private val source: Local
             queued.addAndGet(-samples.size)
             if (!ended) attempt {
                 val started = System.nanoTime()
+                sourceFrames += samples.size
                 prepare(); accept(denoiser?.run(samples, 16000)?.samples ?: samples)
                 workMeter.processed(samples.size, started)
             }
@@ -902,9 +906,13 @@ internal class StreamASR(private val context: Context, private val source: Local
     private fun close(text: String, probs: FloatArray): String {
         // A BGM stretch the decoder read as words has low VAD coverage and low token confidence.
         val speechRatio = if (allWindows > 0) speechWindows.toFloat() / allWindows else 1f
-        val emitted = if (text.isNotEmpty() && CaptionText.accept(text, probs, speechRatio)) text else ""
+        val beginMS = minOf(sentenceStart, sourceFrames) / 16
+        val endMS = minOf(fed, sourceFrames) / 16
+        // Padding is valid model input, not recorded speech. Never publish a
+        // range beyond the actual audio or invent a new padding-only sentence.
+        val emitted = if (endMS > beginMS && text.isNotEmpty() && CaptionText.accept(text, probs, speechRatio)) text else ""
         if (emitted.isNotEmpty())
-            sentence(emitted, sentenceStart * 1000 / 16000, fed * 1000 / 16000, "$task:${index++}", emptyList())
+            sentence(emitted, beginMS, endMS, "$task:${index++}", emptyList())
         sentenceStart = fed; partial = ""
         speechWindows = 0; allWindows = 0
         return emitted
