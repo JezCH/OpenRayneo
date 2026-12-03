@@ -256,7 +256,14 @@ internal fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
     val link = deviceConnectionStatus(s)
     val ai = selectedAiStatus(model)
     val pending = s.aiApprovalCount
-    Surface(onClick = open, color = MaterialTheme.colorScheme.background) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val face = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh)
+    Surface(onClick = open, color = face, shape = OpticalControlShape,
+        border = if (focused) androidx.compose.foundation.BorderStroke(2.dp, colors.primary) else null,
+        interactionSource = interaction) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
