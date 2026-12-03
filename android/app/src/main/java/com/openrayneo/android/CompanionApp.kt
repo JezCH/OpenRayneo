@@ -824,7 +824,9 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
     val s = model.state
     val idle = s.available && !s.nativeStartTestPending && !model.kakaoProviderCheckBusy
     val unchanged = saved?.let { it.enabled == enabled && it.key == key.trim() } == true
-    var providerExpanded by rememberSaveable { mutableStateOf(saved?.configured != true) }
+    // Provider credentials are optional setup, not a task-start prerequisite
+    // for every navigation method. Explicit button remains visible when missing.
+    var providerExpanded by rememberSaveable { mutableStateOf(false) }
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     ContentCard {
         Text("카카오맵 순정 도보 내비", style = MaterialTheme.typography.titleMedium)

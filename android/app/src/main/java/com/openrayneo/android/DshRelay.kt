@@ -73,6 +73,17 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 request.state = RelayOutboxPolicy.afterRestart(request.state)
                 claimsSettled = true
             }
+            // A terminal outbox row was committed before its receipt was settled. Repair
+            // that crash window from the saved report, without claiming or running it again.
+            if (request.durableTask && row.optString("state") == request.state) {
+                when (request.state) {
+                    RelayOutboxPolicy.COMPLETED -> if (request.answer != null) receipts().completed(request.id)
+                    RelayOutboxPolicy.FAILED -> receipts().failed(request.id)
+                }
+                if (request.state == RelayOutboxPolicy.COMPLETED && request.delivered &&
+                    receipts().execution(request.id) == TaskReceiptBook.Execution.COMPLETED)
+                    receipts().noteDelivered(request.id)
+            }
             if (request.state == "queued" && request.kind == "task") scheduleUnclaimed(request)
             if (row.optString("state") == "completed" && request.state == "completed" && !request.delivered && request.answer != null) deliver(request)
         }
@@ -84,6 +95,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         }
     }
     private fun persist(writeOutbox: Boolean = true) {
+        // The repository intentionally skips a write if its original bytes could not be read.
+        // Do not trim the live map as if that skipped write had committed.
+        if (writeOutbox && recovery.writeBlocked) return
         // B4: only a row whose answer reached the caller and whose outcome is settled may be
         // forgotten; a claim without an outcome always stays, because the Agent can still report
         // how it ended. Both windows are sized here, and a row that still holds an outcome or an
@@ -96,18 +110,36 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val prune = (settled.filter { it.hintDeadline == 0L }.dropLast(RelayOutboxPolicy.KEEP_SETTLED) +
             settled.filter { it.hintDeadline > 0L }.dropLast(RelayOutboxPolicy.KEEP_HINT) +
             unresolved.dropLast(RelayOutboxPolicy.KEEP_UNRESOLVED))
+        // Commit the retained snapshot before forgetting any live-map entry. A failed
+        // save must leave the old answers and outcomes available for retry.
+        if (writeOutbox) {
+            val prunedIds = prune.mapTo(mutableSetOf()) { it.id }
+            val items = JSONArray()
+            requests.values.filter { it.persistedRow && it.id !in prunedIds }.forEach { items.put(it.json()) }
+            carried.forEach { items.put(it) }
+            repository.saveAgentOutbox(items)
+        }
         prune.forEach { requests.remove(it.id); lastDiagnostic.remove(it.id) }
         requests.values.forEach { r ->
             val stage = "createdAt=${r.createdAt} kind=${r.kind} state=${r.state} direct=${r.direct} delivered=${r.delivered}"
             if (lastDiagnostic.put(r.id, stage) != stage) runCatching { diagnostic(stage) }
         }
-        // A transient question/hint has no durable outbox contract. It must not depend on
-        // the health or write latency of the unrelated encrypted task file.
-        if (!writeOutbox) return
-        val items = JSONArray()
-        requests.values.filter { it.persistedRow }.forEach { items.put(it.json()) }
-        carried.forEach { items.put(it) }
-        repository.saveAgentOutbox(items)
+    }
+    /** Publish a terminal report only after its outbox snapshot is saved. Retain the
+     * prior state on failure so the same Agent report can be accepted again, not the task. */
+    private fun commitTerminalReport(request: Request, state: String, answer: String? = request.answer) {
+        check(!request.persistedRow || !recovery.writeBlocked) { "AI 작업 대기열을 저장할 수 없습니다 · 완료 보고를 다시 전달하세요" }
+        val beforeState = request.state
+        val beforeAnswer = request.answer
+        request.state = state
+        request.answer = answer
+        try {
+            persist(writeOutbox = request.persistedRow)
+        } catch (error: Exception) {
+            request.state = beforeState
+            request.answer = beforeAnswer
+            throw error
+        }
     }
     fun submit(text: String, context: String, kind: String = "task", input: JSONObject? = null,
                hintLifetimeMs: Long = 0L, preview: ((String) -> Unit)? = null,
@@ -248,7 +280,18 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     }
     private fun deliver(request: Request) { main.post {
         request.complete(Result.success(request.answer.orEmpty()))
-        synchronized(lock) { request.delivered = true; receipts().noteDelivered(request.id); persist(writeOutbox = request.persistedRow) }
+        synchronized(lock) {
+            request.delivered = true
+            receipts().noteDelivered(request.id)
+            // The callback already returned; do not crash the service or execute it again
+            // in this process merely because the delivery marker could not be saved.
+            runCatching {
+                check(!request.persistedRow || !recovery.writeBlocked)
+                persist(writeOutbox = request.persistedRow)
+            }.onFailure {
+                runCatching { diagnostic("outbox-delivery-save-failed") }
+            }
+        }
     } }
     // Call only under lock. Transient hints never survive a service restart.
     private fun cancelHint(request: Request, reason: String = "선제 힌트 만료 또는 대체") {
@@ -497,15 +540,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             "running" -> main.post { progress(body.optString("message", "DSH Go 작업 처리 중")) }
             "completed" -> {
                 val answer = body.getString("answer").trim()
-                request.state = "completed"; request.answer = answer
-                // An unknown outcome is settled here, by the Agent reporting the end of the
-                // same task, never by another attempt.
+                commitTerminalReport(request, RelayOutboxPolicy.COMPLETED, answer)
+                // The saved answer is now recoverable; settle the receipt and deliver it.
+                // If the save failed, the same report can be retried without re-running work.
                 receipts().completed(request.id)
-                persist(writeOutbox = request.persistedRow)
                 deliver(request)
             }
             "failed" -> {
-                request.state = "failed"; receipts().failed(request.id); persist(writeOutbox = request.persistedRow)
+                commitTerminalReport(request, RelayOutboxPolicy.FAILED)
+                receipts().failed(request.id)
                 main.post { request.complete(Result.failure(IllegalStateException(body.optString("error", "DSH 작업이 완료되지 않았습니다. DSH Go를 열어 확인하세요")))) }
             }
             else -> error("알 수 없는 DSH 작업 상태")

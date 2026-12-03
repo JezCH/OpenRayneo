@@ -76,7 +76,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 }
                 val cancel = AiWorkQueuePolicy.canCancel(task.approval, task.state == "running", task.phase == "executing")
                 val attention = task.phase == "outcome_unknown" || result?.optBoolean("duplicate") == true ||
-                    (result?.has("readBack") == true && !result.optBoolean("readBack"))
+                    (result?.has("readBack") == true && !result.optBoolean("readBack")) ||
+                    (result?.has("queued") == true && !result.optBoolean("queued"))
                 Receipt(task.id, task.name, status, if (task.phase == "outcome_unknown") "이미 실행된 변경이 있을 수 있습니다. 재조회하세요." else "", task.createdAt,
                     when { cancel -> AiWorkQueuePolicy.Kind.ACTIVE; attention -> AiWorkQueuePolicy.Kind.ATTENTION; else -> AiWorkQueuePolicy.Kind.HISTORY }, cancel)
             }
@@ -86,7 +87,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             .map { row ->
                 val unresolved = row.screen in setOf(TaskReceiptBook.Screen.SUBMITTED, TaskReceiptBook.Screen.WORKING,
                     TaskReceiptBook.Screen.NEEDS_INPUT, TaskReceiptBook.Screen.APPROVAL_REQUIRED)
-                val kind = if (unresolved || row.screen == TaskReceiptBook.Screen.OUTCOME_UNKNOWN)
+                val kind = if (unresolved || row.screen == TaskReceiptBook.Screen.OUTCOME_UNKNOWN || row.needsAttention)
                     AiWorkQueuePolicy.Kind.ATTENTION else AiWorkQueuePolicy.Kind.HISTORY
                 Receipt(row.id, row.name, statusOf(row.screen),
                     if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
@@ -189,7 +190,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 }
             }
             changed()
-            task.completion?.invoke(result)
+            // Only an actual executor failure, after owner/expiry checks, may become
+            // model-visible recovery data. Rejection, cancellation and approval failures
+            // are handled elsewhere and must remain terminal. HTTP task state stays failed.
+            val reported = if (result.isFailure && !task.approval &&
+                CompanionTools.allowsReadRecovery(task.name))
+                Result.failure(RecoverableToolReadFailure()) else result
+            task.completion?.invoke(reported)
         }
         if (!allowed()) { end(task, "요청 시간 만료 또는 취소"); return }
         // The durable receipt decides whether this call may still run: an approval that expired

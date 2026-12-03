@@ -43,8 +43,12 @@ internal class ToolTaskReceipts(
         val screen: TaskReceiptBook.Screen,
         val createdAt: Long,
         val updatedAt: Long,
-        val delivery: TaskReceiptBook.Delivery = TaskReceiptBook.Delivery.PENDING
+        val delivery: TaskReceiptBook.Delivery = TaskReceiptBook.Delivery.PENDING,
+        val verification: TaskReceiptBook.Verification = TaskReceiptBook.Verification.NOT_CHECKED
     ) {
+        val needsAttention: Boolean get() = verification == TaskReceiptBook.Verification.UNKNOWN ||
+            delivery == TaskReceiptBook.Delivery.FAILED
+
         /** Fixed guidance per screen word: never a copied server message. */
         val detail: String get() = when (screen) {
             TaskReceiptBook.Screen.OUTCOME_UNKNOWN ->
@@ -54,7 +58,11 @@ internal class ToolTaskReceipts(
             TaskReceiptBook.Screen.FAILED -> "실패했습니다 · 기기 상태를 다시 확인하세요"
             TaskReceiptBook.Screen.NEEDS_INPUT -> "사용자 확인이나 할당량을 기다리고 있습니다"
             // A call can succeed and still never reach the device (a refused notification).
-            else -> if (delivery == TaskReceiptBook.Delivery.FAILED) "기기로 전송되지 않았습니다" else ""
+            else -> when {
+                delivery == TaskReceiptBook.Delivery.FAILED -> "기기로 전송되지 않았습니다"
+                verification == TaskReceiptBook.Verification.UNKNOWN -> "효과가 확인되지 않았습니다 · 재조회하세요 · 자동으로 다시 실행하지 않습니다"
+                else -> ""
+            }
         }
 
         /** The state word the existing HTTP task API has always used, kept for its callers. */
@@ -109,7 +117,9 @@ internal class ToolTaskReceipts(
      * that expired while the phone slept, or a receipt that already finished), else null.
      */
     fun started(id: String): String? {
-        val current = book.receipt(id) ?: return null
+        // Only a recorded task reaches this gate; an unrecorded read bypasses it in the caller.
+        // Missing durable evidence cannot authorize an effect.
+        val current = book.receipt(id) ?: return "unknown-task"
         if (current.execution == TaskReceiptBook.Execution.RUNNING) return null
         return book.transition(id, execution = TaskReceiptBook.Execution.RUNNING)
     }
@@ -186,7 +196,8 @@ internal class ToolTaskReceipts(
         screen = book.screen(receipt),
         createdAt = receipt.createdAt,
         updatedAt = receipt.updatedAt,
-        delivery = receipt.delivery
+        delivery = receipt.delivery,
+        verification = receipt.verification
     )
 
     companion object {

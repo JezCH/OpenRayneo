@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original Refraction artwork; static identity, not a runtime indicator. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="100dp" android:height="100dp" android:viewportWidth="100" android:viewportHeight="100">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M8 34 L49 6 L91 29 L71 44 L49 31 L28 46 L28 63 L8 51 Z M92 66 L51 94 L9 71 L29 56 L51 69 L72 54 L72 37 L92 49 Z"/>
+</vector>

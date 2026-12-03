@@ -232,9 +232,16 @@ internal object GlassesCoordinator {
             is GlassesEvent.AudioChanged -> if (state.session?.id == event.id && state.session?.receivesGlassesAudio == true && state.session?.nativePaused == false && state.session?.phase != PagePhase.CLOSING) state = state.copy(audio = event.state)
             is GlassesEvent.RestoreAnswer -> {
                 val answer = state.intent as? DisplayIntent.Answer
-                if (state.session?.id == event.id && state.session?.phase == PagePhase.READY &&
-                    state.revision == event.revision && answer?.ref == event.ref && state.ownership == DisplayOwnership.APP) {
-                    setIntent(returnIntent(answer.returnTo))
+                val session = state.session
+                if (session?.id == event.id && session.phase == PagePhase.READY &&
+                    state.revision == event.revision && answer?.ref == event.ref &&
+                    state.link.phase == LinkPhase.FULL && state.ownership == DisplayOwnership.APP &&
+                    !state.disconnecting && !session.nativePaused && state.error == null &&
+                    session.writtenContent == session.content) {
+                    // Timed clearing preserves the live hint standby audio, but
+                    // must return navigation or close a standalone answer.
+                    setIntent(if (event.clearStandby && answer.returnTo == ReturnTarget.PROMPT_STANDBY)
+                        DisplayIntent.BlankPrompt else returnIntent(answer.returnTo))
                 }
             }
             is GlassesEvent.CloseTimedOut -> if (state.session?.id == event.id && state.session?.phase == PagePhase.CLOSING) {

@@ -115,6 +115,10 @@ internal class TaskReceiptBook(
                 return Admission.Rejected("approval-expired", "승인이 만료되었습니다 · 다시 승인을 받아야 합니다")
             // A full book must not become a wedge: finished work is forgotten first, oldest first.
             // A live or unknown outcome is never dropped to make room.
+            // Eviction and admission must commit together. If the write fails, keep every
+            // previously recorded request so a retry cannot become a second effect.
+            val beforeEviction = if (receipts.size >= TaskReceiptCodec.MAX_RECEIPTS)
+                LinkedHashMap(receipts) else null
             makeRoom()
             if (receipts.size >= TaskReceiptCodec.MAX_RECEIPTS)
                 return Admission.Rejected("receipt-store",
@@ -124,7 +128,10 @@ internal class TaskReceiptBook(
                 Verification.NOT_CHECKED, Delivery.PENDING, approval, null, now, now, null)
             receipts[taskId] = receipt
             if (!persist(now)) {
-                receipts.remove(taskId)
+                if (beforeEviction != null) {
+                    receipts.clear()
+                    receipts.putAll(beforeEviction)
+                } else receipts.remove(taskId)
                 return Admission.Rejected("receipt-store",
                     "작업 영수증을 저장할 수 없어 실행하지 않습니다 · 휴대폰 저장 공간을 확인하세요")
             }
@@ -274,8 +281,12 @@ internal class TaskReceiptBook(
             it.execution.terminal && (it.finishedAt ?: it.updatedAt) <= now - RETAIN_MS
         }
         if (stale.isEmpty()) return
+        val beforePrune = LinkedHashMap(receipts)
         stale.forEach { receipts.remove(it.taskId) }
-        persist(now)
+        if (!persist(now)) {
+            receipts.clear()
+            receipts.putAll(beforePrune)
+        }
     }
 
     private fun restore() {

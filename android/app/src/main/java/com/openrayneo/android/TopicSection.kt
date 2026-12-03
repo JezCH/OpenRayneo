@@ -42,9 +42,8 @@ internal fun rememberTopicState(): TopicUiState {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?) -> Unit) {
-    SectionLabel("주제별 기록 · Topics")
-    Note("주제는 기존 기록의 연결 모음입니다. 한 기록을 여러 주제에 넣을 수 있습니다.")
     if (!state.ready) {
+        SectionLabel("주제별 기록")
         Note(state.error)
         return
     }
@@ -53,25 +52,31 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
     var editingId by remember { mutableStateOf<String?>(null) }
     var title by remember { mutableStateOf("") }
     var delete by remember { mutableStateOf<TopicPolicy.Topic?>(null) }
+    OpticalQuickPair(first = { field ->
+        Column(field, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("주제별 기록", style = MaterialTheme.typography.titleMedium)
+            Note("${state.topics.size}개 주제")
+        }
+    }, second = { field ->
+        ToolOutlinedButton(onClick = { editingId = null; title = ""; edit = true },
+            modifier = field, enabled = state.topics.size < TopicPolicy.MAX_TOPICS) { Text("새 주제") }
+    })
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(current == null, { select(null) }, label = { Text("날짜별 전체") })
         state.topics.forEach { topic ->
             FilterChip(current?.id == topic.id, { select(topic.id) }, label = { Text(topic.title) })
         }
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { editingId = null; title = ""; edit = true },
-            enabled = state.topics.size < TopicPolicy.MAX_TOPICS) { Text("새 주제") }
-        if (current != null) {
-            TextButton(onClick = { editingId = current.id; title = current.title; edit = true }) { Text("이름 변경") }
-            TextButton(onClick = { delete = current }) { Text("주제 삭제") }
-        }
+    if (current != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { editingId = current.id; title = current.title; edit = true }) { Text("이름 변경") }
+        TextButton(onClick = { delete = current }) { Text("주제 삭제") }
     }
     if (state.error.isNotBlank()) Note(state.error)
     if (edit) AlertDialog(onDismissRequest = { edit = false },
         title = { Text(if (editingId == null) "새 주제" else "주제 이름 변경") },
         text = {
             Column {
+                Note("주제는 기존 기록의 연결 모음입니다. 한 기록을 여러 주제에 넣을 수 있습니다.")
                 OutlinedTextField(title, { title = it }, label = { Text("주제 이름") }, singleLine = true)
                 if (state.error.isNotBlank()) Note(state.error)
             }
