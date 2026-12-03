@@ -425,9 +425,14 @@ internal class CompanionContent(private val context: Context, private val reques
     private fun sendHomeWeather(prepared: Result<HomeWeather>?, id: String, revision: Long, settings: Long): Result<Int>? =
         prepared?.mapCatching { card ->
             checkWeatherSession(id, revision, settings)
-            check(local.edit().putString("homeWeather:$id", card.cache().toString()).commit())
-            state = state.copy(homeWeather = card)
-            weatherAck("current_weather_update", WeatherWire.currentWeatherUpdate(card))
+            val code = weatherAck("current_weather_update", WeatherWire.currentWeatherUpdate(card))
+            checkWeatherSession(id, revision, settings)
+            // Result 1 is "no new data", not acceptance of this new forecast.
+            if (code == 0) {
+                check(local.edit().putString("homeWeather:$id", card.cache().toString()).commit())
+                state = state.copy(homeWeather = card)
+            }
+            code
         }
     private fun sendPreparedWeather(prepared: PreparedWeather, id: String, revision: Long, settings: Long,
                                     detailRequested: Boolean, sentHome: Result<Int>? = null): JSONObject {
@@ -451,12 +456,14 @@ internal class CompanionContent(private val context: Context, private val reques
             requests.diagnostic("weatherCmd=weather_update stage=prepared locationId=$identity hourlyCount=${card.hourly.size}")
             val code = weatherAck("weather_update", WeatherWire.weatherUpdate(card, identity))
             current()
-            // The identity vector travels with the complete update; confirm the card was adopted
-            // instead of reporting a send whose card the device did not register.
+            // The vector confirms the card identity, not the actual rendered content.
             identityRegistered = runCatching {
                 WeatherWire.confirms(identity, WeatherWire.registeredIds(dashboard()))
             }.getOrDefault(false)
-            if (identityRegistered) {
+            current()
+            // Do not replace the last acknowledged forecast on a no-new-data result,
+            // even when the same pre-existing identity is still registered.
+            if (code == 0 && identityRegistered) {
                 check(local.edit().putString("weatherCard:$id", card.cache().toString()).commit())
                 state = state.copy(weather = card)
             }
