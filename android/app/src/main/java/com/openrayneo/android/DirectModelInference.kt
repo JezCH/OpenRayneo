@@ -79,7 +79,14 @@ internal class DirectModelInference {
                     allowAlternate, ::memoryCurrent)
                 val routed = callWithRouting(profile, route, allowedAlternates, messages, work,
                     { !work.cancelled && valid() && memoryCurrent() }, allowFailover = allowAlternate)
-                Answer(terminus(routed.answer.text, text, emptyList()), routed.answer.reportedModel, route = routed.decision.summary)
+                // Passive ASR, summaries and probes cannot acquire execution intent
+                // from command-shaped text, even just for presentation.
+                val purpose = input?.optString("purpose").orEmpty()
+                val source = input?.optString("source").orEmpty()
+                val explicit = source !in setOf("REALTIME", "ALWAYS_ON") &&
+                    (purpose.isBlank() || purpose == "explicit_question")
+                Answer(if (explicit) terminus(routed.answer.text, text, emptyList()) else routed.answer.text,
+                    routed.answer.reportedModel, route = routed.decision.summary)
             }
             if (active.remove(id, work) && !work.cancelled) complete(result)
         }
