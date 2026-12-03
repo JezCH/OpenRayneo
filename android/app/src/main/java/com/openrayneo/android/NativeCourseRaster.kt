@@ -86,16 +86,17 @@ internal object NativeCourseRaster {
             // the very same local projection, rotation and scale as the path.
             // Use a rotation-safe diagonal when requesting a bounded window.
             val radiusDegrees = kotlin.math.hypot(width.toDouble(), height.toDouble()) / (2 * scale)
-            val features = background?.lookup(view, centerY, centerX / longitudeScale,
-                radiusDegrees, radiusDegrees / longitudeScale, scale * longitudeScale)
-            val mapPaths = features?.map { feature ->
-                val shape = Path()
-                feature.points.forEachIndexed { i, p ->
-                    val (x,y) = pixel(p.longitude * longitudeScale to p.latitude)
-                    if (i == 0) shape.moveTo(x,y) else shape.lineTo(x,y)
+            val mapPaths = if (background == null) null else runCatching {
+                background.lookup(view, centerY, centerX / longitudeScale,
+                    radiusDegrees, radiusDegrees / longitudeScale, scale * longitudeScale)?.map { feature ->
+                    val shape = Path()
+                    feature.points.forEachIndexed { i, p ->
+                        val (x,y) = pixel(p.longitude * longitudeScale to p.latitude)
+                        if (i == 0) shape.moveTo(x,y) else shape.lineTo(x,y)
+                    }
+                    feature.kind to shape
                 }
-                feature.kind to shape
-            }
+            }.getOrNull()
             val path = Path()
             xy.forEachIndexed { index, point ->
                 val (x, y) = pixel(point)
@@ -103,8 +104,10 @@ internal object NativeCourseRaster {
             }
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             try {
-                val canvas = Canvas(bitmap)
                 fun draw(antialias: Boolean, includeBackground: Boolean): ByteArray {
+                    // New Canvas state for each retry, including if the optional
+                    // layer failed partway through a rotated draw.
+                    val canvas = Canvas(bitmap)
                     canvas.drawColor(Color.BLACK)
                     val paint = Paint().apply {
                         isAntiAlias = antialias
@@ -178,10 +181,15 @@ internal object NativeCourseRaster {
                 }
                 // Dense routes can produce larger antialiased images. Remove only
                 // subpixel antialiasing if needed, not actual route segments.
-                val first = draw(true, true)
-                val compact = if (first.size <= upperBound) first else draw(false, true)
-                // A dense optional background must not invalidate guidance.
-                return (if (compact.size <= upperBound) compact else draw(false, false)).also {
+                val pixels = if (mapPaths != null) runCatching {
+                    val first = draw(true, true)
+                    (if (first.size <= upperBound) first else draw(false, true))
+                        .takeIf { it.size <= upperBound }
+                }.getOrNull() else null
+                // The optional map must not invalidate the route or guidance.
+                return (pixels ?: draw(true, false).let {
+                    if (it.size <= upperBound) it else draw(false, false)
+                }).also {
                     require(it.size in 1..upperBound) { "순정 경로 PNG 크기 한도 초과" }
                 }
             } finally {
