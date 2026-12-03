@@ -77,6 +77,8 @@ internal class MediaPlaybackCaptureService : Service() {
     private var bound = false
     private var worker: Thread? = null
     private var finished = false
+    private val pcmProgress = MediaPcmProgress()
+    private var pcmWatchdog: Runnable? = null // main only
     @Volatile private var stopping = false
     @Volatile private var stopReason: String? = null
 
@@ -222,6 +224,38 @@ internal class MediaPlaybackCaptureService : Service() {
         }
     }
 
+    /** The initial PCM deadline belongs to BridgeService. Once it succeeds,
+     * monitor actual positive reads even if the capture worker blocks in Binder.
+     * Silent PCM is still progress; no automatic backend/permission fallback. */
+    private fun watchPcm(owner: BridgeService, session: String) {
+        pcmWatchdog?.let(main::removeCallbacks)
+        val task = object : Runnable {
+            override fun run() {
+                if (pcmWatchdog !== this || finished || stopping ||
+                    owner.mediaCaptionState.id != session ||
+                    owner.mediaCaptionState.phase != MediaCapturePhase.CAPTURING) {
+                    if (pcmWatchdog === this) pcmWatchdog = null
+                    return
+                }
+                if (pcmProgress.stalledAt(SystemClock.elapsedRealtime())) {
+                    pcmWatchdog = null
+                    // The existing stop path also invalidates ASR/HUD ownership
+                    // and has a bounded service teardown if the reader is stuck.
+                    owner.stopMediaCaption("15초 동안 내부 재생음 PCM 공급 중단 · 재생/캡처 연결 확인 후 다시 시작하세요.")
+                    return
+                }
+                main.postDelayed(this, MediaPcmProgress.CHECK_MS)
+            }
+        }
+        pcmWatchdog = task
+        task.run()
+    }
+
+    private fun cancelPcmWatchdog() {
+        pcmWatchdog?.let(main::removeCallbacks)
+        pcmWatchdog = null
+    }
+
     private fun pumpAudio(owner: BridgeService, session: String, read: (ShortArray) -> Int) {
         val started = SystemClock.elapsedRealtime()
         val pcm = ShortArray(CHUNK)
@@ -243,11 +277,17 @@ internal class MediaPlaybackCaptureService : Service() {
                 }
                 Thread.sleep(10); continue
             }
+            pcmProgress.received(count, now)
             if (firstPcm == null) {
                 firstPcm = now - started
                 // A running reader is not evidence of receiving audio. The
                 // owner keeps its start watchdog until real PCM arrives.
-                main.post { if (!finished && !stopping) owner.mediaCaptureStarted(session) }
+                main.post {
+                    if (!finished && !stopping) {
+                        owner.mediaCaptureStarted(session)
+                        watchPcm(owner, session)
+                    }
+                }
             }
             samples += count
             var energy = 0.0
@@ -266,6 +306,7 @@ internal class MediaPlaybackCaptureService : Service() {
     /** Main-thread stop; worker owns AudioRecord teardown, never join it on UI thread. */
     private fun requestStop(reason: String?) {
         if (finished) return
+        cancelPcmWatchdog()
         if (reason != null) stopReason = reason
         stopping = true
         consent = null
@@ -276,6 +317,7 @@ internal class MediaPlaybackCaptureService : Service() {
         if (finished) return
         finished = true
         stopping = true
+        cancelPcmWatchdog()
         consent = null
         projection?.let { token ->
             callback?.let { runCatching { token.unregisterCallback(it) } }
