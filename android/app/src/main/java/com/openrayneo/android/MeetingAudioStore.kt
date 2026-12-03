@@ -69,20 +69,27 @@ internal class MeetingAudioStore(context: Context) {
         }
     }
     fun channelCount(id: String): Int = DataInputStream(file(id).inputStream().buffered()).use(::header)
-    private fun decrypt(bytes: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, bytes.copyOfRange(0,12))) }
+    private fun decrypt(bytes: ByteArray, key: SecretKey = secret): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(0,12))) }
         return cipher.doFinal(bytes.copyOfRange(12, bytes.size))
     }
     fun recover(id: String): Long {
         val target = file(id); if (!target.exists()) return 0
+        // Recovery must never create a replacement key for an existing ciphertext.
+        val recoveryKey by lazy { checkNotNull(existingKey()) { "기존 녹음 암호화 키를 확인할 수 없습니다" } }
         RandomAccessFile(target, "rw").use { input ->
             val count = header(input)
             var total = 0L; var boundary = input.filePointer
             while (input.length() - input.filePointer >= 4) {
                 val length = input.readInt(); if (length == 0) return total
-                if (length !in 28..128000 || input.length() - input.filePointer < length) break
+                // Only an incomplete final write is recoverable by trimming its tail.
+                // A complete but unauthenticated block or an invalid frame header is
+                // ambiguous corruption/key mismatch. Preserve the entire file on error.
+                require(length in 28..128000) { "녹음 블록 길이 오류 · 원본 보존" }
+                if (input.length() - input.filePointer < length) break
                 val bytes = ByteArray(length); input.readFully(bytes)
-                val decoded = try { decrypt(bytes) } catch (_: javax.crypto.AEADBadTagException) { break }
+                val decoded = decrypt(bytes, recoveryKey)
+                require(decoded.isNotEmpty() && decoded.size % (2 * count) == 0) { "녹음 프레임 형식 오류 · 원본 보존" }
                 total += decoded.size / (2 * count); boundary = input.filePointer
             }
             input.setLength(boundary); input.seek(boundary); input.writeInt(0)
@@ -186,10 +193,11 @@ internal class MeetingAudioStore(context: Context) {
         } catch (error: Exception) { target.delete(); throw error }
     }
     fun discardUncommittedImport(id: String) { file(id).delete() }
+    private fun existingKey(): SecretKey? =
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey("openrayneo.meeting-audio", null) as? SecretKey
     private fun key(): SecretKey {
         val alias = "openrayneo.meeting-audio"
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        existingKey()?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
