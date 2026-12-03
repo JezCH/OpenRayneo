@@ -158,17 +158,36 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
 
 internal class DiagnosticTrace(context: Context) {
     private val prefs = context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE)
-    private val timeline = DiagnosticTimeline(runCatching {
-        val saved = JSONArray(prefs.getString("events", "[]"))
-        (maxOf(0, saved.length() - 400) until saved.length()).map { saved.getString(it) }
-    }.getOrDefault(emptyList()))
-    private val trials = LinkTrialJournal(runCatching { JSONArray(prefs.getString("link-trials", "[]")) }.getOrDefault(JSONArray()))
+    private val restored = loadSnapshot(prefs.all)
+    private val timeline = restored.timeline
+    private val trials = restored.trials
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var pending = false
     private val write = Runnable { pending = false; save() }
-    // Constructing a persisted-report reader must never mutate the journal.
-    // Only the actual service lifecycle owner may close the previous trial.
+    // Only the actual service lifecycle owner closes a previous active trial.
     fun onServiceStarted() { if (trials.closeRestoredActive()) save() }
+
+    /** Persisted-report readers receive immutable text, never a journal writer
+     * or a Handler. Both sections come from one preferences snapshot. */
+    data class PersistedReport(val timeline: String, val linkTrials: String)
+    private data class Snapshot(val timeline: DiagnosticTimeline, val trials: LinkTrialJournal)
+    companion object {
+        private fun loadSnapshot(values: Map<String, *>): Snapshot {
+            val timeline = DiagnosticTimeline(runCatching {
+                val saved = JSONArray(values["events"] as? String ?: "[]")
+                (maxOf(0, saved.length() - 400) until saved.length()).map { saved.getString(it) }
+            }.getOrDefault(emptyList()))
+            val trials = LinkTrialJournal(runCatching {
+                JSONArray(values["link-trials"] as? String ?: "[]")
+            }.getOrDefault(JSONArray()))
+            return Snapshot(timeline, trials)
+        }
+
+        fun readPersisted(context: Context): PersistedReport {
+            val snapshot = loadSnapshot(context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE).all)
+            return PersistedReport(snapshot.timeline.entries().joinToString("\n"), snapshot.trials.export())
+        }
+    }
     private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString())
         .putString("link-trials", trials.json().toString()).apply() }
     // Coalesce bursts of state changes into one private metadata write.

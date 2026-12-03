@@ -33,7 +33,7 @@ internal class PendingDisplayContent {
 
 /** Protocol executor. It reports facts; only GlassesCoordinator chooses pages. */
 internal class GlassesDisplay(
-    private val write: (ByteArray, (Result<Unit>) -> Unit) -> Unit,
+    private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
     private val schedule: (Runnable, Long) -> Unit,
     private val cancel: (Runnable) -> Unit,
     private val report: (String) -> Unit,
@@ -44,7 +44,8 @@ internal class GlassesDisplay(
     var diagnostic: (String) -> Unit = {}
     private var session: PageSession? = null
     private var sid: String? = null
-    private var generation = 0
+    private val writeFence = DisplayWriteFence()
+    private val generation get() = writeFence.generation
     private var audioAccepted = false
     // Native requests already authorize this exact SID, but socket write
     // completion and reader callbacks run on different threads. Retain only
@@ -199,6 +200,10 @@ internal class GlassesDisplay(
                     8, 12 -> if (accepted) {
                         if (!nativePaused) {
                             nativePaused = true
+                            // Invalidate unsent content and its eventual callback, without
+                            // ending the accepted peer SID. Resume may send fresh content.
+                            writeFence.invalidateContent()
+                            writing = false
                             // Do not replay a saved final backlog after the peer resumes.
                             pending.discardDeferredFinal()
                             discardEarlyAudio()
@@ -326,7 +331,7 @@ internal class GlassesDisplay(
             // Invalidate old asynchronous writes immediately, but keep the SID
             // for receive(). The coordinator already owns a bounded close timer.
             // Its timeout resets this executor and blocks automatic continuation.
-            generation++
+            writeFence.invalidateSession()
             closingSubtitle = true
             cancel(timeout); cancel(settle)
             discardEarlyAudio()
@@ -356,12 +361,14 @@ internal class GlassesDisplay(
     private fun fail(message: String) {
         val active = session ?: return
         if (failed) return
+        // The queued start/layout/content may not have reached the socket yet.
+        writeFence.invalidateSession()
         failed = true; cancel(timeout); cancel(settle)
         discardEarlyAudio()
         signal(active.id, PageSignal.Failed(message))
     }
     fun reset() {
-        generation++
+        writeFence.invalidateSession()
         cancel(timeout); cancel(settle)
         session = null; sid = null; audioAccepted = false; accepted = false; settled = false; writing = false; failed = false
         navigationFrameSent = false; pending.clear(); lastWritten = null
@@ -378,10 +385,19 @@ internal class GlassesDisplay(
         // write is not physical display confirmation. Avoid logging each partial.
         val meta = "0x${protocol.toString(16)} type=$type"
         if (type != 5) diagnostic("tx $meta")
-        try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, json.toString())) { result ->
-            diagnostic("write $meta success=${result.isSuccess}")
-            completion(result)
-        } } catch (error: Exception) { diagnostic("write $meta failed"); completion(Result.failure(error)) }
+        val current = writeFence.ticket(content = type == 5)
+        // The SPP worker evaluates this ticket immediately before its socket write.
+        // A late result from an invalidated page must not change the current page.
+        try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, json.toString()), current) { result ->
+            if (!current()) {
+                if (type != 5) diagnostic("write $meta superseded")
+            } else {
+                diagnostic("write $meta success=${result.isSuccess}")
+                completion(result)
+            }
+        } } catch (error: Exception) {
+            if (current()) { diagnostic("write $meta failed"); completion(Result.failure(error)) }
+        }
     }
 }
 

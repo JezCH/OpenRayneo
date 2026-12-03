@@ -63,6 +63,21 @@ internal object TaskClassifier {
     const val LONG_PROMPT_CHARS = 4_000
     const val LONG_ANSWER_TOKENS = 1_024
 
+    data class DirectRoute(val taskClass: TaskClass, val lane: TurnLane, val allowQuotaFailover: Boolean)
+
+    /** The relay's transient "hint" envelope is not an inference intent. Explicit questions,
+     * actual tool capability and structured record extraction use their own plans. A probe
+     * must test the selected endpoint, not a fallback that happens to return the code. */
+    fun direct(purpose: String, source: String, probeRoute: String, tools: Boolean,
+               promptChars: Int, answerTokens: Int): DirectRoute {
+        val probe = purpose == "agent_probe"
+        val passive = purpose.isEmpty() && source in setOf("REALTIME", "ALWAYS_ON")
+        val lane = if (!tools && (passive || (probe && probeRoute == "ambient"))) TurnLane.REALTIME else TurnLane.TASK
+        val klass = classify(lane, tools, memoryWrite = purpose == "record_followup",
+            promptChars = promptChars, answerTokens = answerTokens)
+        return DirectRoute(klass, lane, allowQuotaFailover = !probe)
+    }
+
     fun classify(lane: TurnLane, tools: Boolean, memoryWrite: Boolean, promptChars: Int, answerTokens: Int): TaskClass {
         require(promptChars >= 0 && answerTokens >= 0) { "라우팅 분류 입력 오류" }
         if (tools) return TaskClass.TOOL_TASK
@@ -287,18 +302,22 @@ internal object ModelRouter {
             // ACTIVE but not routable means the sheet does not call it free: no paid candidate.
             !entry.routable -> return skip(Exclusion.NOT_FREE)
             taskClass == TaskClass.TOOL_TASK && !entry.tools -> return skip(Exclusion.LACKS_TOOLS)
-            taskClass == TaskClass.TOOL_TASK && !entry.json -> return skip(Exclusion.LACKS_JSON)
+            taskClass in setOf(TaskClass.TOOL_TASK, TaskClass.SUMMARY_MEMORY) && !entry.json -> return skip(Exclusion.LACKS_JSON)
         }
-        val match = profiles.firstOrNull { profile ->
+        val matching = profiles.filter { profile ->
             profile.configured && profile.id != primary.profile.id &&
                 profile.model.trim().lowercase(java.util.Locale.ROOT).removePrefix("~") in entry.names()
-        } ?: return skip(Exclusion.NOT_CONFIGURED, "저장된 연결 없음")
-        val route = runCatching { port.route(match) }.getOrNull()
-        if (route?.kind == FreeModelAdmission.Kind.BLOCKED)
-            return skip(if (route.supplyChainBlocked) Exclusion.CHINESE_BLOCKED else Exclusion.NOT_FREE,
-                "무료 규칙이 이 모델을 막음")
-        if (route?.kind != FreeModelAdmission.Kind.FREE || route.provider != entry.providerId)
-            return skip(Exclusion.NOT_FREE, "이 연결은 무료 모델로 인정되지 않음")
+        }
+        if (matching.isEmpty()) return skip(Exclusion.NOT_CONFIGURED, "저장된 연결 없음")
+        // The same model slug can exist on different hosts. A wrong-host or blocked
+        // profile must not hide a later configured connection for the planned provider.
+        val resolved = matching.map { it to runCatching { port.route(it) }.getOrNull() }
+        val match = resolved.firstOrNull { (_, route) ->
+            route?.kind == FreeModelAdmission.Kind.FREE && route.provider == entry.providerId
+        }?.first ?: return skip(
+            if (resolved.any { (_, route) -> route?.kind == FreeModelAdmission.Kind.BLOCKED && route.supplyChainBlocked })
+                Exclusion.CHINESE_BLOCKED else Exclusion.NOT_FREE,
+            "계획의 공급자와 일치하는 무료 연결 없음")
         budgetExclusion(port.quota(entry.providerId), estimateTokens)?.let { reason ->
             return skip(reason)
         }
