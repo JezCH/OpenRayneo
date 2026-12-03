@@ -4,6 +4,16 @@ package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.launch
@@ -33,21 +43,33 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
     val scroll = rememberScrollState()
     val jumpScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().imePadding()) {
-      Column(Modifier.weight(1f).verticalScroll(scroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Note("분류를 바꿔도 편집값은 유지됩니다. 아래 저장 버튼으로 적용하세요.")
-        OpticalPanel {
-            SectionLabel("설정 분류")
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                maxItemsInEachRow = 3,
-            ) {
-                listOf(1 to "언어·재생", 0 to "음성 모델", 2 to "호출·알림", 3 to "녹음·화자", 4 to "기억·개인화", 5 to "요약 모델").forEach { (index, title) ->
-                    FilterChip(selected = category == index, onClick = {
-                        category = index
-                        jumpScope.launch { scroll.scrollTo(0) }
-                    }, label = { Text(title) }, modifier = Modifier.heightIn(min = 48.dp))
+      Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OpticalHeroPanel {
+            Text("음성·기억 설정", style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() })
+            Note("분류를 바꿔도 편집값은 유지됩니다. 아래 저장 버튼으로 적용하세요.")
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val categories = listOf(
+                    Triple(1, "언어·재생", OpticalCommand.QUESTION),
+                    Triple(0, "음성 모델", OpticalCommand.AMBIENT),
+                    Triple(2, "호출·알림", OpticalCommand.WAKE),
+                    Triple(3, "녹음·화자", OpticalCommand.RECORD),
+                    Triple(4, "기억·개인화", OpticalCommand.HINT),
+                    Triple(5, "요약 모델", OpticalCommand.PROMPTER),
+                )
+                categories.chunked(2).forEach { pair ->
+                    OpticalQuickPair(
+                        first = { modifier -> VoiceCategoryChoice(pair[0].second, pair[0].third,
+                            category == pair[0].first, modifier) {
+                            category = pair[0].first
+                            jumpScope.launch { scroll.scrollTo(0) }
+                        } },
+                        second = { modifier -> VoiceCategoryChoice(pair[1].second, pair[1].third,
+                            category == pair[1].first, modifier) {
+                            category = pair[1].first
+                            jumpScope.launch { scroll.scrollTo(0) }
+                        } },
+                    )
                 }
             }
         }
@@ -330,6 +352,37 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
     }
 }
 
+/** Quiet optical selector. Selection and keyboard focus remain distinct;
+ * selecting a category never applies its draft or starts a service.
+ */
+@Composable
+private fun VoiceCategoryChoice(title: String, glyph: OpticalCommand, selected: Boolean,
+                                modifier: Modifier, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = OpticalControlShape
+    Row(
+        modifier.heightIn(min = 48.dp).clip(shape)
+            .background(if (selected) colors.primaryContainer else colors.surfaceContainerLowest)
+            .border(if (focused) 2.dp else 1.dp,
+                if (focused || selected) colors.primary else colors.outline, shape)
+            .selectable(selected = selected, role = Role.RadioButton,
+                interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val ink = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
+        OpticalCommandGlyph(glyph, ink, Modifier.size(22.dp))
+        Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+            color = if (selected) colors.onPrimaryContainer else colors.onSurface)
+        // Non-color selection mark; accessibility uses the parent's selected state.
+        Box(Modifier.size(8.dp).background(if (selected) ink else Color.Transparent,
+            MaterialTheme.shapes.extraSmall).border(1.dp, ink, MaterialTheme.shapes.extraSmall))
+    }
+}
+
 /** Slider bound to a numeric config draft; [steps] intermediate stops as in Material Slider. */
 @Composable
 private fun GateSlider(drafts: MutableMap<String, String>, key: String, label: String, default: Float,
@@ -385,9 +438,11 @@ internal fun VoiceProfilesScreen(model: AppModel) {
     var history by remember { mutableStateOf<VoicePerson?>(null) }
     var split by remember { mutableStateOf<VoicePerson?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        OpticalPanel {
-            SectionLabel("내 목소리")
-            Text(self?.name ?: "본인 프로필 미등록", style = MaterialTheme.typography.headlineSmall)
+        OpticalHeroPanel {
+            Text("내 목소리", style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(self?.name ?: "본인 프로필 미등록", style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.semantics { heading() })
             Note(if (self?.samples?.isNotEmpty() == true) "등록된 샘플 ${self.samples.size}개" else "등록된 음성 특징 없음")
             Note("선명한 목소리는 이름 없는 인물 프로필로 자동 생성되고 기록 간 연결을 시도합니다. 이름 지정, 병합, 분리 또는 과거 발화 선택으로 수정할 수 있으며 음성 특징은 휴대폰에만 저장됩니다. 본인 등록 시 혼자 서너 문장을 말하고 문장마다 잠깐 쉬어 주세요.")
         if (state.running && state.mode == ConversationMode.ENROLL) {
@@ -395,7 +450,9 @@ internal fun VoiceProfilesScreen(model: AppModel) {
             Text("음성 ${state.enrollmentTotalSeconds.toInt()}초 · 일관 샘플 ${state.enrollmentSeconds.toInt()}초 · 수신 오디오 ${state.decodedSeconds.toInt()}초 ")
             if (state.enrollmentCanConfirm && !state.enrollmentReady) {
                 Note("모델이 샘플 일관성을 의심합니다. 처음부터 끝까지 본인만 말했다면 이 샘플을 수동으로 표시할 수 있고, 다른 사람이 말했다면 다시 녹음하세요.")
-                Row { Checkbox(confirmed, { confirmed = it }); Text("이 음성은 모두 본인이 말한 것임을 확인합니다") }
+                OpticalCheckRow(checked = confirmed, onCheckedChange = { confirmed = it }) {
+                    Text("이 음성은 모두 본인이 말한 것임을 확인합니다")
+                }
             }
             ToolButton(onClick = { model.service().conversations.saveEnrollment(self?.name ?: "나", true, self?.contactUri, confirmAllSamples = confirmed) }, enabled = !state.stopping && (state.enrollmentReady || state.enrollmentCanConfirm && confirmed)) { Text("내 목소리 저장") }
             TextButton(onClick = { model.service().conversations.stop() }) { Text("등록 중지") }
@@ -408,9 +465,18 @@ internal fun VoiceProfilesScreen(model: AppModel) {
         SectionLabel("인물 · ${people.size}명")
         if (people.isEmpty()) Note("아직 등록된 인물이 없습니다.")
         people.forEach { person ->
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(person.name + if (person.self) " · 나" else "", style = MaterialTheme.typography.titleMedium)
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh,
+                            OpticalControlShape), contentAlignment = Alignment.Center) {
+                            OpticalCommandGlyph(OpticalCommand.AMBIENT, MaterialTheme.colorScheme.primary, Modifier.size(24.dp))
+                        }
+                        Text(person.name + if (person.self) " · 나" else "", modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium)
+                    }
                     if (person.unnamed) Note("자동 생성 · 이름 지정 대기")
                     Note(if (person.samples.isEmpty()) "등록된 목소리 없음" else "등록됨: ${person.samples.size}개 목소리 샘플")
                     if (person.contactUri != null) Note("선택한 연락처와 연결됨")
