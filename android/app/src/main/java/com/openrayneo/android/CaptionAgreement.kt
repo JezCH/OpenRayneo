@@ -6,7 +6,7 @@ package com.openrayneo.android
  * 원문·번역문의 "확정 접두" 규칙.
  *
  * - [SourceAgreement]: 연속한 ASR 가설의 공통 접두만 확정한다(whisper_streaming의 LocalAgreement-2).
- *   확정분은 줄이지 않으므로 화면이 뒤로 흔들리지 않는다.
+ *   인식 결과가 확정 접두를 수정하면 새 가설에서 합의를 다시 시작한다.
  * - [TargetAgreement]: 확정 원문 접두를 다시 번역해 얻은 두 결과의 공통 접두를
  *   한국어 어절 경계까지만 확정한다(SimulStreaming의 confirmed/unconfirmed 분리).
  *
@@ -24,9 +24,10 @@ internal class SourceAgreement {
         last = words
         if (previous == null) { pending = words; return emptyList() }
 
-        // 확정 접두가 그대로 유지되는지 먼저 본다. 깨졌으면 확정을 되돌리지도, 늘리지도 않는다.
+        // A genuine correction invalidates the earlier commitment. Start a
+        // new agreement from this hypothesis, not from the rejected prefix.
         val keepsCommitment = words.size >= committed.size && words.subList(0, committed.size) == committed
-        if (!keepsCommitment) { pending = words; return emptyList() }
+        if (!keepsCommitment) { committed.clear(); pending = words; return emptyList() }
 
         var common = 0
         while (common < previous.size && common < words.size && previous[common] == words[common]) common++
@@ -46,6 +47,26 @@ internal class SourceAgreement {
  * 가설을 비교할 단위. 띄어쓰기가 있는 글은 어절, 없는 글(일본어·중국어)은 3글자 조각으로 나눈다.
  * 조각으로 나누지 않으면 CJK 가설 전체가 한 덩어리가 되어 확정이 영원히 일어나지 않는다.
  */
+internal class CaptionInterimGate {
+    private var last: Pair<String, String>? = null
+    private var repeated = false
+
+    /** Admit one repeated hypothesis for agreement only after fresh decoding,
+     * not on each audio window that reuses the same cached result. */
+    fun offer(result: Pair<String, String>, allowRepeat: Boolean, freshDecode: Boolean): Boolean {
+        if (result != last) {
+            last = result
+            repeated = false
+            return true
+        }
+        if (!allowRepeat || !freshDecode || repeated) return false
+        repeated = true
+        return true
+    }
+
+    fun reset() { last = null; repeated = false }
+}
+
 internal fun captionWords(text: String): List<String> {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return emptyList()
@@ -101,7 +122,7 @@ internal class AdaptiveSilence(
 /**
  * 번역 초안의 확정 접두와 미확정 꼬리(SimulStreaming의 confirmed/unconfirmed).
  *
- * 확정 접두는 줄어들지 않으므로 HUD의 앞부분이 다시 흔들리지 않고, 새 번역에서는 꼬리만 바뀐다.
+ * 일치하는 확정 접두는 유지하되, 번역 자체가 수정되면 이전 문장과 합성하지 않는다.
  * 두 번역의 공통 접두를 어절 경계까지만 확정하는 [TargetAgreement] 규칙을 그대로 쓴다.
  */
 internal class TargetDraft {
@@ -114,14 +135,16 @@ internal class TargetDraft {
     fun merge(current: String): String {
         val next = current.trim()
         if (next.isEmpty()) return display
-        if (confirmed.isNotEmpty() && !next.startsWith(confirmed)) {
-            // 새 번역이 확정분을 다시 썼다. 이미 보여 준 단어는 되돌리지 않고 한 번만 이어 붙인다.
-            display = TargetAgreement.join(confirmed, next)
+        if (confirmed.isNotEmpty() && next != confirmed && !next.startsWith("$confirmed ")) {
+            // The translator rewrote a previously agreed word. Replacing the
+            // draft is preferable to inventing a sentence by concatenation.
+            confirmed = ""
+            display = next
             return display
         }
         val (common, _) = TargetAgreement.split(display, next)
         if (common.length > confirmed.length) confirmed = common
-        display = TargetAgreement.join(confirmed, next.removePrefix(confirmed).trimStart(' ', ','))
+        display = TargetAgreement.join(confirmed, next.removePrefix(confirmed).trimStart(' '))
         return display
     }
 

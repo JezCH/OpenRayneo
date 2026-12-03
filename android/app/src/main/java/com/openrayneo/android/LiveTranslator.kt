@@ -214,7 +214,8 @@ internal class LiveTranslator(
         return speech.put("mediaTwoPass", twoPass)
     }
     fun startMediaCaption(id: String, options: MediaCaptionOptions, credentials: JSONObject = JSONObject()) =
-        startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, credentials).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback), true, false, id,
+        startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, credentials).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback)
+            .put("mediaTranslationDrafts", MediaTranslationRoute.required(options.language, options.translateToKorean)), true, false, id,
         MediaTranslationRoute.required(options.language, options.translateToKorean), options.language,
         autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean)
 
@@ -478,12 +479,18 @@ internal class LiveTranslator(
         val automatic = autoKoreanSession != null
         val id = autoKoreanSession ?: mediaSessionId?.takeIf { mediaTranslate } ?: return
         val route = if (automatic) MediaTranslationRoute.AUTO else mediaLanguage
-        val current = text.trim()
+        val current = text.trim().replace(Regex("\\s+"), " ")
         if (autoDraftLanguage != language) { draftSource.reset(); draftTarget.reset(); autoDraftSubmitted = "" }
         autoDraftLanguage = language
         autoDraftText = current
-        // A rewrite of the agreed prefix restarts agreement inside [SourceAgreement].
+        // A source correction also invalidates the target commitment and
+        // any pending result tied to the rejected prefix.
+        val previousCommitment = draftSource.committed.size
         draftSource.push(captionWords(current))
+        if (draftSource.committed.size < previousCommitment) {
+            draftTarget.reset()
+            autoDraftSubmitted = ""
+        }
         val prefix = draftSource.confirmedText(if (current.any { it.isWhitespace() }) " " else "")
         // A hypothesis that rewrote the agreed prefix is not translated against the old one.
         if (!current.startsWith(prefix)) return
