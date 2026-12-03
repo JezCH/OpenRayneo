@@ -29,10 +29,9 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     private var connectionEpoch = 0L
     /** Delivered on the main thread for every initialization fact this connection settles. */
     var factObserver: (InitializationFact, FactOutcome) -> Unit = { _, _ -> }
-    private fun report(fact: InitializationFact, outcome: FactOutcome) {
+    private fun report(fact: InitializationFact, outcome: FactOutcome, epoch: Long = connectionEpoch) {
         if (!outcome.settled) return
-        val epoch = connectionEpoch
-        main.post { if (epoch == connectionEpoch) factObserver(fact, outcome) }
+        main.post { if (!closed && epoch == connectionEpoch) factObserver(fact, outcome) }
     }
     // Read-only recorder (0x0e) re-reads for this connection; main-thread bookkeeping only.
     private var recorderAttempts = 0
@@ -44,6 +43,8 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     fun refresh(initialize: Boolean = false, completed: () -> Unit = {}) {
         check(!state.busy) { "현재 기기 작업을 기다리세요" }
         val token = ++revision
+        // Capture on the owner thread before enqueueing, not when the worker finishes.
+        val epoch = connectionEpoch
         state = state.copy(busy = true, readback = DeviceReadback.PENDING, notice = "안경 상태와 설정을 각각 읽는 중…"); changed()
         requests.perform({
             // A native subtitle/hint may arrive as soon as SPP opens, and the stock menu start
@@ -56,7 +57,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 else readSettingsForVoice()
             }.getOrNull()
             report(InitializationFact.SETTINGS,
-                if (settings?.length()?.let { it > 0 } == true) FactOutcome.REPORTED else FactOutcome.ABSENT)
+                if (settings?.length()?.let { it > 0 } == true) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
             // Query only: never start, stop, resume, import, or delete the
             // device's native recording. Firmware 0x09 type 1 is read-only.
             // observeRecorder receives the actual reports in arrival order on
@@ -68,13 +69,13 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                         NativeRecorderState.from(body.deviceInt("state")) != NativeRecorderState.UNKNOWN
                 }
             }.getOrNull()?.let { NativeRecorderState.from(it.deviceInt("state")) }?.takeIf { it.confirmed }
-            report(InitializationFact.RECORDER, if (recorder != null) FactOutcome.REPORTED else FactOutcome.ABSENT)
+            report(InitializationFact.RECORDER, if (recorder != null) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
             val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }.getOrNull()
             val battery = (status?.opt("battery") as? Number)?.toDouble()
             val brightness = (status?.opt("brightness") as? Number)?.toDouble()
             val meaningfulStatus = battery?.let { it in 0.0..100.0 && it == it.toInt().toDouble() } == true ||
                 brightness?.let { it in 1.0..17.0 && it == it.toInt().toDouble() } == true
-            report(InitializationFact.STATUS, if (meaningfulStatus) FactOutcome.REPORTED else FactOutcome.ABSENT)
+            report(InitializationFact.STATUS, if (meaningfulStatus) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
             val readback = DeviceReadback.from(meaningfulStatus, settings?.length()?.let { it > 0 } == true)
             // Clock sync is a documented send-only command, not an ACK or
             // evidence that firmware applied the clock. No account or pairing writes.
@@ -91,10 +92,10 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                     type == 1 && body.opt("OsVersion") is String && body.optString("OsVersion").isNotBlank()
                 }?.optString("OsVersion")?.takeIf { it.length in 1..128 }
             }.getOrNull()
-            report(InitializationFact.FIRMWARE, if (version != null) FactOutcome.REPORTED else FactOutcome.ABSENT)
+            report(InitializationFact.FIRMWARE, if (version != null) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
             Triple(readback, clock, version)
         }) { result ->
-            if (token == revision) {
+            if (!closed && token == revision && epoch == connectionEpoch) {
                 val actual = result.getOrNull()
                 val readback = actual?.first ?: DeviceReadback.FAILED
                 val previous = state.initialization
@@ -116,29 +117,32 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         if (closed || recorderReadbackScheduled) return
         val delay = RecorderReadbackPolicy.nextDelayMs(state.initialization.recorder, recorderAttempts) ?: return
         recorderReadbackScheduled = true
+        val epoch = connectionEpoch
         main.postDelayed({
+            if (closed || epoch != connectionEpoch) return@postDelayed
             if (state.initialization.recorder.confirmed) { recorderReadbackScheduled = false; return@postDelayed }
             recorderAttempts++
-            // The service may have been destroyed while this delay was pending.
-            runCatching { queryRecorderState() }
+            runCatching { queryRecorderState(epoch) }.onFailure {
+                recorderReadbackScheduled = false
+                refreshRecorderIfUnconfirmed()
+            }
         }, delay)
     }
 
     /** Firmware 0x0e type 5 action 1 is a read-only query; the report is action 2. */
-    private fun queryRecorderState() {
+    private fun queryRecorderState(epoch: Long) {
         requests.perform({
             requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
                 type == 5 && body.optInt("action", -1) == 2 &&
                     NativeRecorderState.from(body.deviceInt("state")) != NativeRecorderState.UNKNOWN
-            }?.let { NativeRecorderState.from(it.deviceInt("state")) }
-        }) { result ->
-            recorderReadbackScheduled = false
-            val actual = result.getOrNull()
-            if (actual != null && actual.confirmed) {
-                state = state.copy(initialization = state.initialization.copy(recorder = actual))
-                report(InitializationFact.RECORDER, FactOutcome.REPORTED)
-                changed()
-            } else refreshRecorderIfUnconfirmed()
+            }
+        }) {
+            if (!closed && epoch == connectionEpoch) {
+                recorderReadbackScheduled = false
+                // GlassesRequests.receive invokes observeRecorder before matching a reply.
+                // A completion may arrive after a newer recorder report: never reapply it.
+                refreshRecorderIfUnconfirmed()
+            }
         }
     }
 

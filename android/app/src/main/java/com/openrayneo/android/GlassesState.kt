@@ -120,7 +120,7 @@ internal sealed interface GlassesEvent {
     data class RevealAnswer(val content: AnswerContent) : GlassesEvent
     data class SessionSignal(val id: Long, val signal: PageSignal) : GlassesEvent
     data class AudioChanged(val id: Long, val state: AudioState) : GlassesEvent
-    data class RestoreAnswer(val id: Long, val revision: Long, val ref: AnswerRef) : GlassesEvent
+    data class RestoreAnswer(val id: Long, val revision: Long, val ref: AnswerRef, val clearStandby: Boolean = false) : GlassesEvent
     data class CloseTimedOut(val id: Long) : GlassesEvent
     data class ExternalPage(val description: String) : GlassesEvent
 }

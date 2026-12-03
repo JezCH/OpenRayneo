@@ -1350,6 +1350,7 @@ internal class BridgeService : Service() {
     private var restoreTask: Runnable? = null
     private var autoClearFor: AnswerRef? = null
     private var clearAnswerTask: Runnable? = null
+    private var clearAnswerTarget: GlassesEvent.RestoreAnswer? = null
     private var closeTask: Runnable? = null
     private var audioOwner: Long? = null
     private var nextAnswer = 0L
@@ -2398,7 +2399,7 @@ internal class BridgeService : Service() {
         val key = navigation.selectedKey ?: error("먼저 따라갈 길 안내 알림을 선택하세요")
         followNavigation(key)
     }
-    fun clearDisplay() { autoClearFor = null; clearAnswerTask?.let(main::removeCallbacks); clearAnswerTask = null; dispatch(GlassesEvent.ClearDisplay) }
+    fun clearDisplay() { autoClearFor = null; cancelScheduledAnswerClear(); dispatch(GlassesEvent.ClearDisplay) }
     fun enableAgentServer(enabled: Boolean) {
         if (enabled) {
             check(checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -3338,7 +3339,7 @@ internal class BridgeService : Service() {
                 val ref = AnswerRef(AnswerSource.MOBILE_AGENT, input.getLong("realtimeRequest"))
                 dispatch(GlassesEvent.AnswerRequested(ref))
                 val permit = checkNotNull(state.answerPermit)
-                autoClearFor = ref; clearAnswerTask?.let(main::removeCallbacks); clearAnswerTask = null
+                autoClearFor = ref; cancelScheduledAnswerClear()
                 dispatch(GlassesEvent.AnswerCompleted(AnswerContent(ref, question, answer), permit))
             }
             VoiceOutputPolicy.Route.NOTIFICATION -> sendCompanionNotification("어시스턴트", answer)
@@ -4105,7 +4106,7 @@ internal class BridgeService : Service() {
             AnswerSource.MOBILE_AGENT -> check(!agent.running) { "답변을 기다리거나 먼저 중지하세요" }
             AnswerSource.COMPUTER_CODEX -> check(codex.connected && !codex.running) { "컴퓨터를 연결하고 현재 작업이 끝날 때까지 기다리세요" }
         }
-        autoClearFor = null; clearAnswerTask?.let(main::removeCallbacks); clearAnswerTask = null
+        autoClearFor = null; cancelScheduledAnswerClear()
         val ref = AnswerRef(source, ++nextAnswer)
         dispatch(GlassesEvent.AnswerRequested(ref))
         pendingAnswers[source] = checkNotNull(state.answerPermit)
@@ -4289,22 +4290,41 @@ internal class BridgeService : Service() {
                 if (state.answerPermit == permit) dispatch(GlassesEvent.CancelAnswer(source))
                 return // The phone retains the result; do not steal a recording or external page.
             }
-            autoClearFor = permit.ref; clearAnswerTask?.let(main::removeCallbacks); clearAnswerTask = null
+            autoClearFor = permit.ref; cancelScheduledAnswerClear()
             dispatch(GlassesEvent.AnswerCompleted(AnswerContent(permit.ref, question, text), permit))
         }
     }
+    private fun cancelScheduledAnswerClear() {
+        clearAnswerTask?.let(main::removeCallbacks)
+        clearAnswerTask = null
+        clearAnswerTarget = null
+    }
     private fun updateAnswerClearTimer() {
         val ref = autoClearFor ?: return
-        if ((state.intent as? DisplayIntent.Answer)?.ref != ref || state.ownership != DisplayOwnership.APP || state.link.phase != LinkPhase.FULL) {
-            autoClearFor = null; clearAnswerTask?.let(main::removeCallbacks); clearAnswerTask = null; return
+        if ((state.intent as? DisplayIntent.Answer)?.ref != ref || state.ownership != DisplayOwnership.APP ||
+            state.link.phase != LinkPhase.FULL || state.disconnecting) {
+            autoClearFor = null; cancelScheduledAnswerClear(); return
         }
-        val session = state.session ?: return
-        if (clearAnswerTask != null || session.phase != PagePhase.READY || session.writtenContent != session.content) return
+        val session = state.session
+        if (session == null || session.phase != PagePhase.READY || session.nativePaused ||
+            state.error != null || session.writtenContent != session.content) {
+            cancelScheduledAnswerClear(); return
+        }
         val seconds = settings.read().optInt("answerClearSeconds", 0).coerceIn(0,3600)
-        if (seconds == 0) { autoClearFor = null; return }
-        val revision = state.revision; val id = session.id
+        if (seconds == 0) { autoClearFor = null; cancelScheduledAnswerClear(); return }
+        val target = GlassesEvent.RestoreAnswer(session.id, state.revision, ref, clearStandby = true)
+        if (clearAnswerTask != null && clearAnswerTarget == target) return
+        cancelScheduledAnswerClear()
+        clearAnswerTarget = target
         clearAnswerTask = Runnable {
-            if (state.session?.id == id && state.revision == revision && (state.intent as? DisplayIntent.Answer)?.ref == ref) clearDisplay()
+            // Identity, not only value: a cancelled timer may have been
+            // replaced by a fresh timer for the same ready session.
+            if (clearAnswerTarget === target) {
+                cancelScheduledAnswerClear()
+                if (settings.read().optInt("answerClearSeconds", 0).coerceIn(0,3600) == 0)
+                    autoClearFor = null
+                else dispatch(target)
+            }
         }.also { main.postDelayed(it, seconds * 1000L) }
     }
     fun revealAnswer(source: AnswerSource) {
