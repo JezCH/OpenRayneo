@@ -95,6 +95,7 @@ internal object TmapWalkingRoute {
     }
 
     fun searchCandidates(key: String, destination: String): List<KakaoWalkingRoute.Candidate> {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
         if (!validKey(key) || destination.length !in 1..120 || destination.any(Char::isISOControl)) fail("TMAP 키 또는 목적지 확인")
         val params = mapOf("version" to "1", "searchKeyword" to destination,
             "page" to "1", "count" to "20", "searchType" to "all", "searchtypCd" to "A",
@@ -128,6 +129,7 @@ internal object TmapWalkingRoute {
     }
 
     fun calculate(key: String, start: NaverWalkingCourse.Point, end: NaverWalkingCourse.Point): OfflineWalkingRoute.Route {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
         if(!validKey(key)) fail("TMAP App Key 형식을 확인하세요.")
         if(meters(start,end) !in 10.0..50_000.0) fail("도보 요청 범위 10m~50km")
         val deadline=SystemClock.elapsedRealtime()+MAX_AGE_MS
