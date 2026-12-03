@@ -1498,7 +1498,10 @@ internal class BridgeService : Service() {
             audioOwner?.let { dispatch(GlassesEvent.AudioChanged(it, audio.state.coordinatorState())) }
             if (conversations.state.running) audioLevels.error?.let { conversations.transportError(it) }
             if (state.link.reconnectWaiting) supervisor.permissionsChanged()
-            if (reconnectCapture.pending && !supervisor.recoveryPermissions()) cancelAlwaysOnRecovery()
+            // A one-shot initialization/record-stop callback can encounter another
+            // read or a closing page. Re-evaluate the existing consent on this tick;
+            // take() still consumes it before any start, including failed starts.
+            if (reconnectCapture.pending) tryResumeAlwaysOn()
             if (voiceAlwaysOnStart.expire(SystemClock.elapsedRealtime())) { onLog("종일 기록 음성 시작 요청 만료"); updateNotification() }
             pollLocalClock()
             translator.pollWake(SystemClock.elapsedRealtime())
@@ -2515,13 +2518,17 @@ internal class BridgeService : Service() {
         if (destroyed || !foreground || state.disconnecting || !supervisor.recoveryPermissions()) {
             cancelAlwaysOnRecovery(); updateNotification(); notifyUI(); return
         }
-        if (state.link.phase != LinkPhase.FULL || deviceSettings.state.busy) return
+        if (state.link.phase != LinkPhase.FULL) return
         if (deviceSettings.state.initialization.recorder.occupied) {
             cancelAlwaysOnRecovery(); onLog("안경 자체 녹음이 진행 중이므로 종일 기록 자동 재개 중단"); notifyUI(); return
         }
-        if (state.intent != DisplayIntent.Idle || state.ownership != DisplayOwnership.APP || translator.active || voiceTransport.nativeActive || migration.state.busy || prompterReserved) {
+        if (state.intent != DisplayIntent.Idle || state.ownership != DisplayOwnership.APP || translator.active ||
+            mediaCaptionState.busy || voiceTransport.nativeActive || migration.state.busy || prompterReserved || nativeStartProbe != null) {
             cancelAlwaysOnRecovery(); return
         }
+        // Competing use cancels consent even while readback is busy. Only a
+        // transient read or unfinished old-record/page closure remains pending.
+        if (deviceSettings.state.busy) return
         if (!reconnectCapture.take(true, !conversations.state.running && !conversations.state.stopping && voiceTransport.source == null && state.session == null)) return
         runCatching { startConversation(ConversationMode.DAILY, ConversationSource.ALWAYS_ON, resumeOnReconnect = true) }
             .onSuccess { onLog("종일 기록 재연결 복구 요청") }
@@ -4787,16 +4794,20 @@ internal class BridgeService : Service() {
     override fun onDestroy() {
         hostVisibilityRevision++
         diagnosticEvent("service", "stop")
-        if (mediaCaptionState.busy) stopMediaCaption("안경 연결 서비스 종료")
-        agentProbeToken = null; agentProbeRequest = null; agentProbe.reset()
-        nativeStartProbe?.live?.close()
-        clearPreparedNativeRoute()
-        nativeRouteWorker.shutdownNow()
-        nativeStartProbe = null
-        localClock.clear(); voiceAlwaysOnStart.cancel(); reconnectCapture.cancel(); destroyed = true
-        // Synchronous media/route teardown can record events after the stop marker.
-        // Fence further diagnostic events first, then cancel the journal's own delayed writer.
-        if (::diagnosticTrace.isInitialized) runCatching { diagnosticTrace.flush() }
+        try {
+            if (mediaCaptionState.busy) stopMediaCaption("안경 연결 서비스 종료")
+            agentProbeToken = null; agentProbeRequest = null; agentProbe.reset()
+            nativeStartProbe?.live?.close()
+            clearPreparedNativeRoute()
+            nativeRouteWorker.shutdownNow()
+            nativeStartProbe = null
+            localClock.clear(); voiceAlwaysOnStart.cancel(); reconnectCapture.cancel()
+        } finally {
+            // Fence further diagnostic events even if media/route teardown throws.
+            // Flush cancels the journal's own delayed writer, not the service Handler.
+            destroyed = true
+            if (::diagnosticTrace.isInitialized) runCatching { diagnosticTrace.flush() }
+        }
         memoryReferenceWorker.shutdownNow(); observers.clear(); main.removeCallbacksAndMessages(null)
         clearVoiceNavigation()
         NaverVoiceLaunch.onOpened = null
