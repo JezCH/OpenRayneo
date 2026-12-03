@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -206,27 +207,67 @@ internal fun GlassesArtwork(modifier: Modifier = Modifier, color: Color = Materi
             moveTo(w*.452f,h*.397f)
             cubicTo(w*.474f,h*.342f,w*.526f,h*.342f,w*.548f,h*.397f)
         }
-        val reflection = Brush.linearGradient(
-            listOf(color.copy(alpha = if(dark) .28f else .13f),
-                colors.surfaceContainerHigh.copy(alpha=.35f),color.copy(alpha=.035f)),
-            start=Offset(w*.17f,h*.20f),end=Offset(w*.72f,h*.76f))
+        // One studio light across both lenses, rather than two mirrored
+        // highlights that make the assembly look like two unrelated icons.
+        val frameMaterial = Brush.linearGradient(
+            0f to (if (dark) Color(0xFF647783) else Color(0xFFB1BFC8)),
+            .23f to (if (dark) Color(0xFF354651) else Color(0xFF778C99)),
+            .62f to (if (dark) Color(0xFF1B2B38) else Color(0xFF435967)),
+            1f to (if (dark) Color(0xFF101B24) else Color(0xFF293D4A)),
+            start = Offset(w*.15f,h*.20f), end = Offset(w*.72f,h*.81f),
+        )
+        val glass = Brush.linearGradient(
+            0f to color.copy(alpha = if(dark) .26f else .15f),
+            .42f to colors.surfaceContainerHigh.copy(alpha = .16f),
+            .7f to colors.surfaceContainerLowest.copy(alpha = .78f),
+            1f to color.copy(alpha = .10f),
+            start = Offset(w*.11f,h*.20f), end = Offset(w*.84f,h*.84f),
+        )
+        // A narrow reflected softbox, not a glowing outline or a fake HUD.
+        val softbox = Brush.linearGradient(
+            0f to Color.Transparent,
+            .35f to Color.Transparent,
+            .49f to Color(0xFFF0F8FF).copy(alpha = if (dark) .30f else .55f),
+            .59f to Color.Transparent,
+            1f to Color.Transparent,
+            start = Offset(w*.19f,h*.08f), end = Offset(w*.62f,h*.74f),
+        )
         val rim = Brush.linearGradient(
-            listOf(if(dark) Color(0xFFDFEDF5) else Color(0xFF385163),
-                color,colors.outline,color.copy(alpha=.78f)),
-            start=Offset(w*.14f,h*.19f),end=Offset(w*.78f,h*.82f))
-        val frameStroke=Stroke(1.4.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
-        val innerStroke=Stroke(.75.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+            0f to (if(dark) Color(0xFFE0EDF5) else Color(0xFFEAF4F8)),
+            .27f to (if(dark) Color(0xFF8299A9) else Color(0xFF8499A8)),
+            .61f to (if(dark) Color(0xFF334A59) else Color(0xFF394F60)),
+            1f to (if(dark) Color(0xFF526C7A) else Color(0xFF263D4B)),
+            start=Offset(w*.15f,h*.19f),end=Offset(w*.78f,h*.82f),
+        )
+        val seal = Brush.linearGradient(
+            listOf(Color(0xFF0C1821).copy(alpha = .82f),
+                Color(0xFF7197AB).copy(alpha = .32f)),
+            start=Offset(w*.16f,h*.26f),end=Offset(w*.74f,h*.77f),
+        )
+        val frameStroke=Stroke(1.05.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+        val innerStroke=Stroke(.8.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+        val templeStroke=Stroke(2.5.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+        val seamStroke=Stroke(1.35.dp.toPx(),cap=StrokeCap.Round,join=StrokeJoin.Round)
+        val bevels = listOf(false,true).map { right -> Path().apply {
+            moveTo(x(.088f,right),y(.325f))
+            cubicTo(x(.16f,right),y(.302f),x(.31f,right),y(.306f),x(.414f,right),y(.35f))
+        } }
         onDrawBehind {
-            temples.forEach { drawPath(it,colors.outline,style=Stroke(2.dp.toPx(),cap=StrokeCap.Round)) }
-            frames.forEach { drawPath(it,colors.surfaceContainerHighest);drawPath(it,rim,style=frameStroke) }
-            lenses.forEach { drawPath(it,reflection);drawPath(it,color.copy(alpha=if(dark) .54f else .66f),style=innerStroke) }
-            drawPath(bridge,rim,style=frameStroke)
-            for(right in listOf(false,true)) {
-                val start=Offset(x(.135f,right),y(.382f))
-                val end=Offset(x(.29f,right),y(.356f))
-                drawLine(if(dark) Color(0xFFDFEDF5).copy(alpha=.58f) else color.copy(alpha=.38f),
-                    start,end,.75.dp.toPx(),StrokeCap.Round)
+            temples.forEach {
+                drawPath(it,frameMaterial,style=templeStroke)
+                drawPath(it,rim,style=seamStroke)
             }
+            // The bridge is drawn behind the rims, so its ends meet the frame.
+            drawPath(bridge,frameMaterial,style=templeStroke)
+            drawPath(bridge,rim,style=frameStroke)
+            frames.forEach { drawPath(it,frameMaterial);drawPath(it,rim,style=frameStroke) }
+            lenses.forEach { lens ->
+                drawPath(lens,colors.surfaceContainerLowest)
+                drawPath(lens,glass)
+                clipPath(lens) { drawRect(softbox) }
+                drawPath(lens,seal,style=innerStroke)
+            }
+            bevels.forEach { drawPath(it,rim,style=Stroke(.65.dp.toPx(),cap=StrokeCap.Round)) }
         }
     })
 }
