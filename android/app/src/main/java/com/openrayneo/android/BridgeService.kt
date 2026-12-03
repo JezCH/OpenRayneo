@@ -603,7 +603,7 @@ internal class BridgeService : Service() {
                     else -> "failure"
                 }
                 diagnosticEvent("navigation-observation-$category", stage, true)
-            }) { pumpNativeNavigation() }
+            }, requestedDestination = destination.takeIf { requiresProviderSelection }) { pumpNativeNavigation() }
         route.remainingAutomaticReroutes = rerouteBudget
         try { setPreparedNativeRoute(route) } catch (error: Exception) { route.close(); throw error }
         queuedNativeDestination = params.destination
@@ -790,7 +790,8 @@ internal class BridgeService : Service() {
                 failure == source.failureReason && source.remainingAutomaticReroutes > 0 &&
                 source.requiresProviderSelection && offlineProviderAvailable(source.provider)) {
                 source.remainingAutomaticReroutes--
-                probe.reroute = OfflineReroute(source.parameters.destination, end, nativePresetConsentEpoch, source.provider)
+                probe.reroute = OfflineReroute(source.requestedDestination ?: source.parameters.destination,
+                    end, nativePresetConsentEpoch, source.provider)
                 diagnosticEvent("route-provider", "confirmed deviation; close before reroute provider=${source.provider}")
                 closeNativeStartTest(probe, "실제 경로 이탈 · 기존 순정 세션 종료 후 재탐색")
             } else closeNativeStartTest(probe, failure)
@@ -2315,11 +2316,9 @@ internal class BridgeService : Service() {
         if (request == null) return true
         if (request.mode !in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED) ||
             (request.naverRequested && route.naverWalkNotificationKey == null)) return false
-        val saved = if (request.destination in setOf("집", "회사"))
-            runCatching { NativeNavigationPresets.read(this).resolve(request.destination) }.getOrNull()
-            else null
-        return route.parameters.destination == request.destination ||
-            (saved != null && route.parameters.destination == saved)
+        // Do not use a HUD label, guessed alias expansion or newly read preset
+        // settings as evidence of the destination accepted for this route.
+        return route.requestedDestination == request.destination
     }
 
     private fun nativePendingMatchesRequest(request: NaverVoiceCommand.Request?): Boolean {
@@ -4836,18 +4835,21 @@ internal class BridgeService : Service() {
                 val previousChoice = kakaoChoice
                 val previousProbe = nativeStartProbe
                 val status = requestNativeNavigation(request)
+                val connected = !destroyed && !state.disconnecting && state.link.phase == LinkPhase.FULL
                 val matchingProbe = nativeStartProbe?.takeIf { probe ->
-                    !probe.closing && probe.live?.route?.let { nativeRouteMatchesRequest(it, request) } == true
+                    connected && !probe.closing &&
+                        probe.live?.route?.let { nativeRouteMatchesRequest(it, request) && liveNativeSourceMatches(it) } == true
                 }
-                val matchingPending = nativePendingMatchesRequest(request)
-                val newChoice = kakaoChoice != null && kakaoChoice !== previousChoice
+                val matchingPending = connected && nativePendingMatchesRequest(request)
+                val currentChoice = kakaoChoice?.takeIf(::validKakaoChoice)
+                val newChoice = currentChoice != null && currentChoice !== previousChoice
                 val acceptedNewRoute = !wasWaiting && previousProbe == null &&
                     (matchingPending || newChoice || matchingProbe != null)
                 completion(Result.success(JSONObject()
                     .put("acceptedNewRoute", acceptedNewRoute)
                     .put("started", matchingProbe?.readyObserved == true)
                     .put("pending", matchingPending || newChoice ||
-                        (request == null && kakaoChoice != null) || matchingProbe?.let { !it.readyObserved } == true)
+                        (request == null && currentChoice != null) || matchingProbe?.let { !it.readyObserved } == true)
                     .put("status", status)))
             }
             "stop_navigation_mirroring" -> { stopNavigation(); completion(Result.success(JSONObject().put("following", false).put("mapNavigationChanged", false).put("provider", "naver").put("gaodeNavigationChanged", false))) }
