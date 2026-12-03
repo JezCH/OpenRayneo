@@ -216,8 +216,15 @@ internal class OfflineNativeRoute(
             }
         }
     }
-    override fun observation(): NativeLiveNavigation.Observation? =
-        current?.takeIf { !closed && it.guidance.freshAt(SystemClock.elapsedRealtime()) }
+    override fun observation(): NativeLiveNavigation.Observation? {
+        val now = SystemClock.elapsedRealtime()
+        if (!course.usableAt(now)) {
+            current = null
+            failureReason = "TMAP 시험 경로 사용시간 만료 · 새 경로 요청 필요"
+            return null
+        }
+        return current?.takeIf { !closed && it.guidance.freshAt(now) }
+    }
     override fun close() {
         if (closed) return
         closed = true
