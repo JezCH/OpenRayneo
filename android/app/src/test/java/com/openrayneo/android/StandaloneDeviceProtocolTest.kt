@@ -121,5 +121,13 @@ class StandaloneDeviceProtocolTest {
         assertNull(LocalDeviceQuery.parse(q, ConversationSource.NATIVE, true))
         assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_SET, LocalDeviceQuery.parseExplicit("안경 밝기 5단계로 설정해줘")?.kind)
         assertNull(LocalDeviceQuery.parseExplicit("배터리"))
+        assertNull(LocalDeviceQuery.parseExplicit("배터리가"))
+        assertEquals(LocalDeviceQuery.Kind.BATTERY, LocalDeviceQuery.parseExplicit("베터리 얼마야")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY, LocalDeviceQuery.parseExplicit("배터리가 얼마나 남았어?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY, LocalDeviceQuery.parseExplicit("안경 밧데리 잔량 알려주세요")?.kind)
+        assertNull(LocalDeviceQuery.parseExplicit("휴대폰 배터리 얼마야"))
+        assertNull(LocalDeviceQuery.parseExplicit("배터리 얼마야 그리고 메일 보내줘"))
+        assertNull(LocalDeviceQuery.parse("베터리 얼마야", ConversationSource.ALWAYS_ON, false))
+        assertNull(LocalDeviceQuery.parse("베터리 얼마야", ConversationSource.NATIVE, true))
     }
 }
