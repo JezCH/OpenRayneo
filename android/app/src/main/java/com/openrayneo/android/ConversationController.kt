@@ -163,11 +163,15 @@ internal class ConversationController(private val context: Context, private val 
     init { worker.post {
         try {
             engine(1)
-            repository.records.filter { it.transcriptOnly && it.endedAt == null }.forEach { interrupted ->
-                repository.save(interrupted.copy(endedAt = interrupted.segments.maxOfOrNull { interrupted.endTimeOf(it) } ?: interrupted.createdAt,
-                    audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = true))
-            }
             var recoveryFailures = 0
+            repository.records.filter { it.transcriptOnly && it.endedAt == null }.forEach { interrupted ->
+                // A metadata recovery failure is not a speaker model load failure.
+                // Continue opening other records and keep the interrupted snapshot.
+                try {
+                    repository.save(interrupted.copy(endedAt = interrupted.segments.maxOfOrNull { interrupted.endTimeOf(it) } ?: interrupted.createdAt,
+                        audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = true))
+                } catch (_: Exception) { recoveryFailures++ }
+            }
             repository.records.filter { it.audioPending && !it.transcriptOnly }.forEach { interrupted ->
                 // One unreadable recording is not an ASR model failure. Leave its
                 // audioPending flag and ciphertext intact; never mark it recovered.
@@ -797,12 +801,12 @@ internal class ConversationController(private val context: Context, private val 
             val result = runCatching {
                 // Recheck immediately before starting the external model call.
                 val currentConfig = settings.read()
-                if (SummaryDispatchPolicy.allows(kind, currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
+                if (!disposed && SummaryDispatchPolicy.allows(kind, currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
                     summarizer.summarize(input, repository.people, currentConfig) else null
             }
             worker.post {
                 result.fold({ summarized ->
-                    if (summarized == null) return@fold
+                    if (disposed || summarized == null) return@fold
                     val currentSources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && selectedSegments(row).isNotEmpty() }
                         else repository.records.filter { it.id == id }
                     val valid = currentSources.associate { it.id to sourceVersion(it) } == versions &&
@@ -812,8 +816,14 @@ internal class ConversationController(private val context: Context, private val 
                         val snapshots = current.summaries.filterNot { kind == "day_end" && it.kind == kind && it.day == date } + snapshot
                         val updated = if (kind == "day_end") current.copy(summaries = snapshots) else current.copy(summary = summarized.summary,
                             memories = summarized.memories, summaryStale = false, summaries = snapshots)
-                        val saved = repository.save(updated)
-                        if (record?.id == id) record = saved
+                        try {
+                            val saved = repository.save(updated)
+                            if (record?.id == id) record = saved
+                        } catch (_: Exception) {
+                            // A failed summary commit must not terminate the
+                            // recording worker or leave the queue marked busy.
+                            publish(state.copy(error = "요약 저장 실패 · 기존 기록을 유지했습니다"))
+                        }
                     }
                 }, { error -> publish(state.copy(error = "요약은 나중에 다시 시도할 수 있음: ${error.message}")) })
                 activeSummary = null; publish(state.copy(summarizing = false, records = repository.records, activeRecord = if (state.running) record else null)); drainSummaries()
