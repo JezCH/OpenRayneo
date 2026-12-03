@@ -24,6 +24,12 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
         else -> runCatching { model.service().checkExternalHudReady() }.fold({ null }, { it.message ?: "안경 전송 조건 미확인" })
     }
     val ready = problem == null && incoming == null && !transfer.busy
+    val canSend = ready && pages.getOrNull(page)?.let(ExternalHudText::validPage) == true
+    fun previous() { if (!transfer.busy && page > 0) page-- }
+    fun next() { if (!transfer.busy && page < pages.lastIndex) page++ }
+    fun send() {
+        if (canSend && !phoneInputActive) model.sendExternalHudPage(page)
+    }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalPanel {
@@ -61,14 +67,20 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
             Text("미리보기 ${page + 1}/${pages.size}", style = MaterialTheme.typography.titleMedium)
             Text(pages[page])
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ToolOutlinedButton(onClick = { page-- }, enabled = !transfer.busy && page > 0) { Text("이전") }
-                ToolOutlinedButton(onClick = { page++ }, enabled = !transfer.busy && page < pages.lastIndex) { Text("다음") }
+                ToolOutlinedButton(onClick = { previous() }, enabled = !transfer.busy && page > 0) { Text("이전") }
+                ToolOutlinedButton(onClick = { next() }, enabled = !transfer.busy && page < pages.lastIndex) { Text("다음") }
             }
-            ToolButton(onClick = {
-                if (!phoneInputActive) model.sendExternalHudPage(page)
-            }, enabled = ready && ExternalHudText.validPage(pages[page]), modifier = Modifier.fillMaxWidth()) {
+            ToolButton(onClick = { send() }, enabled = canSend, modifier = Modifier.fillMaxWidth()) {
                 Text(if (transfer.busy) "전송 중…" else if (transfer.page == page && transfer.phase != ExternalHudTransfer.Phase.IDLE) "이 페이지 다시 전송" else "이 페이지 안경에 표시")
             }
+            // Scope arming to the reviewed draft and current connection eligibility.
+            // A new shared text, edit or lost readiness requires explicit reactivation.
+            ScopedHudKeyControls(
+                scopeKey = listOf(draft, incoming, problem), mode = HudKeyMode.PAGES,
+                eligible = incoming == null && problem == null, busy = transfer.busy,
+                canShow = canSend, hasPrevious = page > 0, hasNext = page < pages.lastIndex,
+                previous = { previous() }, next = { next() }, show = { send() },
+            )
         }
         TextButton(onClick = { model.resetExternalHudTransfer(); model.externalHudDraft = "" }, enabled = draft.isNotEmpty() && !transfer.busy) { Text("편집창 비우기") }
         Note("일반 텍스트만 사용합니다. 링크를 열거나 첨부 파일을 읽지 않습니다. AI 요청, 장기 기억 저장, 자동 페이지 전환을 하지 않습니다. 공유받은 내용은 직접 확인하고 전송하세요.")
