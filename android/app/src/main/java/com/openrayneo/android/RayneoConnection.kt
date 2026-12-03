@@ -190,16 +190,26 @@ internal class RayneoConnection(private val context: Context, private val listen
             ScanFilter.Builder().setManufacturerData(0x5716, byteArrayOf(6) + addressBytes).build()
         )
         val callback = object : ScanCallback() {
+            // One observation per reason per watch, not one log per advertisement.
+            private val observed = mutableSetOf<String>()
+            private fun note(reason: String) {
+                if (observed.add(reason)) evidence("link-presence", "event=$reason")
+            }
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 main.post {
-                    if (presenceScan !== this || activeScan !== this || !result.isConnectable) return@post
+                    if (presenceScan !== this || activeScan !== this) return@post
+                    note("filtered-advertisement")
+                    if (!result.isConnectable) { note("not-connectable"); return@post }
                     val data = result.scanRecord?.getManufacturerSpecificData(0x5716)
                     val advertised = data?.takeIf { it.size >= 7 && it[0] == 6.toByte() }?.copyOfRange(1, 7)?.let(::addressString)
-                    if (advertised != null && !advertised.equals(classic, true)) return@post
-                    if (!result.device.address.equals(device.bluetooth.address, true) && !classic.equals(advertised, true)) return@post
+                    if (advertised != null && !advertised.equals(classic, true)) { note("advertised-identity-mismatch"); return@post }
+                    if (!result.device.address.equals(device.bluetooth.address, true) && !classic.equals(advertised, true)) {
+                        note("identity-unconfirmed"); return@post
+                    }
                     // Automatic recovery must never recreate a removed system bond.
                     val bonded = runCatching { adapter.getRemoteDevice(classic).bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
-                    if (!bonded) { stopScan(); failed("기존 페어링을 확인해야 합니다"); return@post }
+                    if (!bonded) { note("bond-not-confirmed"); stopScan(); failed("기존 페어링을 확인해야 합니다"); return@post }
+                    note("matched-connectable-bonded")
                     stopScan()
                     found(Device(device.name, result.device, classic))
                 }
@@ -207,6 +217,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             override fun onScanFailed(errorCode: Int) {
                 main.post {
                     if (presenceScan !== this) return@post
+                    evidence("link-presence", "event=scan-failed code=$errorCode")
                     stopScan(); failed("자동 감지 일시 중단: $errorCode")
                 }
             }
@@ -215,7 +226,11 @@ internal class RayneoConnection(private val context: Context, private val listen
         try {
             scanner.startScan(filters, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
                 .setReportDelay(0L).build(), callback)
-        } catch (error: Exception) { stopScan(); throw error }
+            evidence("link-presence", "event=scan-registered")
+        } catch (error: Exception) {
+            evidence("link-presence", "event=scan-registration-failed error=" + error.javaClass.simpleName)
+            stopScan(); throw error
+        }
     }
     fun stopPresenceWatch() { if (presenceScan != null) stopScan() }
 
