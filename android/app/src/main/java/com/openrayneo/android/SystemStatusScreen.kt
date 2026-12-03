@@ -346,9 +346,17 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
             items(entries, key = { it.title }) { row ->
                 Column {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val interaction = remember { MutableInteractionSource() }
+                    val focused by interaction.collectIsFocusedAsState()
+                    val pressed by interaction.collectIsPressedAsState()
+                    val colors = MaterialTheme.colorScheme
                     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = { go(row.route) })
-                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                        .clip(OpticalControlShape)
+                        .background(if (pressed) colors.surfaceContainerHighest else Color.Transparent)
+                        .then(if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
+                        .clickable(role = Role.Button, interactionSource = interaction,
+                            indication = LocalIndication.current, onClick = { go(row.route) })
+                        .padding(vertical = 10.dp, horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(row.title, style = MaterialTheme.typography.titleSmall)

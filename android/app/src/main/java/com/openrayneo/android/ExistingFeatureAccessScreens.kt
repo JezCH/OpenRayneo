@@ -6,12 +6,21 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -34,7 +43,7 @@ internal fun PersonalizationScreen() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 internal fun LocalClockScreen(model: AppModel) {
     val s = model.state
@@ -43,6 +52,9 @@ internal fun LocalClockScreen(model: AppModel) {
     var seconds by rememberSaveable { mutableStateOf("0") }
     val minuteField = remember { BringIntoViewRequester() }
     val secondField = remember { BringIntoViewRequester() }
+    val secondFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var focusedField by remember { mutableIntStateOf(0) }
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(focusedField, imeBottom) {
@@ -74,7 +86,8 @@ internal fun LocalClockScreen(model: AppModel) {
             readout = model.service().clockReadout()
         }
     }
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+    Column(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }
+        .imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalStateLine(deviceConnectionStatus(s).label, if (connected) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
         if (!connected) Note("안경을 완전히 연결하면 시작할 수 있습니다. 시간은 미리 설정할 수 있습니다.")
@@ -109,18 +122,21 @@ internal fun LocalClockScreen(model: AppModel) {
             }
             OpticalQuickPair(first = { modifier ->
                 OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) },
-                    modifier.bringIntoViewRequester(minuteField).onFocusChanged {
+                    modifier.testTag("local-clock-minutes").bringIntoViewRequester(minuteField).onFocusChanged {
                         if (it.isFocused) focusedField = 1 else if (focusedField == 1) focusedField = 0
                     }, label = { Text("분") }, singleLine = true,
                     isError = minutes.toLongOrNull()?.let { it !in 0..1440 } ?: minutes.isNotEmpty(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { secondFocus.requestFocus() }))
             }, second = { modifier ->
                 OutlinedTextField(seconds, { seconds = it.filter(Char::isDigit).take(2) },
-                    modifier.bringIntoViewRequester(secondField).onFocusChanged {
+                    modifier.testTag("local-clock-seconds").focusRequester(secondFocus)
+                        .bringIntoViewRequester(secondField).onFocusChanged {
                         if (it.isFocused) focusedField = 2 else if (focusedField == 2) focusedField = 0
                     }, label = { Text("초") }, singleLine = true,
                     isError = seconds.toLongOrNull()?.let { it !in 0..59 } ?: seconds.isNotEmpty(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }))
             })
             if (duration == null) Note("분 0~1440, 초 0~59 · 총 1초~24시간으로 입력하세요.")
             OpticalQuickPair(first = { modifier ->

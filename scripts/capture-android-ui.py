@@ -265,6 +265,33 @@ def check_caption_workspace(root, size, scale, out, case):
         back_to_root(out, case, "caption-workspace")
         enter_tab("도구")
 
+def clock_field(root, key):
+    tagged = [n for n in root.iter("node") if n.get("package") == PACKAGE
+              and n.get("resource-id") == "local-clock-" + key]
+    assert len(tagged) <= 1, "duplicate clock field identity: " + key
+    if not tagged:
+        return None
+    fields = [n for n in tagged[0].iter("node") if n.get("package") == PACKAGE
+              and n.get("class", "").endswith("EditText") and n.get("enabled") == "true"]
+    assert len(fields) <= 1, "ambiguous clock editor: " + key
+    return fields[0] if fields else None
+
+def seek_clock_field(root, key, size):
+    width, height = map(int, size.split("x"))
+    for direction in (1, -1):
+        for _ in range(24):
+            node = clock_field(root, key)
+            if node is not None:
+                x1, y1, x2, y2 = bounds(node)
+                if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height and x2-x1 >= width*.18 and y2-y1 >= width*.08:
+                    return node, root
+            before = ET.tostring(root)
+            scroll_content(root, size, direction)
+            _, root = tree()
+            if ET.tostring(root) == before:
+                break
+    raise RuntimeError("clock field not visibly usable: " + key)
+
 def check_clock_task(root, size, scale, out, case):
     # Actual disconnected app: preset, numeric edit and execution guard.
     # No device connection, command send, timer or stopwatch start.
@@ -279,38 +306,24 @@ def check_clock_task(root, size, scale, out, case):
         _, root = seek_label(root, "03:00", size, direction=-1)
         _, root = seek_label(root, "설정할 시간: 3분 0초", size)
         save_check(out, case + "-clock-preset", tree()[0])
-        if scale == 1.0:
-            # Both numeric inputs normally share a row; locate the second
-            # editable by actual position, not screen coordinates.
-            for attempt in range(16):
-                fields = [n for n in root.iter("node")
-                          if n.get("package") == PACKAGE
-                          and n.get("class", "").endswith("EditText")
-                          and n.get("enabled") == "true"
-                          and bounds(n)[2] - bounds(n)[0] > int(size.split("x")[0]) * .18
-                          and bounds(n)[3] - bounds(n)[1] > int(size.split("x")[0]) * .08]
-                if len(fields) == 2:
-                    break
-                scroll_content(root, size, -1 if attempt < 8 else 1)
-                _, root = tree()
-            else:
-                raise RuntimeError("both numeric timer fields not visibly usable")
-            second = sorted(fields, key=lambda n: (bounds(n)[1] // 40, bounds(n)[0]))[-1]
-            tap_node(second)
+        # Stacked fields at large font scales need independent viewport searches.
+        for key, value in (("minutes", "4"), ("seconds", "45")):
+            field, root = seek_clock_field(root, key, size)
+            tap_node(field)
             adb("shell", "input", "keyevent", "123")
             adb("shell", "input", "keyevent", "67")
-            adb("shell", "input", "text", "45")
+            adb("shell", "input", "text", value)
             time.sleep(.8)
             raw, root = tree()
-            assert any(n.get("focused") == "true" and "45" in n.get("text", "")
-                       for n in root.iter("node") if n.get("class", "").endswith("EditText")), "numeric edit not visible with IME"
-            save_check(out, case + "-clock-numeric-focused", raw)
+            field = clock_field(root, key)
+            assert field is not None and field.get("focused") == "true" and value in field.get("text", ""), "numeric edit not visible with IME: " + key
+            save_check(out, case + "-clock-" + key + "-focused", raw)
             adb("shell", "input", "keyevent", "4")
             time.sleep(.7)
             _, root = tree()
-            _, root = seek_label(root, "03:45", size, direction=-1)
-            _, root = seek_label(root, "설정할 시간: 3분 45초", size)
-            save_check(out, case + "-clock-numeric-retained", tree()[0])
+        _, root = seek_label(root, "04:45", size, direction=-1, steps=24)
+        _, root = seek_label(root, "설정할 시간: 4분 45초", size, steps=24)
+        save_check(out, case + "-clock-numeric-retained", tree()[0])
         node, root = seek_label(root, "타이머 시작", size)
         parents = {child: parent for parent in root.iter() for child in parent}
         current = node
@@ -323,7 +336,7 @@ def check_clock_task(root, size, scale, out, case):
         assert disabled, "disconnected timer start not disabled"
         _, root = seek_label(root, "스톱워치 초기화", size, steps=22)
         save_check(out, case + "-clock-controls", tree()[0])
-        return {"preset_selected": True, "numeric_edit_checked": scale == 1.0,
+        return {"preset_selected": True, "numeric_edit_checked": True,
                 "disconnected_start_disabled": True, "stopwatch_controls_reachable": True}
     except (AssertionError, RuntimeError, subprocess.SubprocessError):
         save_check(out, case + "-clock-failure-before-back", tree()[0])
@@ -512,6 +525,9 @@ def status_filter_count(node, title):
             return int(match.group(1))
     return None
 
+def status_filter_selected(node):
+    return node.get("checked") == "true" or node.get("selected") == "true"
+
 def visible_status_filter(root, title, size):
     width, height = map(int, size.split("x"))
     tagged = [n for n in root.iter("node") if n.get("package") == PACKAGE
@@ -520,10 +536,12 @@ def visible_status_filter(root, title, size):
     if not tagged:
         return None
     node = tagged[0]
-    # Do not infer selection from color, coordinates or a non-clickable
-    # RadioButton role node. AndroidX can split that role from the action.
-    assert node.get("clickable") == "true" and node.get("enabled") == "true", "status filter is not actionable: " + title
+    # Compose intentionally removes ACTION_CLICK from selected radio/tab
+    # entries. Observe checked state independently; require actual clickability
+    # for every unselected option before changing the filter.
+    assert node.get("enabled") == "true", "status filter is disabled: " + title
     assert node.get("checkable") == "true", "status filter has no checkable state: " + title
+    assert status_filter_selected(node) or node.get("clickable") == "true", "unselected status filter is not actionable: " + title
     assert status_filter_count(node, title) is not None, "status filter has no accessible name/count: " + title
     x1, y1, x2, y2 = bounds(node)
     if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height and x2-x1 >= width*.08 and y2-y1 >= width*.06:
@@ -556,17 +574,22 @@ def check_optical_system(root, size, out, case):
         for label, suffix, direction in (("전체", "all", -1), ("작동 중", "active", 1),
                                          ("확인 필요", "attention", 1), ("전체", "restored", -1)):
             node, root = seek_status_filter(root, label, size, direction)
-            tap_node(node)
-            _, root = tree()
+            if suffix == "all":
+                assert status_filter_selected(node), "initial all filter not selected"
+            else:
+                assert not status_filter_selected(node), "expected an actual filter transition: " + label
+                assert node.get("clickable") == "true", "target filter has no click action: " + label
+                tap_node(node)
+                _, root = tree()
             node, root = seek_status_filter(root, label, size, -1)
-            assert node.get("checked") == "true" or node.get("selected") == "true", "filter selection not observed: " + label
+            assert status_filter_selected(node), "filter selection not observed: " + label
             count = status_filter_count(node, label)
             for other in STATUS_FILTER_IDS:
                 if other != label:
                     candidate, root = seek_status_filter(root, other, size, -1)
-                    assert candidate.get("checked") != "true" and candidate.get("selected") != "true", "two filters selected"
+                    assert not status_filter_selected(candidate), "two filters selected"
             node, root = seek_status_filter(root, label, size, -1)
-            assert node.get("checked") == "true" or node.get("selected") == "true", "selection changed without input"
+            assert status_filter_selected(node), "selection changed without input"
             save_check(out, case + "-optical-status-" + suffix, tree()[0])
             print("STATUS_FILTER_OBSERVED " + json.dumps({"case": case, "filter": label, "count": count,
                 "class": node.get("class"), "checked": node.get("checked"), "selected": node.get("selected")}, ensure_ascii=False), flush=True)
@@ -575,11 +598,27 @@ def check_optical_system(root, size, out, case):
                 reset, root = seek_exact_action(root, "전체 상태 보기", size, steps=12)
                 assert reset is not None, "empty filter reset unavailable"
                 save_check(out, case + "-optical-status-" + suffix + "-empty", tree()[0])
+                tap_node(reset)
+                _, root = tree()
+                all_node, root = seek_status_filter(root, "전체", size, -1)
+                assert status_filter_selected(all_node), "empty recovery did not restore all"
+                old_node, root = seek_status_filter(root, label, size, -1)
+                assert not status_filter_selected(old_node), "empty recovery left old filter selected"
+                save_check(out, case + "-optical-status-" + suffix + "-empty-restored", tree()[0])
+                # Restore the filter under test so the subsequent transition
+                # (including the final All action) remains an actual tap.
+                assert old_node.get("clickable") == "true", "empty filter not reselectable"
+                tap_node(old_node)
+                _, root = tree()
+                old_node, root = seek_status_filter(root, label, size, -1)
+                assert status_filter_selected(old_node), "empty filter reselect failed"
         return {"filter_selection": True, "all_restored": True, "exclusive_selection": True}
     finally:
         # Keep evidence of the actual failing hierarchy, before returning.
         raw, root = tree()
         print("STATUS_FILTER_NODES " + json.dumps([dict(n.attrib) for n in root.iter("node")
+              if n.get("resource-id", "").startswith("system-status-filter-")], ensure_ascii=False), flush=True)
+        print("STATUS_FILTER_SUBTREES " + json.dumps([ET.tostring(n, encoding="unicode") for n in root.iter("node")
               if n.get("resource-id", "").startswith("system-status-filter-")], ensure_ascii=False), flush=True)
         save_check(out, case + "-optical-status-before-back", raw)
         back_to_root(out, case, "optical-status")
