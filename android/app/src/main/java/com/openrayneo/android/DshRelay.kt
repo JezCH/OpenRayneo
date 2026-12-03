@@ -20,7 +20,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var modelRoute: AgentProbePolicy.ModelRoute? = null,
         var automaticContext: (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? = null,
         var memoryAllowed: (() -> Boolean)? = null,
-        val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false) {
+        val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false,
+        /** Whether an answer may be kept at all: memory-attached and no-history questions never are. */
+        val answerRetained: Boolean = true) {
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
         val persistedRow: Boolean get() = hintDeadline == 0L && !direct
         val explicitHint: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("record_followup", "agent_probe", "korean_wake", "explicit_question")
@@ -170,10 +172,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         }
         require(toolPermission == null || (useDirect && ordinaryChat && input?.has("references") != true &&
             (input?.optString("source").orEmpty() in setOf("", "NATIVE")) && input?.optBoolean("backfill") != true)) { "명시적인 현재 대화만 도구를 사용할 수 있습니다" }
+        // The explicit AI task export reads the same row the turn ends in. A direct turn keeps its
+        // answer only when the caller kept nothing sensitive out of it: memory-attached, no-history
+        // and passive turns stay unkept, so the export says so instead of looking unanswered.
+        val answerRetained = !useDirect || (automaticContext == null && input?.has("references") != true &&
+            input?.optString("purpose") == "explicit_question")
         val request = Request(id, text, context, complete, kind, input,
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
             automaticContext = automaticContext, memoryAllowed = memoryAllowed, direct = useDirect,
-            state = if (useDirect) "running" else "queued")
+            state = if (useDirect) "running" else "queued", answerRetained = answerRetained)
         synchronized(lock) {
             expireHints()
             if (request.hintDeadline > 0L && !request.explicitHint) {
@@ -242,10 +249,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             false
                         }
                         else {
+                            val completed = result.getOrNull()
                             request.state = if (result.isSuccess) "completed" else "failed"
-                            result.getOrNull()?.let { answer ->
-                                if (toolPermission != null) input?.put("directUsedTools", answer.usedTools)?.put("nativeNavPending", answer.navigationPending)
-                            }
+                            // Link the answer to the row exactly where the external-Agent branch
+                            // keeps it. A direct row is never persisted, so this stays in memory
+                            // and the ephemeral/no-outbox policy is unchanged.
+                            if (request.answerRetained)
+                                request.answer = completed?.text?.trim()?.takeIf { it.isNotEmpty() }
+                            if (completed != null && toolPermission != null)
+                                input?.put("directUsedTools", completed.usedTools)?.put("nativeNavPending", completed.navigationPending)
                             if (input?.optString("purpose") == "agent_probe") {
                                 result.getOrNull()?.reportedModel?.let { actual ->
                                     request.modelRoute = AgentProbePolicy.ModelRoute.from(profile.label, actual,
@@ -594,13 +606,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     fun diagnosticRequests(includeText: Boolean): String = synchronized(lock) {
         val rows = requests.values.toList().takeLast(40)
         if (!includeText) rows.joinToString("\n") { r ->
-            "at=${r.createdAt} kind=${r.kind} state=${r.state} direct=${r.direct} delivered=${r.delivered}"
+            RelayDiagnosticExport.stage(r.createdAt, r.kind, r.state, r.direct, r.delivered)
         } else rows.filter { r ->
             val input = r.input
-            (r.kind == "task" && (input == null || input.optString("source") == "NATIVE") && input?.optBoolean("backfill") != true) ||
-                (input?.optString("purpose") == "explicit_question" && input.optJSONArray("history") != null)
+            RelayDiagnosticExport.exportable(r.kind, input == null, input?.optString("source").orEmpty(),
+                input?.optBoolean("backfill") == true, input?.optString("purpose").orEmpty(),
+                input?.optJSONArray("history") != null)
         }.joinToString("\n\n") { r ->
-            "at=${r.createdAt} kind=${r.kind} state=${r.state}\nQ: ${r.text.take(4000)}\nA: ${r.answer.orEmpty().take(6000)}"
+            RelayDiagnosticExport.turn(r.createdAt, r.kind, r.state, r.direct, r.delivered,
+                r.text, r.answer, r.answerRetained)
         }
     }
     fun hasOutstanding(): Boolean = synchronized(lock) { expireHints(); requests.values.any { RelayOutboxPolicy.outstanding(it.state) } }
