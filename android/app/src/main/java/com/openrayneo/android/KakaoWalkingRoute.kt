@@ -297,12 +297,14 @@ internal object KakaoCandidateVoicePolicy {
         val text = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
             .filterNot(Char::isWhitespace).trimEnd('.', '!', '?', '。', '！', '？')
         if (text in setOf("목적지후보알려줘", "목적지후보보여줘", "목적지후보목록")) return 0
-        Regex("^([1-5])번목적지(?:를)?선택(?:해줘|해주세요)?$").matchEntire(text)
-            ?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        // Reserve the whole explicit index grammar, including invalid indices.
+        // An invalid index must not fall through to the general place parser.
+        Regex("^([0-9]{1,2})번목적지(?:를)?선택(?:해줘|해주세요)?$").matchEntire(text)
+            ?.groupValues?.get(1)?.toIntOrNull()?.let { return it.takeIf { n -> n in 1..5 } ?: -1 }
         // This grammar only returns a candidate index. The caller must
         // validate the current provider, actual candidate ID, link and expiry.
-        Regex("^([1-5])번으로(?:가자|(?:길)?안내(?:해줘|해주세요))$")
-            .matchEntire(text)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        Regex("^([0-9]{1,2})번으로(?:가자|(?:길)?안내(?:해줘|해주세요))$")
+            .matchEntire(text)?.groupValues?.get(1)?.toIntOrNull()?.let { return it.takeIf { n -> n in 1..5 } ?: -1 }
         val ordinal = Regex("^(첫|두|세|네|다섯)번째(?:목적지(?:를)?선택(?:해줘|해주세요)?|로(?:가자|안내해줘|길안내해줘|안내해주세요|길안내해주세요))$")
             .matchEntire(text)?.groupValues?.get(1) ?: return null
         return listOf("첫","두","세","네","다섯").indexOf(ordinal).plus(1)
