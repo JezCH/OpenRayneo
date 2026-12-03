@@ -130,6 +130,9 @@ internal class ConversationController(private val context: Context, private val 
     private var enrollmentTarget: VoicePerson? = null
     private val manualSpeakers = mutableMapOf<String, String>()
     private var activeSummary: Triple<String, String, String>? = null
+    // A failed disk commit must not cause automatic paid model calls every
+    // maintenance tick. A successful explicit summary retry can resume them.
+    private var summaryWritesBlocked = false
     private val summaryJobs = ArrayDeque<Triple<String, String, String>>()
     private fun engine(channel: Int): SpeakerEngine = engines.getOrPut(channel) {
         SpeakerEngine(context, { repository.people.filter { it.mergedInto == null } },
@@ -771,7 +774,8 @@ internal class ConversationController(private val context: Context, private val 
     }
     private fun enqueueSummary(id: String, kind: String, date: String = "") {
         val cfg = settings.read()
-        if (!SummaryDispatchPolicy.allows(kind, cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg) ||
+        if (disposed || (summaryWritesBlocked && kind != "manual") ||
+            !SummaryDispatchPolicy.allows(kind, cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg) ||
             activeSummary == Triple(id, kind, date) || summaryJobs.any { it.first == id && it.second == kind && it.third == date }) return
         summaryJobs += Triple(id, kind, date); drainSummaries()
     }
@@ -779,7 +783,8 @@ internal class ConversationController(private val context: Context, private val 
         if (disposed || state.summarizing || summaryJobs.isEmpty()) return
         val cfg = settings.read()
         // Preferences can change while summaries wait behind an active request.
-        summaryJobs.removeAll { !SummaryDispatchPolicy.allows(it.second, cfg.optString("memoryAutoSummary")) }
+        summaryJobs.removeAll { (summaryWritesBlocked && it.second != "manual") ||
+            !SummaryDispatchPolicy.allows(it.second, cfg.optString("memoryAutoSummary")) }
         if (summaryJobs.isEmpty()) return
         val (id, kind, date) = summaryJobs.removeFirst()
         val target = repository.records.firstOrNull { it.id == id } ?: return drainSummaries()
@@ -819,10 +824,12 @@ internal class ConversationController(private val context: Context, private val 
                         try {
                             val saved = repository.save(updated)
                             if (record?.id == id) record = saved
+                            summaryWritesBlocked = false
                         } catch (_: Exception) {
                             // A failed summary commit must not terminate the
-                            // recording worker or leave the queue marked busy.
-                            publish(state.copy(error = "요약 저장 실패 · 기존 기록을 유지했습니다"))
+                            // recording worker or trigger repeated model calls.
+                            summaryWritesBlocked = true
+                            publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요"))
                         }
                     }
                 }, { error -> publish(state.copy(error = "요약은 나중에 다시 시도할 수 있음: ${error.message}")) })
