@@ -64,6 +64,7 @@ internal class ConversationController(private val context: Context, private val 
     @Volatile private var transcriptOnly = false
     @Volatile private var transcriptInterrupted = false
     private var stopWriterReady = false // Worker-owned; every retention mode waits for the writer barrier.
+    @Volatile private var initializedGeneration = -1
     @Volatile private var replaying = false
     @Volatile private var liveBackfill = false
     @Volatile private var samples = 0L // Frames per channel, never interleaved short count.
@@ -169,7 +170,7 @@ internal class ConversationController(private val context: Context, private val 
             publish(state.copy(modelReady = true, records = repository.records)); worker.post(maintenance)
         } catch (error: Exception) { publish(state.copy(error = "음성 모델 로드 실패: ${error.message}")) }
     } }
-    fun start(mode: ConversationMode, source: ConversationSource, target: VoicePerson? = null, wakeId: String? = null) {
+    @Synchronized fun start(mode: ConversationMode, source: ConversationSource, target: VoicePerson? = null, wakeId: String? = null) {
         check(!state.running && !closing) { "먼저 현재 기록을 중지하세요" }; check(state.modelReady) { state.error ?: "음성 모델이 아직 준비되지 않음" }
         val cfg = settings.read()
         val only = AudioRetentionPolicy.transcriptOnly(cfg.optString("audioRetention"), mode == ConversationMode.ENROLL)
@@ -203,6 +204,7 @@ internal class ConversationController(private val context: Context, private val 
                 processingPending = AudioRetentionPolicy.backfillPending(only, deferredProcessing), transcriptOnly = only)
             savingAudio = mode != ConversationMode.ENROLL && !only
             if (mode != ConversationMode.ENROLL) record = repository.save(record!!)
+            initializedGeneration = token
             main.post { if (token == generation && state.running && !closing) {
                 if (only && deferredProcessing) fail(resourcePauseReason?.let { "기기 보호로 전사 시작 불가: $it" } ?: "기기 내장 전사를 시작할 수 없습니다", token)
                 else try { capture(source, true) } catch (error: Exception) { fail(error.message ?: "음성 수신 시작 실패", token) }
@@ -224,7 +226,7 @@ internal class ConversationController(private val context: Context, private val 
     // Admit audio and enqueue its writer task under the same monitor as stop().
     // Previously an accept could pass the closing check, then enqueue after finish().
     @Synchronized fun accept(left: ShortArray, right: ShortArray) {
-        if (!state.running || closing || replaying) return
+        if (!state.running || closing || replaying || initializedGeneration != generation) return
         val token = generation
         writer.post {
             if (token != generation || (transcriptOnly && deferredProcessing)) return@post
@@ -558,7 +560,10 @@ internal class ConversationController(private val context: Context, private val 
         val token = generation
         val source = state.source
         if (!state.reprocessing) main.post { if (token == generation && closing) capture(source, false) }
-        writer.post {
+        // The worker initialization task was enqueued before stop acquired this
+        // monitor. For an immediate stop, defer the writer barrier until that task
+        // has initialized this generation instead of reading the previous record.
+        val enqueueBarrier: () -> Unit = { writer.post {
             if (token != generation) return@post
             val count = if (savingAudio && captureChannels > 0) recordings.finish() else if (replaying) record!!.audioSamples else samples
             savingAudio = false
@@ -581,7 +586,8 @@ internal class ConversationController(private val context: Context, private val 
                         .also { worker.postDelayed(it, 30_000) }
                 }
             }
-        }
+        }; Unit }
+        if (initializedGeneration == token) enqueueBarrier() else worker.post { if (token == generation && closing) enqueueBarrier() }
     }
     private fun completeStop(message: String = "모든 원본 오디오와 채널별 완료된 발화를 저장함") {
         // All callers, including ASR errors and timeouts, share the same terminal barrier.
@@ -745,12 +751,12 @@ internal class ConversationController(private val context: Context, private val 
             SelfVoiceGate(margin, cfg.optString("selfVoiceFloorDb").toDoubleOrNull() ?: -50.0,
                 (cfg.optString("selfVoiceHoldMs").toIntOrNull() ?: 300) / 20)
         }
-    fun retranscribe(recordId: String) {
+    @Synchronized fun retranscribe(recordId: String) {
         check(!state.running && !closing && state.modelReady) { "먼저 현재 기록을 중지하세요" }
         val old = repository.records.first { it.id == recordId }; require(!old.transcriptOnly && old.audioSamples > 0)
         val cfg = settings.read(); require(SpeechRounds.ready(context, cfg)) { SpeechRounds.missing(cfg) }
         transcriptOnly = false; transcriptInterrupted = false
-        ++generation
+        val token = ++generation
         publish(state.copy(running = true, stopping = false, reprocessing = true, liveTranscriptOnly = false, mode = old.mode, source = old.source, status = "채널별 완료 커서에 따라 각각 보충하며 원문과 수동 수정은 유지됩니다",
             error = null, activeRecord = old, segments = old.segments, decodedSeconds = 0.0))
         worker.post {
@@ -758,7 +764,8 @@ internal class ConversationController(private val context: Context, private val 
             selfGate = selfGateFor(old.source, old.mode, cfg)
             config = cfg; samples = old.audioSamples; roundId = null; replaying = true; replayFailed = false; replayReadComplete = false; deferredProcessing = false; savingAudio = false
             pendingSentences.clear(); pendingAgent.clear(); manualSpeakers.clear(); inputThrough.clear(); record = repository.save(old.copy(processingPending = true))
-            try { beginBackfill(false) }
+            initializedGeneration = token
+            try { if (!closing) beginBackfill(false) }
             catch (error: Exception) { replayFailed = true; deferredProcessing = true; nextBackfillAt = System.currentTimeMillis() + 60_000; fail(error.message ?: "보충 초기화 실패", generation) }
         }
     }
@@ -771,10 +778,13 @@ internal class ConversationController(private val context: Context, private val 
     fun close() {
         worker.removeCallbacks(maintenance)
         if (state.running && !closing) stop()
-        writer.post { worker.post {
+        val teardown: () -> Unit = { writer.post { worker.post {
             generation++; cancelASR(); tail?.close(); engines.values.forEach { it.close() }; engines.clear(); summarizer.close(); inference.shutdownNow()
             writerThread.quitSafely(); thread.quitSafely()
-        } }
+        } }; Unit }
+        // Match the deferred stop ordering even if initialization finishes between
+        // close() and its queued stop barrier.
+        worker.post { teardown() }
     }
 }
 
