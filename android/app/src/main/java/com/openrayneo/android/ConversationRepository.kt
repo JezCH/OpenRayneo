@@ -37,13 +37,16 @@ internal class ConversationRepository(context: Context) {
         people.filter { it.changeSequence == 0L }.forEach { savePerson(it) }
         records.filter { it.changeSequence == 0L }.forEach { save(it) }
     }
-    private fun writePeople() = write("people", JSONObject().put("people", JSONArray(people.map { it.json() })))
     @Synchronized fun savePerson(person: VoicePerson) {
         val old = people.firstOrNull { it.id == person.id }
-        val updated = person.copy(revision = (old?.revision ?: 0) + 1, changeSequence = ++sequence)
-        people = people.filter { it.id != person.id }.map { if (person.self && it.self) it.copy(self = false,
-            revision = it.revision + 1, changeSequence = ++sequence) else it } + updated
-        writePeople()
+        var nextSequence = sequence
+        val updated = person.copy(revision = (old?.revision ?: 0) + 1, changeSequence = ++nextSequence)
+        val nextPeople = people.filter { it.id != person.id }.map { if (person.self && it.self) it.copy(self = false,
+            revision = it.revision + 1, changeSequence = ++nextSequence) else it } + updated
+        write("people", JSONObject().put("people", JSONArray(nextPeople.map { it.json() })))
+        // Failed encryption or storage must not publish an uncommitted identity.
+        sequence = nextSequence
+        people = nextPeople
     }
     @Synchronized fun removeVoice(personId: String) { people.firstOrNull { it.id == personId }?.let { savePerson(it.copy(samples = emptyList())) } }
     @Synchronized fun ensureSelf(): VoicePerson = people.firstOrNull { it.self && it.mergedInto == null } ?: VoicePerson(name = "나", self = true).let {
@@ -219,22 +222,44 @@ internal class ConversationRepository(context: Context) {
     @Synchronized private fun read(name: String): JSONObject? {
         val file = AtomicFile(File(folder, "$name.enc"))
         if (!file.baseFile.exists() && !File(folder, "$name.enc.bak").exists()) return null
+        // Look up the existing key before AtomicFile can settle a legacy backup.
+        val key = existingKey() ?: throw ArchiveKeyUnavailableException()
         val bytes = file.openRead().use { it.readBytes() }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        try { cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(0, 12))) }
+        catch (error: java.security.InvalidKeyException) { throw ArchiveKeyUnavailableException(error) }
         return JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
     }
     private fun write(name: String, data: JSONObject) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        if (recovery.keyUnavailable) throw ArchiveKeyUnavailableException()
+        check(name !in recovery.unreadable) { "읽지 못한 기록의 원본 파일은 덮어쓰지 않습니다" }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keyForWrite()) }
         val bytes = cipher.iv + cipher.doFinal(data.toString().toByteArray(Charsets.UTF_8))
         val file = AtomicFile(File(folder, "$name.enc"))
         val stream = file.startWrite()
         try { stream.write(bytes); file.finishWrite(stream) }
         catch (error: Exception) { file.failWrite(stream); throw error }
     }
-    private fun key(): SecretKey {
+    private fun existingKey(): SecretKey? = try {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        val entry = store.getKey(alias, null)
+        if (entry == null && !store.containsAlias(alias)) null
+        else entry as? SecretKey ?: throw ArchiveKeyUnavailableException()
+    } catch (error: ArchiveKeyUnavailableException) { throw error }
+    catch (error: Exception) { throw ArchiveKeyUnavailableException(error) }
+
+    private fun keyForWrite(): SecretKey {
+        existingKey()?.let { return it }
+        // A missing key is only an initial provisioning case when there is
+        // no existing encrypted material, including interrupted writes and
+        // preserved recovery copies. An inaccessible directory is not empty.
+        val files = folder.listFiles() ?: throw ArchiveKeyUnavailableException()
+        val protectedBytes = files.any { file ->
+            if (file.name in setOf("quarantine", "outbox-quarantine"))
+                file.listFiles()?.isNotEmpty() != false
+            else file.name.endsWith(".enc") || file.name.endsWith(".enc.bak") || file.name.endsWith(".enc.new")
+        }
+        if (protectedBytes) throw ArchiveKeyUnavailableException()
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
