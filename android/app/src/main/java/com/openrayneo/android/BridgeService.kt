@@ -175,15 +175,15 @@ internal class BridgeService : Service() {
                                       val epoch: String, val provider: String)
     private class NativeStartProbe(val session: NativeNavigationStartup.Session, val live: NativeLiveNavigation? = null) {
         var reroute: OfflineReroute? = null
-        var closing = false
-        var readyObserved = false
+        @Volatile var closing = false
+        @Volatile var readyObserved = false
         /** A07: the START/preset-reply frame completed its socket write; not a peer reply. */
         var startWriteCompleted = false
         val startDeadline = NativeNavigationStartup.WriteDeadline()
         var closeWriteCompleted = false
         var closeReason = ""
     }
-    private var nativeStartProbe: NativeStartProbe? = null
+    @Volatile private var nativeStartProbe: NativeStartProbe? = null
     var nativeStartTestStatus = "순정 시작·종료 시험 미실행"; private set
     val nativeStartTestPending get() = nativeStartProbe != null || nativeRouteWaiting
     private val nativeSessionCanStart get() = nativePresetCanSync &&
@@ -709,7 +709,7 @@ internal class BridgeService : Service() {
         if (live.arrived) { closeNativeStartTest(probe, "경로 공급자 도착 확인"); return }
         if (write == null) return
         runCatching {
-            connection.sendFrame(write.packet) { result ->
+            connection.sendFrame(write.packet, { live.canWrite(write, SystemClock.elapsedRealtime()) }) { result ->
                 main.post {
                     if (nativeStartProbe === probe && !probe.closing) {
                         live.written(write, result.isSuccess, SystemClock.elapsedRealtime())
@@ -750,7 +750,8 @@ internal class BridgeService : Service() {
     /** Separate the bounded socket queue wait from the peer reply window.
      * Both phone-originated START and preset START_REPLY use this path. */
     private fun sendNativeStartFrame(probe: NativeStartProbe, frame: ByteArray) {
-        probe.startDeadline.submitted(SystemClock.elapsedRealtime())
+        val queuedAt = SystemClock.elapsedRealtime()
+        probe.startDeadline.submitted(queuedAt)
         diagnosticEvent("navigation-start-wire", "queued; live=${probe.live != null}")
         fun current() = nativeStartProbe === probe && !probe.closing && !probe.readyObserved
         fun checkTimeout() {
@@ -763,7 +764,9 @@ internal class BridgeService : Service() {
             } + " · " + probe.session.startupEvidence)
         }
         runCatching {
-            connection.sendFrame(frame) { result ->
+            connection.sendFrame(frame, {
+                current() && SystemClock.elapsedRealtime() - queuedAt < NativeNavigationStartup.WriteDeadline.WRITE_MS
+            }) { result ->
                 if (!current()) return@sendFrame
                 diagnosticEvent("navigation-start-wire", "write success=${result.isSuccess}")
                 if (result.isFailure) closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence)
@@ -869,8 +872,11 @@ internal class BridgeService : Service() {
             return
         }
         nativeStartTestStatus = "$reason · 순정 종료 전송 중"
+        val queuedAt = SystemClock.elapsedRealtime()
         runCatching {
-            connection.sendFrame(frame) { result ->
+            connection.sendFrame(frame, {
+                nativeStartProbe === probe && probe.closing && SystemClock.elapsedRealtime() - queuedAt < 5_000L
+            }) { result ->
                 if (nativeStartProbe === probe) {
                     if (result.isSuccess) {
                         probe.closeWriteCompleted = true
@@ -3430,7 +3436,7 @@ internal class BridgeService : Service() {
                 noteNativeMenu(step.request.protocol, label)
                 onLog(label + " · " + step.request.source + " 요청 " +
                     ((SystemClock.elapsedRealtime() - step.request.receivedAt) / 1_000) + "초 대기 후 처리하지 않음")
-                diagnosticEvent("native-gate", "protocol=${step.request.protocol} pending-start refused=${step.reason}")
+                diagnosticEvent("native-gate", "protocol=0x${step.request.protocol.toString(16)} blockedAt=early-${step.reason.name.lowercase()}")
             }
             else -> Unit
         }
@@ -3439,12 +3445,29 @@ internal class BridgeService : Service() {
         if (destroyed || !foreground || state.disconnecting ||
             state.link.phase !in setOf(LinkPhase.CONNECTING, LinkPhase.FULL)) return false
         if (state.link.phase == LinkPhase.CONNECTING && source != "BLE") return false
+        val request = EarlyMenuRequest(frame.protocol, sid, source, linkEpoch, SystemClock.elapsedRealtime())
+        // A terminal SID must not become a fresh request just because readiness changed.
+        earlyMenuQueue.refusalFor(request)?.let { reason ->
+            val label = earlyMenuRefusalLabel(reason)
+            noteNativeMenu(frame.protocol, label)
+            onLog(label + " · " + source + " 동일 요청 재수신")
+            diagnosticEvent("native-gate", "protocol=0x${frame.protocol.toString(16)} blockedAt=early-${reason.name.lowercase()}")
+            return true
+        }
+        // A retransmission of a held SID must use the original receive time, even
+        // if both facts are now ready. Admission re-enters here after clearing the hold.
+        val existing = earlyNativeMenu?.request
+        if (existing != null && existing.epoch == request.epoch && existing.protocol == request.protocol &&
+            existing.sid == request.sid) {
+            deliverEarlyNativeMenu()
+            return true
+        }
         val mic = pendingMicFlag()
         // A reported off switch is refused by the normal path with its own message;
         // the flag this hold exists for is the one that has not been read yet.
         if (mic == false || (state.link.phase == LinkPhase.FULL && mic == true)) return false
         if (nativeMenuBusy()) return false
-        val step = earlyMenuQueue.offer(EarlyMenuRequest(frame.protocol, sid, source, linkEpoch, SystemClock.elapsedRealtime()))
+        val step = earlyMenuQueue.offer(request)
         if (step is EarlyMenuStep.Refuse) {
             // This connection already ended this SID with a refusal; answer at once instead of
             // holding the same request for another full window.

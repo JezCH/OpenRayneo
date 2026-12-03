@@ -849,8 +849,10 @@ internal class RayneoConnection(private val context: Context, private val listen
                     if (acks.isNotEmpty()) io.execute {
                         if (session != generation || socket !== connection) return@execute
                         try {
-                            acks.forEach { connection.outputStream.write(it) }
-                            connection.outputStream.flush()
+                            writeSppWithDeadline(connection, session, "ack-write-timeout") {
+                                acks.forEach { connection.outputStream.write(it) }
+                                connection.outputStream.flush()
+                            }
                         } catch (error: Exception) {
                             main.post {
                                 sppFailed(connection, session, "SPP 확인 응답 전송 실패: ${error.message}", "ack-write", "error=${error.javaClass.simpleName}")
@@ -926,6 +928,20 @@ internal class RayneoConnection(private val context: Context, private val listen
         }
     }
 
+    // All actual stream writes use the same deadline. The serial worker
+    // may be blocked inside OutputStream; only the main-loop owner can
+    // close its exact socket and enter the existing recovery path.
+    private fun writeSppWithDeadline(connection: BluetoothSocket, session: Int, origin: String, write: () -> Unit) {
+        SppWriteDeadline.run(
+            { task, delay -> check(main.postDelayed(task, delay)) { "SPP 종료 감시를 예약할 수 없음" } },
+            { task -> main.removeCallbacks(task) },
+            { session == generation && socket === connection },
+            { sppFailed(connection, session, "SPP 전송 제한 시간 초과 · 이전 명령 재전송 안 함", origin,
+                "limitMs=${SppWriteDeadline.LIMIT_MS}") },
+            write
+        )
+    }
+
     fun sendFrame(frame: ByteArray, completion: (Result<Unit>) -> Unit) =
         sendFrame(frame, { true }, completion)
 
@@ -941,8 +957,10 @@ internal class RayneoConnection(private val context: Context, private val listen
                 return@execute
             }
             try {
-                connection.outputStream.write(frame)
-                connection.outputStream.flush()
+                writeSppWithDeadline(connection, session, "business-write-timeout") {
+                    connection.outputStream.write(frame)
+                    connection.outputStream.flush()
+                }
                 main.post { completion(if (session == generation && socket === connection && ready) Result.success(Unit) else Result.failure(IllegalStateException("연결이 변경됨"))) }
             } catch (error: Exception) {
                 main.post {
