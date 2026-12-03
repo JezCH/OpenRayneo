@@ -185,7 +185,10 @@ class ToolSchemaAdmissionTest {
                 }) { answer.set(it.getOrNull()); done.countDown() }
             assertTrue(done.await(10, TimeUnit.SECONDS))
             assertEquals(1, calls.get())
-            assertEquals("알림을 보냈습니다", answer.get()?.text)
+            // The model wording is not proof of delivery. Preserve the actual queued result.
+            assertEquals("실행 기록(1건): 알림: 전송 대기·표시 미확인 · 전체 요청 완료 여부는 별도 확인\n" +
+                "AI 설명: 알림을 보냈습니다", answer.get()?.text)
+            assertTrue(answer.get()?.usedTools == true)
 
             val first = systemOf(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
             val second = systemOf(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())

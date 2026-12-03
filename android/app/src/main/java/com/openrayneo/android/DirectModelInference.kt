@@ -130,7 +130,7 @@ internal class DirectModelInference {
             "schedule_update" -> "일정 수정"
             "schedule_delete" -> "일정 삭제"
             "dashboard_update" -> "홈 설정"
-            "weather_get", "weather_push" -> "날씨 설정"
+            "weather_push" -> "날씨 설정"
             "show_notification" -> "알림"
             "display_clear" -> "화면 지우기"
             "record_annotate" -> "기록 저장"
