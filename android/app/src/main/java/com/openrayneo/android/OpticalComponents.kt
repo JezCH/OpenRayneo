@@ -7,6 +7,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -49,6 +51,38 @@ internal fun OpticalPanel(content: @Composable ColumnScope.() -> Unit) {
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+/** One semantic checkbox target, including its full explanatory text.
+ * Selection changes only the caller's draft; callers own consent and execution.
+ */
+@Composable
+internal fun OpticalCheckRow(
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = MaterialTheme.shapes.small
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clip(shape)
+            .background(if (checked) colors.surfaceContainerHigh else Color.Transparent)
+            .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox,
+                interactionSource = interaction, indication = LocalIndication.current,
+                onValueChange = onCheckedChange)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled,
+            modifier = Modifier.padding(top = 2.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
     }
 }
 
