@@ -101,17 +101,23 @@ class ToolTaskIdentityTest {
         assertEquals("completed", receipts.row(requestId)!!.state)
     }
 
-    @Test fun aRefusedDeviceDeliveryStillSettlesWhenTheReceiptIsRead() {
-        val receipts = runner()
+    @Test fun aRefusedDeviceDeliveryRemainsFailedWhenTheReceiptIsRead() {
+        val store = MemoryStore()
+        val receipts = runner(store)
         receipts.admit("req-notify-identity", ToolTaskReceipts.Channel.EXTERNAL_AGENT, "show_notification",
             JSONObject().put("title", "t"), null)
         receipts.started("req-notify-identity")
-        receipts.completed("req-notify-identity", JSONObject().put("queued", false))
+        assertNull(receipts.completed("req-notify-identity", JSONObject().put("queued", false)))
         assertEquals("전송 거절은 전달 축에 남는다", TaskReceiptBook.Delivery.FAILED,
             receipts.row("req-notify-identity")!!.delivery)
         assertEquals("기기로 전송되지 않았습니다", receipts.row("req-notify-identity")!!.detail)
-        assertEquals("전달 축이 수락에서 멈춰 있지 않다", TaskReceiptBook.Delivery.DELIVERED,
-            receipts.noteDelivered("req-notify-identity")!!.delivery)
+        val read = receipts.noteDelivered("req-notify-identity")!!
+        assertEquals("HTTP 응답 수신은 안경 전송 성공이 아니다", TaskReceiptBook.Delivery.FAILED, read.delivery)
+        assertTrue(read.needsAttention)
+        assertEquals("기기로 전송되지 않았습니다", read.detail)
+        val restored = runner(store).row("req-notify-identity")!!
+        assertEquals(TaskReceiptBook.Delivery.FAILED, restored.delivery)
+        assertTrue(restored.needsAttention)
     }
 
     @Test fun anExpiredDeliveryIsNeverRevivedByAReadback() {
