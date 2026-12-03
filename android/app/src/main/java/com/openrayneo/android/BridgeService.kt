@@ -2367,13 +2367,14 @@ internal class BridgeService : Service() {
     }
 
     private fun nativePendingMatchesRequest(request: NaverVoiceCommand.Request?): Boolean {
-        if (request == null) return nativeRouteWaiting
         val preparing = offlinePreparation
-        if (preparing != null) return !request.naverRequested &&
-            request.mode in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED) &&
-            preparing.destination == request.destination
-        return queuedNativeDestination != null &&
-            preparedNativeRoute?.let { nativeRouteMatchesRequest(it, request) } == true
+        if (preparing != null) return SystemClock.elapsedRealtime() < preparing.deadline &&
+            preparing.settingsCurrent() && offlineProviderAvailable(preparing.provider) &&
+            (request == null || (!request.naverRequested &&
+                request.mode in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED) &&
+                preparing.destination == request.destination))
+        return queuedNativeDestination != null && SystemClock.elapsedRealtime() < queuedNativeDeadline &&
+            preparedNativeRoute?.let { liveNativeSourceMatches(it) && nativeRouteMatchesRequest(it, request) } == true
     }
 
     private fun requestNativeNavigation(request: NaverVoiceCommand.Request?): String {
