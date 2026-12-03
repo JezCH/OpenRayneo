@@ -29,7 +29,7 @@ internal object OfflineBasemap {
 
     /** The source document is never written/deleted. Keep the old local copy
      * until a new bounded file has passed the upstream header parser. */
-    @Synchronized fun import(context: Context, uri: Uri) {
+    @Synchronized fun importPack(context: Context, uri: Uri) {
         val target = pack(context)
         val temporary = File.createTempFile("hud-basemap-", ".part", target.parentFile)
         try {
@@ -43,6 +43,7 @@ internal object OfflineBasemap {
                         val count = input.read(buffer)
                         if (count < 0) break
                         require(count > 0 && size + count <= MAX_BYTES) { "1GiB 이하의 .map 파일을 선택하세요." }
+                        require(temporary.usableSpace >= count.toLong() + 128L * 1024 * 1024) { "지도 파일을 저장할 여유 공간이 부족합니다." }
                         output.write(buffer, 0, count)
                         size += count
                     }
