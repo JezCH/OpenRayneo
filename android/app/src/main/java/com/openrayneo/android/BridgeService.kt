@@ -3236,34 +3236,44 @@ internal class BridgeService : Service() {
                 JSONObject().put("question", q).put("answer", a)
             }))
         if (directTools) {
-            var acceptedVoiceRoute = false
+            // Tool permission is also read by the selected-model worker.
+            val acceptedVoiceRoute = java.util.concurrent.atomic.AtomicBoolean(false)
+            var routeReplyDelivered = false // main-thread owned
             try {
                 nativeChatRequest = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(
                     "현재 명시적 요청에만 답하거나 필요한 앱 기능을 실행하세요. 이전 대화는 참고일 뿐입니다. 현재 안경 내비의 연결, 오류 원인, 실행 가능 여부를 묻는다면 navigation_status로 실제 상태를 조회하고 그 결과에 근거해 답하세요. 설정 누락을 펌웨어 고장으로 단정하지 마세요." +
                         limit + (if (auto != null) "\n" + OrdinaryContextPolicy.INSTRUCTION else ""), cfg.optString("answerLanguage")),
                     kind = "hint", input = input, hintLifetimeMs = MobileAgent.CHAT_TIMEOUT_MS, automaticContext = auto,
-                    toolPermission = { token == nativeChatGeneration && current() &&
+                    toolPermission = { !acceptedVoiceRoute.get() && token == nativeChatGeneration && current() &&
                         ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L },
                     observeToolResult = { name, result ->
                         check(Looper.myLooper() == Looper.getMainLooper())
                         if (name == "native_navigation_start" && result.getOrNull()?.optBoolean("acceptedNewRoute") == true &&
                             token == nativeChatGeneration && current() && nativeRouteWaiting) {
-                            // Capture the consent at actual tool settlement, before the
-                            // asynchronous route worker or model answer can complete.
-                            acceptedVoiceRoute = true
-                            armNativeNavigationExit(wake)
+                            // The real, approved tool already accepted this route.
+                            // Finish this voice turn now, not after another model request.
+                            // A route acknowledgement is terminal for this wake's tool
+                            // authority; never run more tools on the exiting voice page.
+                            acceptedVoiceRoute.set(true)
+                            val handoff = armNativeNavigationExit(wake)
                             diagnosticEvent("navigation-result", "voice route consent attached at tool result")
+                            deliverExternalVoice(request.text, nativeStartTestStatus, input, handoff,
+                                nativeReplyResult = { routeReplyDelivered = it })
+                            notifyUI()
                         }
                     }) { result ->
                     if (token != nativeChatGeneration) { diagnosticEvent("ai-routing", "native callback superseded"); return@submit }
                     nativeChatRequest = null
                     if (!current()) { diagnosticEvent("ai-routing", "native callback no longer current"); notifyUI(); return@submit }
                     diagnosticEvent("ai-routing", "native callback current success=${result.isSuccess}")
-                    if (acceptedVoiceRoute && nativeVoiceNavigationWake == wake &&
-                        nativeVoiceNavigationEpoch == nativePresetConsentEpoch) {
-                        // Report actual route state, even if model synthesis failed.
-                        // The exit gate still requires the current wake and real link.
-                        deliverExternalVoice(request.text, nativeStartTestStatus, input, armNativeNavigationExit(wake))
+                    if (acceptedVoiceRoute.get()) {
+                        // No model-authored second answer after an accepted route.
+                        // If the immediate reply was not accepted, only the same
+                        // current wake may retry the actual status once.
+                        if (!routeReplyDelivered && nativeVoiceNavigationWake == wake &&
+                            nativeVoiceNavigationEpoch == nativePresetConsentEpoch) {
+                            deliverExternalVoice(request.text, nativeStartTestStatus, input, armNativeNavigationExit(wake))
+                        }
                         notifyUI()
                         return@submit
                     }
@@ -3407,7 +3417,8 @@ internal class BridgeService : Service() {
         }
     }
     private fun deliverExternalVoice(question: String, answer: String, input: JSONObject,
-                                     navigationHandoff: (() -> Boolean)? = null) {
+                                     navigationHandoff: (() -> Boolean)? = null,
+                                     nativeReplyResult: ((Boolean) -> Unit)? = null) {
         // DshRelay restores explicitly submitted non-voice tasks with an empty input object.
         // Preserve that existing notification path; it is not a passive voice hint.
         if (input.length() == 0) {
@@ -3453,6 +3464,7 @@ internal class BridgeService : Service() {
         when (route) {
             VoiceOutputPolicy.Route.NATIVE -> {
                 val accepted = voiceTransport.reply(answer, question, checkNotNull(wake), navigationHandoff)
+                nativeReplyResult?.invoke(accepted)
                 diagnosticEvent("ai-routing", "native reply accepted=$accepted peerHudUnknown=true")
             }
             VoiceOutputPolicy.Route.REALTIME -> {
