@@ -155,6 +155,9 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
     }
 }
 
+/** Shared 24-unit master stroke for original outline glyphs, at least one physical pixel. */
+internal fun opticalGlyphStroke(side: Float): Float = (side * 1.65f / 24f).coerceAtLeast(1f)
+
 /** Original line glyphs: aperture, AI, archive, instrument grid and glasses. */
 @Composable
 internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Modifier) {
@@ -164,16 +167,22 @@ internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Mo
         return
     }
     Canvas(modifier) {
-        val w = size.width; val h = size.height
-        val stroke = size.minDimension * .068f
-        fun p(x: Float, y: Float) = Offset(x*w, y*h)
+        val side = size.minDimension
+        if (side <= 0f) return@Canvas
+        val stroke = opticalGlyphStroke(side)
+        val insetX = (size.width - side) / 2f
+        val insetY = (size.height - side) / 2f
+        fun p(x: Float, y: Float) = Offset(insetX + x*side, insetY + y*side)
         fun line(x1: Float, y1: Float, x2: Float, y2: Float) =
             drawLine(color, p(x1,y1), p(x2,y2), stroke, StrokeCap.Round)
         fun outline(vararg points: Pair<Float, Float>) {
             val path = Path().apply {
-                moveTo(points.first().first*w, points.first().second*h)
-                points.drop(1).forEach { lineTo(it.first*w,it.second*h) }
-                if (points.first() == points.last()) close()
+                val closed = points.first() == points.last()
+                val first = p(points.first().first, points.first().second)
+                moveTo(first.x, first.y)
+                val tail = if (closed) points.drop(1).dropLast(1) else points.drop(1)
+                tail.forEach { point -> val position = p(point.first, point.second); lineTo(position.x, position.y) }
+                if (closed) close()
             }
             drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round,
                 join = androidx.compose.ui.graphics.StrokeJoin.Round))
@@ -223,15 +232,18 @@ internal fun OpticalWorkspaceHeading(
     detailColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
-            Text(detail, style = MaterialTheme.typography.bodyMedium, color = detailColor)
-        }
-        if (LocalDensity.current.fontScale <= 1.3f)
-            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                OpticalFrameGlyph(glyph, colors.primary, Modifier.size(32.dp))
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val showGlyph = maxWidth >= 300.dp && LocalDensity.current.fontScale <= 1.3f
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+                Text(detail, style = MaterialTheme.typography.bodyMedium, color = detailColor)
             }
+            if (showGlyph)
+                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                    OpticalFrameGlyph(glyph, colors.primary, Modifier.size(32.dp))
+                }
+        }
     }
 }
