@@ -120,11 +120,29 @@ internal class DirectModelInference {
 
     /** Fixed labels and actual local tool result flags only. Never count a tool reply
      * as proof that every part of the original natural-language goal was completed. */
-    private fun effectEvidence(name: String, result: JSONObject): String? {
-        if (name == "navigation_status") {
-            val status = result.optString("nativeStatus").takeIf { it.isNotBlank() } ?: return null
-            return "순정 길 안내 상태: $status"
+    private fun isNavigationStatusQuestion(question: String): Boolean =
+        NativeStatusQuestion.parseExplicit(question) == NativeStatusQuestion.Kind.NAVIGATION ||
+            NaverVoiceCommand.control(question) == NaverVoiceCommand.Control.STATUS
+
+    private fun navigationStatusEvidence(result: JSONObject): String {
+        if (result.optBoolean("isError")) return "순정 길 안내 상태 조회 실패 · 현재 상태 미확인"
+        val state = when {
+            result.opt("nativeSessionStarted") == true -> "순정 세션 시작 확인 · 실제 HUD 미확인"
+            result.opt("nativeSessionPending") == true -> "순정 내비 요청 처리 중"
+            result.opt("nativeSessionStarted") == false && result.opt("nativeSessionPending") == false -> "현재 순정 세션 없음"
+            else -> "순정 세션 상태 미확인"
         }
+        val notification = when (result.opt("following")) {
+            true -> "알림 HUD 추종 중"
+            false -> "알림 HUD 추종 없음"
+            else -> "알림 HUD 미확인"
+        }
+        val detail = result.optString("readiness").ifBlank { result.optString("nativeStatus") }
+        return listOf("순정 길 안내 상태: $state", notification, detail).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
+    private fun effectEvidence(name: String, result: JSONObject): String? {
+        if (name == "navigation_status") return navigationStatusEvidence(result)
         val label = when (name) {
             "device_brightness" -> "밝기"
             "device_display" -> "화면 설정"
@@ -172,7 +190,10 @@ internal class DirectModelInference {
         val destination = intent.destination
         // A location or status read is not a start receipt. A real start returns
         // directly from runTask, so every plain terminus still lacks a start.
-        if (!intent.startRequest || destination == null) return withEffectEvidence(answer, evidence)
+        if (!intent.startRequest || destination == null) {
+            if (isNavigationStatusQuestion(question)) return "순정 길 안내 상태를 이번 요청에서 조회하지 못했습니다."
+            return withEffectEvidence(answer, evidence)
+        }
         return "안경 길 안내는 시작되지 않았습니다 · 목적지: " + destination + "\n" +
             if (evidence.isEmpty()) "AI 설명: " + answer else withEffectEvidence(answer, evidence)
     }
@@ -268,6 +289,10 @@ internal class DirectModelInference {
                     if (tool.name == "native_navigation_start") return Answer(
                         value.optString("status").ifBlank { "내비 요청 결과를 확인하세요." },
                         modelAnswer.reportedModel, true, value.optBoolean("acceptedNewRoute"), routeWithPlan())
+                    // A standalone status read needs no second inference that might
+                    // contradict the actual receipt. Compound requests keep their tool loop.
+                    if (tool.name == "navigation_status" && isNavigationStatusQuestion(question))
+                        return Answer(navigationStatusEvidence(value), modelAnswer.reportedModel, true, route = routeWithPlan())
                     check(value.toString().length <= 80_000) { "도구 결과 길이 초과 · 조회 범위를 좁혀 주세요" }
                     messages.put(JSONObject().put("role", "assistant").put("content", modelAnswer.text))
                     messages.put(JSONObject().put("role", "user").put("content",
