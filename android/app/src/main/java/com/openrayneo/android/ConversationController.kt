@@ -92,6 +92,9 @@ internal class ConversationController(private val context: Context, private val 
     private val pendingAgent = mutableListOf<SpeechSegment>()
     // A sentence final is not necessarily a native assistant turn final. Keep
     // a bounded quiet window for adjacent finals and changing partials.
+    // An expired wake must never become a later command just because
+    // speaker attribution or an ASR callback eventually arrives.
+    private var rejectedNativeWake: String? = null
     private var nativeBatchWake: String? = null
     private var nativeBatchStart = 0L
     private var nativeBatchChange = 0L
@@ -203,7 +206,7 @@ internal class ConversationController(private val context: Context, private val 
             enrollmentSeconds = 0f, enrollmentReady = false, enrollmentCanConfirm = false, enrollmentTotalSeconds = 0f, decodedSeconds = 0.0))
         worker.post {
             stopWriterReady = false; rawWriteFailed = false; metadataFailed = false
-            config = cfg; samples = 0; captureChannels = 0; roundBaseMS = 0; roundId = wakeId
+            config = cfg; samples = 0; captureChannels = 0; roundBaseMS = 0; roundId = wakeId; rejectedNativeWake = null
             selfGate = selfGateFor(source, mode, cfg)
             liveBackfill = false; replaying = false; replayFailed = false; tail?.close(); tail = null; cancelASR()
             resourcePauseReason = if (mode == ConversationMode.ENROLL) null else resourceConstraint(liveTranscriptOnly = only)
@@ -388,6 +391,7 @@ internal class ConversationController(private val context: Context, private val 
             if (liveBackfill) return@post
             engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
             if (state.source == ConversationSource.NATIVE) {
+                if (wakeId != rejectedNativeWake) rejectedNativeWake = null
                 resetNativeRecognition()
                 pendingAgent.removeAll { it.roundId != wakeId }
             }
@@ -494,6 +498,7 @@ internal class ConversationController(private val context: Context, private val 
             pendingAgent.removeAll { it.roundId != roundId || it.processingMode == "backfill" }
             val wake = roundId
             if (wake == null || pendingAgent.isEmpty() || closing) { resetNativeBatch(); return }
+            if (wake == rejectedNativeWake) { pendingAgent.clear(); resetNativeBatch(); return }
             val now = android.os.SystemClock.elapsedRealtime()
             if (nativeBatchWake != wake) {
                 resetNativeBatch(); nativeBatchWake = wake; nativeBatchStart = now; nativeBatchChange = now
@@ -504,8 +509,10 @@ internal class ConversationController(private val context: Context, private val 
             // truncated command if recognition stalls or exceeds the limit.
             val decision = NativeSpeechEndpoint.decide(now, nativeBatchStart, nativeBatchChange,
                 nativePartialPending, nativePartialAt, nativeSpeechChannels.isNotEmpty(),
-                nativeSpeechChangedAt, nativeFinalHoldUntil)
+                nativeSpeechChangedAt, nativeFinalHoldUntil,
+                attributionPending = pendingSentences.any { it.roundId == wake })
             if (decision.expired) {
+                rejectedNativeWake = wake
                 pendingAgent.clear(); resetNativeRecognition()
                 pauseLive("음성 질문의 마지막 문장 인식이 완료되지 않았습니다. 다시 질문해 주세요")
                 return
@@ -658,7 +665,9 @@ internal class ConversationController(private val context: Context, private val 
             if (finished?.transcriptIncomplete == true) "완료된 전사만 저장했습니다. 누락 구간은 원본 음성이 없어 복구할 수 없습니다"
             else "완료된 전사를 저장했습니다. 원본 음성은 보존하지 않았습니다"
         } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다" else message
-        if (persisted && !rawWriteFailed && !metadataFailed && pendingAgent.isNotEmpty()) {
+        // Native questions require live wake authorization through drainAgent,
+        // never the record-stop fallback (which bypasses the endpoint gate).
+        if (persisted && !rawWriteFailed && !metadataFailed && state.source != ConversationSource.NATIVE && pendingAgent.isNotEmpty()) {
             val input = pendingAgent.toList(); val source = state.source
             val payload = modePolicy.input(source, input, repository.people, previous, previousReply).put("recordId", finished?.id).put("recordRevision", finished?.revision)
             val voice = VoiceRequest(input.joinToString(" ") { it.text }, modePolicy.agentPrompt + "\n" + payload, source, input.lastOrNull()?.roundId,
