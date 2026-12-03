@@ -52,7 +52,7 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
                 val sharedPages = remember(text) { ExternalHudText.pages(text) }
                 Note("${text.length}자 · ${sharedPages.size}페이지 · 아직 전송하지 않음")
                 if (sharedPages.isNotEmpty()) {
-                    Text(sharedPages.first(), style = MaterialTheme.typography.bodyLarge)
+                    Text(sharedPages.first(), style = opticalReadingStyle())
                     if (sharedPages.size > 1) Note("첫 페이지 미리보기 · 편집창에서 전체 내용 확인")
                 }
                 if (draft.isNotBlank()) Note("현재 편집 내용은 아래 사용 버튼을 누를 때만 교체됩니다.")
@@ -107,7 +107,7 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
             Surface(shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 contentColor = MaterialTheme.colorScheme.onSurface) {
-                Text(pages[page], style = MaterialTheme.typography.bodyLarge,
+                Text(pages[page], style = opticalReadingStyle(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp))
             }
             Note("텍스트 미리보기이며 실제 안경 글꼴·줄바꿈과 다를 수 있습니다.")
