@@ -18,6 +18,7 @@ internal class OfflineNativeRoute(
     private val wire: Wire,
     internal val requiresProviderSelection: Boolean = false,
     private val diagnostic: (String) -> Unit = {},
+    override val requestedDestination: String? = null,
     private val changed: () -> Unit
 ) : NativeLiveNavigation.Route {
     internal class Wire(val travelMode: Int, val guidingState: Int, val unitSystem: Int,
