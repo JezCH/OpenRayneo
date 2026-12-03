@@ -92,7 +92,7 @@ internal object NativeDirectNavigationPolicy {
         if (!eligible(question)) return null
         val q = java.text.Normalizer.normalize(question, java.text.Normalizer.Form.NFKC)
             .trim().trimEnd('.', '!', '?', '。', '！', '？').trim()
-        val match = Regex("^(.{1,120}?)(?:을|를|까지)\\s*길\\s*안(?:내|네)(?:를)?\\s*(?:해\\s*봐|해\\s*줘|해\\s*주세요|해\\s*보세요)$")
+        val match = Regex("^(.{1,120}?)(?:을|를|까지|으로|로)\\s*길\\s*안(?:내|네)(?:를)?\\s*(?:해\\s*봐|해\\s*줘|해\\s*주세요|해\\s*보세요)$")
             .matchEntire(q) ?: return null
         val destination = match.groupValues[1].trim()
         val name = compact(destination)
@@ -145,6 +145,13 @@ internal object NativeDirectNavigationPolicy {
     fun isActionEnvelope(raw: String): Boolean = raw.contains("\"native_navigation\"")
 }
 
+
+/** A realtime recording release is a bounded, single-owner handoff, not a route
+ * or permission to replay the command on a later link. */
+internal class RealtimeNavigationTicket(val epoch: String, val deadline: Long) {
+    fun valid(current: RealtimeNavigationTicket?, currentEpoch: String, now: Long): Boolean =
+        current === this && currentEpoch == epoch && now < deadline
+}
 
 /** One terminal navigation acknowledgement, bound to the actual current wake.
  * Type 11 may arrive twice or not at all; only one exit request is allowed. */

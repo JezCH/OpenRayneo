@@ -5,14 +5,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NaverNavigationRegressionTest {
+    @Test fun realtimeNavigationTicketNeverSurvivesReplacementOrLinkChange() {
+        val ticket = RealtimeNavigationTicket("actual-link", 40_000L)
+        assertTrue(ticket.valid(ticket, "actual-link", 39_999L))
+        assertFalse(ticket.valid(ticket, "actual-link", 40_000L))
+        assertFalse(ticket.valid(null, "actual-link", 1L))
+        assertFalse(ticket.valid(RealtimeNavigationTicket("actual-link", 40_000L), "actual-link", 1L))
+        assertFalse(ticket.valid(ticket, "other-link", 1L))
+    }
+
     @Test fun routePreparationDeadlineCoversSequentialProviderStages() {
         val timing = NativeRoutePreparationTiming
         val brouter = timing.GPS_WAIT_MS + timing.BIND_WAIT_MS + timing.BROUTER_SECONDS * 1000L
         val kakao = timing.GPS_WAIT_MS + 4L * timing.HTTP_TIMEOUT_MS
         assertTrue(timing.TOTAL_MS > brouter)
         assertTrue(timing.TOTAL_MS > kakao)
-        assertEquals(55_000L, timing.TOTAL_MS)
-        assertEquals(55_100L, timing.deadline(100L))
+        // The explicit initial GNSS wait was increased by 13 seconds.
+        // Keep the existing sequential-provider and scheduler budget checks.
+        assertEquals(25_000L, timing.GPS_WAIT_MS)
+        assertEquals(68_000L, timing.TOTAL_MS)
+        assertEquals(68_100L, timing.deadline(100L))
     }
 
     @Test fun nativeStartWaitsForRealCurrentHostRegistry() {
@@ -164,6 +176,9 @@ class NaverNavigationRegressionTest {
         assertEquals("버거킹", p.explicitRequest("버거킹을길안네해봐.")?.destination)
         assertEquals("버거킹", p.explicitRequest("버거킹을 길 안내 해줘")?.destination)
         assertEquals("청라 국제도시역", p.explicitRequest("청라 국제도시역까지 길 안내 해봐")?.destination)
+        assertEquals("가까운 버거킹", p.explicitRequest("가까운 버거킹으로 길안내 해봐")?.destination)
+        assertEquals("버거킹 청라점", p.explicitRequest("버거킹 청라점으로 길안내 해봐")?.destination)
+        assertNull(p.explicitRequest("버거킹 청라점으로 길안내 하지 마"))
         assertTrue(p.eligible("버거킹을길안네해봐."))
         assertNull(p.explicitRequest("버거킹을길안네해봐라고 말했어"))
         assertNull(p.explicitRequest("버거킹을길안내하지마"))

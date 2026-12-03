@@ -53,7 +53,7 @@ internal object OfflineRouteLocation {
         val latch=CountDownLatch(1)
         // The first GNSS result may still be coarse while the receiver acquires
         // satellites. Wait for a measured, fresh usable fix within the existing
-        // 12s budget, using only the same explicit foreground location permission.
+        // bounded GPS_WAIT_MS budget, using only the same explicit foreground location permission.
         val listener=object : android.location.LocationListener {
             override fun onLocationChanged(location: Location) {
                 val fix=toFix(location) ?: return

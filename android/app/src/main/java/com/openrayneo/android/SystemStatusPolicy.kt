@@ -35,10 +35,12 @@ internal object SystemStatusPolicy {
         else -> Status(Phase.WAITING, "수신 대기")
     }
     /** Direct configuration is not evidence of a received AI response. */
-    fun selectedAi(available: Boolean, legacy: Boolean, configured: Boolean, recent: Boolean): Status = when {
+    fun selectedAi(available: Boolean, legacy: Boolean, configured: Boolean, recent: Boolean,
+                   recentAnswer: Boolean = false): Status = when {
         !available -> Status(Phase.UNKNOWN, "미확인")
         legacy -> receiver(configured, recent)
         !configured -> Status(Phase.BLOCKED, "설정 필요")
+        recentAnswer -> Status(Phase.READY, "최근 AI 응답 수신")
         else -> Status(Phase.READY, "설정됨 · 응답 미확인")
     }
     /** Playback evidence is cumulative within the current capture, not a live VU

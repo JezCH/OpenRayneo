@@ -120,6 +120,10 @@ internal class DirectModelInference {
     /** Fixed labels and actual local tool result flags only. Never count a tool reply
      * as proof that every part of the original natural-language goal was completed. */
     private fun effectEvidence(name: String, result: JSONObject): String? {
+        if (name == "navigation_status") {
+            val status = result.optString("nativeStatus").takeIf { it.isNotBlank() } ?: return null
+            return "순정 길 안내 상태: $status"
+        }
         val label = when (name) {
             "device_brightness" -> "밝기"
             "device_display" -> "화면 설정"
@@ -218,7 +222,10 @@ internal class DirectModelInference {
                 if (CompanionTools.mutates(tool.name)) args.put("request_id", ToolOperationId.of(taskId, tool.name, args))
                 val latch = java.util.concurrent.CountDownLatch(1)
                 val result = java.util.concurrent.atomic.AtomicReference<Result<JSONObject>?>()
-                val cancel = executor(tool.name, args, ::allowed) { value -> result.set(value); latch.countDown() }
+                // Only the locally decoded current utterance can grant this narrow exception.
+                // The server strips the internal marker before storing/executing arguments.
+                val localArgs = SelectedToolApproval.authorizedArguments(tool.name, question, args)
+                val cancel = executor(tool.name, localArgs, ::allowed) { value -> result.set(value); latch.countDown() }
                 try {
                     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(125)
                     while (!latch.await(200, TimeUnit.MILLISECONDS)) check(allowed() && System.nanoTime() < deadline) {

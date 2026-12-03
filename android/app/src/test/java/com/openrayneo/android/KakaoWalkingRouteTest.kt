@@ -41,6 +41,31 @@ class KakaoWalkingRouteTest {
         assertEquals(0, KakaoCandidateVoicePolicy.parse("목적지 후보 알려줘"))
         assertNull(KakaoCandidateVoicePolicy.parse("2번"))
         assertNull(KakaoCandidateVoicePolicy.parse("2번 목적지 선택하지 마"))
+        assertEquals(2, KakaoCandidateVoicePolicy.parse("2번으로 안내해줘"))
+        assertEquals(1, KakaoCandidateVoicePolicy.parse("첫 번째로 가자"))
+        assertEquals(3, KakaoCandidateVoicePolicy.parse("3번으로 길 안내해줘"))
+        assertNull(KakaoCandidateVoicePolicy.parse("2번으로 안내하지 마"))
+        assertEquals(-1, KakaoCandidateVoicePolicy.parse("6번으로 안내해줘"))
+        assertEquals(-1, KakaoCandidateVoicePolicy.parse("0번으로 안내해줘"))
+        assertEquals(-1, KakaoCandidateVoicePolicy.parse("99번 목적지 선택"))
+        assertNull(KakaoCandidateVoicePolicy.parse("2번으로 안내해줘 그리고 검색해줘"))
+        assertEquals(NaverVoiceCommand.Control.STATUS, NaverVoiceCommand.control("네비 연결 확인해봐"))
+        assertNull(NaverVoiceCommand.control("네비 연결 확인하지 마"))
+    }
+    @Test fun boundedKeywordFallbackPreservesBrandAndRequiresRealCandidateChoice() {
+        assertEquals("버거킹 청라", KakaoWalkingRoute.fallbackKeyword("버거킹 청라점"))
+        assertEquals("버거킹", KakaoWalkingRoute.fallbackKeyword("가장 가까운 버거킹"))
+        assertNull(KakaoWalkingRoute.fallbackKeyword("버거킹"))
+        assertNull(KakaoWalkingRoute.fallbackKeyword("청라점"))
+        val one = """{"meta":{"is_end":true},"documents":[{"id":"1","place_name":"버거킹 청라점","x":"127.1","y":"37.4"}]}"""
+        assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(one, "버거킹 청라점", requireChoice = true)
+        }
+        val malformed = """{"meta":{"is_end":true},"documents":[{"id":"1","place_name":"버거킹 청라점"}]}"""
+        val error = assertThrows(KakaoWalkingRoute.Failure::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(malformed, "버거킹 청라점")
+        }
+        assertTrue(error.message.orEmpty().contains("응답"))
     }
     @Test fun realProviderShapeFeedsExistingNativeProgress() {
         val route = KakaoWalkingRoute.parse(sample,start,end)
