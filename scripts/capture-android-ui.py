@@ -499,34 +499,26 @@ def check_optical_device(root, size, out, case):
         back_to_root(out, case, "optical-device")
 
 def check_optical_system(root, size, out, case):
-    # Use the actual global status strip and actual filter semantics. The
-    # counts are live service values; no hard-coded count or fake active state.
+    # Each tile exposes one stable accessibility label, a live count state,
+    # and radio selection. Never infer selection from visual text or a count.
     entry = matching_nodes(root, "시스템 현황 열기")
     assert entry, "global status strip missing"
     tap_node(entry[0])
     try:
         _, root = tree()
         _, root = seek_label(root, "현재 시스템 상태", size, steps=24)
-        node, root = seek_exact_action(root, "전체", size, steps=24)
-        # The detail route may restore saved filter state.
-        tap_node(node)
-        _, root = tree()
-        _, root = seek_label(root, "전체", size, direction=-1, steps=24)
-        assert selected_label(root, "전체"), "all-status selection not observed"
-        save_check(out, case + "-optical-status-all", tree()[0])
-        for label, suffix in (("작동 중", "active"), ("확인 필요", "attention")):
-            node, root = seek_exact_action(root, label, size, steps=24)
+        for label, suffix, direction in (("전체", "all", 1), ("작동 중", "active", 1),
+                                         ("확인 필요", "attention", 1), ("전체", "restored", -1)):
+            token = "상태 필터 " + label
+            node, root = seek_exact_action(root, token, size, direction=direction, steps=24)
             tap_node(node)
             _, root = tree()
-            _, root = seek_exact_action(root, label, size, direction=-1, steps=24)
-            assert selected_label(root, label), "filter selection not observed: " + label
-            assert not selected_label(root, "전체"), "previous filter remained selected"
+            node, root = seek_exact_action(root, token, size, direction=-1, steps=24)
+            assert selected_label(root, token), "filter selection not observed: " + token
+            for other in ("전체", "작동 중", "확인 필요"):
+                if other != label:
+                    assert not selected_label(root, "상태 필터 " + other), "two filters selected"
             save_check(out, case + "-optical-status-" + suffix, tree()[0])
-        node, root = seek_exact_action(root, "전체", size, direction=-1, steps=24)
-        tap_node(node)
-        _, root = tree()
-        _, root = seek_label(root, "전체", size, direction=-1, steps=24)
-        assert selected_label(root, "전체"), "return to all statuses not observed"
         return {"filter_selection": True, "all_restored": True}
     finally:
         back_to_root(out, case, "optical-status")

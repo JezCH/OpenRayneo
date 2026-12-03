@@ -22,6 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
@@ -395,20 +398,23 @@ private fun StatusFilterTile(title: String, count: Int, ink: Color, selected: Bo
         .border(if (focused) 2.dp else 1.dp, if (selected || focused) colors.primary else colors.outlineVariant, OpticalControlShape)
         .selectable(selected = selected, role = Role.RadioButton, interactionSource = interaction,
             indication = LocalIndication.current, onClick = onClick)
+        .semantics { contentDescription = "상태 필터 $title"; stateDescription = "${count}개" }
         .padding(horizontal = 8.dp, vertical = 10.dp)
     if (wide) {
         Column(surface, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Text(title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f).clearAndSetSemantics {})
                 if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                 else Spacer(Modifier.size(16.dp))
             }
-            Text(count.toString(), style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), color = ink)
+            Text(count.toString(), style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), color = ink,
+                modifier = Modifier.clearAndSetSemantics {})
         }
     } else {
         Row(surface, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Text(count.toString(), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = ink)
+            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).clearAndSetSemantics {})
+            Text(count.toString(), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = ink,
+                modifier = Modifier.clearAndSetSemantics {})
             if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
             else Spacer(Modifier.size(16.dp))
         }
