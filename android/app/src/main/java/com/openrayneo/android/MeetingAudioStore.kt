@@ -19,6 +19,7 @@ internal class MeetingAudioStore(context: Context) {
     private val folder = File(context.filesDir, "meeting-audio").apply { mkdirs() }
     private fun file(id: String): File { require(id.matches(Regex("[A-Za-z0-9-]{1,80}"))); return File(folder, "$id.pcm.enc") }
     private val secret by lazy { key() }
+    private val readSecret by lazy { checkNotNull(existingKey()) { "기존 녹음 암호화 키를 확인할 수 없습니다" } }
     private var output: DataOutputStream? = null
     private val buffer = ByteArrayOutputStream(64000)
     private var recordingId: String? = null
@@ -69,7 +70,7 @@ internal class MeetingAudioStore(context: Context) {
         }
     }
     fun channelCount(id: String): Int = DataInputStream(file(id).inputStream().buffered()).use(::header)
-    private fun decrypt(bytes: ByteArray, key: SecretKey = secret): ByteArray {
+    private fun decrypt(bytes: ByteArray, key: SecretKey = readSecret): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(0,12))) }
         return cipher.doFinal(bytes.copyOfRange(12, bytes.size))
     }
@@ -81,7 +82,11 @@ internal class MeetingAudioStore(context: Context) {
             val count = header(input)
             var total = 0L; var boundary = input.filePointer
             while (input.length() - input.filePointer >= 4) {
-                val length = input.readInt(); if (length == 0) return total
+                val length = input.readInt()
+                if (length == 0) {
+                    require(input.filePointer == input.length()) { "녹음 종료 표식 이후 데이터 존재 · 원본 보존" }
+                    return total
+                }
                 // Only an incomplete final write is recoverable by trimming its tail.
                 // A complete but unauthenticated block or an invalid frame header is
                 // ambiguous corruption/key mismatch. Preserve the entire file on error.
