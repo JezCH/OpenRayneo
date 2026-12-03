@@ -155,13 +155,22 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         RealtimeCaptionRequest.AmbientOriginal -> "주변 대화 원문 자막 시작"
         is RealtimeCaptionRequest.AmbientTranslation -> "한영 양방향 통역 시작"
     }
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { OpticalPanel {
-            Text("실시간 자막", style = MaterialTheme.typography.headlineSmall)
-            Note(deviceConnectionStatus(s).label)
-            if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
+    // The draft selection is not a live session. Present it only while idle.
+    // An active session always uses observed service state, not these controls.
+    val selectedOutput = when (output) {
+        "original" -> "원문 자막"
+        "translated" -> "한영 양방향 통역"
+        else -> "한국어 자막 · 자동 번역"
+    }
+    Column(Modifier.fillMaxSize().imePadding()) {
+    LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item(key = "caption-session") { OpticalHeroPanel {
+            Text("실시간 자막", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (active) {
-                Text(s.realtimeCaptionLabel, style = MaterialTheme.typography.titleMedium)
+                Text(s.realtimeCaptionLabel, style = MaterialTheme.typography.headlineSmall)
+                Note(deviceConnectionStatus(s).label)
+                if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
                 val native = s.glasses.session?.nativeSubtitle
                 if (capture.busy) Note("휴대폰 앱에서 시작 · 내부 재생음 전용")
                 else if (native?.phoneOriginated == false) {
@@ -188,15 +197,21 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         Note(mt.detail + " · 생략 ${mt.skipped}문장 · 번역 지연 ${mt.lastMs ?: "대기"} ms")
                     }
                 }
-                ToolButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } },
-                    enabled = s.captionStopEnabled, modifier = Modifier.fillMaxWidth()) {
-                    Text(s.captionStopLabel)
-                }
-                Note("입력이나 출력 방식을 바꾸려면 이 세션을 종료한 후 아래에서 선택하세요.")
+                Note("입력이나 출력 방식을 바꾸려면 이 세션을 먼저 종료하세요.")
             } else {
+                Text(if (ambient) "주변 대화" else "휴대폰 재생음", style = MaterialTheme.typography.headlineSmall)
+                Note("선택 입력: " + if (ambient) "안경 마이크" else "유튜브·게임·영상·음악")
+                Note("선택 출력: " + selectedOutput)
+                Note(deviceConnectionStatus(s).label)
+                if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
+                if (capture.phase == MediaCapturePhase.ERROR) Text("최근 미디어 종료: " + capture.detail,
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                problem?.let { Text("시작 조건: " + it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium) }
+                ToolButton(onClick = { if (request is RealtimeCaptionRequest.Media) prepareAndBegin(request) else confirm = request },
+                    enabled = editable && linked && problem == null, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (mt.preparing) "자막 준비 중…" else startLabel)
+                }
                 Note("휴대폰에서 직접 시작 · 안경 메뉴를 별도로 누를 필요가 없습니다.")
-                Note(if (ambient) "선택 입력: 안경 마이크 (주변 대화)" else "선택 입력: 휴대폰 내부 재생음 (유튜브·게임·영상·음악)")
-                if (capture.phase == MediaCapturePhase.ERROR) Note("최근 미디어 종료: " + capture.detail)
                 if (!ambient) {
                     SectionLabel("재생음 수집 방식")
                     Column(Modifier.selectableGroup()) {
@@ -207,11 +222,6 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     }
                     if (backend == MediaCaptionBackend.PROJECTION.name)
                         Note("Android 화면 공유 승인이 필요하지만 영상은 수집하지 않습니다. 공유 자체가 제한되는 환경에서는 이 방식이 작동하지 않을 수 있습니다.")
-                }
-                problem?.let { Note("시작 조건: " + it) }
-                ToolButton(onClick = { if (request is RealtimeCaptionRequest.Media) prepareAndBegin(request) else confirm = request },
-                    enabled = editable && linked && problem == null, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (mt.preparing) "자막 준비 중…" else startLabel)
                 }
                 if (!ambient && !audioGranted) ToolOutlinedButton(onClick = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                     enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("오디오 권한 허용") }
@@ -327,9 +337,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 if (mt.preparing) {
                     if (mt.total > 0) LinearProgressIndicator(progress = { (mt.received.toDouble() / mt.total).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    ToolOutlinedButton(onClick = { pending = null; model.attempt { model.service().cancelMediaTranslationPreparation() } },
-                        enabled = mt.phase != LocalMediaTranslationPhase.CANCELLING) { Text("시작 취소") }
-                }
+                 }
             }
 
         } }
@@ -340,6 +348,29 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             Note("재생음은 선택한 방식의 사용자 승인 후에만 수집합니다. 통화·보호 콘텐츠·캡처 제한 앱은 지원하지 않을 수 있고, 화면 공유 방식은 종료 후 다시 승인해야 하며, Shizuku 방식은 서비스 및 권한이 계속 유효한지 확인합니다.")
             Note("내장 번역: Mozilla Translations / Bergamot 및 공개 Android 구현 기반, 모델 MPL-2.0. 자동 한국어 모드의 번역 오류는 상태에 표시합니다.")
         } }
+    }
+        // Session control stays outside the scroll area. Diagnostics and
+        // the HUD preview can scroll without hiding stop or cancellation.
+        if (active || mt.preparing) Surface(color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (active) {
+                        ToolButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } },
+                            enabled = s.captionStopEnabled, modifier = Modifier.fillMaxWidth()) {
+                            Text(s.captionStopLabel)
+                        }
+                    } else if (mt.preparing) {
+                        Note("번역 모델 준비 중 · 자막은 아직 시작되지 않았습니다.")
+                        ToolOutlinedButton(onClick = { pending = null; model.attempt { model.service().cancelMediaTranslationPreparation() } },
+                            enabled = mt.phase != LocalMediaTranslationPhase.CANCELLING,
+                            modifier = Modifier.fillMaxWidth()) { Text("시작 취소") }
+                    }
+                }
+            }
+        }
     }
     confirm?.let { item ->
         AlertDialog(onDismissRequest = { confirm = null },
