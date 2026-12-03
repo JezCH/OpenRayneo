@@ -498,37 +498,52 @@ def check_optical_device(root, size, out, case):
     finally:
         back_to_root(out, case, "optical-device")
 
+STATUS_FILTER_IDS = {"전체": "system-status-filter-all", "작동 중": "system-status-filter-active",
+                     "확인 필요": "system-status-filter-attention"}
+
+def status_filter_count(node, title):
+    # A composite Compose radio can expose its description on a virtual
+    # descendant. The action and checked state still belong to the tagged row.
+    for child in node.iter("node"):
+        if child.get("package") != PACKAGE:
+            continue
+        match = re.fullmatch(re.escape(title) + r", (\d+)개", child.get("content-desc", ""))
+        if match:
+            return int(match.group(1))
+    return None
+
 def visible_status_filter(root, title, size):
-    # Match only an actual labelled radio action. Ordinary status rows can
-    # contain the same wording, but cannot satisfy this role/selection check.
-    parents = {child: parent for parent in root.iter() for child in parent}
-    width, _ = map(int, size.split("x"))
-    for node in root.iter("node"):
-        if node.get("package") != PACKAGE:
-            continue
-        fields = (node.get("text", ""), node.get("content-desc", ""))
-        if not any(value.split("\n", 1)[0].split(", ", 1)[0] == title for value in fields):
-            continue
-        current = node
-        while current is not None and current.get("package") == PACKAGE:
-            if current.get("class") == "android.widget.RadioButton" and current.get("clickable") == "true" and current.get("enabled") == "true":
-                x1, y1, x2, y2 = bounds(current)
-                if x2-x1 >= width*.08 and y2-y1 >= width*.06:
-                    return current
-            current = parents.get(current)
+    width, height = map(int, size.split("x"))
+    tagged = [n for n in root.iter("node") if n.get("package") == PACKAGE
+              and n.get("resource-id") == STATUS_FILTER_IDS[title]]
+    assert len(tagged) <= 1, "duplicate status filter identity: " + title
+    if not tagged:
+        return None
+    node = tagged[0]
+    # Do not infer selection from color, coordinates or a non-clickable
+    # RadioButton role node. AndroidX can split that role from the action.
+    assert node.get("clickable") == "true" and node.get("enabled") == "true", "status filter is not actionable: " + title
+    assert node.get("checkable") == "true", "status filter has no checkable state: " + title
+    assert status_filter_count(node, title) is not None, "status filter has no accessible name/count: " + title
+    x1, y1, x2, y2 = bounds(node)
+    if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height and x2-x1 >= width*.08 and y2-y1 >= width*.06:
+        return node
     return None
 
 def seek_status_filter(root, title, size, direction):
-    # Prefer the current viewport; reverse the search when a large-font
-    # reflow or restored LazyColumn offset puts the filter above it.
+    # Prefer the current viewport; reverse the search if an offset hides it.
+    # Stop at the same hierarchy instead of swiping a stationary endpoint.
     for step_direction in (direction, -direction):
         for _ in range(24):
             node = visible_status_filter(root, title, size)
             if node is not None:
                 return node, root
+            before = ET.tostring(root)
             scroll_content(root, size, step_direction)
             _, root = tree()
-    raise RuntimeError("visible radio filter not reachable: " + title)
+            if ET.tostring(root) == before:
+                break
+    raise RuntimeError("tagged status filter not reachable: " + title)
 
 def check_optical_system(root, size, out, case):
     entry = matching_nodes(root, "시스템 현황 열기")
@@ -544,15 +559,29 @@ def check_optical_system(root, size, out, case):
             tap_node(node)
             _, root = tree()
             node, root = seek_status_filter(root, label, size, -1)
-            assert node.get("selected") == "true" or node.get("checked") == "true", "filter selection not observed: " + label
-            for other in ("전체", "작동 중", "확인 필요"):
+            assert node.get("checked") == "true" or node.get("selected") == "true", "filter selection not observed: " + label
+            count = status_filter_count(node, label)
+            for other in STATUS_FILTER_IDS:
                 if other != label:
-                    candidate = visible_status_filter(root, other, size)
-                    if candidate is not None:
-                        assert candidate.get("selected") != "true" and candidate.get("checked") != "true", "two visible filters selected"
+                    candidate, root = seek_status_filter(root, other, size, -1)
+                    assert candidate.get("checked") != "true" and candidate.get("selected") != "true", "two filters selected"
+            node, root = seek_status_filter(root, label, size, -1)
+            assert node.get("checked") == "true" or node.get("selected") == "true", "selection changed without input"
             save_check(out, case + "-optical-status-" + suffix, tree()[0])
-        return {"filter_selection": True, "all_restored": True}
+            print("STATUS_FILTER_OBSERVED " + json.dumps({"case": case, "filter": label, "count": count,
+                "class": node.get("class"), "checked": node.get("checked"), "selected": node.get("selected")}, ensure_ascii=False), flush=True)
+            if label != "전체" and count == 0:
+                _, root = seek_label(root, "해당 상태의 항목이 없습니다.", size, steps=12)
+                reset, root = seek_exact_action(root, "전체 상태 보기", size, steps=12)
+                assert reset is not None, "empty filter reset unavailable"
+                save_check(out, case + "-optical-status-" + suffix + "-empty", tree()[0])
+        return {"filter_selection": True, "all_restored": True, "exclusive_selection": True}
     finally:
+        # Keep evidence of the actual failing hierarchy, before returning.
+        raw, root = tree()
+        print("STATUS_FILTER_NODES " + json.dumps([dict(n.attrib) for n in root.iter("node")
+              if n.get("resource-id", "").startswith("system-status-filter-")], ensure_ascii=False), flush=True)
+        save_check(out, case + "-optical-status-before-back", raw)
         back_to_root(out, case, "optical-status")
 
 def check_settings_tasks(root, size, out, case):
