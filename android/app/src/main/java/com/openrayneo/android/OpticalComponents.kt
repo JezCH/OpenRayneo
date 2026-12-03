@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -53,6 +55,50 @@ internal fun OpticalPanel(content: @Composable ColumnScope.() -> Unit) {
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+/** Press is immediate; only the decorative release surface settles.
+ * No state, focus, permission or action is deferred by this transition.
+ * Compose uses the system animation duration scale.
+ */
+@Composable
+internal fun opticalPressFill(pressed: Boolean, idle: Color, down: Color): Color {
+    val fill by animateColorAsState(
+        targetValue = if (pressed) down else idle,
+        animationSpec = tween(durationMillis = if (pressed) 0 else 120, easing = LinearOutSlowInEasing),
+        label = "optical-press-surface",
+    )
+    return fill
+}
+
+/** One labeled switch target. Keep recovery/navigation actions outside it. */
+@Composable
+internal fun OpticalSwitchRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val colors = MaterialTheme.colorScheme
+    val shape = OpticalControlShape
+    val fill = opticalPressFill(enabled && pressed, Color.Transparent, colors.surfaceContainerHigh)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
+            .background(if (enabled) fill else Color.Transparent)
+            .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch,
+                interactionSource = interaction, indication = LocalIndication.current,
+                onValueChange = onCheckedChange)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

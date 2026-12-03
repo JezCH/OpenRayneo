@@ -4,7 +4,6 @@ package com.openrayneo.android
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
@@ -19,11 +18,11 @@ internal fun RecommendedSettingsCard(model: AppModel) {
             modifier = Modifier.fillMaxWidth()) { Text("권장 설정 적용") }
         Note("녹음 또는 AI 요청을 지금 시작하지 않습니다. 장기 대화 공유는 AI 화면에서 별도 동의합니다.")
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+    if (confirm) OpticalDecisionDialog(onDismissRequest = { confirm = false },
         title = { Text("권장 설정을 적용할까요?") },
         text = { Text("미설정 항목에 한해 안경 기본 호출 자동 응답, 기록 중 한국어 호출, 명시 호출의 짧은 대화 맥락 및 빠른 힌트를 허용합니다. 연결된 AI에 질문이나 힌트가 전송될 수 있으며 이용량이 발생할 수 있습니다. 실제 녹음은 직접 시작해야 하고 업무 승인은 유지됩니다.") },
-        confirmButton = { TextButton(enabled = model.recommendedEditable, onClick = { confirm = false; model.applyRecommendedSettings() }) { Text("동의하고 적용") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("나중에") } })
+        confirmButton = { OpticalDialogConfirm(enabled = model.recommendedEditable, onClick = { confirm = false; model.applyRecommendedSettings() }) { Text("동의하고 적용") } },
+        dismissButton = { OpticalDialogDismiss(onClick = { confirm = false }) { Text("나중에") } })
 }
 
 @Composable
@@ -35,16 +34,25 @@ private fun FeatureStateRow(title: String, status: FeatureStatusPolicy.Status, a
         FeatureStatusPolicy.Phase.BLOCKED, FeatureStatusPolicy.Phase.SETUP -> OpticalStatusTone.ACTION
         FeatureStatusPolicy.Phase.ACTIVE -> OpticalStatusTone.ACTIVE
         FeatureStatusPolicy.Phase.READY -> OpticalStatusTone.READY
-        else -> OpticalStatusTone.NEUTRAL
+        FeatureStatusPolicy.Phase.WAITING, FeatureStatusPolicy.Phase.STOPPING -> OpticalStatusTone.WAITING
+        FeatureStatusPolicy.Phase.OFF -> OpticalStatusTone.NEUTRAL
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (checked != null && change != null) {
+            OpticalSwitchRow(checked = checked, enabled = enabled, onCheckedChange = change) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Note(if (checked) "사용 허용" else "사용 허용 안 됨")
+            }
+        } else {
+            Text(title, style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(horizontal = 8.dp))
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
             OpticalStateLine(phase.label, tone)
             Note(status.detail)
-            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 0.dp)) { Text(action) }
+            ToolOutlinedButton(onClick = onAction, modifier = Modifier.fillMaxWidth()) { Text(action) }
         }
-        if (checked != null && change != null) Switch(checked, change, enabled = enabled)
     }
 }
 
@@ -151,9 +159,9 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
         }
     }
     pending?.let { (key, label) ->
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text(label + " 허용") },
+        OpticalDecisionDialog(onDismissRequest = { pending = null }, title = { Text(label + " 허용") },
             text = { Text("실제 사용 조건이 충족되면 설정한 AI에 질문 또는 힌트가 전송될 수 있습니다. 이용량이 발생할 수 있으며 녹음 시작과 업무 승인은 별도입니다.") },
-            confirmButton = { TextButton(enabled = editing, onClick = { pending = null; model.saveConfig(mapOf(key to "true")) }) { Text("동의하고 켜기") } },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("취소") } })
+            confirmButton = { OpticalDialogConfirm(enabled = editing, onClick = { pending = null; model.saveConfig(mapOf(key to "true")) }) { Text("동의하고 켜기") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { pending = null }) { Text("취소") } })
     }
 }
