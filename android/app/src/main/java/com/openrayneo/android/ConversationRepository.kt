@@ -70,6 +70,35 @@ internal class ConversationRepository(context: Context) {
     private fun sourceJSON(record: ConversationRecord) = record.json().apply {
         listOf("revision", "changeSequence", "derived").forEach(::remove)
     }.toString()
+    /** A new sentence today must not invalidate unchanged historical days of
+     * an ongoing recording. Compare the actual segment and its assigned day. */
+    private fun changedSummaryDays(old: ConversationRecord?, next: ConversationRecord): Set<String> {
+        val zone = java.time.ZoneId.systemDefault()
+        fun day(record: ConversationRecord, segment: SpeechSegment) =
+            java.time.Instant.ofEpochMilli(record.timeOf(segment)).atZone(zone).toLocalDate().toString()
+        val previous = old?.segments.orEmpty().associateBy { it.id }.toMutableMap()
+        val changed = mutableSetOf<String>()
+        for (segment in next.segments) {
+            val before = previous.remove(segment.id)
+            if (old == null || before == null) {
+                changed += day(next, segment)
+            } else if (old.transcriptIncomplete != next.transcriptIncomplete ||
+                before.json().toString() != segment.json().toString()) {
+                // The summary input includes the recording's completeness flag.
+                changed += day(old, before)
+                changed += day(next, segment)
+            } else if (old.timeOf(before) != next.timeOf(segment)) {
+                val oldDay = day(old, before)
+                val nextDay = day(next, segment)
+                if (oldDay != nextDay) {
+                    changed += oldDay
+                    changed += nextDay
+                }
+            }
+        }
+        if (old != null) previous.values.forEach { changed += day(old, it) }
+        return changed
+    }
     @Synchronized fun save(record: ConversationRecord): ConversationRecord {
         require(record.mode != ConversationMode.ENROLL)
         val old = records.firstOrNull { it.id == record.id }
@@ -77,9 +106,7 @@ internal class ConversationRepository(context: Context) {
         val version = if (sourceChanged) (old?.revision ?: 0) + 1 else old!!.revision
         val derived = (old?.derived.orEmpty() + record.derived).groupBy { it.id }.values.map { entries -> entries.maxBy { it.revision } }
             .map { if (it.sourceRevision != version) it.copy(stale = true) else it }
-        val segmentsChanged = old?.segments?.map { it.json().toString() } != record.segments.map { it.json().toString() }
-        val changedDays = if (segmentsChanged) (old?.segments.orEmpty().map { old!!.timeOf(it) } + record.segments.map { record.timeOf(it) })
-            .map { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString() }.toSet() else emptySet()
+        val changedDays = changedSummaryDays(old, record)
         val saved = record.copy(revision = version, changeSequence = ++sequence, derived = derived,
             summaries = record.summaries.map { if (it.kind == "day_end" && it.day in changedDays) it.copy(stale = true) else it })
         write("session-" + saved.id, saved.json())

@@ -416,7 +416,13 @@ internal class ConversationController(private val context: Context, private val 
             val channel = sentence.sourceChannel
             sentence.endMS * 16 <= if (fixedSelf(channel)) inputThrough[channel] ?: 0 else engine(channel).analyzedThroughMS * 16
         }.sortedWith(compareBy({ it.beginMS }, { it.sourceChannel }))
-        pendingSentences.removeAll(ready.toSet())
+        if (ready.isEmpty()) { drainAgent(); return }
+        // All these sentences are already ready in this worker turn. Commit
+        // one snapshot, without adding a debounce or delaying a single final.
+        val old = record ?: return
+        val knownIds = old.segments.mapTo(HashSet()) { it.id }
+        val added = mutableListOf<SpeechSegment>()
+        val cursors = old.processingCursors.toMutableMap()
         ready.forEach { sentence ->
             val channel = sentence.sourceChannel; val channelSelf = fixedSelf(channel)
             val self = if (channelSelf) repository.ensureSelf() else null
@@ -439,16 +445,25 @@ internal class ConversationController(private val context: Context, private val 
                 else groups += attributed
             }
             groups.forEach { segment ->
-                val old = record!!
-                if (old.segments.none { it.id == segment.id }) {
-                    record = old.copy(segments = (old.segments + segment).sortedWith(compareBy({ it.beginMS }, { it.sourceChannel })), summaryStale = true,
-                        processingPending = replaying || old.processingPending,
-                        processingCursors = old.processingCursors + (channel.toString() to maxOf(old.completedFrames(channel), segment.endMS * 16)))
-                    if (saveRecord()) {
-                        val token = generation; val source = state.source
-                        if (!replaying) main.post { if (token == generation && state.running && !rawWriteFailed) transcript(segment, source) }
-                        if (source != ConversationSource.NATIVE || segment.roundId == roundId) pendingAgent += segment
-                    }
+                if (knownIds.add(segment.id)) {
+                    added += segment
+                    val key = channel.toString()
+                    cursors[key] = maxOf(cursors[key] ?: old.completedFrames(channel), segment.endMS * 16)
+                }
+            }
+        }
+        pendingSentences.removeAll(ready.toSet())
+        if (added.isNotEmpty()) {
+            record = old.copy(segments = (old.segments + added).sortedWith(compareBy({ it.beginMS }, { it.sourceChannel })), summaryStale = true,
+                processingPending = replaying || old.processingPending, processingCursors = cursors)
+            // A batch is visible to the UI and Agent only after its single
+            // encrypted metadata commit succeeds. Failed saves keep the
+            // existing final-attempt recovery path.
+            if (saveRecord()) {
+                val token = generation; val source = state.source
+                added.forEach { segment ->
+                    if (!replaying) main.post { if (token == generation && state.running && !rawWriteFailed) transcript(segment, source) }
+                    if (source != ConversationSource.NATIVE || segment.roundId == roundId) pendingAgent += segment
                 }
             }
         }
@@ -743,11 +758,19 @@ internal class ConversationController(private val context: Context, private val 
         if (summaryJobs.isEmpty()) return
         val (id, kind, date) = summaryJobs.removeFirst()
         val target = repository.records.firstOrNull { it.id == id } ?: return drainSummaries()
-        val sources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && row.segments.any { day(row.timeOf(it)) == date } } else listOf(target)
-        val input = if (kind == "day_end") target.copy(segments = sources.flatMap { row -> row.segments.filter { day(row.timeOf(it)) == date } },
+        fun selectedSegments(row: ConversationRecord) = if (kind == "day_end")
+            row.segments.filter { day(row.timeOf(it)) == date } else row.segments
+        fun sourceVersion(row: ConversationRecord) =
+            selectedSegments(row).map { it.json().toString() } to row.transcriptIncomplete
+        val sources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && selectedSegments(row).isNotEmpty() } else listOf(target)
+        // A queued daily job can have become obsolete while another summary
+        // was running. Do not spend another model call for an unchanged day.
+        if (kind == "day_end" && (sources.none { it.id == id } || sources.any { it.processingPending } ||
+            repository.records.any { row -> row.summaries.any { it.kind == "day_end" && it.day == date && !it.stale } })) return drainSummaries()
+        val input = if (kind == "day_end") target.copy(segments = sources.flatMap(::selectedSegments),
             transcriptIncomplete = sources.any { it.transcriptIncomplete }) else target
         if (input.segments.isEmpty()) return drainSummaries()
-        val versions = sources.associate { it.id to it.segments.map { segment -> segment.json().toString() } }
+        val versions = sources.associate { it.id to sourceVersion(it) }
         activeSummary = Triple(id, kind, date); publish(state.copy(summarizing = true))
         inference.execute {
             val result = runCatching {
@@ -759,10 +782,10 @@ internal class ConversationController(private val context: Context, private val 
             worker.post {
                 result.fold({ summarized ->
                     if (summarized == null) return@fold
-                    val currentSources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && row.segments.any { day(row.timeOf(it)) == date } }
+                    val currentSources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && selectedSegments(row).isNotEmpty() }
                         else repository.records.filter { it.id == id }
-                    val valid = currentSources.map { it.id }.toSet() == versions.keys && versions.all { (recordId, segments) ->
-                        repository.records.firstOrNull { it.id == recordId }?.segments?.map { it.json().toString() } == segments }
+                    val valid = currentSources.associate { it.id to sourceVersion(it) } == versions &&
+                        (kind != "day_end" || currentSources.none { it.processingPending })
                     if (valid) repository.records.firstOrNull { it.id == id }?.let { current ->
                         val snapshot = RecordSummary(kind, summarized.summary, recordIds = sources.map { it.id }, day = date)
                         val snapshots = current.summaries.filterNot { kind == "day_end" && it.kind == kind && it.day == date } + snapshot
