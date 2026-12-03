@@ -55,6 +55,7 @@ class AppUpdateInstallStateTest {
         assertEquals(UpdateInstallStage.COMMITTING, committing.stage)
         near(1.0, committing.copied)
         assertNull(committing.installing)
+        assertSame(committing, UpdateInstallPolicy.beginCommit(committing))
         val view = UpdateInstallPolicy.view(committing)
         assertEquals(3, view.step)
         assertEquals("설치 중", view.headline)

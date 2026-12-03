@@ -77,10 +77,11 @@ internal object UpdateInstallPolicy {
         if (state.stage != UpdateInstallStage.STAGING) state
         else state.copy(copied = newer(fraction, state.copied))
 
+    // Reached only after the whole APK was written and fsynced into the session, so the copy is complete here.
     fun beginCommit(state: UpdateInstallState): UpdateInstallState =
         if (state.stage != UpdateInstallStage.STAGING) state
         else state.copy(
-            stage = UpdateInstallStage.COMMITTING, copied = state.copied ?: 1f, installing = null,
+            stage = UpdateInstallStage.COMMITTING, copied = 1f, installing = null,
             status = "Android가 설치를 진행 중입니다")
 
     /**
