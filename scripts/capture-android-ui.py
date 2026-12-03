@@ -26,15 +26,32 @@ def wait_boot():
     raise RuntimeError("emulator boot did not complete")
 
 def tree():
-    for _ in range(5):
+    # uiautomator can report an idle/window failure with exit code zero.
+    # Never reuse a previous dump, and retain the reason for every retry.
+    reasons = []
+    for attempt in range(7):
         try:
             adb("shell", "rm", "-f", "/sdcard/optical-evidence.xml")
-            adb("shell", "uiautomator", "dump", "/sdcard/optical-evidence.xml", timeout=30)
+            dump = subprocess.run(["adb", "shell", "uiautomator", "dump",
+                                   "/sdcard/optical-evidence.xml"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  check=True, timeout=35)
             raw = adb("exec-out", "cat", "/sdcard/optical-evidence.xml")
-            return raw, ET.fromstring(raw)
-        except (subprocess.SubprocessError, ET.ParseError):
-            time.sleep(2)
-    raise RuntimeError("unable to capture UI hierarchy")
+            root = ET.fromstring(raw)
+            if root.tag != "hierarchy" or not any(n.get("package") == PACKAGE for n in root.iter("node")):
+                raise ValueError("hierarchy missing app window")
+            return raw, root
+        except (subprocess.SubprocessError, ET.ParseError, ValueError) as exc:
+            reason = str(exc)
+            if isinstance(exc, subprocess.CalledProcessError):
+                reason += " " + (exc.stderr or b"").decode(errors="replace")[-300:]
+            elif "dump" in locals():
+                reason += " " + (dump.stdout + dump.stderr).decode(errors="replace")[-300:]
+            reasons.append(reason[:500])
+            print("UI_HIERARCHY_RETRY " + json.dumps({"attempt": attempt+1, "reason": reasons[-1]},
+                                                   ensure_ascii=False), flush=True)
+            time.sleep(min(2 + attempt, 5))
+    raise RuntimeError("unable to capture UI hierarchy: " + " | ".join(reasons))
 
 def bounds(node):
     vals = list(map(int, re.findall(r"\d+", node.get("bounds", ""))))
@@ -94,21 +111,45 @@ def save_check(out, name, raw):
     assert png.startswith(b"\x89PNG\r\n\x1a\n"), "interaction screenshot PNG missing"
     (out / f"{name}.png").write_bytes(png)
 
+def visible_exact_action(root, token, size):
+    """Find a fully visible labelled action, including Compose's clickable
+    ancestor of a separate text node. Never match arbitrary explanatory prose."""
+    width, _ = map(int, size.split("x"))
+    parents = {child: parent for parent in root.iter() for child in parent}
+    for node in matching_nodes(root, token):
+        # Compose may expose the title and subtitle on the same semantics node.
+        # Accept a complete first label, not a substring inside status prose.
+        fields = (node.get("text", ""), node.get("content-desc", ""))
+        if not any(value == token or value.split("\n", 1)[0] == token
+                   or value.split(", ", 1)[0] == token for value in fields):
+            continue
+        current = node
+        while current is not None and current.get("clickable") != "true":
+            current = parents.get(current)
+        if current is None or current.get("package") != PACKAGE or current.get("enabled") != "true":
+            continue
+        # Require a meaningful visible action area, containing the label itself.
+        x1, y1, x2, y2 = bounds(current)
+        a, b, c, d = bounds(node)
+        if (x2-x1 >= width*.08 and y2-y1 >= width*.06
+                and x1 <= a < c <= x2 and y1 <= b < d <= y2):
+            return current
+    return None
+
 def check_home(root, size, scale, out, case):
     targets = ("AI에게 질문", "회의 기록", "실시간 힌트", "한국어 호출",
                "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내")
     def visible_shortcuts(tree_root):
         return {target for target in targets
-                if any(n.get("clickable") == "true" and n.get("enabled") == "true"
-                       for n in matching_nodes(tree_root, target))}
+                if visible_exact_action(tree_root, target, size) is not None}
     seen = visible_shortcuts(root)
     initial = sorted(seen)
-    trace = [{"initial": initial}]
+    initial_ok = scale != 1.0 or set(targets[:4]) <= seen
+    trace = [{"initial": initial, "labels": sorted(labels(root))[:60]}]
     try:
-        if scale == 1.0:
-            assert set(targets[:4]) <= seen, f"first four shortcuts not visible: {initial}"
         for step in range(18):
             if len(seen) == len(targets):
+                assert initial_ok, f"first four shortcuts not visible: {initial}"
                 return {"initial": initial, "reachable": sorted(seen)}
             gesture = scroll_content(root, size, 1 if step < 12 else -1)
             raw, root = tree()
@@ -121,9 +162,13 @@ def check_home(root, size, scale, out, case):
     finally:
         (out / f"{case}-home-scroll-trace.json").write_text(json.dumps(trace, ensure_ascii=False, indent=2))
         print("HOME_SCROLL_TRACE " + case + " " + json.dumps(trace, ensure_ascii=False))
-        if len(seen) != len(targets):
-            raw, _ = tree()
-            save_check(out, case + "-home-scroll-failure", raw)
+        if len(seen) != len(targets) or not initial_ok:
+            # A secondary capture failure must not replace the first assertion.
+            try:
+                raw, _ = tree()
+                save_check(out, case + "-home-scroll-failure", raw)
+            except (RuntimeError, subprocess.SubprocessError, AssertionError) as exc:
+                print("HOME_FAILURE_CAPTURE " + str(exc), flush=True)
 
 def check_ai(root, size, scale, out, case):
     setup = bool(matching_nodes(root, "AI 연결 설정"))
@@ -170,19 +215,10 @@ def seek_label(root, token, size, direction=1, steps=14):
 def seek_exact_action(root, token, size, direction=1, steps=20):
     # Do not tap prose that happens to contain a category label.
     # Resolve the actual clickable ancestor and require meaningful visible bounds.
-    width, _ = map(int, size.split("x"))
     for _ in range(steps):
-        parents = {child: parent for parent in root.iter() for child in parent}
-        for node in matching_nodes(root, token):
-            if token not in (node.get("text"), node.get("content-desc")):
-                continue
-            current = node
-            while current is not None and current.get("clickable") != "true":
-                current = parents.get(current)
-            if current is not None and current.get("enabled") == "true":
-                x1, y1, x2, y2 = bounds(current)
-                if x2 - x1 >= width * .08 and y2 - y1 >= width * .06:
-                    return current, root
+        current = visible_exact_action(root, token, size)
+        if current is not None:
+            return current, root
         scroll_content(root, size, direction)
         _, root = tree()
     raise RuntimeError(f"exact clickable action not reachable: {token}")
