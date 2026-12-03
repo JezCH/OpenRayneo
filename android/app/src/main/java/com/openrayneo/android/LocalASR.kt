@@ -459,7 +459,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var liveSize = 0
     private var liveDecodedAt = 0
     private var adaptiveStep = MEDIA_FIRST_STEP
-    private var lastInterim: Pair<String, String>? = null
+    private val interimGate = CaptionInterimGate()
+    private val mediaTranslationDrafts = adaptiveMediaInterim && config.optBoolean("mediaTranslationDrafts")
     private var streamingModel: OnlineRecognizer? = null
     private var streamingPass: OnlineStream? = null
     private var streamingText = ""
@@ -562,13 +563,13 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 if (adaptiveMediaInterim) adaptiveStep = MEDIA_FIRST_STEP
                 streamingModel?.takeUnless { streamingSuppressed }?.let { model ->
                     streamingPass = model.createStream().also { it.setOption("language", "auto") }
-                    recent.forEach(::feedStreamingPass)
+                    recent.forEach { feedStreamingPass(it) }
                 }
             }
             keep(chunk)
             // If combined inference cannot keep pace, retain the baseline final path for this utterance.
             if (streamingPass != null && queued.get() >= STREAMING_BACKLOG_LIMIT) suppressStreamingPass()
-            feedStreamingPass(chunk)
+            val streamingDecoded = feedStreamingPass(chunk)
             // Confirm language with SenseVoice, not guessed script or removed Nemotron tags.
             // Recheck occasionally for language changes; final always decodes the entire VAD segment.
             val useStreaming = mediaTwoPass && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank()
@@ -588,35 +589,35 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     if (confirmedLanguage.isNotBlank() && detected != confirmedLanguage) suppressStreamingPass()
                     confirmedLanguage = if (streamingSuppressed) "" else detected
                     languageCheckedAt = liveSize
-                    if (result != null && (streamingSuppressed || confirmedLanguage !in MEDIA_LANGUAGES || streamingText.isBlank())) publishInterim(result)
-                } else if (result != null) publishInterim(result)
+                    if (result != null && (streamingSuppressed || confirmedLanguage !in MEDIA_LANGUAGES || streamingText.isBlank())) publishInterim(result, freshDecode = true)
+                } else if (result != null) publishInterim(result, freshDecode = true)
             }
             if (mediaTwoPass && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank() &&
                 liveSize - languageCheckedAt in 0..LANGUAGE_RECHECK_STEP * 2) {
-                publishInterim(streamingText to confirmedLanguage)
+                publishInterim(streamingText to confirmedLanguage, freshDecode = streamingDecoded)
             }
         } else {
             liveSize = 0
-            lastInterim = null
+            interimGate.reset()
             resetStreamingPass()
         }
         remember(chunk)
     }
 
-    private fun publishInterim(result: Pair<String, String>) {
-        if (adaptiveMediaInterim && result == lastInterim) return
-        lastInterim = result
+    private fun publishInterim(result: Pair<String, String>, freshDecode: Boolean) {
+        if (adaptiveMediaInterim && !interimGate.offer(result, mediaTranslationDrafts, freshDecode)) return
         val callback = detectedInterim
         if (callback != null) callback(result.first, result.second) else interim?.invoke(result.first)
     }
 
-    private fun feedStreamingPass(chunk: FloatArray) {
-        val model = streamingModel ?: return
-        val stream = streamingPass ?: return
+    private fun feedStreamingPass(chunk: FloatArray): Boolean {
+        val model = streamingModel ?: return false
+        val stream = streamingPass ?: return false
         stream.acceptWaveform(chunk, 16000)
         var decoded = false
         while (model.isReady(stream)) { model.decode(stream); decoded = true }
         if (decoded) streamingText = model.getResult(stream).text.trim()
+        return decoded
     }
 
     private fun resetStreamingPass() {
@@ -645,7 +646,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private fun drain(detector: Vad) {
         while (!detector.empty()) {
             val segment = detector.front(); detector.pop()
-            liveSize = 0; liveDecodedAt = 0; lastInterim = null
+            liveSize = 0; liveDecodedAt = 0; interimGate.reset()
             resetStreamingPass()
             // A caption segment starts with the last 0.5 s of the previous one, so a syllable cut at
             // the VAD boundary is decoded again; the repeated words are removed below.

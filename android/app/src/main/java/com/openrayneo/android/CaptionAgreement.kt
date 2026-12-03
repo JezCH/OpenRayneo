@@ -42,9 +42,28 @@ internal class SourceAgreement {
     fun reset() { committed.clear(); pending = emptyList(); last = null }
 }
 
+internal class CaptionInterimGate {
+    private var last: Pair<String, String>? = null
+    private var repeated = false
+
+    /** Admit one repeated hypothesis for agreement only after fresh decoding,
+     * not on each audio window that reuses the same cached result. */
+    fun offer(result: Pair<String, String>, allowRepeat: Boolean, freshDecode: Boolean): Boolean {
+        if (result != last) {
+            last = result
+            repeated = false
+            return true
+        }
+        if (!allowRepeat || !freshDecode || repeated) return false
+        repeated = true
+        return true
+    }
+
+    fun reset() { last = null; repeated = false }
+}
+
 /**
  * 가설을 비교할 단위. 띄어쓰기가 있는 글은 어절, 없는 글(일본어·중국어)은 3글자 조각으로 나눈다.
- * 조각으로 나누지 않으면 CJK 가설 전체가 한 덩어리가 되어 확정이 영원히 일어나지 않는다.
  */
 internal fun captionWords(text: String): List<String> {
     val trimmed = text.trim()
@@ -101,7 +120,7 @@ internal class AdaptiveSilence(
 /**
  * 번역 초안의 확정 접두와 미확정 꼬리(SimulStreaming의 confirmed/unconfirmed).
  *
- * 확정 접두는 줄어들지 않으므로 HUD의 앞부분이 다시 흔들리지 않고, 새 번역에서는 꼬리만 바뀐다.
+ * 확정 접두는 유지한다. 충돌하는 임시 번역은 합성하지 않고 최종 번역을 기다린다.
  * 두 번역의 공통 접두를 어절 경계까지만 확정하는 [TargetAgreement] 규칙을 그대로 쓴다.
  */
 internal class TargetDraft {
@@ -114,14 +133,15 @@ internal class TargetDraft {
     fun merge(current: String): String {
         val next = current.trim()
         if (next.isEmpty()) return display
-        if (confirmed.isNotEmpty() && !next.startsWith(confirmed)) {
-            // 새 번역이 확정분을 다시 썼다. 이미 보여 준 단어는 되돌리지 않고 한 번만 이어 붙인다.
-            display = TargetAgreement.join(confirmed, next)
+        if (confirmed.isNotEmpty() && next != confirmed && !next.startsWith("$confirmed ")) {
+            // This is a provisional translation. Do not fabricate a hybrid
+            // sentence, and do not withdraw what was already read. The final
+            // translation is emitted separately by LiveTranslator.
             return display
         }
         val (common, _) = TargetAgreement.split(display, next)
         if (common.length > confirmed.length) confirmed = common
-        display = TargetAgreement.join(confirmed, next.removePrefix(confirmed).trimStart(' ', ','))
+        display = TargetAgreement.join(confirmed, next.removePrefix(confirmed).trimStart(' '))
         return display
     }
 
