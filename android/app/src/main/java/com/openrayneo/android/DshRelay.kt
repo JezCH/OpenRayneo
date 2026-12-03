@@ -470,7 +470,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             if (request.hintDeadline == 0L) {
                 scheduleTimeout(request)
-                main.post { progress("로컬 외부 Agent가 수신함. 휴대폰 작업과 승인은 Agent 앱에서 확인하세요") }
+                main.post { if (current()) progress("로컬 외부 Agent가 수신함. 휴대폰 작업과 승인은 Agent 앱에서 확인하세요") }
             }
             val provider = request.automaticContext
             request.automaticContext = null
@@ -489,6 +489,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val (request, provider) = selected
         val prepared = runCatching { provider() }.getOrNull()
         return synchronized(lock) {
+            if (!current()) return@synchronized JSONObject().put("request", JSONObject.NULL)
             expireHints()
             if (!authorized()) {
                 if (request.state == "running") cancelHint(request)
@@ -504,6 +505,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             // Only the already prepared, still permitted bounded payload may
             // leave the phone. If permission changed, continue the question alone.
             val automatic = prepared?.current()
+            if (!current()) return@synchronized JSONObject().put("request", JSONObject.NULL)
             if (!authorized() || !AiModelSelection.legacy(selectedConfig())) {
                 cancelHint(request)
                 return@synchronized JSONObject().put("request", JSONObject.NULL)
