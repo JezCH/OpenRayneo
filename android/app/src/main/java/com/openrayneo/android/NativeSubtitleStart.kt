@@ -45,30 +45,36 @@ internal fun nativeStartRejection(frame: ProtocolCodec.Frame, error: Throwable?)
  * No force-start, recording retention, arbitrary language or mode. */
 internal data class NativeSubtitleStart(
     val sid: String, val mode: String, val source: String, val target: String, val direction: String,
-    // Local-only policy flag; never serialized in the stock protocol.
-    val promotedClassic: Boolean = false
+    val phoneOriginated: Boolean = false,
+    // Phone-only choice; never included in the stock wire settings.
+    val localDualEngine: String? = null
 ) {
     val captions get() = mode == "classic"
     val languageHint get() = language(source)
 
-    /** Use the phone's Korean/English preference for native dual captions;
-     * retain explicit bilingual pairs and CJK classic requests.
-     * Actual firmware rendering remains a hardware acceptance test. */
-    fun withPhoneLanguage(config: JSONObject): NativeSubtitleStart {
+    /** Classic caption settings are negotiated with the actual phone ASR,
+     * not the glass's old default locale. Bilingual requests retain their
+     * explicitly selected pair; firmware label rendering needs device proof. */
+    fun withPhoneLanguage(config: JSONObject, available: SpeechEnginePolicy.Availability? = null): NativeSubtitleStart {
         if (!captions) return this
-        // For Korean/English native captions use the existing stock bilingual
-        // page contract. Explicit Chinese/Japanese caption requests stay classic.
         val phone = NativeSpeechLanguage.source(config)
-        if (language(source) in setOf("zh", "ja")) return copy(target = "")
-        if (language(phone) in setOf("zh", "ja")) return copy(source = phone, target = "")
-        val primary = if (phone == "en-US") "en-US" else "ko-KR"
-        return copy(mode = "bilingual", source = primary, target = if (primary == "ko-KR") "en-US" else "ko-KR", promotedClassic = true)
+        val classic = copy(source = phone, target = "")
+        if (phoneOriginated || !config.optBoolean("nativeDualCaptions") || available == null ||
+            language(source) in setOf("zh", "ja") || language(phone) in setOf("zh", "ja")) return classic
+        val primary = if (phone == "en-US" || (phone == "auto" && language(source) == "en")) "en-US" else "ko-KR"
+        val engine = NativeDualCaptionPolicy.engine(SpeechRounds.engine(config), phone == "ko-KR", available) ?: return classic
+        return copy(mode = "bilingual", source = primary, target = if (primary == "ko-KR") "en-US" else "ko-KR", localDualEngine = engine)
     }
 
-    fun reply() = JSONObject().put("sid", sid).put("code", 1).put("final_settings",
-        JSONObject().put("mode", mode).put("source_language", source).put("target_language", target)
-            .put("direction", direction).put("save_audio", false))
+    private fun wireSettings() = JSONObject().put("mode", mode).put("source_language", source).put("target_language", target)
+        .put("direction", direction).put("save_audio", false)
+    fun reply() = JSONObject().put("sid", sid).put("code", 1).put("final_settings", wireSettings())
+    fun phoneStart() = JSONObject().put("sid", sid).put("trigger", 1).put("force", false).put("code", 0)
+        .put("settings", wireSettings())
     companion object {
+        fun phone(source: String, target: String = "") = NativeSubtitleStart(
+            java.util.UUID.randomUUID().toString().replace("-", ""),
+            if (target.isBlank()) "classic" else "bilingual", source, target, "ahead", phoneOriginated = true)
         fun language(value: String): String? = when (value) {
             "ko", "ko-KR" -> "ko"
             "en", "en-US", "en-GB" -> "en"

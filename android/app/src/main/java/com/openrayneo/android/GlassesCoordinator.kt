@@ -131,7 +131,7 @@ internal object GlassesCoordinator {
                 if (state.link.phase != LinkPhase.FULL || state.disconnecting || state.session != null ||
                     state.intent != DisplayIntent.Idle || state.navigation.enabled) return GlassesTransition(state, emptyList())
                 setIntent(DisplayIntent.Translation)
-                state = state.copy(captionMode = event.request.captions, mediaCaptionMode = false, translation = TranslationView())
+                state = state.copy(captionMode = event.request.captions, mediaCaptionMode = event.media, translation = TranslationView())
                 nativeSubtitle = event.request
             }
             GlassesEvent.StartCaption -> {
@@ -190,12 +190,13 @@ internal object GlassesCoordinator {
                                 audio = AudioState(detail = "안경에서 일시정지 · 음성 수신 중지"))
                             effects += GlassesEffect.StopAudio
                         }
-                        is PageSignal.NativeResumed -> if (session.nativePaused && session.receivesGlassesAudio &&
+                        is PageSignal.NativeResumed -> if (session.nativePaused &&
                             (session.nativeSubtitle != null || session.nativeHint != null)) {
                             state = state.copy(session = session.copy(nativePaused = false,
                                 phase = if (session.writtenContent == session.content) PagePhase.READY else PagePhase.SETTLING),
-                                audio = AudioState(AudioPhase.WAITING_PACKET, "안경에서 재개 · 실제 오디오 대기"))
-                            effects += GlassesEffect.StartAudio(session.id, signal.channels)
+                                audio = if (session.receivesGlassesAudio) AudioState(AudioPhase.WAITING_PACKET, "안경에서 재개 · 실제 오디오 대기")
+                                    else AudioState(detail = "휴대폰 내부 재생음만 사용"))
+                            if (session.receivesGlassesAudio) effects += GlassesEffect.StartAudio(session.id, signal.channels)
                         }
                         is PageSignal.AudioAwaitingPeer -> if (session.receivesGlassesAudio) {
                             state = state.copy(audio = AudioState(AudioPhase.WAITING_PACKET, "안경 시작 응답 전송됨 · 실제 오디오 대기"))
@@ -231,9 +232,16 @@ internal object GlassesCoordinator {
             is GlassesEvent.AudioChanged -> if (state.session?.id == event.id && state.session?.receivesGlassesAudio == true && state.session?.nativePaused == false && state.session?.phase != PagePhase.CLOSING) state = state.copy(audio = event.state)
             is GlassesEvent.RestoreAnswer -> {
                 val answer = state.intent as? DisplayIntent.Answer
-                if (state.session?.id == event.id && state.session?.phase == PagePhase.READY &&
-                    state.revision == event.revision && answer?.ref == event.ref && state.ownership == DisplayOwnership.APP) {
-                    setIntent(returnIntent(answer.returnTo))
+                val session = state.session
+                if (session?.id == event.id && session.phase == PagePhase.READY &&
+                    state.revision == event.revision && answer?.ref == event.ref &&
+                    state.link.phase == LinkPhase.FULL && state.ownership == DisplayOwnership.APP &&
+                    !state.disconnecting && !session.nativePaused && state.error == null &&
+                    session.writtenContent == session.content) {
+                    // Timed clearing preserves the live hint standby audio, but
+                    // must return navigation or close a standalone answer.
+                    setIntent(if (event.clearStandby && answer.returnTo == ReturnTarget.PROMPT_STANDBY)
+                        DisplayIntent.BlankPrompt else returnIntent(answer.returnTo))
                 }
             }
             is GlassesEvent.CloseTimedOut -> if (state.session?.id == event.id && state.session?.phase == PagePhase.CLOSING) {

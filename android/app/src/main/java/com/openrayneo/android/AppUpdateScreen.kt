@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
 import java.io.File
 
 @Composable
@@ -35,6 +37,11 @@ internal fun AppUpdateScreen(model: AppModel) {
     var openConfirmation by remember { mutableStateOf(false) }
     val busy = job != null || updates.downloading
 
+    fun needsDisconnect(): Boolean {
+        val glasses = model.state.glasses
+        return glasses.disconnecting || glasses.link.reconnectWaiting || glasses.link.phase != LinkPhase.DISCONNECTED
+    }
+
     fun idle(): Boolean {
         val s = model.state
         return model.recommendedEditable && !s.deviceSettings.busy && !s.captionActive && !s.mediaCaption.busy &&
@@ -42,9 +49,48 @@ internal fun AppUpdateScreen(model: AppModel) {
             !s.chatContinuityBusy && s.approvals.isEmpty() && s.agentReviews.isEmpty() &&
             !s.agentServer.enabled && !s.recordSync.enabled && !s.glasses.navigation.enabled &&
             !s.glasses.disconnecting && !s.glasses.link.reconnectWaiting && !s.conversation.summarizing &&
-            s.glasses.link.phase in setOf(LinkPhase.DISCONNECTED, LinkPhase.FULL, LinkPhase.BLE_ONLY) &&
+            s.glasses.link.phase == LinkPhase.DISCONNECTED &&
             !LocalModels.zipformer.downloading && !LocalModels.senseVoice.downloading && !LocalModels.nemotron.downloading &&
             !KoreanKeywordModels.model.downloading
+    }
+
+    // Never cancel independent phone/PC work, migrations, servers or model downloads
+    // just to install an update. Keep the existing final idle gate authoritative.
+    fun canPrepare(): Boolean {
+        val s = model.state
+        return idle() || (s.available && needsDisconnect() && !s.migration.busy &&
+            !s.phoneRunning && !s.computerRunning && !s.chatContinuityBusy &&
+            s.approvals.isEmpty() && s.agentReviews.isEmpty() &&
+            !s.agentServer.enabled && !s.recordSync.enabled &&
+            !LocalModels.zipformer.downloading && !LocalModels.senseVoice.downloading &&
+            !LocalModels.nemotron.downloading && !KoreanKeywordModels.model.downloading)
+    }
+
+    suspend fun prepareInstall(item: AppUpdate.Candidate): Boolean {
+        fun current() = !updates.checking && updates.error.isBlank() &&
+            updates.candidate == item && AppUpdateInstall.sessionId == null
+        check(current()) { "최신 업데이트 정보를 확인하세요" }
+        check(canPrepare()) { "진행 중인 다른 작업을 먼저 종료하세요" }
+        if (needsDisconnect()) {
+            status = "안경 연결 및 자동 재연결 중단 중…"
+            if (!model.state.glasses.disconnecting) model.service().disconnect()
+            // The existing disconnect path closes active pages and recording.
+            // Wait for actual link release and record finalization, not a fixed delay.
+            val ready = withTimeoutOrNull(30_000L) {
+                snapshotFlow { idle() || !current() }.first { it }
+            } == true
+            if (!current()) {
+                status = "업데이트 정보가 변경되었습니다. 다시 확인하세요."
+                return false
+            }
+            if (!ready || !idle()) {
+                status = "연결 종료 또는 작업 정리가 완료되지 않았습니다. 아래 차단 원인을 확인하고 다시 시도하세요."
+                return false
+            }
+        }
+        check(current() && idle()) { "새 작업이 시작되어 설치를 보류합니다" }
+        status = "연결 종료 확인 · 업데이트 준비 중"
+        return true
     }
 
     fun launchWork(work: suspend () -> Unit) {
@@ -118,6 +164,23 @@ internal fun AppUpdateScreen(model: AppModel) {
             Text(BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")", style = MaterialTheme.typography.headlineSmall)
             Note("동일 패키지·서명·높은 버전만 설치합니다. 기존 설정과 기록을 지우지 않습니다.")
         }
+        if (job != null || AppUpdateInstall.stage != null || updates.downloading) {
+            OpticalPanel {
+                Text("업데이트 진행 상태", style = MaterialTheme.typography.titleMedium)
+                if (updates.downloading) {
+                    val received = if (updates.downloadTotal > 0)
+                        UpdateInstallPolicy.fraction(updates.downloadProgress, updates.downloadTotal) else null
+                    UpdateStage(UpdateInstallPolicy.download(received))
+                    if (updates.downloadStatus.isNotBlank()) Text(updates.downloadStatus, style = MaterialTheme.typography.bodySmall)
+                } else if (AppUpdateInstall.stage != null) {
+                    UpdateStage(AppUpdateInstall.view)
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(status.ifBlank { "설치 준비 중" })
+                }
+                Note("파일 복사, Android 설치, 실행 버전 확인은 서로 다른 단계입니다. Android 설치 단계는 시스템이 진행하며 남은 시간은 표시하지 않습니다.")
+            }
+        }
         SectionLabel("업데이트 확인")
         Note("자동 확인 대상은 공개 GitHub Releases의 검증 채널입니다. Actions에만 생성된 APK는 자동으로 검색하거나 설치할 수 없습니다.")
         TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JezCH/OpenRayneo/actions/workflows/android-apk.yml"))) }.onFailure { status = "빌드 목록을 열 수 없습니다" } }) { Text("별도 검증 빌드 목록 열기") }
@@ -131,7 +194,7 @@ internal fun AppUpdateScreen(model: AppModel) {
             Text(updates.summary, style = MaterialTheme.typography.titleMedium)
             if (updates.error.isNotBlank()) Text(updates.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             if (status.isNotBlank()) Text(status)
-            if (AppUpdateInstall.status.isNotBlank()) Text(AppUpdateInstall.status)
+            if (job == null && AppUpdateInstall.sessionId == null && AppUpdateInstall.status.isNotBlank()) Text(AppUpdateInstall.status)
         }
         Button(onClick = {
             pendingInstall = null; status = ""
@@ -146,24 +209,28 @@ internal fun AppUpdateScreen(model: AppModel) {
             Text("전체 APK: " + (item.size / 1024 / 1024) + " MiB")
             item.delta?.let { patch -> Note("변경 패치: " + ((patch.size + 1048575) / 1048576) + " MiB · 기존 모델 재사용") }
             val cached = AppUpdate.hasDownloaded(app, item)
-            if (!idle()) Note("현재 작업이 있어 설치할 수 없습니다. 아래 설치 차단 원인을 확인하세요. 다운로드만 가능할 수 있습니다.")
+            if (needsDisconnect() && canPrepare()) Note("업데이트를 누르면 안경 연결 및 자동 재연결을 중단하고 안전하게 작업을 종료한 뒤 설치합니다.")
+            else if (!idle()) Note("다른 작업이 진행 중입니다. 아래 설치 차단 원인을 확인하세요.")
             ToolButton(onClick = {
                 if (!app.packageManager.canRequestPackageInstalls()) requestPermission()
-                else model.attempt {
-                    pendingInstall = item
-                    updates.startDownload(item)
+                else launchWork {
+                    pendingInstall = null
+                    if (prepareInstall(item)) {
+                        updates.startDownload(item)
+                        pendingInstall = item
+                    }
                 }
-            }, enabled = !busy && currentCandidate && idle() && AppUpdateInstall.sessionId == null, modifier = Modifier.fillMaxWidth()) {
-                Text(if (cached) "받아 둔 APK 검증 및 설치" else if (item.delta != null) "변경분 업데이트" else "다운로드 및 설치")
+            }, enabled = !busy && currentCandidate && canPrepare() && AppUpdateInstall.sessionId == null, modifier = Modifier.fillMaxWidth()) {
+                Text(if (needsDisconnect()) "연결 중단 및 업데이트" else if (cached) "받아 둔 APK 검증 및 설치" else if (item.delta != null) "변경분 업데이트" else "다운로드 및 설치")
             }
             if (cached) TextButton(onClick = {
                 if (!app.packageManager.canRequestPackageInstalls()) requestPermission()
                 else launchWork {
-                    AppUpdateInstall.openSystemInstaller(context, item) {
+                    if (prepareInstall(item)) AppUpdateInstall.openSystemInstaller(context, item) {
                         idle() && !updates.checking && updates.error.isBlank() && updates.candidate == item
                     }
                 }
-            }, enabled = !busy && currentCandidate && idle() && AppUpdateInstall.sessionId == null) {
+            }, enabled = !busy && currentCandidate && canPrepare() && AppUpdateInstall.sessionId == null) {
                 Text("시스템 설치 화면으로 복구 설치 (재다운로드 없음)")
             }
             if (!cached) TextButton(onClick = { model.attempt { updates.startDownload(item) } },
@@ -195,7 +262,7 @@ internal fun AppUpdateScreen(model: AppModel) {
                     .onFailure { status = "설치 확인 화면을 열 수 없습니다. 설치 요청을 취소하고 다시 시도하세요." }
             }, enabled = !busy && idle()) { Text("Android 설치 확인") }
         }
-        if (AppUpdateInstall.sessionId != null && !busy)
+        if (AppUpdateInstall.canCancel && !busy)
             TextButton(onClick = { AppUpdateInstall.cancel(app) }) { Text("설치 요청 취소") }
         if (!idle()) {
             val s = model.state
@@ -203,7 +270,7 @@ internal fun AppUpdateScreen(model: AppModel) {
                 if (!s.available) add("연결 서비스 준비 중")
                 if (s.deviceSettings.busy) add("안경 상태·설정 동기화")
                 if (s.glasses.link.reconnectWaiting) add("자동 재연결 대기")
-                if (s.glasses.disconnecting || s.glasses.link.phase !in setOf(LinkPhase.DISCONNECTED, LinkPhase.FULL, LinkPhase.BLE_ONLY)) add("연결 전환")
+                if (s.glasses.disconnecting || s.glasses.link.phase != LinkPhase.DISCONNECTED) add("안경 연결 또는 연결 전환")
                 if (s.conversation.running || s.conversation.stopping || s.conversation.summarizing || s.alwaysOnResumePending) add("기록·요약·자동 재개")
                 if (s.nativeWakeAvailable || s.wakeActive || s.wakePending) add("음성 호출")
                 if (s.translationActive || s.captionActive || s.mediaCaption.busy || s.mediaTranslation.preparing || s.offlinePreparing) add("통역·자막·모델 준비")
@@ -214,15 +281,27 @@ internal fun AppUpdateScreen(model: AppModel) {
                 if (s.migration.busy) add("기록 이전")
                 if (LocalModels.zipformer.downloading || LocalModels.senseVoice.downloading || LocalModels.nemotron.downloading || KoreanKeywordModels.model.downloading) add("음성 모델 다운로드")
             }.joinToString(" · ").ifBlank { "현재 작업 상태 확인 필요" })
-            if (s.available && s.glasses.link.reconnectWaiting) TextButton(onClick = {
-                model.attempt { model.service().disconnect() }
-            }) { Text("자동 재연결 중지 후 설치") }
         }
         SectionLabel("설치 인증서")
         androidx.compose.foundation.text.selection.SelectionContainer {
             Text("설치 인증서 SHA-256: " + signer, style = MaterialTheme.typography.bodySmall)
         }
-        Text("자동 설치는 아직 활성화하지 않았습니다. Android 또는 Galaxy 보안 정책에서 설치 승인을 요청할 수 있습니다.",
+        Text("검증된 배포는 Android의 자체 업데이트로 설치되어 추가 확인 창이 뜨지 않습니다. 플랫폼·Galaxy 보안 정책이 승인을 요구하면 확인 버튼이 나타나고, 설치가 막히면 기존 앱이 그대로 유지됩니다.",
             style = MaterialTheme.typography.bodySmall)
     }
+}
+
+// One row of the install pipeline. The number and the bar are the ones Android and
+// this app actually reported; nothing here advances on its own.
+@Composable
+private fun UpdateStage(view: UpdateInstallView) {
+    if (view.headline.isBlank()) return
+    Text(
+        (if (view.step > 0) view.step.toString() + "/" + UpdateInstallPolicy.STEPS + "단계 · " else "") + view.headline,
+        style = MaterialTheme.typography.titleSmall,
+        color = if (view.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+    if (view.detail.isNotBlank()) Text(view.detail)
+    val fraction = view.fraction
+    if (fraction != null) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+    else if (view.indeterminate) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 }

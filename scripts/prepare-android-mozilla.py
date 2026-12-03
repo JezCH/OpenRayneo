@@ -11,10 +11,13 @@ import shutil
 import subprocess
 import tarfile
 import urllib.request
+import urllib.error
+import time
 import fcntl
 
 SOURCE_URL = "https://github.com/Ngoroth/offline-translator-android/releases/download/v0.2.0/mozilla-native-8eada038-r2.sources.tar.gz"
 SOURCE_SHA256 = "befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710"
+SOURCE_MIRROR = "https://github.com/JezCH/OpenRayneo/releases/download/validation-v1597/mozilla-native-8eada038-r2.sources.tar.gz"
 SOURCE_BYTES = 22653302
 SOURCE_NAME = "mozilla-native-8eada038-r2.sources.tar.gz"
 
@@ -26,14 +29,26 @@ def source_archive(cache):
     target = cache / SOURCE_NAME
     if not target.is_file():
         partial = target.with_suffix(".partial")
-        try:
-            with urllib.request.urlopen(SOURCE_URL, timeout=90) as response, partial.open("wb") as output:
-                shutil.copyfileobj(response, output)
-            if partial.stat().st_size != SOURCE_BYTES or sha256(partial) != SOURCE_SHA256:
-                raise RuntimeError("Mozilla source archive integrity mismatch")
-            partial.replace(target)
-        finally:
-            partial.unlink(missing_ok=True)
+        # Same pinned bytes on the upstream and previously published release.
+        # A stale GitHub redirect is not a reason to accept different source.
+        for attempt, url in enumerate((SOURCE_URL, SOURCE_URL, SOURCE_MIRROR), 1):
+            if attempt > 1:
+                url += "?openrayneo_retry=" + str(time.time_ns())
+            print(f"Fetching {SOURCE_NAME} (attempt {attempt}/3)", flush=True)
+            try:
+                with urllib.request.urlopen(url, timeout=90) as response, partial.open("wb") as output:
+                    shutil.copyfileobj(response, output)
+                if partial.stat().st_size != SOURCE_BYTES or sha256(partial) != SOURCE_SHA256:
+                    raise RuntimeError("Mozilla source archive integrity mismatch")
+                partial.replace(target)
+                break
+            except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as error:
+                if attempt == 3:
+                    raise
+                print(f"Mozilla source fetch failed: {type(error).__name__}; retrying", flush=True)
+                time.sleep(attempt)
+            finally:
+                partial.unlink(missing_ok=True)
     if target.stat().st_size != SOURCE_BYTES or sha256(target) != SOURCE_SHA256:
         raise RuntimeError("Cached Mozilla source archive integrity mismatch")
     return target
@@ -62,6 +77,40 @@ def prepare(cache, output, abis):
         manifest = json.loads((buildroot / "tools/android/mozilla-native-tools.json").read_text())
         if manifest["mozilla_commit"] != "8eada038fd45bbf6fa58a412b22f80c79887fabc":
             raise RuntimeError("Mozilla source revision mismatch")
+        # The extracted pinned helper fetches CMake/Ninja from GitHub release URLs.
+        # Its one-shot downloader can follow a cached, expired signed redirect.
+        # Keep the upstream cache filename and SHA-256 verification; only refresh
+        # the original download URL after a transport failure.
+        original_download = helper.download
+
+        def download_tool(spec, tool_cache):
+            try:
+                return original_download(spec, tool_cache)
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+                if not spec["url"].startswith("https://github.com/"):
+                    raise
+                print(f"Pinned tool fetch failed: {type(error).__name__}; refreshing release redirect", flush=True)
+            target = tool_cache / "archives" / spec["url"].rsplit("/", 1)[1]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            partial = target.with_suffix(target.suffix + ".partial")
+            for attempt in range(1, 3):
+                url = spec["url"] + "?openrayneo_retry=" + str(time.time_ns())
+                try:
+                    request = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+                    with urllib.request.urlopen(request, timeout=90) as response, partial.open("wb") as output:
+                        shutil.copyfileobj(response, output, 1024 * 1024)
+                    if sha256(partial) != spec["sha256"] or ("bytes" in spec and partial.stat().st_size != spec["bytes"]):
+                        raise RuntimeError("Pinned tool archive integrity mismatch")
+                    partial.replace(target)
+                    return target
+                except (urllib.error.URLError, TimeoutError, ConnectionError):
+                    if attempt == 2:
+                        raise
+                    time.sleep(attempt)
+                finally:
+                    partial.unlink(missing_ok=True)
+
+        helper.download = download_tool
         ndk, cmake_home, ninja_home = [helper.tool(manifest[k], cache, None) for k in ("ndk", "cmake", "ninja")]
         cmake = cmake_home / "bin/cmake"
         ninja = ninja_home / "ninja"

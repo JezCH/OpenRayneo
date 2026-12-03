@@ -96,10 +96,10 @@ internal fun GlassesOutputPreview(state: GlassesState) {
         content == null -> "첫 화면 전송 대기"
         session.content != content -> "내용 업데이트 중"
         session.mode == PageMode.NAVIGATION -> "길 안내"
-        state.mediaCaptionMode -> "미디어 자막"
-        state.captionMode -> "주변 대화 자막"
+        state.mediaCaptionMode -> "실시간 자막 · 재생음"
+        state.captionMode -> "실시간 자막 · 원문"
         state.intent is DisplayIntent.Answer -> "AI 답변"
-        state.intent == DisplayIntent.Translation -> "실시간 번역"
+        state.intent == DisplayIntent.Translation -> "실시간 자막 · 번역"
         state.intent == DisplayIntent.BlankPrompt -> "화면 지우기"
         else -> "실시간 힌트"
     }

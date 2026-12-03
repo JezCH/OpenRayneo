@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -33,6 +34,17 @@ import kotlinx.coroutines.launch
 internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (String) -> Unit) {
     val state = model.state.conversation
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var sourceFocus by remember { mutableStateOf<MemoryAttachmentTrace.Source?>(null) }
+    LaunchedEffect(model.memorySourceOpenRequested) {
+        val request = model.memorySourceOpenRequested ?: return@LaunchedEffect
+        model.memorySourceOpenRequested = null
+        val row = model.state.conversation.records.firstOrNull { it.id == request.recordId }
+        if (model.state.available && !model.state.migration.busy &&
+            request.state(row?.revision, row?.segments?.any { it.id == request.segmentId } == true) == MemoryAttachmentTrace.SourceState.CURRENT) {
+            sourceFocus = request
+            selected = request.recordId
+        } else model.notice = "원본 기록이 변경되었거나 현재 확인할 수 없습니다."
+    }
     val topicState = rememberTopicState()
     var topicId by rememberSaveable { mutableStateOf<String?>(null) }
     val chosenTopic = topicState.topics.firstOrNull { it.id == topicId }
@@ -58,8 +70,10 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     val date = LocalDate.parse(dateText)
     val record = state.records.firstOrNull { it.id == selected }
     if (record != null) {
-        androidx.activity.compose.BackHandler { selected = null }
-        ConversationDetail(model, record, actions, topicState) { selected = null }
+        androidx.activity.compose.BackHandler { selected = null; sourceFocus = null }
+        ConversationDetail(model, record, actions, topicState, sourceFocus?.takeIf { it.recordId == record.id }) {
+            selected = null; sourceFocus = null
+        }
         return
     }
     liveSpeaker?.let { segment -> state.activeRecord?.let { active ->
@@ -103,7 +117,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             }
         }) { Text("동의하고 시작") } },
         dismissButton = { TextButton(onClick = { pendingStart = null }) { Text("취소") } })
-    LazyColumn(state = recordListState, modifier = Modifier.imePadding(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(state = recordListState, modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "memory-workspace") {
             val status = recording(s)
             if (liveRecording) {
@@ -130,7 +144,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     }
                 }
             } else OpticalQuickPair(first = { modifier ->
-                Text("저장된 기록 ${state.records.size}개", modifier = modifier, style = MaterialTheme.typography.titleMedium)
+                Text("저장된 기록 ${state.records.size}개", modifier = modifier,
+                    style = MaterialTheme.typography.titleLarge)
             }, second = { modifier ->
                 ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
                     modifier = modifier) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }
@@ -168,7 +183,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                             else -> "현재 연결된 화면·음성·AI 또는 기록 이전 작업을 종료하세요."
                         })
                         if (!linked) TextButton(onClick = { open("display-controls") }) { Text("안경 연결 관리") }
-                        else if (!state.modelReady) TextButton(onClick = { open("voice-settings") }) { Text("음성 상태 확인") }
+                        else if (!state.modelReady) TextButton(onClick = { open("voice-asr") }) { Text("음성 상태 확인") }
                     }
                 } else {
                     Text(if (state.reprocessing) "저장된 원본 재전사 중 · 새 녹음 아님" else recording(s).label + " · " + state.mode.title + " · 오디오 ${state.decodedSeconds.toInt()}초 수신")
@@ -236,9 +251,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 if (state.records.count { it.id in chosenTopic.recordIds } < chosenTopic.recordIds.size) Note("현재 기기에 없는 기록 연결은 표시하지 않습니다.")
             }
             items(linkedRecords, key = { "topic:${it.id}" }) { row ->
-                Card(onClick = { selected = row.id }, modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OpticalArchiveEntry(onClick = { selected = row.id }) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(row.title, style = MaterialTheme.typography.titleMedium)
                         Note("${row.source.title} · ${recordTime(row)} · ${row.segments.size}개 원문")
                         if (row.transcriptIncomplete) Note("전사 누락 구간 있음")
@@ -264,9 +278,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 if (matchingRecords.isEmpty()) Note("일치하는 기록이 없습니다. 검색어 또는 인물 선택을 바꾸세요.")
             }
             items(matchingRecords.sortedByDescending { it.createdAt }, key = { "search:${it.id}" }) { row ->
-                Card(onClick = { selected = row.id }, modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OpticalArchiveEntry(onClick = { selected = row.id }) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(row.title, style = MaterialTheme.typography.titleMedium)
                         Note("${localDate(row.createdAt)} · ${row.source.title} · ${recordTime(row)}")
                         if (searchQuery.isNotBlank()) {
@@ -341,9 +354,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     val daySegments = row.segments.filter { segment ->
                         row.timeOf(segment) < dayEnd && row.endTimeOf(segment) > dayBegin
                     }
-                    Card(onClick = { selected = row.id }, modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OpticalArchiveEntry(onClick = { selected = row.id }) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(row.title, style = MaterialTheme.typography.titleMedium)
                             Note("${row.source.title} · ${recordTime(row)} · 당일 ${daySegments.size}개 원문")
                             if (row.transcriptOnly) Note(if (row.transcriptIncomplete) "전사만 보존 · 누락 구간 복구 불가" else "전사만 보존 · 원본 음성 없음")
@@ -387,35 +399,43 @@ private fun MemoryRecordExcerpt(record: ConversationRecord, original: String? = 
 
 @Composable
 private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record: ConversationRecord? = null, action: (() -> Unit)? = null) {
-    OutlinedCard(Modifier.fillMaxWidth().then(if (action != null) Modifier.clickable(onClick = action) else Modifier)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth()
+        .then(if (action != null) Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = action) else Modifier)) {
+        Column(Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)) {
             val name = people.firstOrNull { it.id == segment.personId }?.name ?: if (segment.speaker == "未知") "알 수 없는 화자" else "화자 ${KoreanLanguage.speakerLabel(segment.speaker)}"
             val start = record?.timeOf(segment) ?: segment.timelineAt.takeIf { it > 0 }
             val end = record?.endTimeOf(segment) ?: segment.timelineEndAt.takeIf { it > 0 }
             val clock = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
             val time = start?.let { clock.format(Date(it)) + (end?.let { until -> "–${clock.format(Date(until))}" } ?: "") } ?: formatOffset(segment.beginMS)
+            Text("$time · $name${if (segment.mixed) " · 겹침 또는 혼합" else if (!segment.stable) " · 잠정" else ""}",
+                style = MaterialTheme.typography.titleSmall)
             Note((if (segment.timeBasis == "legacy-estimate") "과거 시각 추정" else "휴대폰 수신 시각") + if (segment.processingMode == "backfill") " · 과거 오디오 보충" else "")
+            Text(segment.text, style = MaterialTheme.typography.bodyLarge)
             Note("채널 ${segment.sourceChannel} · " + (when (segment.identityBasis) { "channel1_default_self" -> "채널 1 기본 본인"; "voiceprint" -> "음성 지문 일치"; "manual" -> "수동 수정"; "mixed" -> "혼합 식별"; else -> "신원 식별 대기" }))
-            Note("$time · $name${if (segment.mixed) " · 겹침 또는 혼합" else if (!segment.stable) " · 잠정" else ""}")
             if (segment.candidates.isNotEmpty()) {
                 Note("음성 지문 후보 · " + segment.candidates.joinToString(" · ") { match ->
                     "${people.firstOrNull { it.id == match.personId }?.name ?: "삭제된 인물"} ${"%.2f".format(match.score)}"
                 })
             } else segment.matchScore?.let { Note("목소리 유사도 ${"%.2f".format(it)}") }
             if (segment.matchReason.isNotBlank()) Note(KoreanLanguage.matchReason(segment.matchReason))
-            Text(segment.text)
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
 @Composable
-private fun ConversationDetail(model: AppModel, record: ConversationRecord, actions: UiActions, topicState: TopicUiState, back: () -> Unit) {
+private fun ConversationDetail(model: AppModel, record: ConversationRecord, actions: UiActions, topicState: TopicUiState,
+    sourceFocus: MemoryAttachmentTrace.Source? = null, back: () -> Unit) {
     val state = model.state.conversation
     var speakerEdit by remember { mutableStateOf<SpeechSegment?>(null) }
     var memoryEdit by remember { mutableStateOf<AttributedMemory?>(null) }
     var filter by rememberSaveable(record.id) { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    LaunchedEffect(sourceFocus) {
+        if (sourceFocus != null) list.scrollToItem(0)
+    }
     val ordinaryDerived = record.derived.filterNot { it.id.startsWith(FollowUpPolicy.PREFIX) }
     // Four fixed items precede the optional sections.
     val timelineIndex = 4 + (if (ordinaryDerived.isNotEmpty()) 1 + ordinaryDerived.size else 0) +
@@ -424,17 +444,47 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
     LazyColumn(state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             TextButton(back) { Text("기록으로 돌아가기") }
-            OpticalPanel {
-                Text(record.title, style = MaterialTheme.typography.headlineSmall)
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Note("${record.source.title} · ${recordTime(record)}")
+                Text(record.title, style = MaterialTheme.typography.headlineMedium)
                 TopicMembership(topicState, record.id)
+            }
+            sourceFocus?.let { source ->
+                val segment = record.segments.firstOrNull { it.id == source.segmentId }
+                OpticalPanel {
+                    SectionLabel("AI 질문에 첨부했던 발화의 원문")
+                    if (!model.state.available || model.state.migration.busy ||
+                        source.state(record.revision, segment != null) != MemoryAttachmentTrace.SourceState.CURRENT) {
+                        Note("원본 기록 상태가 변경되었거나 미확인입니다. 이전 답변과 동일한 출처로 간주하지 마세요.")
+                    } else if (segment != null) {
+                        Note("첨부는 이 발화의 일부일 수 있습니다. 아래는 현재 보관된 전체 발화입니다.")
+                        SpeechRow(segment, state.people, record) { speakerEdit = segment }
+                    }
+                }
             }
             Note(if (record.source == ConversationSource.ALWAYS_ON) "종일 기록 타임라인과 요약. 원문을 탭하면 인물을 수정할 수 있습니다." else "${record.mode.title} · 원문을 탭하면 화자를, 기억을 탭하면 서술 대상을 수정할 수 있습니다.")
             OpticalQuickPair(first = { control ->
-                ToolOutlinedButton(onClick = { scope.launch { list.scrollToItem(2) } }, modifier = control) { Text("요약 보기") }
+                ToolOutlinedButton(onClick = { scope.launch { list.scrollToItem(1) } }, modifier = control) { Text("요약 보기") }
             }, second = { control ->
                 ToolOutlinedButton(onClick = { scope.launch { list.scrollToItem(timelineIndex) } }, modifier = control) { Text("원문 ${record.segments.size}개 보기") }
             })
+            TextButton(onClick = { scope.launch { list.scrollToItem(2) } }) { Text("기록 관리") }
+        }
+        item(key = "record-summary") {
+            if (record.summary.isBlank() && record.summaries.none { it.kind != "rolling" } && !record.summaryStale)
+                Note("저장된 요약이 없습니다. 기록 관리에서 요약 및 기억 정리를 실행할 수 있습니다.")
+            if (record.summary.isNotBlank()) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionLabel(if (record.summaryStale) "이전 요약" else "AI 요약")
+                    if (record.summaryStale) Note("내용이 업데이트되었습니다. 요약을 다시 정리하세요.")
+                    Text(record.summary, style = MaterialTheme.typography.bodyLarge)
+                }
+            } else if (record.summaryStale) Note("내용이 업데이트되었습니다. 요약을 다시 정리하세요.")
+            record.summaries.filter { it.kind != "rolling" }.forEach { summary ->
+                Text(if (summary.kind == "day_end") "${summary.day.ifBlank { "날짜 미기록" }} 일일 요약" else "기록 종료 요약", style = MaterialTheme.typography.titleSmall)
+                if (summary.stale) Note("출처가 수정되어 새로 고침 대기 · 아래는 이전 요약")
+                Text(summary.text)
+            }
         }
         item(key = "record-actions") {
             SectionLabel("기록 관리")
@@ -451,22 +501,6 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                 }
             }
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        }
-        item(key = "record-summary") {
-            if (record.summary.isBlank() && record.summaries.none { it.kind != "rolling" } && !record.summaryStale)
-                Note("저장된 요약이 없습니다. 기록 관리에서 요약 및 기억 정리를 실행할 수 있습니다.")
-            if (record.summary.isNotBlank()) {
-                OpticalPanel {
-                    SectionLabel(if (record.summaryStale) "이전 요약" else "AI 요약")
-                    if (record.summaryStale) Note("내용이 업데이트되었습니다. 요약을 다시 정리하세요.")
-                    Text(record.summary)
-                }
-            } else if (record.summaryStale) Note("내용이 업데이트되었습니다. 요약을 다시 정리하세요.")
-            record.summaries.filter { it.kind != "rolling" }.forEach { summary ->
-                Text(if (summary.kind == "day_end") "${summary.day.ifBlank { "날짜 미기록" }} 일일 요약" else "기록 종료 요약", style = MaterialTheme.typography.titleSmall)
-                if (summary.stale) Note("출처가 수정되어 새로 고침 대기 · 아래는 이전 요약")
-                Text(summary.text)
-            }
         }
         item { FollowUpSection(model, record) }
         if (ordinaryDerived.isNotEmpty()) item { SectionLabel("연결된 Agent 분석 및 메모") }

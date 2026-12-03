@@ -6,6 +6,11 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     companion object {
         const val MAX_TURNS = 30
         const val CONTEXT_TURNS = 4
+        // Display history and reusable AI context are distinct. A reply
+        // materialized with automatic memory may quote that memory verbatim.
+        fun reusable(ordinary: Boolean, usedTools: Boolean, automaticMemory: Boolean): Boolean =
+            ordinary && !usedTools && !automaticMemory
+
         private fun clip(value: String, max: Int): String {
             val end = minOf(value.length, max)
             return value.substring(0, if (end > 0 && value[end - 1].isHighSurrogate()) end - 1 else end)

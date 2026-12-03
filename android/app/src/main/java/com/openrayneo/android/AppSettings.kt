@@ -16,6 +16,8 @@ import javax.crypto.spec.GCMParameterSpec
 internal class AppSettings(context: Context, private val namespace: String = "settings") {
     private val preferences = context.getSharedPreferences(namespace, Context.MODE_PRIVATE)
     private val alias = "openrayneo.$namespace"
+    private val transaction = SettingsTransaction(namespace, ::readStoredUnlocked, ::saveUnlocked) { it.toString() }
+
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return it }
@@ -31,7 +33,12 @@ internal class AppSettings(context: Context, private val namespace: String = "se
         if (namespace == "settings") FeatureDefaults.missingDefaults(effective::has).forEach { (key, value) -> effective.put(key, value) }
     }
 
-    fun readStored(): JSONObject {
+    fun readStored(): JSONObject = transaction.read()
+
+    /** Mutate the latest explicit settings; defaults remain a read-time projection. */
+    fun editStored(change: (JSONObject) -> Unit): JSONObject = transaction.edit(change)
+
+    private fun readStoredUnlocked(): JSONObject {
         val encrypted = preferences.getString("data", null) ?: return JSONObject()
         val bytes = Base64.decode(encrypted, Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -39,7 +46,10 @@ internal class AppSettings(context: Context, private val namespace: String = "se
         return JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
     }
 
-    fun save(settings: JSONObject) {
+    /** Whole replacement for dedicated stores; shared settings writers use editStored. */
+    fun save(settings: JSONObject) = transaction.replace(settings)
+
+    private fun saveUnlocked(settings: JSONObject) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val bytes = cipher.iv + cipher.doFinal(settings.toString().toByteArray(Charsets.UTF_8))

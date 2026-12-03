@@ -6,8 +6,14 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.foundation.Image
@@ -15,17 +21,21 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -35,11 +45,44 @@ import androidx.compose.ui.unit.dp
 internal fun OpticalPanel(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = OpticalFrameShape,
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+/** One semantic checkbox target, including its full explanatory text.
+ * Selection changes only the caller's draft; callers own consent and execution.
+ */
+@Composable
+internal fun OpticalCheckRow(
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = MaterialTheme.shapes.small
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clip(shape)
+            .background(if (checked) colors.surfaceContainerHigh else Color.Transparent)
+            .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox,
+                interactionSource = interaction, indication = LocalIndication.current,
+                onValueChange = onCheckedChange)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled,
+            modifier = Modifier.padding(top = 2.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
     }
 }
 
@@ -48,7 +91,7 @@ internal fun OpticalPanel(content: @Composable ColumnScope.() -> Unit) {
 internal fun OpticalSignature(modifier: Modifier = Modifier) {
     val dark = MaterialTheme.colorScheme.background.luminance() < .5f
     Image(
-        painter = painterResource(if (dark) R.drawable.optical_idle_dark else R.drawable.optical_idle_light),
+        painter = painterResource(if (dark) R.drawable.refraction_dark else R.drawable.refraction_light),
         contentDescription = null,
         modifier = modifier,
     )
@@ -58,16 +101,16 @@ internal fun OpticalSignature(modifier: Modifier = Modifier) {
 internal fun OpticalActivityHeader(activity: String) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
-        val artSize = if (maxWidth >= 288.dp) 76.dp else 64.dp
+        val artSize = if (maxWidth >= 288.dp) 68.dp else 56.dp
         if (wide) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("현재 활동", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(activity, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+                Text(activity, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
             }
             OpticalSignature(Modifier.size(artSize))
         } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("현재 활동", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(activity, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+            Text(activity, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
         }
     }
 }
@@ -94,16 +137,270 @@ internal fun OpticalQuickPair(first: @Composable (Modifier) -> Unit, second: @Co
 internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector, modifier: Modifier, click: () -> Unit) {
     Surface(onClick = click, modifier = modifier.heightIn(min = 64.dp),
         shape = OpticalControlShape, color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+            // Action surfaces have a stronger, identifiable boundary; the
+            // symbol itself stays quiet and does not pretend to be a live status.
+            Box(Modifier.size(28.dp).background(MaterialTheme.colorScheme.primaryContainer,
+                MaterialTheme.shapes.extraSmall), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(20.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+    }
+}
+
+/** A unified command surface: one enclosure per task group, with clear
+ * physical separators and independently focusable commands. At large text
+ * sizes the same reading order becomes a single column.
+ */
+@Composable
+internal fun OpticalCommandBank(
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+    third: @Composable (Modifier) -> Unit,
+    fourth: @Composable (Modifier) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val slots = listOf(first, second, third, fourth)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = colors.surfaceContainerLow,
+        contentColor = colors.onSurface,
+        border = BorderStroke(1.dp, colors.outline),
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f
+            Column {
+                if (stacked) {
+                    slots.forEachIndexed { index, slot ->
+                        if (index > 0) HorizontalDivider(color = colors.outline)
+                        slot(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    for (index in listOf(0, 2)) {
+                        if (index > 0) HorizontalDivider(color = colors.outline)
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                            slots[index](Modifier.weight(1f).fillMaxHeight())
+                            Box(Modifier.width(1.dp).fillMaxHeight().background(colors.outline))
+                            slots[index + 1](Modifier.weight(1f).fillMaxHeight())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Home command matrix: a single reading plane rather than nine unrelated
+ * cards. Individual controls remain explicit, with no clipped text or hidden
+ * status. Narrow/large-font layout is handled by OpticalQuickPair.
+ */
+@Composable
+internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalCommand,
+    modifier: Modifier, banked: Boolean = false, click: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = if (banked) androidx.compose.ui.graphics.RectangleShape else MaterialTheme.shapes.small
+    // The bank supplies the idle boundary; each command retains its own press and focus edge. A press/focus is a local interaction,
+    // never a claim that a glass/remote service has completed the action.
+    Surface(modifier = modifier.heightIn(min = 64.dp).clip(shape)
+        .clickable(interactionSource = interaction, indication = LocalIndication.current,
+            role = Role.Button, onClick = click),
+        shape = shape, color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
+        contentColor = colors.onSurface,
+        border = if (focused || pressed || !banked)
+            BorderStroke(if (focused) 2.dp else 1.dp, if (focused || pressed) colors.primary else colors.outline)
+        else null) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                OpticalCommandGlyph(symbol, colors.primary, Modifier.size(24.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** Compact error/recovery surface. Full real reason is retained; no fake status. */
+@Composable
+internal fun OpticalRecoveryLink(title: String, detail: String, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .clickable(role = Role.Button, onClick = onClick),
+        color = colors.background, contentColor = colors.onSurface) {
+        Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.width(2.dp).fillMaxHeight().background(colors.error))
+            Column(Modifier.weight(1f).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = colors.error)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
+                modifier = Modifier.padding(end = 4.dp).size(20.dp))
+        }
+    }
+}
+
+/** Original optical symbols for distinct commands; decorative, never telemetry. */
+internal enum class OpticalCommand { QUESTION, RECORD, HINT, WAKE, VIDEO, INTERPRET, AMBIENT, TUNE, ROUTE, CAPTION, PROMPTER, TASKS, CLOCK, DISPLAY }
+
+@Composable
+internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        val u = size.minDimension
+        val stroke = 1.65.dp.toPx()
+        fun p(x: Float, y: Float) = Offset(x*u, y*u)
+        fun line(x: Float, y: Float, xx: Float, yy: Float) =
+            drawLine(ink, p(x,y), p(xx,yy), stroke, StrokeCap.Round)
+        fun circle(x: Float, y: Float, r: Float) =
+            drawCircle(ink, u*r, p(x,y), style = Stroke(stroke))
+        fun box(x: Float, y: Float, w: Float, h: Float) =
+            drawRoundRect(ink, p(x,y), Size(u*w,u*h),
+                androidx.compose.ui.geometry.CornerRadius(u*.07f), style = Stroke(stroke))
+        when (command) {
+            OpticalCommand.QUESTION -> {
+                val bubble = Path().apply {
+                    moveTo(u*.18f,u*.18f); lineTo(u*.82f,u*.18f)
+                    quadraticTo(u*.88f,u*.18f,u*.88f,u*.24f)
+                    lineTo(u*.88f,u*.68f); quadraticTo(u*.88f,u*.74f,u*.82f,u*.74f)
+                    lineTo(u*.41f,u*.74f); lineTo(u*.22f,u*.88f); lineTo(u*.22f,u*.74f)
+                    lineTo(u*.18f,u*.74f); quadraticTo(u*.12f,u*.74f,u*.12f,u*.68f)
+                    lineTo(u*.12f,u*.24f); quadraticTo(u*.12f,u*.18f,u*.18f,u*.18f); close()
+                }
+                drawPath(bubble,ink,style=Stroke(stroke,cap=StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round))
+                line(.28f,.38f,.72f,.38f); line(.28f,.55f,.58f,.55f)
+            }
+            OpticalCommand.RECORD -> {
+                circle(.5f,.5f,.38f)
+                drawCircle(ink, u*.13f, p(.5f,.5f))
+            }
+            OpticalCommand.HINT -> {
+                line(.5f,.08f,.63f,.37f); line(.63f,.37f,.92f,.5f)
+                line(.92f,.5f,.63f,.63f); line(.63f,.63f,.5f,.92f)
+                line(.5f,.92f,.37f,.63f); line(.37f,.63f,.08f,.5f)
+                line(.08f,.5f,.37f,.37f); line(.37f,.37f,.5f,.08f)
+                circle(.5f,.5f,.085f)
+            }
+            OpticalCommand.WAKE -> {
+                drawRoundRect(ink,p(.36f,.08f),Size(u*.28f,u*.53f),
+                    androidx.compose.ui.geometry.CornerRadius(u*.14f),style=Stroke(stroke))
+                drawArc(ink, 0f, 180f, false, p(.23f,.26f), Size(u*.54f,u*.52f), style=Stroke(stroke,cap=StrokeCap.Round))
+                line(.5f,.78f,.5f,.92f); line(.35f,.92f,.65f,.92f)
+            }
+            OpticalCommand.VIDEO -> {
+                box(.09f,.17f,.82f,.66f)
+                line(.38f,.32f,.38f,.55f); line(.38f,.55f,.6f,.435f); line(.6f,.435f,.38f,.32f)
+                line(.23f,.68f,.43f,.68f); line(.52f,.68f,.77f,.68f)
+            }
+            OpticalCommand.INTERPRET -> {
+                line(.1f,.3f,.88f,.3f); line(.88f,.3f,.7f,.12f); line(.88f,.3f,.7f,.48f)
+                line(.9f,.7f,.12f,.7f); line(.12f,.7f,.3f,.52f); line(.12f,.7f,.3f,.88f)
+            }
+            OpticalCommand.AMBIENT -> {
+                for ((i,height) in listOf(.22f,.46f,.78f,.46f,.22f).withIndex()) {
+                    val x=.12f+i*.19f
+                    line(x,.5f-height/2,x,.5f+height/2)
+                }
+            }
+            OpticalCommand.TUNE -> {
+                line(.1f,.26f,.9f,.26f); line(.1f,.5f,.9f,.5f); line(.1f,.74f,.9f,.74f)
+                drawCircle(ink,u*.07f,p(.35f,.26f)); drawCircle(ink,u*.07f,p(.67f,.5f)); drawCircle(ink,u*.07f,p(.43f,.74f))
+            }
+            OpticalCommand.CAPTION -> {
+                box(.09f,.18f,.82f,.64f)
+                line(.22f,.43f,.78f,.43f)
+                line(.22f,.62f,.47f,.62f); line(.58f,.62f,.78f,.62f)
+            }
+            OpticalCommand.PROMPTER -> {
+                box(.16f,.09f,.68f,.82f)
+                line(.30f,.29f,.70f,.29f)
+                line(.30f,.46f,.70f,.46f)
+                line(.30f,.63f,.55f,.63f)
+            }
+            OpticalCommand.TASKS -> {
+                box(.12f,.16f,.76f,.72f)
+                line(.12f,.35f,.88f,.35f)
+                line(.32f,.08f,.32f,.25f); line(.68f,.08f,.68f,.25f)
+                line(.29f,.57f,.43f,.70f); line(.43f,.70f,.70f,.48f)
+            }
+            OpticalCommand.CLOCK -> {
+                circle(.5f,.55f,.35f)
+                line(.5f,.20f,.5f,.08f); line(.38f,.08f,.62f,.08f)
+                line(.5f,.55f,.5f,.32f); line(.5f,.55f,.66f,.64f)
+            }
+            OpticalCommand.DISPLAY -> {
+                box(.08f,.18f,.84f,.62f)
+                line(.20f,.50f,.31f,.50f); line(.31f,.50f,.39f,.35f)
+                line(.39f,.35f,.50f,.65f); line(.50f,.65f,.61f,.42f)
+                line(.61f,.42f,.69f,.50f); line(.69f,.50f,.80f,.50f)
+            }
+            OpticalCommand.ROUTE -> {
+                val route = Path().apply {
+                    moveTo(u*.12f,u*.43f); lineTo(u*.89f,u*.1f)
+                    lineTo(u*.57f,u*.89f); lineTo(u*.43f,u*.57f); close()
+                }
+                drawPath(route,ink,style=Stroke(stroke,cap=StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round))
+                line(.43f,.57f,.89f,.1f)
+            }
+        }
+    }
+}
+
+/** An idle workspace uses the existing artwork but puts the actual task first.
+ * The artwork never reports microphone, AI or hardware readiness.
+ */
+@Composable
+internal fun OpticalIdleWorkspace(title: String, detail: String, artwork: @Composable (Modifier) -> Unit) {
+    OpticalHeroPanel {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
+            if (wide) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+                        Note(detail)
+                    }
+                    artwork(Modifier.size(80.dp))
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+                    Note(detail)
+                }
+            }
+        }
+    }
+}
+
+/** The archive is a continuous reading surface, not a grid of floating cards.
+ * Existing entries remain one explicit navigation target each.
+ */
+@Composable
+internal fun OpticalArchiveEntry(onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentColor = MaterialTheme.colorScheme.onSurface) {
+        Column {
+            Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), content = content)
+                if (LocalDensity.current.fontScale <= 1.3f)
+                    Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp))
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
@@ -127,7 +424,30 @@ internal fun OpticalStateLine(label: String, tone: OpticalStatusTone, modifier: 
     val ink = opticalStatusInk(tone)
     Row(modifier, verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.size(7.dp).background(ink, CircleShape))
+        // Distinguish status by silhouette as well as color and the actual label.
+        Canvas(Modifier.size(10.dp)) {
+            val stroke = 1.4.dp.toPx()
+            val r = size.minDimension * .36f
+            when (tone) {
+                OpticalStatusTone.ACTIVE -> drawCircle(ink, r)
+                OpticalStatusTone.READY -> {
+                    drawCircle(ink, r, style = Stroke(stroke))
+                    drawCircle(ink, r*.35f)
+                }
+                OpticalStatusTone.WAITING -> drawArc(ink, -90f, 250f, false,
+                    Offset(center.x-r,center.y-r), Size(r*2,r*2), style = Stroke(stroke, cap = StrokeCap.Round))
+                OpticalStatusTone.ACTION -> {
+                    val p = listOf(Offset(center.x,center.y-r), Offset(center.x+r,center.y),
+                        Offset(center.x,center.y+r), Offset(center.x-r,center.y))
+                    p.indices.forEach { i -> drawLine(ink,p[i],p[(i+1)%4],stroke,StrokeCap.Round) }
+                }
+                OpticalStatusTone.ERROR -> {
+                    drawLine(ink,Offset(center.x-r,center.y-r),Offset(center.x+r,center.y+r),stroke,StrokeCap.Round)
+                    drawLine(ink,Offset(center.x+r,center.y-r),Offset(center.x-r,center.y+r),stroke,StrokeCap.Round)
+                }
+                OpticalStatusTone.NEUTRAL -> drawLine(ink,Offset(center.x-r,center.y),Offset(center.x+r,center.y),stroke,StrokeCap.Round)
+            }
+        }
         Text(label, color = ink, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
     }
 }
@@ -175,8 +495,8 @@ internal fun opticalAiPhase(
 }
 
 /**
- * A small optical aperture: a single 180ms transition on observed request-state
- * changes, never a looping thinking animation or a progress percentage.
+ * A small faceted optical mark: a single 180ms alignment change on observed
+ * request-state changes, never a looping thinking animation or a progress percentage.
  * Compose respects the system animation duration scale. Text changes immediately.
  */
 @Composable
@@ -207,15 +527,29 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
                 drawLine(color, Offset(c.x-r,c.y+r*.45f), Offset(c.x+r*.35f,c.y+r*.45f), stroke, StrokeCap.Round)
             }
             OpticalAiPhase.UNAVAILABLE, OpticalAiPhase.SETUP -> {
-                drawCircle(color, r, c, style = Stroke(stroke))
-                drawLine(color, Offset(c.x-r*.55f,c.y+r*.55f), Offset(c.x+r*.55f,c.y-r*.55f), stroke, StrokeCap.Round)
+                // An open frame and a short diagonal distinguish unavailable
+                // from ready/request without relying on the status color.
+                val points = listOf(Offset(c.x,c.y-r), Offset(c.x+r,c.y),
+                    Offset(c.x,c.y+r), Offset(c.x-r,c.y))
+                points.indices.forEach { i -> drawLine(color,points[i],points[(i+1)%4],stroke,StrokeCap.Round) }
+                drawLine(color,Offset(c.x-r*.35f,c.y+r*.35f),Offset(c.x+r*.35f,c.y-r*.35f),stroke,StrokeCap.Round)
             }
             else -> {
-                val d = r * (.42f - .27f * a)
-                val arcSize = Size(2*r, 2*r)
-                drawArc(color, 115f, 130f, false, Offset(c.x-r+d,c.y-r), arcSize, style=Stroke(stroke, cap=StrokeCap.Round))
-                drawArc(color, -65f, 130f, false, Offset(c.x-r-d,c.y-r), arcSize, style=Stroke(stroke, cap=StrokeCap.Round))
-                drawCircle(color, stroke, c)
+                // Same two path silhouettes as refraction_mark.xml, with a
+                // restrained positional change only when the request is observed.
+                val u = size.minDimension * .76f / 100f
+                val origin = Offset(c.x-50*u,c.y-50*u)
+                val shift = (1f-a) * 2f
+                fun facet(points: List<Pair<Int,Int>>, dy: Float) {
+                    val path = Path().apply {
+                        moveTo(origin.x+points.first().first*u, origin.y+(points.first().second+dy)*u)
+                        points.drop(1).forEach { (x,y) -> lineTo(origin.x+x*u, origin.y+(y+dy)*u) }
+                        close()
+                    }
+                    drawPath(path,color)
+                }
+                facet(listOf(8 to 34,49 to 6,91 to 29,71 to 44,49 to 31,28 to 46,28 to 63,8 to 51),-shift)
+                facet(listOf(92 to 66,51 to 94,9 to 71,29 to 56,51 to 69,72 to 54,72 to 37,92 to 49),shift)
             }
         }
     }

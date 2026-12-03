@@ -116,4 +116,207 @@ class DirectModelInferenceTest {
         assertTrue(runCatching { SelectedModelTransport.request(profile, org.json.JSONArray()) }.isFailure)
         assertTrue(runCatching { SelectedModelTransport.request(profile.copy(key = ""), org.json.JSONArray()) }.isFailure)
     }
+
+    // ---- L1 router: a quota refusal moves the same turn, a tool effect never repeats
+
+    /** Two connections the user saved, both free and routable in this test's own sheet. */
+    private fun freeRouter(): Pair<RouterPort, List<AiModelSelection.Profile>> {
+        fun profile(id: String, model: String, url: String) = AiModelSelection.Profile(id, model, url, model, "key")
+        val a = profile("custom-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "model-a", "https://a.examplefree.com/v1")
+        val b = profile("custom-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "model-b", "https://b.examplefree.com/v1")
+        val plan = ProviderPlan(1, cascade = false, quotaFailover = true, plans = mapOf(
+            TaskClass.CONVERSATION to listOf(
+                PlannedCandidate("a", "model-a", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true),
+                PlannedCandidate("b", "model-b", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true)),
+            TaskClass.TOOL_TASK to listOf(
+                PlannedCandidate("a", "model-a", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true),
+                PlannedCandidate("b", "model-b", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true))))
+        val port = object : RouterPort {
+            override fun plan() = plan
+            override fun route(profile: AiModelSelection.Profile) = FreeModelAdmission.Route(
+                if (profile.model == "model-a") "a" else "b", FreeModelAdmission.Kind.FREE,
+                FreeModelAdmission.Limit(requestsPerMinute = 10), "테스트")
+            override fun quota(providerId: String) = null
+        }
+        return port to listOf(a, b)
+    }
+
+    @Test fun aQuotaRefusalMovesTheSameTurnToTheNextFreeConnection() {
+        val (port, profiles) = freeRouter()
+        ModelRouter.usePortForTest(port)
+        val limited = MockWebServer().apply { enqueue(MockResponse().setResponseCode(429)) }
+        val free = MockWebServer().apply { enqueue(MockResponse().setBody(
+            """{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"두 번째 답"}}]}""")) }
+        val inference = DirectModelInference()
+        limited.start(); free.start()
+        try {
+            val done = CountDownLatch(1)
+            val answer = AtomicReference<DirectModelInference.Answer>()
+            val failure = AtomicReference<Throwable>()
+            inference.submit("route-1", profiles[0].copy(url = limited.url("/v1").toString()), "질문", "", null, null, { true },
+                alternates = listOf(profiles[1].copy(url = free.url("/v1").toString()))) {
+                it.onSuccess { value -> answer.set(value) }.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertNull(failure.get())
+            assertEquals("두 번째 답", answer.get()?.text)
+            assertEquals(1, limited.requestCount)
+            assertEquals(1, free.requestCount)
+            assertEquals("질문", receivedQuestion(limited))
+            assertEquals("질문", receivedQuestion(free))
+            assertTrue(answer.get()?.route.orEmpty().contains("QUOTA_FAILOVER"))
+            assertTrue(answer.get()?.route.orEmpty().contains("b:model-b"))
+        } finally {
+            inference.close(); ModelRouter.usePortForTest(null); limited.shutdown(); free.shutdown()
+        }
+    }
+
+    @Test fun aPaymentRefusalIsNotReplacedByAnotherProvider() {
+        val (port, profiles) = freeRouter()
+        ModelRouter.usePortForTest(port)
+        val limited = MockWebServer().apply { enqueue(MockResponse().setResponseCode(402)) }
+        val free = MockWebServer().apply { enqueue(MockResponse().setBody(
+            """{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"no"}}]}""")) }
+        val inference = DirectModelInference()
+        limited.start(); free.start()
+        try {
+            val done = CountDownLatch(1)
+            val failure = AtomicReference<Throwable>()
+            inference.submit("route-2", profiles[0].copy(url = limited.url("/v1").toString()), "질문", "", null, null, { true },
+                alternates = listOf(profiles[1].copy(url = free.url("/v1").toString()))) {
+                it.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertTrue(failure.get()?.message.orEmpty().contains("HTTP 402"))
+            assertEquals(0, free.requestCount)
+        } finally {
+            inference.close(); ModelRouter.usePortForTest(null); limited.shutdown(); free.shutdown()
+        }
+    }
+
+    @Test fun aQuotaRefusalAfterAToolRanDoesNotRepeatTheEffect() {
+        val (port, profiles) = freeRouter()
+        ModelRouter.usePortForTest(port)
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody(JSONObject().put("model", "m").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+                .put("message", JSONObject().put("content", """{"tool":"device_read","arguments":{}}""")))).toString()))
+        server.enqueue(MockResponse().setResponseCode(429))
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val done = CountDownLatch(1)
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            val failure = AtomicReference<Throwable>()
+            inference.submit("route-3", profiles[0].copy(url = server.url("/v1").toString()), "안경 상태 알려줘", "", null, null, { true },
+                toolExecutor = { name, args, allowed, completion ->
+                    calls.incrementAndGet()
+                    completion(Result.success(JSONObject().put("battery", 73)))
+                    val cancel: () -> Unit = {}
+                    cancel
+                },
+                alternates = listOf(profiles[1])) {
+                it.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertEquals("the tool effect happens once", 1, calls.get())
+            assertTrue(failure.get()?.message.orEmpty().contains("HTTP 429"))
+        } finally {
+            inference.close(); ModelRouter.usePortForTest(null); server.shutdown()
+        }
+    }
+
+    private fun receivedQuestion(server: MockWebServer): String {
+        val body = JSONObject(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
+        val messages = body.getJSONArray("messages")
+        return messages.getJSONObject(messages.length() - 1).getString("content")
+            .substringBefore("\n참고 데이터:")
+    }
+
+    // ---- B4: a write's id names the intent, so a re-plan of the same task is answered, not repeated
+
+    @Test fun rePlanOfTheSameTaskHandsTheSameWriteIdToTheToolRunner() {
+        val server = MockWebServer()
+        fun toolCall(label: String) = MockResponse().setBody(JSONObject().put("model", "m").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+                .put("message", JSONObject().put("content",
+                    """{"tool":"todo_add","arguments":{"title":"$label","important":false}}""")))).toString())
+        fun answer(text: String) = MockResponse().setBody(JSONObject().put("model", "m").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+                .put("message", JSONObject().put("content", """{"answer":"$text"}""")))).toString())
+        repeat(2) {
+            server.enqueue(toolCall("우유 사기"))
+            server.enqueue(answer("추가했습니다"))
+        }
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val ids = mutableListOf<String>()
+            val executor: SelectedToolExecutor = { _, args, allowed, completion ->
+                assertTrue(allowed())
+                ids.add(args.getString("request_id"))
+                completion(Result.success(JSONObject().put("persisted", true)))
+                val cancel: () -> Unit = {}
+                cancel
+            }
+            // The same user task, planned twice (a re-plan after the round came back empty).
+            repeat(2) { attempt ->
+                val done = CountDownLatch(1)
+                inference.submit("turn-stable-0001", profile, "할 일에 우유 사기 추가해줘", "", null, null, { true },
+                    toolExecutor = executor) { done.countDown() }
+                assertTrue(done.await(10, TimeUnit.SECONDS))
+                assertEquals("도구는 계획마다 한 번씩 실제 실행된다", attempt + 1, ids.size)
+            }
+            assertEquals(2, ids.size)
+            assertEquals("같은 업무의 재계획은 같은 쓰기 ID여야 한다", ids[0], ids[1])
+            assertEquals(64, ids[0].length)
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
+
+    @Test fun aDifferentTaskKeepsTheSameWordingButGetsItsOwnWriteId() {
+        val server = MockWebServer()
+        fun toolCall() = MockResponse().setBody(JSONObject().put("model", "m").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+                .put("message", JSONObject().put("content",
+                    """{"tool":"todo_add","arguments":{"title":"우유 사기","important":false}}""")))).toString())
+        fun answer() = MockResponse().setBody(JSONObject().put("model", "m").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+                .put("message", JSONObject().put("content", """{"answer":"추가했습니다"}""")))).toString())
+        repeat(2) {
+            server.enqueue(toolCall())
+            server.enqueue(answer())
+        }
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val ids = mutableListOf<String>()
+            val executor: SelectedToolExecutor = { _, args, allowed, completion ->
+                ids.add(args.getString("request_id"))
+                completion(Result.success(JSONObject().put("persisted", true)))
+                val cancel: () -> Unit = {}
+                cancel
+            }
+            listOf("turn-today-0001", "turn-tomorrow-0002").forEach { taskId ->
+                val done = CountDownLatch(1)
+                inference.submit(taskId, profile, "할 일에 우유 사기 추가해줘", "", null, null, { true },
+                    toolExecutor = executor) { done.countDown() }
+                assertTrue(done.await(10, TimeUnit.SECONDS))
+            }
+            assertEquals(2, ids.size)
+            assertNotEquals("다른 업무의 같은 말은 새 쓰기다", ids[0], ids[1])
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
 }

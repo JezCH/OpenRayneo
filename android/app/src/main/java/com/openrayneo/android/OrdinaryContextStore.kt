@@ -40,35 +40,45 @@ internal class OrdinaryContextStore(context: Context) {
         return grant
     }
 
-    /** Runs on the authenticated DSH polling thread, not on the UI thread or under the relay lock. */
+    /** Search off the UI thread and outside the relay lock. Only the bounded
+     * selected sources are rechecked at subsequent transmission boundaries. */
     fun prepare(lease: OrdinaryContextPolicy.Grant, question: String, wearable: Boolean,
-                repository: ConversationRepository): JSONObject? {
-        if (!lease.allows(wearable) || question.isBlank() || question.length > 2000 || read() != lease) return null
+                repository: ConversationRepository, onMaterialized: () -> Unit = {},
+                destinationAllowed: () -> Boolean): OrdinaryContextPolicy.Prepared<JSONObject>? {
+        fun grantCurrent() = destinationAllowed() && read() == lease
+        if (!lease.allows(wearable) || question.isBlank() || question.length > 2000 || !grantCurrent()) return null
         fun profile() = OrdinaryContextPolicy.profile(lease, AboutYouPolicy.shareableFields(AboutYouStore(app).read()))
         fun linkedRecords() = TopicStore(app).read().filter { it.id in lease.topicIds }.flatMap { it.recordIds }.toSet()
+        fun eligibleRecords(ids: Set<String>) = repository.referenceSnapshot().filter { it.id in ids &&
+            it.endedAt != null && !it.processingPending && !it.audioPending && it.mode != ConversationMode.ENROLL }
         val fields = if (lease.profileHashes.isNotEmpty()) profile() else emptyMap()
         val linked = if (lease.topicIds.isNotEmpty()) linkedRecords() else emptySet()
         val found = if (linked.isEmpty()) MemoryReferencePolicy.Result(emptyList(), false) else {
             val now = System.currentTimeMillis()
-            val records = repository.referenceSnapshot().filter { it.id in linked &&
-                it.endedAt != null && !it.processingPending && !it.audioPending && it.mode != ConversationMode.ENROLL }
+            val records = eligibleRecords(linked)
             val result = MemoryReferenceSearch.automatic(question,
                 AutomaticMemoryPolicy.Options(OrdinaryContextPolicy.DAYS, OrdinaryContextPolicy.LIMIT), now, records)
             result.copy(hits = result.hits.filter { it.score >= OrdinaryContextPolicy.MIN_SCORE })
         }
         // Scope may have changed while searching. Never widen or reuse a revoked grant.
-        if (read() != lease) return null
+        if (!grantCurrent()) return null
         val checkedFields = if (fields.isNotEmpty()) profile().filter { (key, value) -> fields[key] == value } else emptyMap()
         val verified = if (found.hits.isEmpty()) found else {
-            val current = linkedRecords()
-            val records = repository.referenceSnapshot().filter { it.id in current &&
-                it.endedAt != null && !it.processingPending && !it.audioPending && it.mode != ConversationMode.ENROLL }
-            if (MemoryReferenceSearch.current(found, records)) found else MemoryReferencePolicy.Result(emptyList(), false)
+            if (MemoryReferenceSearch.current(found, eligibleRecords(linkedRecords()))) found
+            else MemoryReferencePolicy.Result(emptyList(), false)
         }
-        if (read() != lease || (verified.hits.isEmpty() && checkedFields.isEmpty())) return null
-        return MemoryReferenceSearch.json(verified).apply {
+        if (!grantCurrent() || (verified.hits.isEmpty() && checkedFields.isEmpty())) return null
+        val payload = MemoryReferenceSearch.json(verified).apply {
             put("selection", "user_preapproved_scope")
             if (checkedFields.isNotEmpty()) put("userProfile", JSONObject(checkedFields)).put("profileSource", "user_entered")
+        }
+        // No second search: validate only these exact selected fields and source
+        // versions. New records or expanded topics cannot enter this payload.
+        return OrdinaryContextPolicy.Prepared(payload, onMaterialized = onMaterialized) {
+            grantCurrent() &&
+                (checkedFields.isEmpty() || profile().let { now -> checkedFields.all { (key, value) -> now[key] == value } }) &&
+                (verified.hits.isEmpty() || MemoryReferenceSearch.current(verified, eligibleRecords(linkedRecords()))) &&
+                grantCurrent()
         }
     }
 }

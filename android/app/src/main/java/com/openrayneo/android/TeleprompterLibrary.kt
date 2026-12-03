@@ -22,6 +22,8 @@ internal class TeleprompterLibrary(private val context: Context, private val req
     private val messages = LinkedBlockingQueue<Pair<Int, JSONObject>>(64)
     private val transfer = LinkedBlockingQueue<WireFields.Value>(64)
     @Volatile private var task: String? = null
+    // The type-2 reply can arrive before sendRaw returns and active is assigned.
+    @Volatile private var startingDocument: String? = null
     @Volatile private var disconnected = false
     private var sequence = 0x5300
     @Volatile private var followGeneration = 0L
@@ -38,6 +40,29 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         catch (error: Exception) { file.failWrite(out); throw error }
         state = state.copy(documents = listOf(document) + state.documents.filter { it.getString("did") != id }); changed(); return id
     }
+    /** Identify activity from our reserved document, not every 0x14 frame.
+     * Call before observe() can change active/paused on a peer event. */
+    fun ownsDisplayActivity(frame: ProtocolCodec.Frame): Boolean {
+        if (frame.protocol != 0x14 || disconnected) return false
+        val current = state
+        val message = ProtocolCodec.message(frame.payload)
+        val body = message.json?.let(::JSONObject)
+        val did = body?.optString("did").orEmpty()
+        if (message.type == 9) {
+            // Audio alone cannot identify a document. Only the already active
+            // smart-follow receiver can claim it, never a pending launch.
+            return current.smartFollow && current.active != null && !current.paused && !current.busy &&
+                message.audio?.isNotEmpty() == true && (did.isEmpty() || did == current.active)
+        }
+        if (did.isEmpty() || body == null || body.optInt("code", 1) != 1) return false
+        val action = body.optInt("action")
+        return when (message.type) {
+            2, 3 -> action == 2 && (did == current.active || (current.busy && did == startingDocument))
+            5, 8 -> action == 2 && did == current.active ||
+                message.type == 5 && action == 1 && current.smartFollow && did == current.active
+            else -> false
+        }
+    }
     fun observe(frame: ProtocolCodec.Frame) {
         if (frame.protocol == 0x11 && task != null) {
             WireFields.parse(frame.payload).firstOrNull()?.let { field ->
@@ -47,7 +72,10 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             }
         } else if (frame.protocol == 0x14) {
             val message = ProtocolCodec.message(frame.payload)
-            if (message.type == 9) { if (state.smartFollow && !state.paused && !state.busy) message.audio?.let(follow::accept); return }
+            if (message.type == 9) {
+                if (ownsDisplayActivity(frame)) message.audio?.let(follow::accept)
+                return
+            }
             val body = message.json?.let(::JSONObject) ?: return
             if (body.optInt("action") == 2) { if (!messages.offer(message.type to body)) { messages.poll(); messages.offer(message.type to body) } }
             if (state.smartFollow && body.optInt("action") == 1 && body.optString("did") == state.active && message.type in setOf(4, 5, 6)) {
@@ -78,7 +106,9 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         }
         val token = ++followGeneration
         state = state.copy(smartFollow = followConfig != null, followStatus = "", followOffset = 0, followTotal = 0)
+        startingDocument = id
         operation({ play(id, speed, followConfig != null) }) { result ->
+            if (token == followGeneration) startingDocument = null
             if (token != followGeneration) { completion(Result.failure(IllegalStateException("프롬프터 연결이 변경됨"))); return@operation }
             if (followConfig != null && result.isSuccess && state.active == id && state.smartFollow) {
                 val started = runCatching { follow.start(id, text, followConfig) { token == followGeneration && !disconnected && state.active == id && state.smartFollow && !state.paused && !state.busy && followAllowed() } }
@@ -180,7 +210,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         check(!state.busy) { "프롬프터 전송이 끝날 때까지 기다리세요" }; state = state.copy(busy = true, notice = "안경과 원고 동기화 중…"); changed()
         requests.perform(work) { result -> state = state.copy(busy = false, notice = result.fold({ it.optString("message").ifBlank { "기기에서 확인됨" } }, { it.message ?: "프롬프터 실패" })); changed(); completion(result) }
     }
-    fun disconnected() { followGeneration++; follow.stop(); disconnected = true; task = null; transfer.offer(WireFields.Value(6)); messages.offer(0 to JSONObject())
+    fun disconnected() { followGeneration++; follow.stop(); disconnected = true; startingDocument = null; task = null; transfer.offer(WireFields.Value(6)); messages.offer(0 to JSONObject())
         state = state.copy(active = null, paused = false, smartFollow = false, followStatus = "", notice = "안경 연결이 끊겼습니다. 원고는 휴대폰에 저장되어 있습니다"); changed() }
-    fun close() { followGeneration++; follow.close() }
+    fun close() { followGeneration++; startingDocument = null; follow.close() }
 }

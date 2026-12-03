@@ -71,21 +71,51 @@ internal object KakaoWalkingRoute {
         if (lat !in -90.0..90.0 || lon !in -180.0..180.0) fail("응답 좌표 범위 오류")
         return NaverWalkingCourse.Point(lat, lon)
     }
+    /** Kakao documents quota exhaustion as HTTP 400/code -10, not only 429.
+     * Never surface the server's free-form message (may contain app identifiers). */
+    internal fun failureMessage(status: Int, raw: String?): String {
+        val code = runCatching { JSONObject(raw.orEmpty()).opt("code") as? Number }.getOrNull()
+            ?.let { n -> n.toInt().takeIf { n.toDouble() == it.toDouble() } }
+        val detail = when {
+            status == 401 || (status == 400 && code == -903) -> "REST API 키 및 앱 등록 확인"
+            status == 403 && code == -3 -> "카카오맵 활성화 및 사용 가능 API 설정 확인"
+            status == 403 && code == -5 -> "도보 API 호출 권한 확인"
+            status == 403 && code == -12 -> "카카오 앱 또는 개발자 계정 제재 상태 확인"
+            status == 403 -> "카카오 API 호출 권한 확인"
+            status == 429 || (status == 400 && code == -10) -> "카카오 API 쿼터 소진 또는 호출 제한"
+            status == 400 && code == -11 -> "카카오 유료 API 한도 도달 · 추가 결제 설정 없이 중단"
+            status == 400 && code == -13 -> "카카오 개발자 앱 장기 미이용 상태 확인"
+            status == 400 && code == -2 -> "카카오 API 요청 파라미터 확인"
+            status == 503 -> "카카오 서비스 일시 중단"
+            else -> "카카오 API 요청 실패"
+        }
+        return "$detail (HTTP $status" + (code?.let { ", code $it" } ?: "") + ")"
+    }
+    private fun readErrorCodeBody(connection: HttpURLConnection): String? = runCatching {
+        connection.errorStream?.use { input ->
+            val output = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                if (output.size() + n > 8192) return@use null
+                output.write(buffer, 0, n)
+            }
+            output.toString("UTF-8")
+        }
+    }.getOrNull()
     private fun query(key: String, path: String, params: Map<String, String>): String {
         require(key.matches(Regex("[A-Za-z0-9_-]{16,128}")))
         val suffix = params.entries.joinToString("&") { (k,v) -> "$k=" + URLEncoder.encode(v, "UTF-8") }
         val connection = URL("https://dapi.kakao.com/$path?$suffix").openConnection() as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 7_000; connection.readTimeout = 7_000
+            connection.connectTimeout = NativeRoutePreparationTiming.HTTP_TIMEOUT_MS
+            connection.readTimeout = NativeRoutePreparationTiming.HTTP_TIMEOUT_MS
             connection.requestMethod = "GET"
             connection.setRequestProperty("Authorization", "KakaoAK $key")
             val status = connection.responseCode
-            if (status != 200) fail(when(status) {
-                401, 403 -> "API 인증 또는 카카오맵 활성화 확인 (HTTP $status)"
-                429 -> "API 쿼터 또는 호출 제한 (HTTP 429)"
-                else -> "카카오 API 요청 실패 (HTTP $status)"
-            })
+            if (status != 200) fail(failureMessage(status, readErrorCodeBody(connection)))
             return connection.inputStream.use { input ->
                 val output = java.io.ByteArrayOutputStream()
                 val bytes = ByteArray(8192)

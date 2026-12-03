@@ -26,13 +26,14 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
     fun clear() { rows.clear(); last.clear() }
 }
 
-/** Separate bounded evidence for a user-labelled A/B trial. Keep the initial
+/** Separate bounded evidence for a user-labelled A/B/C/D trial. Keep the initial
  * handshake and recent failure even if a later feature streams events.
  * Labels and scope are local diagnostic metadata, not claims about peer state. */
 internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
     private data class Trial(val condition: String, val started: Long, val context: String,
         val rows: MutableList<String> = mutableListOf(), var omitted: Int = 0,
-        var ended: Long? = null, val last: MutableMap<String, String> = mutableMapOf())
+        var ended: Long? = null, var endBoundary: String? = null,
+        val last: MutableMap<String, String> = mutableMapOf())
     private val trials = mutableListOf<Trial>()
     init {
         for (i in maxOf(0, saved.length() - 4) until saved.length()) {
@@ -41,19 +42,28 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
             val values = (0 until minOf(rows.length(), 180)).map { rows.optString(it) }.toMutableList()
             trials.add(Trial(item.optString("condition"), item.optLong("started"),
                 item.optString("context"), values, item.optInt("omitted"),
-                item.optLong("ended").takeIf { it > 0 }))
+                item.optLong("ended").takeIf { it > 0 }, item.optString("endBoundary").takeIf { it.isNotBlank() }))
         }
     }
     fun begin(condition: String, at: Long, context: String) {
         if (activeCondition == condition) return
-        end(at)
-        // Keep one most recent trial per condition; repeated taps cannot evict
-        // the other comparison baseline.
+        check(activeCondition == null) { "End the active comparison first" }
+        // Keep the newest comparison of each condition. Repeated starts must
+        // never evict a different baseline or rewrite an active observation.
         trials.removeAll { it.condition == condition }
         trials.add(Trial(condition, at, context))
         while (trials.size > 4) trials.removeAt(0)
     }
     fun end(at: Long) { trials.lastOrNull()?.let { if (it.ended == null) it.ended = at } }
+    /** A restored journal is historical evidence, not a new consent/condition.
+     * Do not silently label a new service instance with an old active trial.
+     * The last retained timestamp is an evidence boundary, not a user stop time. */
+    fun closeRestoredActive(): Boolean {
+        val trial = trials.lastOrNull()?.takeIf { it.ended == null } ?: return false
+        trial.ended = maxOf(trial.started, trial.rows.lastOrNull()?.substringBefore(" | ")?.toLongOrNull() ?: trial.started)
+        trial.endBoundary = "service-recreated-last-retained-event"
+        return true
+    }
     val activeCondition: String? get() = trials.lastOrNull()?.takeIf { it.ended == null }?.condition
     fun add(at: Long, category: String, detail: String, scope: String, snapshot: Boolean): Boolean {
         val trial = trials.lastOrNull()?.takeIf { it.ended == null } ?: return false
@@ -62,13 +72,15 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         if (category == "link-user-observation" && detail.startsWith("event=test-")) trial.last.clear()
         val value = ("$scope $detail").replace('\n', ' ').replace('\r', ' ').take(500)
         if (snapshot && trial.last[category] == value) return false
+        // READY caption writes repeatedly toggle written=true/false. Preserve the
+        // first positive write and real state transitions, not every pending tick.
+        // Feature markers clear this cache so an explicit new test gets evidence.
+        if (snapshot && category == "display" && "phase=READY" in value && "written=false" in value &&
+            trial.last[category] == value.replace("written=false", "written=true")) return false
         if (snapshot) trial.last[category] = value
         if (trial.rows.size >= 180) {
             val candidates = 60 until trial.rows.size
-            val remove = candidates.firstOrNull { rowPriority(trial.rows[it]) == 0 }
-                ?: candidates.firstOrNull { rowPriority(trial.rows[it]) == 1 }
-                ?: candidates.firstOrNull { rowPriority(trial.rows[it]) == 2 }
-                ?: 60
+            val remove = candidates.minByOrNull { rowPriority(trial.rows[it]) } ?: 60
             val incoming = "$at | $category | $value"
             if (rowPriority(incoming) < rowPriority(trial.rows[remove])) { trial.omitted++; return true }
             trial.rows.removeAt(remove); trial.omitted++
@@ -79,11 +91,12 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
     fun json(): JSONArray = JSONArray().also { array -> trials.forEach { trial ->
         array.put(JSONObject().put("condition", trial.condition).put("started", trial.started)
             .put("context", trial.context).put("ended", trial.ended ?: 0L)
-            .put("omitted", trial.omitted).put("rows", JSONArray(trial.rows)))
+            .put("omitted", trial.omitted).put("endBoundary", trial.endBoundary ?: "").put("rows", JSONArray(trial.rows)))
     } }
     fun export(): String = if (trials.isEmpty()) "No labelled trial. Select a condition before connecting." else
         trials.joinToString("\n\n") { trial ->
-            "condition=${trial.condition} userReported=true started=${trial.started} ended=${trial.ended ?: "active"} omitted=${trial.omitted} ${trial.context}\n" +
+            "condition=${trial.condition} userReported=true started=${trial.started} ended=${trial.ended ?: "active"} omitted=${trial.omitted} ${trial.context}" +
+                (trial.endBoundary?.let { " endBoundary=$it" } ?: "") + "\n" +
                 summarize(trial) + "\n" + trial.rows.joinToString("\n")
         }
     /** Classify only the observed boundary within explicitly marked windows.
@@ -108,7 +121,8 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
                 val window = trial.rows.subList(start + 1, index)
                 val scope = scopePattern.find(first)?.value
                 val changed = scope == null || scope != scopePattern.find(row)?.value ||
-                    window.any { " | link-phase | " in it && "to=FULL" !in it }
+                    window.any { (" | link-phase | " in it && "to=FULL" !in it) ||
+                        scopePattern.find(it)?.value?.let { observed -> observed != scope } == true }
                 val ingress = window.any { " | wire-0x$protocol | " in it && " type=1 " in it }
                 val gate = window.lastOrNull { " | native-gate | " in it && "protocol=0x$protocol " in it }
                     ?.substringAfter("blockedAt=")?.substringBefore(' ')
@@ -135,41 +149,61 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         if (start >= 0) summaries.add("feature=${marker(trial.rows[start])} result=missing")
         return "[Observed boundaries, not root-cause verdicts]\n" + summaries.takeLast(20).joinToString("\n").ifEmpty { "No completed feature observation." }
     }
-    // Prefer actual user observations, transport failures, feature entry,
-    // gate decisions and result boundaries over repeating state/voice writes.
-    private fun rowPriority(row: String): Int {
-        val category = row.substringAfter(" | ").substringBefore(" | ")
-        return when {
-            category == "link-user-observation" -> 3
-            category in setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase", "native-gate", "hint-result", "voice-delivery") ||
-                category == "link-spp" && ("event=failure" in row || "event=connect-success" in row) ||
-                category == "link-decoder" && "event=issue" in row ||
-                category.startsWith("wire-0x") && " type=1 " in row -> 2
-            category.startsWith("native-menu-") || category == "caption-latency" ||
-                category == "navigation-reply" || category == "wire-parse" -> 1
-            else -> 0
-        }
-    }
     fun clear() { trials.clear() }
     companion object {
+        private fun rowPriority(row: String): Int {
+            val category = row.substringAfter(" | ").substringBefore(" | ")
+            return when {
+                category == "link-user-observation" -> 3
+                category in setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase", "native-gate",
+                    "hint-result", "voice-delivery") ||
+                    category == "link-spp" && ("event=failure" in row || "event=connect-success" in row) ||
+                    category == "link-decoder" && "event=issue" in row ||
+                    category.startsWith("wire-0x") && " type=1 " in row -> 2
+                category.startsWith("native-menu-") || category in setOf("caption-latency", "navigation-reply", "wire-parse") -> 1
+                else -> 0
+            }
+        }
         fun relevant(category: String): Boolean = category.startsWith("link-") ||
             category.startsWith("native-menu-") || category.startsWith("wire-") ||
             category in setOf("service", "firmware", "connection", "host-capability", "display-wire",
-                "voice-wire", "request-wire", "native-gate", "audio", "caption", "caption-latency", "hint-result", "voice-delivery", "display",
+                "voice-wire", "request-wire", "native-gate", "audio", "caption", "caption-latency", "voice-delivery", "hint-result", "display",
                 "navigation-reply", "navigation-schema", "navigation-wire", "navigation", "navigation-setup")
     }
 }
 
 internal class DiagnosticTrace(context: Context) {
     private val prefs = context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE)
-    private val timeline = DiagnosticTimeline(runCatching {
-        val saved = JSONArray(prefs.getString("events", "[]"))
-        (maxOf(0, saved.length() - 400) until saved.length()).map { saved.getString(it) }
-    }.getOrDefault(emptyList()))
-    private val trials = LinkTrialJournal(runCatching { JSONArray(prefs.getString("link-trials", "[]")) }.getOrDefault(JSONArray()))
+    private val restored = loadSnapshot(prefs.all)
+    private val timeline = restored.timeline
+    private val trials = restored.trials
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var pending = false
     private val write = Runnable { pending = false; save() }
+    // Only the actual service lifecycle owner closes a previous active trial.
+    fun onServiceStarted() { if (trials.closeRestoredActive()) save() }
+
+    /** Persisted-report readers receive immutable text, never a journal writer
+     * or a Handler. Both sections come from one preferences snapshot. */
+    data class PersistedReport(val timeline: String, val linkTrials: String)
+    private data class Snapshot(val timeline: DiagnosticTimeline, val trials: LinkTrialJournal)
+    companion object {
+        private fun loadSnapshot(values: Map<String, *>): Snapshot {
+            val timeline = DiagnosticTimeline(runCatching {
+                val saved = JSONArray(values["events"] as? String ?: "[]")
+                (maxOf(0, saved.length() - 400) until saved.length()).map { saved.getString(it) }
+            }.getOrDefault(emptyList()))
+            val trials = LinkTrialJournal(runCatching {
+                JSONArray(values["link-trials"] as? String ?: "[]")
+            }.getOrDefault(JSONArray()))
+            return Snapshot(timeline, trials)
+        }
+
+        fun readPersisted(context: Context): PersistedReport {
+            val snapshot = loadSnapshot(context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE).all)
+            return PersistedReport(snapshot.timeline.entries().joinToString("\n"), snapshot.trials.export())
+        }
+    }
     private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString())
         .putString("link-trials", trials.json().toString()).apply() }
     // Coalesce bursts of state changes into one private metadata write.

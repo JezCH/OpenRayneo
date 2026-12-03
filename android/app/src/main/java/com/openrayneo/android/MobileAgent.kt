@@ -10,7 +10,7 @@ import org.json.JSONObject
 /** The companion exposes tools and facts; the phone's external Agent owns all response semantics. */
 internal class MobileAgent(private val settings: AppSettings, private val repository: ConversationRepository,
     private val continuity: ChatContinuity,
-    private val ordinaryContext: (String) -> (() -> JSONObject?)?,
+    private val ordinaryContext: (String) -> OrdinaryContextPolicy.Turn<JSONObject>?,
     private val restored: (String, String, JSONObject) -> Unit, private val changed: () -> Unit,
     private val tool: SelectedToolExecutor,
     private val finalAnswer: (String, String) -> Unit) {
@@ -25,12 +25,15 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     var answer = ""; private set
     var question = ""; private set
     var ephemeral = false; private set
+    var memoryAttachmentTrace: MemoryAttachmentTrace? = null; private set
     val harness = DshRelay(main, repository, restored, settings::read, tool) { message -> if (running) { status = message; changed() } }
-    fun submit(text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = true, references: JSONObject? = null) {
+    fun submit(text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = true, references: JSONObject? = null,
+        memoryAllowed: (() -> Boolean)? = null) {
         check(!running) { "답변을 기다리거나 먼저 중지하세요" }
         // Restricted requests must not enter a durable tool-executing session.
         check(retainHistory || !allowTools) { "기록 없는 작업 실행은 지원하지 않습니다. 질문 전용을 사용하세요" }
-        check(references == null || (!allowTools && !retainHistory)) { "기억 첨부는 질문 전용 요청에서만 지원합니다" }
+        check(references == null || (!allowTools && !retainHistory && memoryAllowed != null)) { "기억 첨부는 현재 동의가 있는 질문 전용 요청에서만 지원합니다" }
+        check(memoryAllowed == null || memoryAllowed()) { "기억 전송 동의 또는 원본 상태가 변경되었습니다" }
         val directTools = allowTools && retainHistory && !AiModelSelection.legacy(settings.read())
         val ordinaryChat = (!allowTools || directTools) && retainHistory
         val continuityTicket = if (ordinaryChat) continuity.ticket(text) else null
@@ -39,7 +42,18 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
             if (directTools) "실제 도구 결과만 실행 근거로 사용하세요." else "도구 호출이나 외부 작업을 실행하지 마세요. 실제 실행을 했다고 주장하지 마세요.") +
             if (auto != null) "\n" + OrdinaryContextPolicy.INSTRUCTION else "" else ""
         val policy = KoreanLanguage.withAnswerPolicy(listOf(context, instruction).filter { it.isNotBlank() }.joinToString("\n"), settings.read().optString("answerLanguage"))
+        // Snapshot the exact bounded payload, not the search candidates or an
+        // inferred citation in the answer. Keep no additional source text.
+        val trace = references?.let { payload ->
+            val items = payload.getJSONArray("items")
+            MemoryAttachmentTrace((0 until items.length()).map { index ->
+                val item = items.getJSONObject(index)
+                MemoryAttachmentTrace.Source(item.getString("recordId"), item.getInt("recordRevision"),
+                    item.getString("segmentId"), item.getLong("from"))
+            }, payload.optJSONObject("userProfile")?.length() ?: 0, AiModelSelection.label(settings.read()))
+        }
         val session = ++generation
+        memoryAttachmentTrace = trace
         question = text; answer = ""; running = true; ephemeral = !retainHistory
         status = if (directTools) "AI 응답 및 필요한 도구 확인 중…" else if (allowTools) "외부 Agent 작업 수신 대기 중…" else "질문 전용 AI 응답 대기 중…"; changed()
         val kind = if (allowTools && !directTools) "task" else "hint"
@@ -51,19 +65,27 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         }
         try { requestId = harness.submit(text, policy, kind = kind, input = input,
             hintLifetimeMs = if (kind == "task") 0L else if (ordinaryChat) CHAT_TIMEOUT_MS else ProactiveHintPolicy.MAX_AGE_MS,
-            automaticContext = auto, toolPermission = if (directTools) ({ session == generation && running }) else null) { result ->
+            automaticContext = auto, toolPermission = if (directTools) ({ session == generation && running }) else null,
+            memoryAllowed = memoryAllowed) { result ->
             if (session == generation) {
                 requestId = null; running = false
                 result.fold({ reply ->
                     if ((reply.isBlank() || reply.trim() == "[PASS]") && !allowTools) { status = "AI가 답변을 반환하지 않았습니다"; changed(); finalAnswer(text, ""); return@fold }
-                    if (ordinaryChat && input?.optBoolean("directUsedTools") != true) {
+                    val memoryIncluded = auto?.mayIncludeMemory == true
+                    if (ChatContinuity.reusable(ordinaryChat, input?.optBoolean("directUsedTools") == true, memoryIncluded)) {
                         continuity.remember(continuityTicket, "phone", text, reply)
                         if (!continuity.state.enabled) {
                             chatHistory.add(text.take(1000) to reply.take(1800))
                             while (chatHistory.size > 4) chatHistory.removeAt(0)
                         }
                     }
-                    answer = reply; status = if (allowTools && !directTools) "외부 Agent 작업 응답 완료" else "AI 답변 완료"; changed(); finalAnswer(text, reply)
+                    answer = reply
+                    status = when {
+                        memoryIncluded -> "AI 답변 완료 · 자동 기억 첨부 답변은 다음 대화 맥락에 저장하지 않음"
+                        allowTools && !directTools -> "외부 Agent 작업 응답 완료"
+                        else -> "AI 답변 완료"
+                    }
+                    changed(); finalAnswer(text, reply)
                 },
                     { error -> status = error.message?.take(180) ?: "AI 요청을 완료하지 못했습니다. 연결 상태와 서비스 설정을 확인하세요"; changed(); finalAnswer(text, "") })
             }
@@ -73,6 +95,6 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     }
     fun cancel() { generation++; requestId?.let(harness::cancelRequest); requestId = null; running = false; status = "중지됨. 이미 실행된 작업은 유지됨"; changed() }
     fun resetChatHistory() { chatHistory.clear() }
-    fun clear() { cancel(); resetChatHistory(); question = ""; answer = ""; changed() }
-    fun close() { generation++; harness.closeDirect(); chatHistory.clear(); running = false }
+    fun clear() { cancel(); resetChatHistory(); question = ""; answer = ""; memoryAttachmentTrace = null; changed() }
+    fun close() { generation++; harness.closeDirect(); chatHistory.clear(); running = false; memoryAttachmentTrace = null }
 }

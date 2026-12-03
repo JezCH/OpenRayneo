@@ -5,6 +5,8 @@ package com.openrayneo.android
 internal enum class NativeRecorderState {
     UNKNOWN, RECORDING, PAUSED, IDLE;
     val occupied get() = this == RECORDING || this == PAUSED
+    /** A device report is the only evidence for this state; UNKNOWN is not "free". */
+    val confirmed get() = this != UNKNOWN
     val label get() = when (this) {
         UNKNOWN -> "상태 미확인"
         RECORDING -> "안경 자체 녹음 중"

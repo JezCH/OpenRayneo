@@ -4,7 +4,14 @@ package com.openrayneo.android
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -17,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -106,7 +114,7 @@ internal fun OnboardingScreen(
                         Text(if (model.state.conversation.modelReady) "음성 인식 준비됨" else "음성 인식 설정 필요", style = MaterialTheme.typography.titleMedium)
                         Note("한국어·다국어 음성 모델이 내장되어 별도 다운로드가 필요하지 않습니다. 처음 사용할 때 앱이 준비합니다.")
                         if (!model.state.conversation.modelReady)
-                            ToolOutlinedButton(onClick = { configure("voice-settings") }, modifier = Modifier.fillMaxWidth()) { Text("음성 상태 확인") }
+                            ToolOutlinedButton(onClick = { configure("voice-asr") }, modifier = Modifier.fillMaxWidth()) { Text("음성 상태 확인") }
                         Note("원본 음성 보존 및 AI 전송 범위는 음성·기억 설정에서 확인할 수 있습니다.")
                     }
                 }
@@ -247,8 +255,9 @@ internal fun SettingsScreen(
     replay: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (AppUpdate.supported) SettingsGroup {
             SettingsRow("앱 업데이트", model.updateCheck.summary, Icons.Outlined.Settings) { open("app-update") }
@@ -319,13 +328,17 @@ internal fun SettingsScreen(
         }
         SectionLabel("화면 모드")
         OpticalPanel {
-            listOf("system" to "시스템 설정 따르기", "light" to "라이트", "dark" to "다크").forEach { (key, title) ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(
-                        selected = model.appearance == key,
-                        onClick = { model.changeAppearance(key) },
-                    )
-                    TextButton(onClick = { model.changeAppearance(key) }) { Text(title) }
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                listOf("system" to "시스템 설정 따르기", "light" to "라이트", "dark" to "다크").forEach { (key, title) ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(selected = model.appearance == key,
+                            role = Role.RadioButton, onClick = { model.changeAppearance(key) })
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        RadioButton(selected = model.appearance == key, onClick = null)
+                        Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -344,8 +357,8 @@ internal fun SettingsScreen(
 private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(content = content)
@@ -354,14 +367,32 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 private fun SettingsRow(title: String, summary: String, icon: ImageVector, click: () -> Unit) {
-    ListItem(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = click),
-        headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) },
-        supportingContent = { Text(summary) },
-        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-        trailingContent = { Icon(Icons.Outlined.ChevronRight, null) },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    )
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val frame = if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier
+    // One aligned reading plane; the whole row remains an action.
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(OpticalControlShape)
+            .background(if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
+            .then(frame)
+            .clickable(interactionSource = interaction, indication = androidx.compose.foundation.LocalIndication.current,
+                role = Role.Button, onClick = click)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = colors.primary, modifier = Modifier.size(23.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Text(summary, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        }
+        Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+    }
+    HorizontalDivider(Modifier.padding(start = 56.dp, end = 12.dp), color = colors.outlineVariant)
 }
 
 @Composable
@@ -584,13 +615,13 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                 Text(if (activeTrial != null) "시험 진행 중 · 아래에서 종료" else if (showTrials) "연결 비교 시험 접기" else "연결 비교 시험 열기")
             }
             if (s.available && (showTrials || activeTrial != null)) {
-                Note("진행 중인 시험: " + when (activeTrial) { "official-only" -> "A 공식 앱만"; "own-only" -> "B 공식 등록 유지 · 자체 앱만"; "coexistence-observed" -> "C 두 앱 연결 관찰"; "reset-own-only" -> "D 공장 초기화 후 자체 앱만"; else -> "없음" })
-                Note("B는 공식 앱 강제 중지 후 기존 등록을 유지한 상태입니다. D는 이미 초기화된 기기에만 사용하세요. 시험 버튼은 연결·등록·초기화 상태를 변경하지 않습니다. 시험 시작은 한 번만 누르고, 순정 기능 실행 전 항목과 실행 후 결과를 기록하세요.")
+                Note("진행 중인 시험: " + when (activeTrial) { "official-only" -> "A 공식 앱만"; "own-only" -> "B 공식 등록 유지 · 자체 앱만"; "coexistence-observed" -> "C 두 앱 연결 관찰"; "reset-own-only" -> "D 이미 초기화된 안경 · 자체 앱만"; else -> "없음" })
+                Note("B는 공식 등록을 유지한 상태의 자체 앱 연결, D는 이미 초기화된 안경의 자체 앱 연결을 기록합니다. 이 버튼들은 관찰 조건을 기록할 뿐 연결·등록·초기화를 변경하지 않습니다. 순정 기능 실행 전 항목, 실행 후 실제 안경 결과를 기록하고 시험을 종료하세요.")
                 listOf(
                     "official-only" to "시험 A 시작: 공식 앱만",
                     "own-only" to "시험 B 시작: 공식 등록 유지 · 자체 앱만",
                     "coexistence-observed" to "시험 C 시작: 두 앱 연결 관찰",
-                    "reset-own-only" to "시험 D 시작: 이미 공장 초기화된 안경 (초기화 실행 안 함)",
+                    "reset-own-only" to "시험 D 시작: 이미 초기화된 안경 (초기화 실행 안 함)",
                     "test-caption" to "시험 항목: 순정 자막",
                     "test-hint" to "시험 항목: 순정 AI 힌트",
                     "test-wake" to "시험 항목: 기본 음성 호출",
@@ -611,7 +642,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                     .setPrimaryClip(ClipData.newPlainText("연결 진단", if (s.available)
                         model.service().linkDiagnosticReport() else model.diagnosticReport(false, false)))
                 model.notice = "연결 진단 복사됨"
-            }) { Text("A/B 연결 진단 전체 복사") }
+            }) { Text("A/B/C/D 연결 진단 전체 복사") }
         }
         ContentCard {
             Text("통신 세부 정보", style = MaterialTheme.typography.titleMedium)

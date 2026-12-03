@@ -41,6 +41,58 @@ internal object SystemStatusPolicy {
         !configured -> Status(Phase.BLOCKED, "설정 필요")
         else -> Status(Phase.READY, "설정됨 · 응답 미확인")
     }
+    /** Playback evidence is cumulative within the current capture, not a live VU
+     * meter or evidence that ASR/HUD has produced output. Keep the session visible
+     * in working filters even while it is silent. */
+    enum class PlaybackObservation(val status: Status) {
+        STARTING(Status(Phase.BUSY, "재생음 시작 중")),
+        STOPPING(Status(Phase.BUSY, "재생음 종료 중")),
+        WAITING(Status(Phase.BUSY, "재생음 수신 대기")),
+        SILENT(Status(Phase.BUSY, "재생음 PCM 수신 · 무음")),
+        DETECTED(Status(Phase.ACTIVE, "재생음 감지 이력 있음")),
+    }
+    fun playback(phase: String, samples: Long, heardNonzero: Boolean): PlaybackObservation = when {
+        phase == "STOPPING" -> PlaybackObservation.STOPPING
+        phase == "STARTING" -> PlaybackObservation.STARTING
+        heardNonzero -> PlaybackObservation.DETECTED
+        samples > 0 -> PlaybackObservation.SILENT
+        else -> PlaybackObservation.WAITING
+    }
+    // Reuse the existing five seconds of 16 kHz PCM threshold. This is a
+    // troubleshooting cue, not a timeout or proof that capture is broken.
+    fun playbackNeedsCheck(observation: PlaybackObservation, samples: Long): Boolean =
+        observation == PlaybackObservation.SILENT && samples >= 80_000
+
+    /** A single next destination for the Home recording/hint entries. The
+     * service still owns execution guards; this function only routes the user. */
+    enum class HomeEntryKind { CONNECT, CONNECTION, WORKSPACE, SPEECH, AI, CONSENT }
+    data class HomeEntry(val kind: HomeEntryKind, val route: String? = null)
+    fun homeEntry(linked: Boolean, connecting: Boolean, conflict: String?,
+                  speechReady: Boolean, hint: Boolean, aiReady: Boolean, aiRoute: String): HomeEntry = when {
+        !linked -> HomeEntry(if (connecting) HomeEntryKind.CONNECTION else HomeEntryKind.CONNECT)
+        conflict != null -> HomeEntry(HomeEntryKind.WORKSPACE, conflict)
+        !speechReady -> HomeEntry(HomeEntryKind.SPEECH, "voice-asr")
+        hint && !aiReady -> HomeEntry(HomeEntryKind.AI, aiRoute)
+        else -> HomeEntry(HomeEntryKind.CONSENT)
+    }
+
+    /** A11: what the last open of the encrypted record archive had to set aside or retry. */
+    fun archive(recovery: ConversationRecovery): Status = when {
+        recovery.keyUnavailable -> Status(Phase.ERROR, "키 불일치 · 파일 보존")
+        recovery.quarantined.isNotEmpty() -> Status(Phase.BLOCKED, "손상 " + recovery.quarantined.size + "개 격리")
+        recovery.recovered.isNotEmpty() -> Status(Phase.WAITING, "이전 저장본 " + recovery.recovered.size + "개 복구")
+        recovery.unreadable.isNotEmpty() -> Status(Phase.WAITING, "읽기 재시도 " + recovery.unreadable.size + "개")
+        else -> Status(Phase.READY, "정상")
+    }
+    /** A11 for the Agent outbox: the same one damaged file, on the queue side. */
+    fun outbox(recovery: RelayOutboxRecovery): Status = when {
+        recovery.keyUnavailable -> Status(Phase.ERROR, "키 불일치 · 파일 보존")
+        recovery.quarantined.isNotEmpty() -> Status(Phase.BLOCKED, "손상 " + recovery.quarantined.size + "개 격리")
+        recovery.recovered -> Status(Phase.WAITING, "이전 저장본 복구")
+        recovery.unreadable -> Status(Phase.WAITING, "읽기 재시도")
+        recovery.skippedRows > 0 -> Status(Phase.WAITING, "읽지 못한 작업 " + recovery.skippedRows + "건 보관")
+        else -> Status(Phase.READY, "정상")
+    }
     fun activity(active: Boolean, allowed: Boolean = active): Status =
         if (active) Status(Phase.ACTIVE, "작동 중") else if (allowed) Status(Phase.READY, "켜짐") else Status(Phase.OFF, "꺼짐")
 }
