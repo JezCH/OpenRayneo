@@ -223,9 +223,15 @@ internal fun OpticalQuickPair(first: @Composable (Modifier) -> Unit, second: @Co
 
 @Composable
 internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector, modifier: Modifier, click: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
     Surface(onClick = click, modifier = modifier.heightIn(min = 64.dp),
-        shape = OpticalControlShape, color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+        shape = OpticalControlShape,
+        color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
+        border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline),
+        interactionSource = interaction) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // Action surfaces have a stronger, identifiable boundary; the
@@ -325,9 +331,16 @@ internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalC
 @Composable
 internal fun OpticalRecoveryLink(title: String, detail: String, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-        .clickable(role = Role.Button, onClick = onClick),
-        color = colors.background, contentColor = colors.onSurface) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = OpticalControlShape
+    Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
+        .clickable(interactionSource = interaction, indication = LocalIndication.current,
+            role = Role.Button, onClick = onClick),
+        shape = shape, color = if (pressed) colors.surfaceContainerHigh else colors.background,
+        contentColor = colors.onSurface,
+        border = if (focused) BorderStroke(2.dp, colors.primary) else null) {
         Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.width(2.dp).fillMaxHeight().background(colors.error))
