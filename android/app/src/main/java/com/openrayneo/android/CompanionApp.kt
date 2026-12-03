@@ -555,15 +555,15 @@ private fun NavigationScreen(
     var diagnosticsExpanded by rememberSaveable { mutableStateOf(false) }
     // Route forms stay composed while scrolling. Leaving the screen retains the
     // original GPS preview cleanup; scrolling to another section does not.
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(20.dp),
+    Column(Modifier.fillMaxSize().imePadding()) {
+      Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        OpticalPanel {
-            Text("길 안내", style = MaterialTheme.typography.headlineSmall)
-            Note("원하는 안내 방식을 선택하세요. 설정과 시험은 아래에서 별도로 관리합니다.")
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("안내 방식", style = MaterialTheme.typography.titleMedium)
+            Note("방향·거리 알림 연동, 계산 경로, 저장 코스는 서로 다른 기능입니다.")
             if (nav.enabled || s.navigationSwitchPending) {
-                Note("네이버 안내 · " + s.navigationStatus)
-                if (nav.enabled) ToolOutlinedButton(onClick = { model.attempt { model.service().stopNavigation() } },
-                    modifier = Modifier.fillMaxWidth()) { Text("안경 안내 중지") }
+                OpticalStateLine("네이버 안내 · " + s.navigationStatus,
+                    if (s.navigationSwitchPending || instruction == null) OpticalStatusTone.WAITING else OpticalStatusTone.ACTIVE)
             }
             if (s.nativeStartTestPending) {
                 Note(s.nativeStartTestStatus.ifBlank { "순정 내비 요청 처리 중" })
@@ -573,9 +573,9 @@ private fun NavigationScreen(
             if (model.offlineTracking) ToolOutlinedButton(onClick = { model.stopOfflineTracking() },
                 modifier = Modifier.fillMaxWidth()) { Text("휴대폰 위치 갱신 종료") }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ToolOutlinedButton(onClick = { scope.launch { naverSection.bringIntoView() } }) { Text("네이버지도 안내") }
-                ToolOutlinedButton(onClick = { scope.launch { kakaoSection.bringIntoView() } }) { Text("카카오 도보") }
-                ToolOutlinedButton(onClick = { scope.launch { courseSection.bringIntoView() } }) { Text("GPX · 오프라인 경로") }
+                ToolOutlinedButton(onClick = { scope.launch { naverSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("네이버지도 안내") }
+                ToolOutlinedButton(onClick = { scope.launch { kakaoSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("카카오 도보") }
+                ToolOutlinedButton(onClick = { scope.launch { courseSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("GPX · 오프라인 경로") }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { setupExpanded = true; scope.launch { setupSection.bringIntoView() } }) { Text("목적지·공급자 설정") }
@@ -587,15 +587,19 @@ private fun NavigationScreen(
             OpticalPanel {
                 Text("네이버지도 실시간 안내", style = MaterialTheme.typography.titleMedium)
                 if (instruction != null) {
-                    Text(
-                        "${instruction.direction} · ${instruction.meters} m",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
+                    OpticalStateLine("최신 방향·거리 알림 확인", OpticalStatusTone.READY)
+                    Text(instruction.direction, style = MaterialTheme.typography.headlineSmall)
+                    Text("${instruction.meters} m", style = MaterialTheme.typography.headlineMedium)
                     Note(entry!!.title)
-                } else Note(s.navigationStatus)
+                } else {
+                    OpticalStateLine(if (nav.enabled) "유효한 안내 갱신 대기" else "안내 시작 전",
+                        if (nav.enabled) OpticalStatusTone.WAITING else OpticalStatusTone.NEUTRAL)
+                    Note(s.navigationStatus)
+                    if (nav.enabled) Note("현재 방향·거리는 표시하지 않습니다. 휴대폰 지도 앱을 확인하세요.")
+                }
                 val frame = nav.frame
                 if (
-                    frame != null &&
+                    instruction != null && frame != null &&
                         (s.glasses.session?.mode != PageMode.NAVIGATION ||
                             s.glasses.session?.writtenContent?.text != frame)
                 ) {
@@ -603,19 +607,17 @@ private fun NavigationScreen(
                 }
                 Note("네이버지도에서 확인된 방향과 거리만 안경으로 보냅니다. 순정 지도 화면과는 별도 기능입니다.")
             }
+            if (nav.enabled) {
+                SectionLabel("안경 화면")
+                GlassesOutputPreview(s.glasses)
+            }
             ContentCard {
                 Text(
                     if (nav.enabled) "네이버지도 안내 연동" else "네이버지도 연결",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 if (nav.enabled) {
-                    ToolOutlinedButton(
-                        onClick = { model.attempt { model.service().stopNavigation() } },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("안경 추종 중지")
-                    }
-                    Note("안경 안내만 종료하며 네이버지도의 길 안내는 계속됩니다. 기본 호출 후 '안경 알림 안내 종료해 줘'라고 요청할 수 있습니다. 음성 전환은 안경 펌웨어에서 실제 검증이 필요합니다.")
+                    Note("하단 중지 버튼은 안경 안내만 종료하며 네이버지도의 길 안내는 계속됩니다. 기본 호출 후 '안경 알림 안내 종료해 줘'라고 요청할 수 있습니다. 음성 전환은 안경 펌웨어에서 실제 검증이 필요합니다.")
                 }
                 Note(s.notificationReadStatus)
                 if (model.notificationAllowed && (!s.notificationConnected || s.notificationReadPhase == NotificationReadPhase.FAILED)) {
@@ -705,8 +707,10 @@ private fun NavigationScreen(
             SectionLabel("저장 경로 및 오프라인 계산")
             NaverWalkingCourseSettings(model)
         }
-        SectionLabel("안경 화면")
-        GlassesOutputPreview(s.glasses)
+        if (!nav.enabled) {
+            SectionLabel("안경 화면")
+            GlassesOutputPreview(s.glasses)
+        }
         ToolOutlinedButton(onClick = { setupExpanded = !setupExpanded },
             modifier = Modifier.fillMaxWidth().bringIntoViewRequester(setupSection)) {
             Text(if (setupExpanded) "길 안내 설정 접기" else "길 안내 설정 · 집/회사·경로 공급자")
@@ -781,6 +785,17 @@ private fun NavigationScreen(
             Note("알림 권한과 추종 선택을 유지한 채 리스너를 다시 연결하고 현재 알림을 읽습니다.")
             Note("위의 안경 화면은 전송 결과에 따라서만 갱신되며 지도 앱 알림은 따로 표시됩니다. 종료되거나 연결이 끊기면 이전 화면을 현재 화면으로 간주하지 않습니다.")
         }
+      }
+      if (nav.enabled) Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+          Column(Modifier.fillMaxWidth()) {
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+              Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  ToolButton(onClick = { model.attempt { model.service().stopNavigation() } },
+                      modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("안경 안내 중지") }
+                  Note("휴대폰 지도 앱의 길 안내는 계속됩니다.")
+              }
+          }
+      }
     }
 }
 
