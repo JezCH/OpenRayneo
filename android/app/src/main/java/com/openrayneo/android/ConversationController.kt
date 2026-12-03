@@ -51,7 +51,12 @@ internal class ConversationController(private val context: Context, private val 
     private val writer = Handler(writerThread.looper)
     private val inference = Executors.newSingleThreadExecutor()
     private val queuedSamples = AtomicInteger()
-    val repository = ConversationRepository(context)
+    private companion object {
+        val controllerOrder = RecordControllerOrder()
+    }
+    val repository = ConversationRepository.shared(context)
+    private val ownership = controllerOrder.acquire()
+    private var startupReady = false // Worker-owned; recovery cannot overtake an earlier controller.
     val recordings = MeetingAudioStore(context)
     val modePolicy = VoiceModePolicy(context)
     @Volatile var state = ConversationState(people = repository.people, records = repository.records,
@@ -163,7 +168,8 @@ internal class ConversationController(private val context: Context, private val 
             if (!disposed) { scheduleDaySummaries(false); worker.postDelayed(this, 15_000) }
         }
     }
-    init { worker.post {
+    init { ownership.whenReady { worker.post {
+        if (disposed) return@post
         try {
             engine(1)
             var recoveryFailures = 0
@@ -190,10 +196,11 @@ internal class ConversationController(private val context: Context, private val 
                     recoveryFailures++
                 }
             }
-            publish(state.copy(modelReady = true, records = repository.records,
+            publish(state.copy(modelReady = true, records = repository.records, people = repository.people,
                 error = if (recoveryFailures > 0) "녹음 $recoveryFailures 건 복구 보류 · 원본 파일을 유지했습니다" else null)); worker.post(maintenance)
         } catch (error: Exception) { publish(state.copy(error = "음성 모델 로드 실패: ${error.message}")) }
-    } }
+        finally { startupReady = true }
+    } } }
     @Synchronized fun start(mode: ConversationMode, source: ConversationSource, target: VoicePerson? = null, wakeId: String? = null) {
         check(!disposed) { "기록 서비스가 종료되었습니다" }
         check(!state.running && !closing) { "먼저 현재 기록을 중지하세요" }; check(state.modelReady) { state.error ?: "음성 모델이 아직 준비되지 않음" }
@@ -231,7 +238,7 @@ internal class ConversationController(private val context: Context, private val 
             val persisted = persistActiveRecord()
             initializedGeneration = token
             if (!persisted) return@post
-            main.post { if (token == generation && state.running && !closing) {
+            main.post { if (!disposed && token == generation && state.running && !closing) {
                 if (only && deferredProcessing) fail(resourcePauseReason?.let { "기기 보호로 전사 시작 불가: $it" } ?: "기기 내장 전사를 시작할 수 없습니다", token)
                 else try { capture(source, true) } catch (error: Exception) { fail(error.message ?: "음성 수신 시작 실패", token) }
             } }
@@ -370,7 +377,7 @@ internal class ConversationController(private val context: Context, private val 
                     if (nativeBatchWake == wake) nativeBatchChange = nativePartialAt
                     drainAgent()
                 }
-                partial?.invoke(text, wake)
+                if (!disposed) partial?.invoke(text, wake)
             }
         } }, if (state.source != ConversationSource.NATIVE || wake == null) null else { speaking -> worker.post {
             if (token == generation && epoch == asrEpoch && state.running && wake == roundId &&
@@ -477,7 +484,7 @@ internal class ConversationController(private val context: Context, private val 
             if (saveRecord()) {
                 val token = generation; val source = state.source
                 added.forEach { segment ->
-                    if (!replaying) main.post { if (token == generation && state.running && !rawWriteFailed) transcript(segment, source) }
+                    if (!replaying) main.post { if (!disposed && token == generation && state.running && !rawWriteFailed) transcript(segment, source) }
                     if (source != ConversationSource.NATIVE || segment.roundId == roundId) pendingAgent += segment
                 }
             }
@@ -704,7 +711,13 @@ internal class ConversationController(private val context: Context, private val 
             if (!disposed) { if (continuation != null) continuation() else stopped() }
         }
     }
-    fun saveEnrollment(name: String, self: Boolean, contactUri: String? = null, confirmAllSamples: Boolean = false) { worker.post {
+    private fun postRecordEdit(action: () -> Unit) {
+        worker.post {
+            if (!disposed && startupReady) action()
+            else if (!disposed) report("이전 기록 마무리 후 다시 시도하세요")
+        }
+    }
+    fun saveEnrollment(name: String, self: Boolean, contactUri: String? = null, confirmAllSamples: Boolean = false) { postRecordEdit {
         check(state.running && state.mode == ConversationMode.ENROLL && !closing)
         engine(enrollmentChannel).flush(); val assessment = engine(enrollmentChannel).enrollment()
         check(assessment.ready || confirmAllSamples && assessment.confirmationVectors.isNotEmpty()) { assessment.message }
@@ -712,7 +725,7 @@ internal class ConversationController(private val context: Context, private val 
             contactUri = contactUri, samples = if (assessment.ready) assessment.vectors else assessment.confirmationVectors, unnamed = false)
         repository.savePerson(person); publish(state.copy(people = repository.people, status = "${person.name}의 목소리가 이 기기에 저장됨")); stop()
     } }
-    fun bind(recordId: String, speakerLabel: String, person: VoicePerson, rememberVoice: Boolean) { worker.post {
+    fun bind(recordId: String, speakerLabel: String, person: VoicePerson, rememberVoice: Boolean) { postRecordEdit {
         val old = record?.takeIf { it.id == recordId } ?: repository.records.first { it.id == recordId }
         repository.bindSpeakerVoice(old, speakerLabel, person, rememberVoice)
         val revised = old.copy(speakerPeople = old.speakerPeople + (speakerLabel to person.id))
@@ -720,25 +733,25 @@ internal class ConversationController(private val context: Context, private val 
         if (record?.id == recordId) { record = revised; manualSpeakers[speakerLabel] = person.id }
         applyCorrection(mapOf(recordId to old.segments.filter { it.speaker == speakerLabel }.map { it.id }.toSet()), person.id)
     } }
-    fun correctSpeaker(recordId: String, ids: Set<String>, personId: String?, person: VoicePerson? = null) { worker.post {
+    fun correctSpeaker(recordId: String, ids: Set<String>, personId: String?, person: VoicePerson? = null) { postRecordEdit {
         person?.let(repository::savePerson); applyCorrection(mapOf(recordId to ids), personId)
     } }
-    fun correctSpeakers(selection: Map<String, Set<String>>, personId: String?) { worker.post { applyCorrection(selection, personId) } }
+    fun correctSpeakers(selection: Map<String, Set<String>>, personId: String?) { postRecordEdit { applyCorrection(selection, personId) } }
     private fun applyCorrection(selection: Map<String, Set<String>>, personId: String?) {
         selection.forEach { (id, ids) -> repository.correctSpeaker(id, ids, personId) }
         record?.let { active -> record = repository.records.firstOrNull { it.id == active.id } ?: active }
         publish(state.copy(records = repository.records, people = repository.people, segments = record?.segments ?: state.segments, activeRecord = if (state.running) record else null))
     }
-    fun renamePerson(id: String, name: String) { worker.post {
+    fun renamePerson(id: String, name: String) { postRecordEdit {
         repository.savePerson(repository.people.first { it.id == id }.copy(name = name, unnamed = false))
         publish(state.copy(people = repository.people))
     } }
-    fun mergePeople(sourceIds: Set<String>, targetId: String, recordIds: Set<String>) { worker.post {
+    fun mergePeople(sourceIds: Set<String>, targetId: String, recordIds: Set<String>) { postRecordEdit {
         repository.mergePeople(sourceIds, targetId, recordIds)
         record?.let { active -> record = repository.records.firstOrNull { it.id == active.id } ?: active }
         publish(state.copy(records = repository.records, people = repository.people))
     } }
-    fun splitPerson(personId: String, newName: String, selection: Map<String, Set<String>>) { worker.post {
+    fun splitPerson(personId: String, newName: String, selection: Map<String, Set<String>>) { postRecordEdit {
         val person = repository.people.first { it.id == personId }
         // A split must learn only the selected historical voice samples.
         val vectors = selection.flatMap { (id, ids) ->
@@ -752,13 +765,13 @@ internal class ConversationController(private val context: Context, private val 
         val created = VoicePerson(name = newName, model = person.model, samples = vectors.takeLast(20))
         repository.savePerson(created); applyCorrection(selection, created.id)
     } }
-    fun correctMemory(recordId: String, memoryId: String, subject: String, text: String) { worker.post {
+    fun correctMemory(recordId: String, memoryId: String, subject: String, text: String) { postRecordEdit {
         repository.correctMemory(recordId, memoryId, subject, text); publish(state.copy(records = repository.records))
     } }
-    fun removeVoice(id: String) { worker.post { repository.removeVoice(id); publish(state.copy(people = repository.people)) } }
+    fun removeVoice(id: String) { postRecordEdit { repository.removeVoice(id); publish(state.copy(people = repository.people)) } }
     private fun day(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString()
     private fun summaryConfigured(config: JSONObject) = AiModelSelection.endpoint(config) != null
-    fun summarize(recordId: String) { worker.post { enqueueSummary(recordId, "manual") } }
+    fun summarize(recordId: String) { postRecordEdit { enqueueSummary(recordId, "manual") } }
     private fun scheduleDaySummaries(includeToday: Boolean) {
         val cfg = settings.read()
         if (!SummaryDispatchPolicy.allows("day_end", cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg)) return
@@ -843,7 +856,7 @@ internal class ConversationController(private val context: Context, private val 
     } }
     fun configurationChanged() { worker.post { nextBackfillAt = 0; if (!state.running) resumePending() } }
     private fun resumePending() {
-        if (disposed || state.running || closing || resourceConstraint() != null || System.currentTimeMillis() < nextBackfillAt || !SpeechRounds.ready(context, settings.read())) return
+        if (disposed || !state.modelReady || state.running || closing || resourceConstraint() != null || System.currentTimeMillis() < nextBackfillAt || !SpeechRounds.ready(context, settings.read())) return
         repository.records.filter { !it.transcriptOnly && it.processingPending && !it.audioPending && it.audioSamples > 0 }.minByOrNull { it.createdAt }?.let { retranscribe(it.id) }
     }
     /** Fresh per session or replay: only realtime two-channel records assume channel 1 is the wearer. */
@@ -887,7 +900,10 @@ internal class ConversationController(private val context: Context, private val 
         if (transcriptOnly) transcriptInterrupted = true
         publish(state.copy(error = message)); stop()
     }
-    private fun publish(next: ConversationState) { state = next; main.post(changed) }
+    private fun publish(next: ConversationState) {
+        state = next
+        if (!disposed) main.post { if (!disposed) changed() }
+    }
     @Synchronized fun close() {
         if (disposed) return
         disposed = true
@@ -902,10 +918,15 @@ internal class ConversationController(private val context: Context, private val 
         if (teardownDone) return
         teardownDone = true
         generation++
-        cancelASR(); tail?.close(); tail = null
-        engines.values.forEach { it.close() }; engines.clear()
-        summarizer.close(); inference.shutdownNow()
-        writerThread.quitSafely(); thread.quitSafely()
+        try {
+            cancelASR(); tail?.close(); tail = null
+            engines.values.forEach { it.close() }; engines.clear()
+            summarizer.close(); inference.shutdownNow()
+        } finally {
+            worker.removeCallbacksAndMessages(null)
+            writerThread.quitSafely(); thread.quitSafely()
+            ownership.release()
+        }
     }
 }
 
