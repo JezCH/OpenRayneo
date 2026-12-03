@@ -431,12 +431,13 @@ internal class CompanionContent(private val context: Context, private val reques
             state = state.copy(busy = false, notice = message, weatherStatus = message)
             changed()
         }
-        fun sendFinal(prepared: PreparedWeather, sentHome: Result<Int>?, homePending: Boolean) {
+        fun sendFinal(prepared: PreparedWeather, sentHome: Result<Int>?, homePending: Boolean,
+                      preflightConfig: Result<JSONObject>? = null) {
             if (!active() || defer(homePending)) return
             requests.perform({
                 current()
                 sendPreparedWeather(prepared, id, revision, settings, allowCityAddition = !peerRequested,
-                    cityRequested = cities, sentHome = sentHome)
+                    cityRequested = cities, sentHome = sentHome, preflightConfig = preflightConfig)
             }, ::finish)
         }
         weatherWorker.execute {
@@ -459,7 +460,7 @@ internal class CompanionContent(private val context: Context, private val reques
                     if (defer(false)) return@perform
                     weatherWorker.execute {
                         val cards = prepareCities(selected, before.config, !peerRequested, ::current)
-                        weatherMain.post { sendFinal(PreparedWeather(null, cards), before.home, false) }
+                        weatherMain.post { sendFinal(PreparedWeather(null, cards), before.home, false, before.config) }
                     }
                 }
             }
@@ -491,7 +492,7 @@ internal class CompanionContent(private val context: Context, private val reques
         val cards = prepareCities(selected, config, true, ::current)
         current()
         return sendPreparedWeather(PreparedWeather(null, cards), id, revision, settings,
-            allowCityAddition = true, cityRequested = true, sentHome = home)
+            allowCityAddition = true, cityRequested = true, sentHome = home, preflightConfig = config)
     }
     private fun cityIDs(config: JSONObject): List<String> {
         val data = config.optJSONObject("widgets_data")
@@ -529,7 +530,7 @@ internal class CompanionContent(private val context: Context, private val reques
 
     private fun sendPreparedWeather(prepared: PreparedWeather, id: String, revision: Long, settings: Long,
                                     allowCityAddition: Boolean, cityRequested: Boolean,
-                                    sentHome: Result<Int>? = null): JSONObject {
+                                    sentHome: Result<Int>? = null, preflightConfig: Result<JSONObject>? = null): JSONObject {
         fun current() = checkWeatherSession(id, revision, settings)
         current()
         // Home is independent of Dashboard readback, including slow city forecasts.
@@ -537,7 +538,9 @@ internal class CompanionContent(private val context: Context, private val reques
         current()
         // A home-only response has no dependency on dashboard configuration.
         // A city update still requires a fresh snapshot to protect existing IDs.
-        val config = if (cityRequested) runCatching { dashboard() } else null
+        val config = if (!cityRequested) null
+            else if (prepared.cities?.isSuccess == true || preflightConfig == null) runCatching { dashboard() }
+            else preflightConfig // no possible city write: do not repeat a failed/empty preflight
         val configuredCount = config?.getOrNull()?.let { snapshot ->
             runCatching { cityIDs(snapshot).size }.getOrNull()
         }
