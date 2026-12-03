@@ -199,9 +199,22 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 if (!capture.busy) Note("음성 수신: " + s.glasses.audio.detail)
                 Note("입력이나 출력 방식을 바꾸려면 이 세션을 먼저 종료하세요.")
             } else {
-                Text(if (ambient) "주변 대화" else "휴대폰 재생음", style = MaterialTheme.typography.headlineSmall)
-                Note("선택 입력: " + if (ambient) "안경 마이크" else "유튜브·게임·영상·음악")
-                Note("선택 출력: " + selectedOutput)
+                Text(if (ambient) "주변 대화" else "휴대폰 재생음", style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.semantics { heading() })
+                OpticalQuickPair(
+                    first = { modifier -> CaptionSignal(
+                        title = "선택 입력",
+                        value = if (ambient) "안경 마이크" else "유튜브·게임·영상·음악",
+                        glyph = if (ambient) OpticalCommand.AMBIENT else OpticalCommand.VIDEO,
+                        modifier = modifier,
+                    ) },
+                    second = { modifier -> CaptionSignal(
+                        title = "선택 출력",
+                        value = selectedOutput,
+                        glyph = if (output == "translated") OpticalCommand.INTERPRET else OpticalCommand.CAPTION,
+                        modifier = modifier,
+                    ) },
+                )
                 Note(deviceConnectionStatus(s).label)
                 if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
                 if (capture.phase == MediaCapturePhase.ERROR) Text("최근 미디어 종료: " + capture.detail,
@@ -274,8 +287,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         Note(mt.detail + " · 생략 ${mt.skipped}문장 · 번역 지연 ${mt.lastMs ?: "대기"} ms")
                     }
         } }
-        if (!active) item { ContentCard {
-            SectionLabel("음성 입력")
+        if (!active) item(key = "caption-mode") { OpticalPanel {
+            Text("음성 입력", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() })
             Column(Modifier.selectableGroup()) {
                 listOf("ambient" to "주변 대화 · 안경 마이크", "media" to "휴대폰 재생음 · 영상·게임·음악").forEach { (key, label) ->
                     CaptionRadioRow(label, inputKey == key, editable) {
@@ -283,12 +297,20 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     }
                 }
             }
-            SectionLabel("자막 출력")
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("자막 출력", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() })
             Column(Modifier.selectableGroup()) {
                 (listOf("korean" to "한국어 자막 · 자동 번역", "original" to "원문 자막") + if (ambient) listOf("translated" to "한영 양방향 번역") else emptyList()).forEach { (key, label) ->
                     CaptionRadioRow(label, output == key, editable) { output = key }
                 }
             }
+        } }
+        if (!active) item(key = "caption-configuration") {
+          Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("인식 및 번역 설정", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() })
             if (!ambient) {
                 Note("오디오 권한: " + if (audioGranted) "허용됨" else "미허용")
                 Note("오디오 권한 허용만으로 자막은 시작되지 않습니다.")
@@ -381,8 +403,11 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
 
         } }
         if (!active) item(key = "caption-idle-preview") { GlassesOutputPreview(s.glasses) }
-        item { ContentCard {
-            Text("이용 조건", style = MaterialTheme.typography.titleMedium)
+        item(key = "caption-conditions") { Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("이용 조건", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() })
             Note("내장 자막과 번역은 음성·전사를 저장하거나 외부로 전송하지 않습니다. 주변 참여자의 동의와 장소 보안 규칙을 확인하세요.")
             Note("재생음은 선택한 방식의 사용자 승인 후에만 수집합니다. 통화·보호 콘텐츠·캡처 제한 앱은 지원하지 않을 수 있고, 화면 공유 방식은 종료 후 다시 승인해야 하며, Shizuku 방식은 서비스 및 권한이 계속 유효한지 확인합니다.")
             Note("내장 번역: Mozilla Translations / Bergamot 및 공개 Android 구현 기반, 모델 MPL-2.0. 자동 한국어 모드의 번역 오류는 상태에 표시합니다.")
@@ -425,6 +450,22 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             confirmButton = { TextButton(onClick = { confirm = null; prepareAndBegin(item) },
                 enabled = !active && linked && problem == null && item == request) { Text("동의하고 시작") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("취소") } })
+    }
+}
+
+/** Draft signal path only; no signal or output is asserted to be live. */
+@Composable
+private fun CaptionSignal(title: String, value: String, glyph: OpticalCommand, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(modifier.clip(OpticalControlShape).background(colors.surfaceContainerHigh)
+        .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OpticalCommandGlyph(glyph, colors.primary, Modifier.size(24.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.titleSmall)
+        }
     }
 }
 
