@@ -62,6 +62,7 @@ internal object OfflineWalkingRoute {
      * at 30 seconds. No returned error string/coordinates are written to logs. */
     fun calculate(context: Context, start: NaverWalkingCourse.Point,
                   end: NaverWalkingCourse.Point): Route {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
         require(meters(start,end) in 10.0..50_000.0) { "출발점과 도착점은 10m~50km 범위로 선택하세요." }
         val ready = CountDownLatch(1)
         val remote = java.util.concurrent.atomic.AtomicReference<IBRouterService?>()
@@ -86,6 +87,7 @@ internal object OfflineWalkingRoute {
                 putString("trackFormat", "json"); putString("timode", "2")
                 putString("maxRunningTime", NativeRoutePreparationTiming.BROUTER_SECONDS.toString())
             }
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val raw = service.getTrackFromParams(input)
             check(raw != null && raw.length in 1..1_048_576 && raw.trimStart().startsWith("{")) {
                 "BRouter 경로 계산 실패 · 지역 데이터 및 도보 프로필을 확인하세요."
