@@ -37,13 +37,16 @@ internal class BridgeService : Service() {
     fun diagnosticUiFailure(error: Exception) = diagnosticFailure("UI", error)
     // User observations are labels, not verified device state. No free-text payload.
     fun markLinkDiagnostic(observation: String) {
-        val conditions = setOf("official-only", "own-only", "coexistence-observed")
+        val conditions = setOf("official-only", "own-only", "coexistence-observed", "reset-own-only")
         val observations = setOf("test-caption", "test-hint", "test-wake", "test-nav", "official-app-required-on-hud",
             "native-feature-worked-on-hud", "native-feature-no-result", "trial-end")
         if (observation !in conditions && observation !in observations) return
         check(::diagnosticTrace.isInitialized && initialized && !destroyed) { "연결 진단 준비 중입니다" }
-        if (observation in conditions) diagnosticTrace.beginLinkTrial(observation, diagnosticScope())
-        else check(diagnosticTrace.activeLinkTrial != null) { "시험 A/B/C 중 하나를 먼저 시작하세요" }
+        if (observation in conditions) {
+            if (diagnosticTrace.activeLinkTrial == observation) return
+            check(diagnosticTrace.activeLinkTrial == null) { "현재 시험을 먼저 종료하세요" }
+            diagnosticTrace.beginLinkTrial(observation, diagnosticScope())
+        } else check(diagnosticTrace.activeLinkTrial != null) { "시험 A/B/C/D 중 하나를 먼저 시작하세요" }
         diagnosticEvent("link-user-observation", "event=$observation userReported=true mono=${SystemClock.elapsedRealtime()} phase=${state.link.phase.name}")
         connection.recordDiagnosticEnvironment()
         val privacy = deviceSettings.state.settings.optJSONObject("privacyConfig")
@@ -3494,6 +3497,7 @@ internal class BridgeService : Service() {
                 input.optLong("displayRevision", -1) == state.revision && sameRecord &&
                 active.source == ConversationSource.REALTIME && conversationOwnsDisplay && state.ownership == DisplayOwnership.APP,
             alwaysOnCurrent = sameRecord && active.source == ConversationSource.ALWAYS_ON)
+        diagnosticEvent("voice-delivery", "route=${route.name} nonempty=${answer.isNotBlank()} nativeWakeCurrent=${wake != null && wake == voiceTransport.wakeId && voiceTransport.nativeActive}")
         if (route == VoiceOutputPolicy.Route.NONE) return
         if (!passiveHint && !input.optBoolean("nativeChat")) conversations.rememberReply(question, answer)
         when (route) {
@@ -3501,6 +3505,7 @@ internal class BridgeService : Service() {
                 val accepted = voiceTransport.reply(answer, question, checkNotNull(wake), navigationHandoff)
                 nativeReplyResult?.invoke(accepted)
                 diagnosticEvent("ai-routing", "native reply accepted=$accepted peerHudUnknown=true")
+                diagnosticEvent("voice-delivery", "route=NATIVE accepted=$accepted peerDisplayUnknown=true")
             }
             VoiceOutputPolicy.Route.REALTIME -> {
                 val ref = AnswerRef(AnswerSource.MOBILE_AGENT, input.getLong("realtimeRequest"))
@@ -4888,6 +4893,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
             diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} media=${mediaCaptionState.phase} mediaPCM=${mediaCaptionState.samples > 0} mediaFinal=${translator.mediaFinalCount > 0}", true)
+            if (translator.active) diagnosticEvent("caption-latency", translator.diagnosticCaptionTiming, true)
             if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
             diagnosticEvent("ai", "phoneRunning=${agent.running} computerRunning=${codex.running} voicePending=$voiceAiPending hintPending=${pendingNativeHint != null} stream=${realtimeStreamId != null} preview=${realtimePreviewRequest != 0L} answerPresent=${state.answer != null}", true)
         }
@@ -4898,7 +4904,7 @@ internal class BridgeService : Service() {
         return buildString {
             appendLine("OpenRayneo link comparison v2 version=${BuildConfig.VERSION_CODE} commit=${BuildConfig.GIT_COMMIT}")
             appendLine("Phone-side evidence; condition and HUD observations are user-labelled. RNLink internal bit and official app ownership are not measured. No raw payloads.")
-            appendLine("[Labelled trials, up to 3; first 60 and up to 120 later events, prioritizing observation markers]")
+            appendLine("[Labelled trials, up to 4; first 60 and up to 120 later events, prioritizing observations, failures and feature boundaries]")
             appendLine(diagnosticTrace.exportLinkTrials())
             appendLine("[Recent link/feature metadata for unlabelled attempts]")
             appendLine(diagnosticTrace.exportLinkHistory())
