@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.foundation.Image
@@ -25,6 +26,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -116,19 +118,86 @@ internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector
  * status. Narrow/large-font layout is handled by OpticalQuickPair.
  */
 @Composable
-internal fun OpticalLaunchTile(title: String, subtitle: String, icon: ImageVector,
+internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalCommand,
     modifier: Modifier, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(onClick = click, modifier = modifier.heightIn(min = 64.dp),
+    Surface(modifier = modifier.heightIn(min = 64.dp)
+        .clickable(role = Role.Button, onClick = click),
         shape = MaterialTheme.shapes.small, color = colors.surfaceContainerLow,
         contentColor = colors.onSurface) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(icon, null, tint = colors.primary, modifier = Modifier.size(22.dp))
+            OpticalCommandGlyph(symbol, colors.primary, Modifier.size(26.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** Original optical symbols for distinct commands; decorative, never telemetry. */
+internal enum class OpticalCommand { QUESTION, RECORD, HINT, WAKE, VIDEO, INTERPRET, AMBIENT, TUNE, ROUTE }
+
+@Composable
+private fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        val u = size.minDimension
+        val stroke = 1.65.dp.toPx()
+        fun p(x: Float, y: Float) = Offset(x*u, y*u)
+        fun line(x: Float, y: Float, xx: Float, yy: Float) =
+            drawLine(ink, p(x,y), p(xx,yy), stroke, StrokeCap.Round)
+        fun circle(x: Float, y: Float, r: Float) =
+            drawCircle(ink, u*r, p(x,y), style = Stroke(stroke))
+        fun box(x: Float, y: Float, w: Float, h: Float) =
+            drawRoundRect(ink, p(x,y), Size(u*w,u*h),
+                androidx.compose.ui.geometry.CornerRadius(u*.07f), style = Stroke(stroke))
+        when (command) {
+            OpticalCommand.QUESTION -> {
+                box(.12f,.18f,.76f,.56f)
+                line(.22f,.74f,.22f,.88f); line(.22f,.88f,.41f,.74f)
+                line(.28f,.38f,.72f,.38f); line(.28f,.55f,.58f,.55f)
+            }
+            OpticalCommand.RECORD -> {
+                circle(.5f,.5f,.38f)
+                drawCircle(ink, u*.13f, p(.5f,.5f))
+            }
+            OpticalCommand.HINT -> {
+                line(.5f,.08f,.63f,.37f); line(.63f,.37f,.92f,.5f)
+                line(.92f,.5f,.63f,.63f); line(.63f,.63f,.5f,.92f)
+                line(.5f,.92f,.37f,.63f); line(.37f,.63f,.08f,.5f)
+                line(.08f,.5f,.37f,.37f); line(.37f,.37f,.5f,.08f)
+                circle(.5f,.5f,.085f)
+            }
+            OpticalCommand.WAKE -> {
+                box(.36f,.08f,.28f,.53f)
+                drawArc(ink, 0f, 180f, false, p(.23f,.26f), Size(u*.54f,u*.52f), style=Stroke(stroke,cap=StrokeCap.Round))
+                line(.5f,.78f,.5f,.92f); line(.35f,.92f,.65f,.92f)
+            }
+            OpticalCommand.VIDEO -> {
+                box(.09f,.17f,.82f,.66f)
+                line(.38f,.32f,.38f,.55f); line(.38f,.55f,.6f,.435f); line(.6f,.435f,.38f,.32f)
+                line(.23f,.68f,.43f,.68f); line(.52f,.68f,.77f,.68f)
+            }
+            OpticalCommand.INTERPRET -> {
+                line(.1f,.3f,.88f,.3f); line(.88f,.3f,.7f,.12f); line(.88f,.3f,.7f,.48f)
+                line(.9f,.7f,.12f,.7f); line(.12f,.7f,.3f,.52f); line(.12f,.7f,.3f,.88f)
+            }
+            OpticalCommand.AMBIENT -> {
+                for ((i,height) in listOf(.22f,.46f,.78f,.46f,.22f).withIndex()) {
+                    val x=.12f+i*.19f
+                    line(x,.5f-height/2,x,.5f+height/2)
+                }
+            }
+            OpticalCommand.TUNE -> {
+                line(.1f,.26f,.9f,.26f); line(.1f,.5f,.9f,.5f); line(.1f,.74f,.9f,.74f)
+                drawCircle(ink,u*.07f,p(.35f,.26f)); drawCircle(ink,u*.07f,p(.67f,.5f)); drawCircle(ink,u*.07f,p(.43f,.74f))
+            }
+            OpticalCommand.ROUTE -> {
+                line(.12f,.43f,.89f,.1f); line(.89f,.1f,.57f,.89f)
+                line(.57f,.89f,.43f,.57f); line(.43f,.57f,.12f,.43f)
+                line(.43f,.57f,.89f,.1f)
             }
         }
     }
