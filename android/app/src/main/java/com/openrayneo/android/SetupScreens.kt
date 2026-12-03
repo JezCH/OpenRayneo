@@ -516,7 +516,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
     val ready = s.glasses.link.phase in setOf(LinkPhase.FULL, LinkPhase.BLE_ONLY)
     val busyLink = s.glasses.disconnecting || s.glasses.link.reconnectWaiting ||
         s.glasses.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
-    val activeTrial = if (s.available) runCatching { model.service().activeLinkTrial }.getOrNull() else null
+    val activeTrial = s.activeLinkTrial
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -615,12 +615,13 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                 Text(if (activeTrial != null) "시험 진행 중 · 아래에서 종료" else if (showTrials) "연결 비교 시험 접기" else "연결 비교 시험 열기")
             }
             if (s.available && (showTrials || activeTrial != null)) {
-                Note("진행 중인 시험: " + when (activeTrial) { "official-only" -> "A 공식 앱만"; "own-only" -> "B 자체 앱만"; "coexistence-observed" -> "C 두 앱 연결 관찰"; else -> "없음" })
-                Note("연결 조건을 먼저 선택한 뒤 연결을 시작하세요. 조건별 초기 통신과 최근 실패가 별도로 보존됩니다. 순정 기능 실행 직전에 시험 항목, 직후 실제 안경 결과를 기록하고 시험을 종료하세요. 버튼은 연결을 변경하지 않습니다.")
+                Note("진행 중인 시험: " + when (activeTrial) { "official-only" -> "A 공식 앱만"; "own-only" -> "B 공식 등록 유지 · 자체 앱만"; "coexistence-observed" -> "C 두 앱 연결 관찰"; "reset-own-only" -> "D 이미 초기화된 안경 · 자체 앱만"; else -> "없음" })
+                Note("B는 공식 등록을 유지한 상태의 자체 앱 연결, D는 이미 초기화된 안경의 자체 앱 연결을 기록합니다. 이 버튼들은 관찰 조건을 기록할 뿐 연결·등록·초기화를 변경하지 않습니다. 순정 기능 실행 전 항목, 실행 후 실제 안경 결과를 기록하고 시험을 종료하세요.")
                 listOf(
                     "official-only" to "시험 A 시작: 공식 앱만",
-                    "own-only" to "시험 B 시작: 자체 앱만",
+                    "own-only" to "시험 B 시작: 공식 등록 유지 · 자체 앱만",
                     "coexistence-observed" to "시험 C 시작: 두 앱 연결 관찰",
+                    "reset-own-only" to "시험 D 시작: 이미 초기화된 안경 (초기화 실행 안 함)",
                     "test-caption" to "시험 항목: 순정 자막",
                     "test-hint" to "시험 항목: 순정 AI 힌트",
                     "test-wake" to "시험 항목: 기본 음성 호출",
@@ -630,7 +631,8 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                     "native-feature-no-result" to "결과: 무응답 또는 기능 미작동",
                     "trial-end" to "현재 시험 종료"
                 ).forEach { (key, label) ->
-                    TextButton(enabled = activeTrial != null || key in setOf("official-only", "own-only", "coexistence-observed"), onClick = {
+                    val condition = key in setOf("official-only", "own-only", "coexistence-observed", "reset-own-only")
+                    TextButton(enabled = if (condition) activeTrial == null else activeTrial != null, onClick = {
                         model.attempt { model.service().markLinkDiagnostic(key); model.notice = "실기 관찰 기록 완료" }
                     }) { Text(label) }
                 }
@@ -640,7 +642,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                     .setPrimaryClip(ClipData.newPlainText("연결 진단", if (s.available)
                         model.service().linkDiagnosticReport() else model.diagnosticReport(false, false)))
                 model.notice = "연결 진단 복사됨"
-            }) { Text("A/B 연결 진단 전체 복사") }
+            }) { Text("A/B/C/D 연결 진단 전체 복사") }
         }
         ContentCard {
             Text("통신 세부 정보", style = MaterialTheme.typography.titleMedium)

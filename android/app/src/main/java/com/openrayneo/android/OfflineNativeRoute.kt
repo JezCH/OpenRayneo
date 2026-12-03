@@ -114,7 +114,9 @@ internal class OfflineNativeRoute(
     var remainingAutomaticReroutes = if (requiresProviderSelection) 1 else 0
         internal set
     val requestedEnd get() = course.requestedEnd
-    val confirmedDeviation get() = failureReason != null
+    // Expiry, rendering and other source failures are not measured deviation.
+    var confirmedDeviation = false
+        private set
     private val terminalTracker = OfflineRouteProgress.TerminalTracker()
     override var failureReason: String? = null
         private set
@@ -170,11 +172,18 @@ internal class OfflineNativeRoute(
                 diagnostic(if (assessment.progress != null) "gps-route-matched" else if (assessment.confidentlyOffRoute) "gps-off-route-candidate" else "gps-route-match-unavailable")
                 val guidance = assessment.progress?.let { snapshot(it, wire, fix.speedMpsX100) }
                 if (assessment.progress != null && guidance == null) diagnostic("guidance-encoding-rejected")
+                // A renderer exception must not erase a real route match,
+                // reset its continuity anchor or interrupt terminal evidence.
+                // Nonterminal output still requires both real PNGs; no fake map.
                 val observation = guidance?.let {
-                    val mini = NativeCourseRaster.render(course.course, NativeRasterFrame.View.MINI, fix.point)
-                    val full = NativeCourseRaster.render(course.course, NativeRasterFrame.View.OVERVIEW, fix.point)
-                    diagnostic("raster-ready miniBytes=${mini.size} overviewBytes=${full.size}")
-                    NativeLiveNavigation.Observation(it, mini, full)
+                    runCatching {
+                        val mini = NativeCourseRaster.render(course.course, NativeRasterFrame.View.MINI, fix.point)
+                        val full = NativeCourseRaster.render(course.course, NativeRasterFrame.View.OVERVIEW, fix.point)
+                        diagnostic("raster-ready miniBytes=${mini.size} overviewBytes=${full.size}")
+                        NativeLiveNavigation.Observation(it, mini, full)
+                    }.onFailure {
+                        diagnostic("raster-render-failure=" + it.javaClass.simpleName)
+                    }.getOrNull()
                 }
                 assessment to observation
             }.onFailure { diagnostic("route-observation-failure=" + it.javaClass.simpleName) }.getOrNull()
@@ -200,6 +209,7 @@ internal class OfflineNativeRoute(
                         OfflineRouteProgress.Terminal.OFF_ROUTE -> {
                             diagnostic("deviation-confirmed")
                             terminal = true
+                            confirmedDeviation = true
                             failureReason = "실제 경로 이탈 확인 · 안내 종료, 새 경로 요청 필요"
                             null
                         }
@@ -216,8 +226,18 @@ internal class OfflineNativeRoute(
             }
         }
     }
-    override fun observation(): NativeLiveNavigation.Observation? =
-        current?.takeIf { !closed && it.guidance.freshAt(SystemClock.elapsedRealtime()) }
+    override fun observation(): NativeLiveNavigation.Observation? {
+        val now = SystemClock.elapsedRealtime()
+        if (!course.usableAt(now)) {
+            current = null
+            if (failureReason == null) {
+                failureReason = "실제 경로 사용시간 만료 · 새 경로 요청 필요"
+                diagnostic("route-source-expired")
+            }
+            return null
+        }
+        return current?.takeIf { !closed && it.guidance.freshAt(now) }
+    }
     override fun close() {
         if (closed) return
         closed = true

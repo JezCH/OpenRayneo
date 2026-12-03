@@ -34,7 +34,9 @@ internal object OfflineWalkingRoute {
     class Route(val course: NaverWalkingCourse.Course, val turns: List<Turn>,
                 val pointTimesSeconds: List<Double>?, val estimatedSeconds: Double?,
                 val provider: String = "brouter",
-                val requestedEnd: NaverWalkingCourse.Point? = null) {
+                val requestedEnd: NaverWalkingCourse.Point? = null,
+                val expiresAtElapsedMs: Long? = null) {
+        fun usableAt(nowMs: Long): Boolean = expiresAtElapsedMs?.let { nowMs < it } ?: true
         override fun toString() = "OfflineWalkingRoute(points=${course.points.size})"
     }
 

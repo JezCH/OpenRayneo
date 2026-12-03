@@ -66,7 +66,7 @@ internal object OfflineRouteProgress {
      * poor GPS and incomplete geometry must never trigger a new route. */
     fun assess(route: OfflineWalkingRoute.Route, fix: Fix, nowMs: Long,
                previous: Anchor? = null): Assessment {
-        if (fix.observedAtMs < 0 || nowMs < fix.observedAtMs ||
+        if (!route.usableAt(nowMs) || fix.observedAtMs < 0 || nowMs < fix.observedAtMs ||
             nowMs-fix.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS ||
             !fix.accuracyMeters.isFinite() || fix.accuracyMeters !in 0.0..25.0 ||
             !fix.point.latitude.isFinite() || !fix.point.longitude.isFinite() ||

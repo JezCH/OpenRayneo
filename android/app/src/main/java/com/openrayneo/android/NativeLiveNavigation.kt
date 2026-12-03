@@ -48,12 +48,14 @@ internal class NativeLiveNavigation(
         if (lastFreshAt < 0) lastFreshAt = now
         val observation = route.observation()?.takeIf { it.guidance.freshAt(now) }
         if (observation != null) lastFreshAt = maxOf(lastFreshAt, observation.guidance.observedAtMs)
-        if (now - lastFreshAt >= 10_000L) { failure = "실시간 경로 갱신 중단"; return null }
         if (inFlight != null) {
             if (now >= deadline) failure = "순정 내비 전송 시간 초과"
             return null
         }
+        // Preserve a confirmed source termination instead of misreporting it
+        // as missing updates. Do not start a replacement while a write is pending.
         route.failureReason?.let { failure = it; return null }
+        if (now - lastFreshAt >= 10_000L) { failure = "실시간 경로 갱신 중단"; return null }
         if (session.rasterState == NativeRasterTransfer.State.FAILED) {
             failure = "순정 지도 전송 거부 또는 시간 초과"
             return null

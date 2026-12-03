@@ -59,6 +59,8 @@ internal fun recording(s: CompanionState) = if (!s.available) status(Phase.UNKNO
 }
 internal fun selectedAiStatus(model: AppModel) = SystemStatusPolicy.selectedAi(
     model.state.available, model.aiLegacy, model.aiConfigured, model.state.agentServer.pollRecent,
+    recentAnswer = model.state.phoneAnswer.isNotBlank() &&
+        model.state.phoneStatus.startsWith("AI 답변 완료") && !model.state.phoneRunning,
 )
 private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
     val s = model.state; val c = s.conversation; val cfg = model.config

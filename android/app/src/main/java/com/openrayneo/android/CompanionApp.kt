@@ -548,6 +548,7 @@ private fun NavigationScreen(
     val scope = rememberCoroutineScope()
     val naverSection = remember { BringIntoViewRequester() }
     val kakaoSection = remember { BringIntoViewRequester() }
+    val tmapSection = remember { BringIntoViewRequester() }
     val courseSection = remember { BringIntoViewRequester() }
     val setupSection = remember { BringIntoViewRequester() }
     val diagnosticsSection = remember { BringIntoViewRequester() }
@@ -575,6 +576,7 @@ private fun NavigationScreen(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToolOutlinedButton(onClick = { scope.launch { naverSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("네이버지도 안내") }
                 ToolOutlinedButton(onClick = { scope.launch { kakaoSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("카카오 도보") }
+                ToolOutlinedButton(onClick = { scope.launch { tmapSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("TMAP 도보") }
                 ToolOutlinedButton(onClick = { scope.launch { courseSection.bringIntoView() } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("GPX · 오프라인 경로") }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -702,6 +704,10 @@ private fun NavigationScreen(
         Column(Modifier.bringIntoViewRequester(kakaoSection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionLabel("카카오 도보 안내")
             KakaoNativeRoutingSettings(model, actions)
+        }
+        Column(Modifier.bringIntoViewRequester(tmapSection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("TMAP 도보 안내")
+            TmapNativeRoutingSettings(model, actions)
         }
         Column(Modifier.bringIntoViewRequester(courseSection), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionLabel("저장 경로 및 오프라인 계산")
@@ -856,7 +862,7 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
             Text(if (providerExpanded) "카카오 API 설정 접기" else "카카오 API 설정")
         }
         if (providerExpanded || model.kakaoProviderCheckBusy || (saved != null && !unchanged)) {
-        Note("카카오를 선택하면 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
+        Note("TMAP 선택을 해제한 상태에서 카카오를 선택하면 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("카카오맵 선택", modifier = Modifier.weight(1f))
             Switch(enabled, { enabled = it }, enabled = saved != null && idle)
@@ -891,7 +897,90 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
         ToolButton(onClick = { model.attempt { model.service().startKakaoNativeNavigation(destination) } },
             enabled = idle && unchanged && saved?.configured == true && destination.isNotBlank(),
             modifier = Modifier.fillMaxWidth()) { Text("카카오 도보 안내 시작") }
-        if (s.kakaoCandidates.isNotEmpty()) {
+        if (s.nativeCandidateProvider == "kakao" && s.kakaoCandidates.isNotEmpty()) {
+            Text("목적지 후보", style = MaterialTheme.typography.titleMedium)
+            Note("실제 검색 결과입니다. 안경에서 '2번 목적지 선택'처럼 말하거나 아래에서 선택하세요. 2분 후 만료됩니다.")
+            s.kakaoCandidates.forEachIndexed { index, candidate ->
+                ToolOutlinedButton(onClick = { model.attempt { model.service().chooseKakaoCandidate(s.kakaoCandidateToken, candidate.id) } },
+                    enabled = idle && unchanged, modifier = Modifier.fillMaxWidth()) {
+                    Column {
+                        Text("${index+1}. ${candidate.name}")
+                        if (candidate.address.isNotBlank()) Text(candidate.address, style = MaterialTheme.typography.bodySmall)
+                        candidate.distanceMeters?.let { Text("검색 기준 거리 ${it}m", style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
+            TextButton(onClick = { model.attempt { model.service().cancelKakaoChoice() } }) { Text("목적지 선택 취소") }
+        }
+        if (s.nativeStartTestPending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelNativeStartTest() } }) { Text("순정 내비 종료·취소") }
+        Note(s.nativeStartTestStatus.ifBlank { "연결 및 경로 준비 대기" })
+    }
+}
+
+@Composable
+private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
+    val context = model.getApplication<android.app.Application>()
+    var saved by remember { mutableStateOf(runCatching { TmapNativeRouteSettings.read(context) }.getOrNull()) }
+    var enabled by remember { mutableStateOf(saved?.enabled == true) }
+    var key by remember { mutableStateOf(saved?.key.orEmpty()) }
+    var destination by remember { mutableStateOf("") }
+    val s = model.state
+    val configIdle = !s.nativeStartTestPending && !model.tmapProviderCheckBusy
+    val idle = s.available && configIdle
+    val unchanged = saved?.let { it.enabled == enabled && it.key == key.trim() } == true
+    // Provider credentials are optional setup, not a task-start prerequisite
+    // for every navigation method. Explicit button remains visible when missing.
+    var providerExpanded by rememberSaveable { mutableStateOf(false) }
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    ContentCard {
+        Text("TMAP 순정 도보 내비", style = MaterialTheme.typography.titleMedium)
+        Note("실제 도보 경로와 GPS로 안경에 경로선을 표시합니다. 배경지도 없음.")
+        Note(when {
+            saved == null -> "설정을 읽지 못했습니다. 기존 값은 변경하지 않습니다."
+            saved?.configured == true -> "TMAP 공급자 설정됨 · 실제 경로 요청 결과는 별도"
+            else -> "먼저 TMAP API 설정이 필요합니다."
+        })
+        ToolOutlinedButton(onClick = { providerExpanded = !providerExpanded },
+            modifier = Modifier.fillMaxWidth()) {
+            Text(if (providerExpanded) "TMAP API 설정 접기" else "TMAP API 설정")
+        }
+        if (providerExpanded || model.tmapProviderCheckBusy || (saved != null && !unchanged)) {
+        Note("TMAP을 선택하면 기존 카카오/BRouter 설정을 유지하면서 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("TMAP 선택", modifier = Modifier.weight(1f))
+            Switch(enabled, { enabled = it }, enabled = saved != null && configIdle)
+        }
+        OutlinedTextField(key, { key = it }, label = { Text("TMAP App Key") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), enabled = saved != null && configIdle)
+        Note("TMAP Free 상품에서 발급받은 App Key를 입력하세요. 키는 이 휴대폰의 암호화 저장소에만 저장합니다. 유료 API 사용 설정은 하지 않습니다.")
+        ToolOutlinedButton(onClick = { model.attempt { uriHandler.openUri("https://openapi.sk.com/") } },
+            modifier = Modifier.fillMaxWidth()) { Text("TMAP 개발자 앱 관리 열기") }
+        Note("Free 상품과 남은 무료 한도를 먼저 확인하세요. 자동 재탐색은 하지 않습니다. 앱 키를 이 채팅이나 진단 보고서에 공유할 필요는 없습니다.")
+        ToolButton(onClick = { model.attempt {
+            check(!model.state.nativeStartTestPending)
+            check(!model.tmapProviderCheckBusy)
+            val next = TmapNativeRouteSettings.Config(enabled, key.trim())
+            TmapNativeRouteSettings.save(context, next)
+            if (saved != next) model.resetTmapProviderCheck()
+            saved = TmapNativeRouteSettings.read(context)
+            if (s.available) model.service().refreshNativeNavigationSetup()
+        } }, enabled = saved != null && configIdle && (!enabled || key.isNotBlank()),
+            modifier = Modifier.fillMaxWidth()) { Text("선택 및 API 키 저장") }
+        }
+        Note("안경이나 GPS 없이 공개 장소 검색 1회, 공식 예제 도보 경로 1회 및 PNG 생성을 각각 확인합니다. API 쿼터가 소모됩니다.")
+        ToolOutlinedButton(onClick = model::checkTmapProvider,
+            enabled = unchanged && saved?.key?.let(TmapWalkingRoute::validKey) == true && !model.tmapProviderCheckBusy && !s.nativeStartTestPending,
+            modifier = Modifier.fillMaxWidth()) { Text("TMAP API 독립 검증") }
+        if (model.tmapProviderCheckBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        Note(model.tmapProviderCheckStatus)
+        TextButton(onClick = actions.locationPermission) { Text("정확한 위치 권한 허용") }
+        OutlinedTextField(destination, { destination = it }, label = { Text("목적지 이름 또는 위도, 경도") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = idle)
+        Note("경로 요청 시 현재 위치와 목적지를 TMAP에 전송합니다. 검색 결과는 직접 선택하며 경로는 1시간 이내 사용합니다.")
+        ToolButton(onClick = { model.attempt { model.service().startTmapNativeNavigation(destination) } },
+            enabled = idle && unchanged && saved?.configured == true && destination.isNotBlank(),
+            modifier = Modifier.fillMaxWidth()) { Text("TMAP 도보 안내 시작") }
+        if (s.nativeCandidateProvider == "tmap" && s.kakaoCandidates.isNotEmpty()) {
             Text("목적지 후보", style = MaterialTheme.typography.titleMedium)
             Note("실제 검색 결과입니다. 안경에서 '2번 목적지 선택'처럼 말하거나 아래에서 선택하세요. 2분 후 만료됩니다.")
             s.kakaoCandidates.forEachIndexed { index, candidate ->
@@ -950,7 +1039,7 @@ private fun OfflineNativeRoutingSettings(model: AppModel, actions: UiActions, vi
         TextButton(onClick = actions.locationPermission) { Text("정확한 위치 권한 허용") }
         OutlinedTextField(destination, { destination = it }, label = { Text("집·회사 또는 도착 위도, 경도") },
             singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !s.nativeStartTestPending)
-        Note("현재 GPS 위치에서 출발합니다. 카카오가 선택되어 있으면 먼저 카카오 선택을 해제하세요.")
+        Note("현재 GPS 위치에서 출발합니다. TMAP 또는 카카오가 선택되어 있으면 먼저 해당 선택을 해제하세요.")
         ToolButton(onClick = { model.attempt { model.service().startBRouterNativeNavigation(destination) } },
             enabled = wireReady && s.available && unchanged && canResolve && !s.nativeStartTestPending,
             modifier = Modifier.fillMaxWidth()) { Text("BRouter 도보 안내 시작") }
@@ -960,18 +1049,26 @@ private fun OfflineNativeRoutingSettings(model: AppModel, actions: UiActions, vi
 
 @Composable
 private fun NaverWalkingCourseSettings(model: AppModel) {
+    // Also invalidate a pending current-position calculation before a route exists.
+    DisposableEffect(model) { onDispose { model.stopOfflineTracking() } }
+    var autoPreviewReroute by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) model.importWalkingCourse(uri)
     }
     val course = model.walkingCourse
     val offline = model.offlineWalkingRoute
     var offlineExpanded by remember { mutableStateOf(false) }
+    var tmapExpanded by remember { mutableStateOf(false) }
+    // Manual test reuses the encrypted provider credential; no second key field.
+    val tmapConfig = remember(model.tmapSettingsRevision) {
+        runCatching { TmapNativeRouteSettings.read(model.getApplication<android.app.Application>()) }.getOrNull()
+    }
     // Coordinates are not rememberSaveable or stored in app settings.
     var start by remember { mutableStateOf("") }
     var end by remember { mutableStateOf("") }
     ContentCard {
         Text("도보 경로 데이터", style = MaterialTheme.typography.titleMedium)
-        Note("네이버지도 저장 코스에서 내려받은 GPX를 선택하세요. 파일에 기록된 좌표를 가져오며, 파일의 출처나 보행 가능 여부를 자동 검증하지는 않습니다. 현재 실시간 길 안내 또는 안경 순정 내비 시작 기능은 아닙니다.")
+        Note("네이버지도 저장 코스 등 실제 GPX를 선택하세요. 좌표가 충분히 촘촘한 연속 코스는 실측 GPS로 따라갈 수 있습니다. 회전 지시·ETA·자동 재탐색은 없으며 출처와 보행 가능 여부를 직접 확인해야 합니다.")
         ToolButton(onClick = { picker.launch("*/*") }, enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth()) { Text("GPX 코스 가져오기") }
         ToolOutlinedButton(onClick = { offlineExpanded = !offlineExpanded }, enabled = !model.walkingCourseBusy,
             modifier = Modifier.fillMaxWidth()) { Text(if (offlineExpanded) "오프라인 계산 접기" else "BRouter 오프라인 경로 계산 (선택형)") }
@@ -981,30 +1078,63 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
             OutlinedTextField(end, { end = it }, label = { Text("도착 위도, 경도") }, singleLine = true, enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
             ToolButton(onClick = { model.calculateOfflineWalkingRoute(start, end) },
                 enabled = !model.walkingCourseBusy && start.isNotBlank() && end.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("입력 좌표로 오프라인 경로 계산") }
+            OpticalCheckRow(autoPreviewReroute, enabled = !model.offlineTracking && !model.walkingCourseBusy,
+                onCheckedChange = { autoPreviewReroute = it }) {
+                Text("실제 경로 이탈 시 1회 미리보기 재탐색")
+                Note("같은 BRouter 공급자·원래 도착 좌표만 사용합니다.")
+            }
+            ToolOutlinedButton(onClick = { model.calculateOfflineFromCurrentPosition(end, autoPreviewReroute) },
+                enabled = !model.walkingCourseBusy && end.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("현재 위치에서 경로 계산 및 미리보기") }
+            Note("이 버튼은 기존 정확한 위치 권한과 실측 GPS를 사용합니다. 화면을 떠나면 미리보기 추적을 종료합니다. 안경 내비를 자동 시작하지 않습니다.")
+        }
+        ToolOutlinedButton(onClick = { tmapExpanded = !tmapExpanded },
+            enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth()) {
+            Text(if (tmapExpanded) "TMAP 시험 접기" else "TMAP 실제 도보 경로 (선택형)")
+        }
+        if (tmapExpanded) {
+            Note("위 TMAP API 설정에 저장한 키로 좌표 기반 경로를 한 번 요청합니다. 공급자 선택과 무관하며, 입력 좌표를 TMAP에 전송합니다. 자동 재요청이나 유료 상품 가입은 하지 않습니다.")
+            if (tmapConfig?.key?.let(TmapWalkingRoute::validKey) != true) Note("TMAP API 설정에서 App Key를 먼저 저장하세요.")
+            OutlinedTextField(start, { start = it }, label = { Text("출발 위도, 경도") }, singleLine = true,
+                enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(end, { end = it }, label = { Text("도착 위도, 경도") }, singleLine = true,
+                enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
+            ToolButton(onClick = { model.calculateTmapWalkingRoute(start, end) },
+                enabled = !model.walkingCourseBusy && tmapConfig?.key?.let(TmapWalkingRoute::validKey) == true &&
+                    start.isNotBlank() && end.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                Text("TMAP 실제 경로 요청 (1회)")
+            }
         }
         if (model.walkingCourseBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         if (course != null) {
             if (offline != null) {
-                Note("BRouter / © OpenStreetMap contributors · 네이버 경로가 아닙니다.")
-                Note("실제 계산된 회전 지점 ${offline.turns.size}개 · " +
+                Note(when (offline.provider) {
+                    "gpx" -> "사용자가 가져온 GPX · 실제 코스 좌표 · 지도 공급사 미검증"
+                    "tmap" -> "TMAP 도보 경로 · 시험용 1시간 이내 사용 · TMAP 제공 경로 데이터"
+                    else -> "BRouter / © OpenStreetMap contributors · 네이버 경로가 아닙니다."
+                })
+                Note(if (offline.provider == "gpx") "코스 추종 전용 · 회전 지시 및 ETA 없음" else
+                    "실제 계산된 회전 지점 ${offline.turns.size}개 · " +
                     (offline.estimatedSeconds?.let { "엔진 예상 소요 시간 ${kotlin.math.ceil(it / 60).toInt()}분" } ?: "예상 시간 미제공"))
-                DisposableEffect(model) { onDispose { model.stopOfflineTracking() } }
                 ToolOutlinedButton(onClick = { model.checkOfflineRoutePosition() },
                     enabled = !model.walkingCourseBusy && !model.offlineProgressBusy && !model.offlineTracking,
                     modifier = Modifier.fillMaxWidth()) { Text("현재 위치로 경로 진행 확인 (1회)") }
-                ToolButton(onClick = { if(model.offlineTracking) model.stopOfflineTracking() else model.startOfflineTracking() },
+                ToolButton(onClick = { if(model.offlineTracking) model.stopOfflineTracking() else model.startOfflineTracking(autoPreviewReroute) },
                     enabled = !model.walkingCourseBusy && !model.offlineProgressBusy,
                     modifier = Modifier.fillMaxWidth()) { Text(if(model.offlineTracking) "실시간 위치 갱신 종료" else "실시간 위치 갱신 시작") }
                 Note("위 위치 갱신은 휴대폰 미리보기입니다. 순정 내비는 별도로 시작합니다.")
+                if(model.offlineRerouting) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if(model.offlineRerouteStatus.isNotBlank()) Note(model.offlineRerouteStatus)
                 val wireReady = runCatching { model.service().nativeOfflineWireAvailable }.getOrDefault(false)
                 ToolButton(onClick = { model.attempt {
                     model.stopOfflineTracking()
                     model.service().startCalculatedOfflineNativeRoute(offline)
                 } }, enabled = wireReady && model.state.nativeRouteCanPrepare &&
                     !model.state.nativeStartTestPending && !model.walkingCourseBusy && !model.offlineProgressBusy,
-                    modifier = Modifier.fillMaxWidth()) { Text("계산한 경로로 안경 순정 도보 내비 시작") }
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(if (offline.provider == "gpx") "GPX 코스 따라가기 · 안경 시작" else "계산한 경로로 안경 순정 도보 내비 시작")
+                }
                 Note(if (wireReady)
-                    "BRouter 계산 경로와 실측 GPS를 사용합니다. 사용자가 종료할 때까지 전경 위치 서비스에서 GPS를 사용하며, 자동 재탐색·배경지도는 제공하지 않습니다."
+                    "선택한 실제 경로와 실측 GPS를 사용합니다. 전경 위치 서비스가 필요하며 수동 시험에서는 자동 재탐색·배경지도를 제공하지 않습니다. GPX는 회전 지시·ETA가 없습니다."
                     else "순정 도보 이동수단·안내 상태의 정확한 통신값 확인 전에는 안경 전송을 차단합니다.")
                 if(model.offlineTracking && model.offlineLiveMini==null) Note("유효한 경로상 GPS 위치 대기 중")
                 model.offlineLiveMini?.let { bytes ->
@@ -1025,7 +1155,7 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
                     progress.nextTurnMeters?.let { Note("다음 엔진 회전 지점까지 ${it}m") }
                     progress.remainingEstimateSeconds?.let { Note("경로 시간 자료 기준 남은 예상 시간 ${kotlin.math.ceil(it / 60.0).toInt()}분") }
                 }
-            } else Note("사용자가 가져온 GPX 파일")
+            } else Note("사용자가 가져온 GPX 파일 · 미리보기 전용 (경로 길이 또는 좌표 간격 확인 필요)")
             Text("${course.points.size}개 좌표 · ${"%.2f".format(java.util.Locale.KOREA, course.lengthMeters / 1000.0)} km", style = MaterialTheme.typography.titleLarge)
             val preview = model.walkingCourseRaster
             if (preview != null) {
@@ -1049,7 +1179,7 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
             } else Note("순정 크기 PNG를 생성하지 못했습니다. 원본 코스 좌표는 유지됩니다.")
             val geometry = remember(course) { course.nativeGeometry() }
             Note(if (geometry == null) "순정 장면 규격에 맞지 않는 좌표 수 또는 범위 · 원본 코스는 보존됩니다." else "순정 장면용 경로 형상 준비 · 세션 및 실제 안내 연동 필요")
-            Note("정적 코스 이미지에는 배경지도와 실시간 위치가 없습니다. 명시적으로 순정 내비를 시작한 실제 계산 경로만 안경 전송 대상으로 사용할 수 있습니다.")
+            Note("정적 코스 이미지에는 배경지도와 실시간 위치가 없습니다. 실제 좌표가 확보되고 명시적으로 시작한 경로만 안경 전송 대상으로 사용합니다.")
             ToolOutlinedButton(onClick = model::clearWalkingCourse, modifier = Modifier.fillMaxWidth()) { Text("불러온 코스 지우기") }
         }
     }

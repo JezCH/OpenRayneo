@@ -26,7 +26,7 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
     fun clear() { rows.clear(); last.clear() }
 }
 
-/** Separate bounded evidence for a user-labelled A/B trial. Keep the initial
+/** Separate bounded evidence for a user-labelled A/B/C/D trial. Keep the initial
  * handshake and recent failure even if a later feature streams events.
  * Labels and scope are local diagnostic metadata, not claims about peer state. */
 internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
@@ -36,7 +36,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         val last: MutableMap<String, String> = mutableMapOf())
     private val trials = mutableListOf<Trial>()
     init {
-        for (i in maxOf(0, saved.length() - 3) until saved.length()) {
+        for (i in maxOf(0, saved.length() - 4) until saved.length()) {
             val item = saved.optJSONObject(i) ?: continue
             val rows = item.optJSONArray("rows") ?: JSONArray()
             val values = (0 until minOf(rows.length(), 180)).map { rows.optString(it) }.toMutableList()
@@ -46,9 +46,13 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         }
     }
     fun begin(condition: String, at: Long, context: String) {
-        end(at)
+        if (activeCondition == condition) return
+        check(activeCondition == null) { "End the active comparison first" }
+        // Keep the newest comparison of each condition. Repeated starts must
+        // never evict a different baseline or rewrite an active observation.
+        trials.removeAll { it.condition == condition }
         trials.add(Trial(condition, at, context))
-        while (trials.size > 3) trials.removeAt(0)
+        while (trials.size > 4) trials.removeAt(0)
     }
     fun end(at: Long) { trials.lastOrNull()?.let { if (it.ended == null) it.ended = at } }
     /** A restored journal is historical evidence, not a new consent/condition.
@@ -76,9 +80,9 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         if (snapshot) trial.last[category] = value
         if (trial.rows.size >= 180) {
             val candidates = 60 until trial.rows.size
-            val remove = candidates.firstOrNull {
-                trial.rows[it].substringAfter(" | ").substringBefore(" | ") in noisyStateCategories
-            } ?: candidates.firstOrNull { " | link-user-observation | " !in trial.rows[it] } ?: 60
+            val remove = candidates.minByOrNull { rowPriority(trial.rows[it]) } ?: 60
+            val incoming = "$at | $category | $value"
+            if (rowPriority(incoming) < rowPriority(trial.rows[remove])) { trial.omitted++; return true }
             trial.rows.removeAt(remove); trial.omitted++
         }
         trial.rows.add("$at | $category | $value")
@@ -147,11 +151,23 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
     }
     fun clear() { trials.clear() }
     companion object {
-        private val noisyStateCategories = setOf("display", "caption", "audio", "navigation", "navigation-setup", "connection")
+        private fun rowPriority(row: String): Int {
+            val category = row.substringAfter(" | ").substringBefore(" | ")
+            return when {
+                category == "link-user-observation" -> 3
+                category in setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase", "native-gate",
+                    "hint-result", "voice-delivery") ||
+                    category == "link-spp" && ("event=failure" in row || "event=connect-success" in row) ||
+                    category == "link-decoder" && "event=issue" in row ||
+                    category.startsWith("wire-0x") && " type=1 " in row -> 2
+                category.startsWith("native-menu-") || category in setOf("caption-latency", "navigation-reply", "wire-parse") -> 1
+                else -> 0
+            }
+        }
         fun relevant(category: String): Boolean = category.startsWith("link-") ||
             category.startsWith("native-menu-") || category.startsWith("wire-") ||
             category in setOf("service", "firmware", "connection", "host-capability", "display-wire",
-                "voice-wire", "request-wire", "native-gate", "audio", "caption", "display",
+                "voice-wire", "request-wire", "native-gate", "audio", "caption", "caption-latency", "voice-delivery", "hint-result", "display",
                 "navigation-reply", "navigation-schema", "navigation-wire", "navigation", "navigation-setup")
     }
 }

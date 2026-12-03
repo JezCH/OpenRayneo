@@ -97,6 +97,22 @@ internal class LiveTranslator(
     var diagnosticFinalSeen = false; private set
     var diagnosticRoundStarted = false; private set
     val diagnosticFailures get() = failures
+    private var diagnosticSessionStart = -1L
+    private var diagnosticFirstPartialMs = -1L
+    private var diagnosticFirstFinalMs = -1L
+    private var diagnosticFirstTranslationMs = -1L
+    private fun diagnosticElapsed() = if (diagnosticSessionStart >= 0)
+        (android.os.SystemClock.elapsedRealtime() - diagnosticSessionStart).coerceAtLeast(0L) else -1L
+    private fun markDiagnosticPartial() {
+        diagnosticPartialSeen = true
+        if (diagnosticFirstPartialMs < 0) diagnosticFirstPartialMs = diagnosticElapsed()
+    }
+    private fun markDiagnosticFinal() {
+        diagnosticFinalSeen = true
+        if (diagnosticFirstFinalMs < 0) diagnosticFirstFinalMs = diagnosticElapsed()
+    }
+    val diagnosticCaptionTiming: String
+        get() = "engine=${SpeechRounds.engine(config)} nativeDual=$nativeDual firstPartialMs=$diagnosticFirstPartialMs firstFinalMs=$diagnosticFirstFinalMs firstNativeTranslationMs=$diagnosticFirstTranslationMs basis=session-start"
 
     private val translations = Executors.newSingleThreadExecutor()
     /** The translation adapter behind the port; the provider request is built there, not here. */
@@ -275,6 +291,8 @@ internal class LiveTranslator(
             firstMediaPartialMs = null; firstMediaFinalMs = null; firstMediaDisplayMs = null
         }
         diagnosticPartialSeen = false; diagnosticFinalSeen = false; diagnosticRoundStarted = false
+        diagnosticSessionStart = android.os.SystemClock.elapsedRealtime()
+        diagnosticFirstPartialMs = -1L; diagnosticFirstFinalMs = -1L; diagnosticFirstTranslationMs = -1L
         synchronized(this) {
             mediaSessionId = mediaId
             captionOnly = captions
@@ -402,7 +420,7 @@ internal class LiveTranslator(
                                 if (text.isNotBlank()) markMediaPartial()
                                 if (lang == "ko") {
                                     resetAutoDraft()
-                                    diagnosticPartialSeen = true
+                                    markDiagnosticPartial()
                                     autoKoreanPartial = true
                                     heard()
                                     emit("한국어 자막", clip(text, TARGET_LIMIT), false)
@@ -487,7 +505,7 @@ internal class LiveTranslator(
     private fun interim(token: Int, text: String) {
         if (token != generation || !active || wakeActive || autoKoreanSession != null || rejectSpeech(text)) return
         if (text.isNotBlank()) markMediaPartial()
-        diagnosticPartialSeen = true
+        markDiagnosticPartial()
         heard()
         sourceFinal = false
         sourceLine = text
@@ -567,7 +585,7 @@ internal class LiveTranslator(
         val autoId = autoKoreanSession
         if (autoId != null) {
             if (text.isBlank()) return
-            diagnosticFinalSeen = true
+            markDiagnosticFinal()
             autoKoreanPartial = false
             resetAutoDraft()
             val sequence = ++latestFinal
@@ -612,7 +630,7 @@ internal class LiveTranslator(
         }
         // Preserve the ko/en noise filter except for explicit CJK captions.
         if (rejectSpeech(text)) return
-        diagnosticFinalSeen = true
+        markDiagnosticFinal()
         wakeWindow?.let { window ->
             val question = window.accept(text, android.os.SystemClock.elapsedRealtime())
             if (question != null) {
@@ -722,6 +740,7 @@ internal class LiveTranslator(
             if (token != generation || !active || !nativeDual || conversationTranslationId != id ||
                 sequence != latestFinal || !sourceFinal || sourceLine != text) return@submitBilingual
             targetLine = result.getOrNull()?.takeIf { it.isNotBlank() }?.let { clip(it, TARGET_LIMIT) }.orEmpty()
+            if (targetLine.isNotBlank() && diagnosticFirstTranslationMs < 0) diagnosticFirstTranslationMs = diagnosticElapsed()
             status = if (targetLine.isBlank()) "내장 한영 번역 실패 · 원문 표시" else listening()
             render(); changed()
         }

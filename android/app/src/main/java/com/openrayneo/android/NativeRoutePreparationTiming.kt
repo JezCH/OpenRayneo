@@ -5,7 +5,8 @@ package com.openrayneo.android
  * routing engine. Still bounded by the original explicit request/connection,
  * and never an authorization to retry, send a fake fix or change providers. */
 internal object NativeRoutePreparationTiming {
-    const val GPS_WAIT_MS = 12_000L
+    // Allow a cold GNSS acquisition after idle/screen-off without weakening fix quality.
+    const val GPS_WAIT_MS = 25_000L
     const val BIND_WAIT_MS = 5_000L
     const val BROUTER_SECONDS = 30
     const val HTTP_TIMEOUT_MS = 7_000

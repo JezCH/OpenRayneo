@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   capture:
-    if: github.head_ref == 'wearable/ui-optical-frame' || github.head_ref == 'wearable/optical-v4-task-first' || github.head_ref == 'wearable/optical-v4-ai-workspace' || github.head_ref == 'wearable/optical-v4-settings-ux' || github.head_ref == 'wearable/optical-v4-integrated-tools' || github.head_ref == 'wearable/optical-v4-clock-ux' || github.head_ref == 'wearable/shared-ai-work-queue-20261203' || github.head_ref == 'wearable/optical-v5-native-20261203' || github.head_ref == 'wearable/integrated-validation-20261203' || github.head_ref == 'wearable/optical-native-density-20261203' || github.head_ref == 'wearable/integrated-validation-20261203-am' || github.head_ref == 'wearable/optical-navigation-detail-20261203' || github.head_ref == 'wearable/optical-voice-capture-20261203'
+    if: github.head_ref == 'wearable/ui-optical-frame' || github.head_ref == 'wearable/optical-v4-task-first' || github.head_ref == 'wearable/optical-v4-ai-workspace' || github.head_ref == 'wearable/optical-v4-settings-ux' || github.head_ref == 'wearable/optical-v4-integrated-tools' || github.head_ref == 'wearable/optical-v4-clock-ux' || github.head_ref == 'wearable/shared-ai-work-queue-20261203' || github.head_ref == 'wearable/optical-v5-native-20261203' || github.head_ref == 'wearable/integrated-validation-20261203' || github.head_ref == 'wearable/optical-native-density-20261203' || github.head_ref == 'wearable/integrated-validation-20261203-am' || github.head_ref == 'wearable/optical-navigation-detail-20261203' || github.head_ref == 'wearable/optical-voice-capture-20261203' || github.head_ref == 'wearable/optical-notification-detail-20261204'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -82,9 +82,10 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx optical-evidence
           adb start-server
           # Emulator 37.3.10 dropped ADB after a gfxstream color-buffer error.
-          # Use the supported SwiftShader mode and GLES-only UI evidence; no Vulkan app is tested.
+          # SwiftShader also lost the emulator process during repeated UI runs.
+          # Try the supported ANGLE/SwiftShader backend; keep all UI checks mandatory.
           free -m > "$out/host-before-boot.log"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd optical-evidence -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -feature -Vulkan -no-metrics > "$out/emulator.log" 2>&1 < /dev/null &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd optical-evidence -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swangle -feature -Vulkan -no-metrics > "$out/emulator.log" 2>&1 < /dev/null &
           echo $! > "$out/emulator.pid"
           # Fail on early emulator death before any interaction is attempted.
           for i in $(seq 1 150); do
@@ -120,6 +121,7 @@ jobs:
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-clock-ux" ] || [ "$GITHUB_HEAD_REF" = "wearable/shared-ai-work-queue-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-v5-native-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-native-density-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203-am" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-navigation-detail-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-voice-capture-20261203" ]; then args+=(--task-first --ai-edit --settings-ux --daily-tools --clock-ux); fi
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-native-density-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203-am" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-navigation-detail-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-voice-capture-20261203" ]; then args+=(--caption-ux); fi
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-voice-capture-20261203" ]; then args+=(--optical-controls); fi
+          if [ "$GITHUB_HEAD_REF" = "wearable/optical-notification-detail-20261204" ]; then args+=(--task-first --settings-ux --daily-tools); fi
           python3 scripts/capture-android-ui.py --apk android/app/build/outputs/apk/debug/app-debug.apk --out "$RUNNER_TEMP/optical-ui" "${args[@]}"
       - name: Preserve emulator exit and host resource evidence
         if: always()
