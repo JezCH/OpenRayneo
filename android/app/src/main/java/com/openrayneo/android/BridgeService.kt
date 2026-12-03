@@ -1521,6 +1521,7 @@ internal class BridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         diagnosticTrace = DiagnosticTrace(this)
+        diagnosticTrace.onServiceStarted()
         diagnosticEvent("service", "start version=" + BuildConfig.VERSION_CODE + " commit=" + BuildConfig.GIT_COMMIT)
         settings = AppSettings(this)
         nativePresetHandoffEnabled = runCatching { NativeNavigationPresets.handoffEnabled(this) }.getOrDefault(false)
