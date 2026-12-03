@@ -166,7 +166,9 @@ internal class DiagnosticTrace(context: Context) {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var pending = false
     private val write = Runnable { pending = false; save() }
-    init { if (trials.closeRestoredActive()) save() }
+    // Constructing a persisted-report reader must never mutate the journal.
+    // Only the actual service lifecycle owner may close the previous trial.
+    fun onServiceStarted() { if (trials.closeRestoredActive()) save() }
     private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString())
         .putString("link-trials", trials.json().toString()).apply() }
     // Coalesce bursts of state changes into one private metadata write.
