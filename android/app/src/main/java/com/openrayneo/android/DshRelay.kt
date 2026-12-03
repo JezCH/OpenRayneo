@@ -145,6 +145,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                hintLifetimeMs: Long = 0L, preview: ((String) -> Unit)? = null,
                automaticContext: (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? = null, toolPermission: (() -> Boolean)? = null,
                memoryAllowed: (() -> Boolean)? = null,
+               observeToolResult: ((String, Result<JSONObject>) -> Unit)? = null,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
         // Ordinary explicit chat may need a longer reasoning window; passive hints still expire in 60s.
@@ -156,6 +157,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val maxLifetime = if (ordinaryChat) MobileAgent.CHAT_TIMEOUT_MS else ProactiveHintPolicy.MAX_AGE_MS
         require(hintLifetimeMs in 0L..maxLifetime && (hintLifetimeMs == 0L || kind == "hint"))
         require(preview == null || (hintLifetimeMs > 0L && input?.optBoolean("streamHint") == true))
+        require(observeToolResult == null || toolPermission != null) { "도구 결과 관찰은 명시적 도구 요청에만 허용됩니다" }
         val id = UUID.randomUUID().toString()
         if (input?.optString("recordId")?.isNotBlank() == true) input.put("derivedId", id)
         val config = selectedConfig()
@@ -211,7 +213,18 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         (memoryAllowed == null || memoryAllowed()) }.getOrDefault(false)
             }
             val executor: SelectedToolExecutor? = toolPermission?.let { owner ->
-                { name, args, allowed, completion -> selectedTool(name, args, { allowed() && owner() }, completion) }
+                { name, args, allowed, completion ->
+                    selectedTool(name, args, { allowed() && owner() }) { result ->
+                        // The selected tool server completes on the main thread. Report the
+                        // actual settled tool value before a later model synthesis can race it.
+                        if (observeToolResult != null && result.isSuccess) {
+                            runCatching {
+                                if (allowed() && owner()) observeToolResult(name, result)
+                            }.onFailure { diagnostic("selected-tool-observer-failed") }
+                        }
+                        completion(result)
+                    }
+                }
             }
             // Only connections the user saved can take over a free turn whose provider ran out of
             // quota. The selected profile itself is never replaced while it still has room.
