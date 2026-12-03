@@ -621,7 +621,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         check(!basemapBusy && !state.nativeStartTestPending) { "길 안내 종료 후 지도를 선택하세요." }
         basemapBusy = true
         files.execute {
-            val result = runCatching { OfflineBasemap.import(context, uri) }
+            val result = runCatching { OfflineBasemap.importPack(context, uri) }
             main.post {
                 basemapBusy = false
                 basemapAvailable = OfflineBasemap.available(context)
