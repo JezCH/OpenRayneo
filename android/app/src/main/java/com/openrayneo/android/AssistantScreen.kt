@@ -338,6 +338,11 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         FilledIconButton(
                             onClick = { model.attempt { model.service().cancelAnswer(source) } },
                             Modifier.size(48.dp),
+                            shape = OpticalControlShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            ),
                         ) {
                             Icon(Icons.Outlined.Stop, "현재 작업 중지")
                         }
@@ -351,6 +356,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             },
                             enabled = inputReady && draft.isNotBlank(),
                             modifier = Modifier.size(48.dp),
+                            shape = OpticalControlShape,
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.Send,
@@ -607,17 +613,21 @@ private fun MemoryAttachmentPanel(trace: MemoryAttachmentTrace, state: Companion
         Text("이번 질문에 첨부한 자료", style = MaterialTheme.typography.titleMedium)
         Note(trace.targetLabel + " · 전사 ${trace.sources.size}개 · 개인화 ${trace.profileCount}개")
         Note("요청에 포함하도록 구성한 자료입니다. 실제 전달 또는 AI가 인용한 근거임을 증명하지 않습니다. 이 첨부 정보는 현재 질문에만 표시됩니다.")
-        trace.sources.forEach { source ->
+        trace.sources.forEachIndexed { index, source ->
+            if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             val record = state.conversation.records.firstOrNull { it.id == source.recordId }
             val freshness = source.state(record?.revision, record?.segments?.any { it.id == source.segmentId } == true)
             val time = java.text.SimpleDateFormat("yyyy.MM.dd HH:mm", java.util.Locale.KOREA).format(java.util.Date(source.start))
-            Text(record?.title ?: "기록 원문", fontWeight = FontWeight.Medium)
-            Note(time + " · " + when {
-                !state.available || state.migration.busy -> "현재 원문 상태 미확인"
-                freshness == MemoryAttachmentTrace.SourceState.CURRENT -> "첨부 당시 기록 버전과 일치"
-                freshness == MemoryAttachmentTrace.SourceState.CHANGED -> "기록이 변경됨 · 이전 답변의 출처와 다를 수 있음"
-                else -> "현재 기기에서 원문을 찾지 못함"
-            })
+            Text(record?.title ?: "기록 원문", style = MaterialTheme.typography.titleSmall)
+            Text(time, style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val sourceCondition = when {
+                !state.available || state.migration.busy -> "현재 원문 상태 미확인" to OpticalStatusTone.WAITING
+                freshness == MemoryAttachmentTrace.SourceState.CURRENT -> "첨부 당시 기록 버전과 일치" to OpticalStatusTone.READY
+                freshness == MemoryAttachmentTrace.SourceState.CHANGED -> "기록이 변경됨 · 이전 답변의 출처와 다를 수 있음" to OpticalStatusTone.ACTION
+                else -> "현재 기기에서 원문을 찾지 못함" to OpticalStatusTone.ACTION
+            }
+            OpticalStateLine(sourceCondition.first, sourceCondition.second)
             if (state.available && !state.migration.busy && freshness == MemoryAttachmentTrace.SourceState.CURRENT)
                 ToolOutlinedButton(onClick = { openMemory(source) }) { Text("이 원문 확인") }
         }
@@ -721,7 +731,9 @@ private fun ConversationTurn(question: String, answer: String) {
             Surface(
                 modifier = Modifier.align(Alignment.End).widthIn(max = 320.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = MaterialTheme.shapes.medium,
+                // A small directional corner identifies the question without
+                // enclosing the long AI answer in another heavy card.
+                shape = RoundedCornerShape(topStart = 14.dp, topEnd = 6.dp, bottomStart = 14.dp, bottomEnd = 14.dp),
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
                 SelectionContainer {

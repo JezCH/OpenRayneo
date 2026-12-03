@@ -217,6 +217,13 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Clear, "검색어 지우기") }
                 },
                 singleLine = true,
+                shape = OpticalControlShape,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                ),
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box {
@@ -400,7 +407,8 @@ private fun MemoryRecordExcerpt(record: ConversationRecord, original: String? = 
 @Composable
 private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record: ConversationRecord? = null, action: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth()
-        .then(if (action != null) Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = action) else Modifier)) {
+        .then(if (action != null) Modifier.heightIn(min = 48.dp).clickable(
+            role = Role.Button, onClickLabel = "화자 수정", onClick = action) else Modifier)) {
         Column(Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)) {
             val name = people.firstOrNull { it.id == segment.personId }?.name ?: if (segment.speaker == "未知") "알 수 없는 화자" else "화자 ${KoreanLanguage.speakerLabel(segment.speaker)}"
@@ -408,8 +416,13 @@ private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record:
             val end = record?.endTimeOf(segment) ?: segment.timelineEndAt.takeIf { it > 0 }
             val clock = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
             val time = start?.let { clock.format(Date(it)) + (end?.let { until -> "–${clock.format(Date(until))}" } ?: "") } ?: formatOffset(segment.beginMS)
-            Text("$time · $name${if (segment.mixed) " · 겹침 또는 혼합" else if (!segment.stable) " · 잠정" else ""}",
-                style = MaterialTheme.typography.titleSmall)
+            // Separate chronology, attribution and original text. Timestamp
+            // alignment never requires overriding the user's font family.
+            Text(time, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(name, style = MaterialTheme.typography.titleSmall)
+            if (segment.mixed) OpticalStateLine("겹침 또는 혼합", OpticalStatusTone.ACTION)
+            else if (!segment.stable) OpticalStateLine("잠정", OpticalStatusTone.WAITING)
             Note((if (segment.timeBasis == "legacy-estimate") "과거 시각 추정" else "휴대폰 수신 시각") + if (segment.processingMode == "backfill") " · 과거 오디오 보충" else "")
             Text(segment.text, style = MaterialTheme.typography.bodyLarge)
             Note("채널 ${segment.sourceChannel} · " + (when (segment.identityBasis) { "channel1_default_self" -> "채널 1 기본 본인"; "voiceprint" -> "음성 지문 일치"; "manual" -> "수동 수정"; "mixed" -> "혼합 식별"; else -> "신원 식별 대기" }))
@@ -524,13 +537,14 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
         }
         if (record.memories.isNotEmpty()) item { SectionLabel("출처가 있는 기억") }
         items(record.memories, key = { it.id }) { memory ->
-            OutlinedCard(Modifier.fillMaxWidth().clickable { memoryEdit = memory }) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OpticalArchiveEntry(onClick = { memoryEdit = memory }) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${memory.subject} · ${KoreanLanguage.memoryKind(memory.kind)}", style = MaterialTheme.typography.titleSmall)
                     Text(memory.text)
                     val sources = memory.sourceIds.mapNotNull { id -> record.segments.firstOrNull { it.id == id } }
                     Note("연결된 원문 ${sources.size} / ${memory.sourceIds.size}개")
-                    if (sources.size < memory.sourceIds.size) Note("일부 원문은 현재 기록에 없습니다.")
+                    if (sources.size < memory.sourceIds.size)
+                        OpticalStateLine("일부 원문은 현재 기록에 없습니다.", OpticalStatusTone.ACTION)
                     sources.forEach { source -> Note("원문: ${source.text}") }
                 }
             }

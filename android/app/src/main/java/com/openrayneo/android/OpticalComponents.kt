@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -260,7 +261,10 @@ internal enum class OpticalCommand { QUESTION, RECORD, HINT, WAKE, VIDEO, INTERP
 internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: Modifier) {
     Canvas(modifier) {
         val u = size.minDimension
-        val stroke = 1.65.dp.toPx()
+        // Preserve the 24dp master stroke proportion at other icon sizes,
+        // without allowing it to vanish below one physical pixel.
+        val stroke = (u * 1.65f / 24f).coerceAtLeast(1f)
+        translate((size.width-u)/2f, (size.height-u)/2f) {
         fun p(x: Float, y: Float) = Offset(x*u, y*u)
         fun line(x: Float, y: Float, xx: Float, yy: Float) =
             drawLine(ink, p(x,y), p(xx,yy), stroke, StrokeCap.Round)
@@ -287,10 +291,14 @@ internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: 
                 drawCircle(ink, u*.13f, p(.5f,.5f))
             }
             OpticalCommand.HINT -> {
-                line(.5f,.08f,.63f,.37f); line(.63f,.37f,.92f,.5f)
-                line(.92f,.5f,.63f,.63f); line(.63f,.63f,.5f,.92f)
-                line(.5f,.92f,.37f,.63f); line(.37f,.63f,.08f,.5f)
-                line(.08f,.5f,.37f,.37f); line(.37f,.37f,.5f,.08f)
+                // A single closed outline avoids eight overlapping end caps.
+                val aperture = Path().apply {
+                    moveTo(u*.5f,u*.08f); lineTo(u*.63f,u*.37f)
+                    lineTo(u*.92f,u*.5f); lineTo(u*.63f,u*.63f)
+                    lineTo(u*.5f,u*.92f); lineTo(u*.37f,u*.63f)
+                    lineTo(u*.08f,u*.5f); lineTo(u*.37f,u*.37f); close()
+                }
+                drawPath(aperture, ink, style = Stroke(stroke, join = androidx.compose.ui.graphics.StrokeJoin.Round))
                 circle(.5f,.5f,.085f)
             }
             OpticalCommand.WAKE -> {
@@ -315,8 +323,12 @@ internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: 
                 }
             }
             OpticalCommand.TUNE -> {
-                line(.1f,.26f,.9f,.26f); line(.1f,.5f,.9f,.5f); line(.1f,.74f,.9f,.74f)
-                drawCircle(ink,u*.07f,p(.35f,.26f)); drawCircle(ink,u*.07f,p(.67f,.5f)); drawCircle(ink,u*.07f,p(.43f,.74f))
+                // Interrupted rails and hollow knobs keep the three controls
+                // distinct even on the smallest icon canvas.
+                for ((x,y) in listOf(.35f to .26f, .67f to .5f, .43f to .74f)) {
+                    line(.10f,y,x-.15f,y); line(x+.15f,y,.90f,y)
+                    circle(x,y,.075f)
+                }
             }
             OpticalCommand.CAPTION -> {
                 box(.09f,.18f,.82f,.64f)
@@ -355,6 +367,7 @@ internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: 
                 line(.43f,.57f,.89f,.1f)
             }
         }
+        }
     }
 }
 
@@ -390,9 +403,16 @@ internal fun OpticalIdleWorkspace(title: String, detail: String, artwork: @Compo
  */
 @Composable
 internal fun OpticalArchiveEntry(onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val colors = MaterialTheme.colorScheme
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        contentColor = MaterialTheme.colorScheme.onSurface) {
+        shape = MaterialTheme.shapes.small,
+        color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLowest,
+        contentColor = colors.onSurface,
+        border = if (focused) BorderStroke(2.dp, colors.primary) else null,
+        interactionSource = interaction) {
         Column {
             Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), content = content)
