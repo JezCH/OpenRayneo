@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
@@ -463,8 +464,14 @@ private fun CaptionSignal(title: String, value: String, glyph: OpticalCommand, m
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OpticalCommandGlyph(glyph, colors.primary, Modifier.size(24.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-            Text(value, style = MaterialTheme.typography.titleSmall)
+            Text(
+                androidx.compose.ui.text.buildAnnotatedString {
+                    withStyle(androidx.compose.ui.text.SpanStyle(color = colors.onSurfaceVariant,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Normal)) { append("$title: ") }
+                    append(value)
+                },
+                style = MaterialTheme.typography.titleSmall,
+            )
         }
     }
 }
