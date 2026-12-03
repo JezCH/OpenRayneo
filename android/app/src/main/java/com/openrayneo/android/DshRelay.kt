@@ -41,8 +41,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         private set
     @Volatile var diagnostic: (String) -> Unit = {}
     private val lastDiagnostic = mutableMapOf<String, String>()
+    private val opened = repository.openAgentOutbox()
+    @Volatile private var closed = false
+    private fun current() = !closed && repository.ownsAgentOutbox(opened)
     init {
-        val opened = repository.openAgentOutbox()
         val restoredRows = RelayOutboxRestore.rows(opened.items)
         carried = restoredRows.carried
         recovery = opened.recovery.copy(skippedRows = restoredRows.skipped)
@@ -99,6 +101,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     private fun persist(writeOutbox: Boolean = true) {
         // The repository intentionally skips a write if its original bytes could not be read.
         // Do not trim the live map as if that skipped write had committed.
+        check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
         if (writeOutbox && recovery.writeBlocked) return
         // B4: only a row whose answer reached the caller and whose outcome is settled may be
         // forgotten; a claim without an outcome always stays, because the Agent can still report
@@ -119,7 +122,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val items = JSONArray()
             requests.values.filter { it.persistedRow && it.id !in prunedIds }.forEach { items.put(it.json()) }
             carried.forEach { items.put(it) }
-            repository.saveAgentOutbox(items)
+            repository.saveAgentOutbox(items, opened)
         }
         prune.forEach { requests.remove(it.id); lastDiagnostic.remove(it.id) }
         requests.values.forEach { r ->
@@ -304,6 +307,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         return id
     }
     private fun deliver(request: Request) { main.post {
+        if (!current()) return@post
         request.complete(Result.success(request.answer.orEmpty()))
         synchronized(lock) {
             request.delivered = true
@@ -336,6 +340,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         return (UNCLAIMED_TASK_MS - maxOf(wallAge, elapsedAge)).coerceAtLeast(0L)
     }
     private fun expireUnclaimedTasks() {
+        if (!current()) return
         val expired = requests.values.filter { it.kind == "task" && it.state == "queued" && remainingUnclaimed(it) == 0L }
         if (expired.isEmpty()) return
         expired.forEach { request ->
@@ -353,6 +358,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         main.postDelayed({ synchronized(lock) { expireUnclaimedTasks() } }, remainingUnclaimed(request))
     }
     private fun expireHints() {
+        if (!current()) return
         expireUnclaimedTasks()
         val now = SystemClock.elapsedRealtime()
         requests.values.filter { it.hintDeadline > 0L && it.state in setOf("queued", "running") &&
@@ -363,7 +369,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val remaining = (request.claimedAt + timeout - System.currentTimeMillis()).coerceAtLeast(0)
         main.postDelayed({
             val expired = synchronized(lock) {
-                if (requests[request.id] === request && request.state == "running") {
+                if (current() && requests[request.id] === request && request.state == "running") {
                     // The Agent took the task and never reported the end. That is not a failure:
                     // the task may have run, so it becomes an unknown outcome and is not retried.
                     if (request.hintDeadline == 0L) receipts().ended(request.id, executed = true)
@@ -393,17 +399,17 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     }
 
     fun next(authorized: () -> Boolean): JSONObject {
-        if (!AiModelSelection.legacy(selectedConfig())) return JSONObject().put("request", JSONObject.NULL)
+        if (!current() || !AiModelSelection.legacy(selectedConfig())) return JSONObject().put("request", JSONObject.NULL)
         val deadline = System.currentTimeMillis() + 20_000
         val selected = synchronized(lock) {
             expireHints()
-            while (authorized() && requests.values.none { RelayOutboxPolicy.offerable(it.state) }) {
+            while (current() && authorized() && requests.values.none { RelayOutboxPolicy.offerable(it.state) }) {
                 val remaining = deadline - System.currentTimeMillis()
                 if (remaining <= 0) return JSONObject().put("request", JSONObject.NULL)
                 lock.wait(minOf(remaining, 1_000))
                 expireHints()
             }
-            check(authorized()) { "Agent 엔드포인트가 닫혔거나 토큰이 변경됨" }
+            check(current() && authorized()) { "Agent 엔드포인트가 닫혔거나 토큰이 변경됨" }
             if (!AiModelSelection.legacy(selectedConfig())) return JSONObject().put("request", JSONObject.NULL)
             expireHints()
             // Explicit/durable tasks take precedence over suggestions.
@@ -531,6 +537,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         JSONObject().put("id", id).put("state", state).put("sessionId", request?.session.orEmpty())
     }
     fun update(id: String, body: JSONObject): JSONObject = synchronized(lock) {
+        check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
         expireHints()
         val request = requests[id] ?: return lateReport(id, body)
         check(!request.direct) { "직접 모델 요청은 외부 Agent가 갱신할 수 없습니다" }
@@ -618,7 +625,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         }
     }
     fun hasOutstanding(): Boolean = synchronized(lock) { expireHints(); requests.values.any { RelayOutboxPolicy.outstanding(it.state) } }
-    fun closeDirect() { directInference.close() }
+    fun closeDirect() {
+        synchronized(lock) { closed = true; lock.notifyAll() }
+        directInference.close()
+    }
     fun cancelRequest(id: String) = cancelMatching { it.id == id }
     fun cancelPassiveHints() = cancelMatching { it.kind == "hint" && it.input?.optString("source") == "ALWAYS_ON" && it.input?.has("hintDeadline") == true }
     fun cancelConversation(key: String) = cancelMatching { it.input?.optString("conversationKey") == key }
@@ -635,11 +645,13 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         main.post { request.complete(Result.failure(IllegalStateException(message))) }
     }
     private fun cancelMatching(matches: (Request) -> Boolean) = synchronized(lock) {
+        if (!current()) return@synchronized
         val stopped = requests.values.filter { it.state in setOf("queued", "running") && matches(it) }
         stopped.forEach { stop(it, "DSH 이번 요청이 취소됨. 이미 실행된 작업은 유지됨") }
         persist(writeOutbox = stopped.any { it.persistedRow }); lock.notifyAll()
     }
     fun cancel(kind: String? = null) = synchronized(lock) {
+        if (!current()) return@synchronized
         val stopped = requests.values.filter { it.state in setOf("queued", "running") && (kind == null || kind == it.kind) }
         stopped.forEach { stop(it, "DSH 작업이 취소됨. 이미 실행된 작업은 유지됨") }
         persist(writeOutbox = stopped.any { it.persistedRow }); lock.notifyAll()
