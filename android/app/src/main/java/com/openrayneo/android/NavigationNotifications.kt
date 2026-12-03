@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -18,6 +19,7 @@ import android.util.Log
 internal object NavigationFeed {
     const val PACKAGE = "com.nhn.android.nmap"
     const val SOURCE_NAME = "네이버지도"
+    internal val walkCadence = NaverWalkCadence(NativePhoneGuidance.VALID_FOR_MS)
     val sources = mapOf(PACKAGE to SOURCE_NAME)
     fun isNavigationSource(pkg: String) = pkg == PACKAGE
     fun sourceLabel(pkg: String) = sources[pkg] ?: "지원하지 않는 지도 앱"
@@ -175,7 +177,7 @@ internal object NavigationFeed {
 
     fun connection(value: NotificationReadState) {
         listenerState = value
-        if (!connected) { entries.clear(); resetObservations() }
+        if (!connected) { entries.clear(); resetObservations(); walkCadence.disconnect() }
         changed()
     }
 
@@ -263,6 +265,15 @@ internal class NavigationNotifications : NotificationListenerService() {
             return
         }
         val entry = parseSafely(notification)
+        // Actual listener callbacks only: resnapshotting an old notification must not refresh cadence evidence.
+        if (notification.notification.channelId == "350_WALK_NAVIGATION" &&
+            notification.notification.category == Notification.CATEGORY_SERVICE &&
+            notification.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0) {
+            if (NavigationFeed.activeNavigationKey(notification.key)) {
+                NavigationFeed.walkCadence.post(notification.key, notification.postTime,
+                    SystemClock.elapsedRealtime(), System.currentTimeMillis(), entry?.walkStep != null)
+            } else NavigationFeed.walkCadence.end(notification.key)
+        }
         if (entry != null) NavigationFeed.update(entry) else {
             // Normal Naver notifications remain eligible for the existing opt-in phone forwarding.
             if (!NavigationFeed.activeNavigationKey(notification.key) &&
@@ -275,6 +286,7 @@ internal class NavigationNotifications : NotificationListenerService() {
     override fun onNotificationRemoved(notification: StatusBarNotification) {
         if (recovery?.owns(reader) != true) return
         if (NavigationFeed.isNavigationSource(notification.packageName)) {
+            NavigationFeed.walkCadence.end(notification.key)
             NavigationFeed.remove(notification.key)
             PhoneNotificationForwarding.removed(notification.key)
         }
