@@ -1530,6 +1530,7 @@ internal class BridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         diagnosticTrace = DiagnosticTrace(this)
+        diagnosticTrace.onServiceStarted()
         diagnosticEvent("service", "start version=" + BuildConfig.VERSION_CODE + " commit=" + BuildConfig.GIT_COMMIT)
         settings = AppSettings(this)
         nativePresetHandoffEnabled = runCatching { NativeNavigationPresets.handoffEnabled(this) }.getOrDefault(false)
@@ -4620,8 +4621,7 @@ internal class BridgeService : Service() {
     }
 
     fun linkDiagnosticReport(): String {
-        collectFeatureDiagnostics()
-        diagnosticTrace.flush()
+        // Read the existing live journal; exporting must not add observations or evict trial evidence.
         return buildString {
             appendLine("OpenRayneo link comparison v2 version=${BuildConfig.VERSION_CODE} commit=${BuildConfig.GIT_COMMIT}")
             appendLine("Phone-side evidence; condition and HUD observations are user-labelled. RNLink internal bit and official app ownership are not measured. No raw payloads.")
@@ -4633,7 +4633,6 @@ internal class BridgeService : Service() {
     }
 
     fun diagnosticReport(includeDetails: Boolean, includeAi: Boolean): String {
-        collectFeatureDiagnostics()
         return buildString {
             appendLine("OpenRayneo diagnostic report v1")
             appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
@@ -4765,14 +4764,21 @@ internal class BridgeService : Service() {
     override fun onDestroy() {
         hostVisibilityRevision++
         diagnosticEvent("service", "stop")
-        if (::diagnosticTrace.isInitialized) runCatching { diagnosticTrace.flush() }
-        if (mediaCaptionState.busy) stopMediaCaption("안경 연결 서비스 종료")
-        agentProbeToken = null; agentProbeRequest = null; agentProbe.reset()
-        nativeStartProbe?.live?.close()
-        clearPreparedNativeRoute()
-        nativeRouteWorker.shutdownNow()
-        nativeStartProbe = null
-        localClock.clear(); voiceAlwaysOnStart.cancel(); reconnectCapture.cancel(); destroyed = true; memoryReferenceWorker.shutdownNow(); observers.clear(); main.removeCallbacksAndMessages(null)
+        try {
+            if (mediaCaptionState.busy) stopMediaCaption("안경 연결 서비스 종료")
+            agentProbeToken = null; agentProbeRequest = null; agentProbe.reset()
+            nativeStartProbe?.live?.close()
+            clearPreparedNativeRoute()
+            nativeRouteWorker.shutdownNow()
+            nativeStartProbe = null
+            localClock.clear(); voiceAlwaysOnStart.cancel(); reconnectCapture.cancel()
+        } finally {
+            // Fence further diagnostic events even if media/route teardown throws.
+            // Flush cancels the journal's own delayed writer, not the service Handler.
+            destroyed = true
+            if (::diagnosticTrace.isInitialized) runCatching { diagnosticTrace.flush() }
+        }
+        memoryReferenceWorker.shutdownNow(); observers.clear(); main.removeCallbacksAndMessages(null)
         clearVoiceNavigation()
         NaverVoiceLaunch.onOpened = null
         NaverVoiceLaunch.authorizeHandoff = null
