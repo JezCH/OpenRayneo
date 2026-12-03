@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The explicit AI task export is what the user hands over when a turn misbehaved. A phone-side
+ * (direct) turn used to keep no answer, so its `A:` line was empty — indistinguishable from a
+ * request that was never answered or one that failed. These tests pin the three states apart and
+ * keep the rows that must not carry text out of the export at all.
+ */
+class RelayDiagnosticExportTest {
+    private fun answer(state: String, text: String?, retained: Boolean = true) =
+        RelayDiagnosticExport.answer(state, text, retained)
+
+    private fun block(state: String = RelayOutboxPolicy.COMPLETED, text: String? = null,
+                      retained: Boolean = true) = RelayDiagnosticExport.turn(
+        createdAt = 1_796_315_000_000L, kind = "hint", state = state, direct = true, delivered = true,
+        question = "강남역까지 걸어서 안내해줘", answer = text, retained = retained)
+
+    @Test fun aDirectTurnExportsTheAnswerItGaveTheCaller() {
+        assertEquals("도보 24분, 1.8km입니다.", answer(RelayOutboxPolicy.COMPLETED, "도보 24분, 1.8km입니다."))
+        assertTrue(block(text = "도보 24분, 1.8km입니다.").endsWith("A: 도보 24분, 1.8km입니다."))
+    }
+
+    @Test fun aFailedTurnSaysSoInsteadOfPrintingAnEmptyAnswer() {
+        assertEquals("${RelayDiagnosticExport.UNKEPT} · 요청 실패", answer(RelayOutboxPolicy.FAILED, null))
+    }
+
+    @Test fun aCompletedTurnWithoutTextIsNotReadAsALayoutAccident() {
+        assertEquals("${RelayDiagnosticExport.UNKEPT} · 빈 답변", answer(RelayOutboxPolicy.COMPLETED, "   "))
+    }
+
+    @Test fun aTurnThatEndedInAnotherStateNamesThatState() {
+        assertEquals("${RelayDiagnosticExport.UNKEPT} · cancelled", answer(RelayOutboxPolicy.CANCELLED, null))
+        assertEquals("${RelayDiagnosticExport.UNKEPT} · unknown", answer(RelayOutboxPolicy.UNKNOWN, null))
+        assertEquals("${RelayDiagnosticExport.UNKEPT} · running", answer(RelayOutboxPolicy.RUNNING, null))
+    }
+
+    @Test fun aMemoryAttachedTurnKeepsNoAnswerEvenWhenExported() {
+        assertEquals("${RelayDiagnosticExport.UNKEPT} · 기억 첨부 또는 기록 제외 요청",
+            answer(RelayOutboxPolicy.COMPLETED, "기억을 인용한 답", retained = false))
+        assertFalse(block(text = "기억을 인용한 답", retained = false).contains("기억을 인용한 답"))
+    }
+
+    @Test fun noExportedTurnEverLeavesTheAnswerLineEmpty() {
+        val rows = listOf(
+            block(), block(text = " "), block(state = RelayOutboxPolicy.FAILED),
+            block(state = RelayOutboxPolicy.CANCELLED), block(state = RelayOutboxPolicy.UNKNOWN),
+            block(text = "답", retained = false))
+        rows.forEach { row ->
+            val line = row.substringAfterLast('\n')
+            assertTrue("빈 A 줄: $row", line.length > "A: ".length)
+            assertTrue("A 줄이 답을 구분하지 않음: $row", line.startsWith("A: ${RelayDiagnosticExport.UNKEPT}") ||
+                line.length > "A: ${RelayDiagnosticExport.UNKEPT}".length)
+        }
+    }
+
+    @Test fun theExportFilterKeepsItsExistingBoundary() {
+        // A native task is exported; a task the Agent queued from its own source is not.
+        assertTrue(RelayDiagnosticExport.exportable("task", false, "", false, "", false))
+        assertTrue(RelayDiagnosticExport.exportable("task", true, "NATIVE", false, "", false))
+        assertFalse(RelayDiagnosticExport.exportable("task", true, "AGENT", false, "", false))
+        // Past-transcript backfill never leaves the phone.
+        assertFalse(RelayDiagnosticExport.exportable("task", false, "", true, "", false))
+        // An explicit question is exported only when the caller kept its history.
+        assertTrue(RelayDiagnosticExport.exportable("hint", true, "NATIVE", false, "explicit_question", true))
+        assertFalse(RelayDiagnosticExport.exportable("hint", true, "NATIVE", false, "explicit_question", false))
+        // Passive, ambient and diagnostic turns stay out.
+        assertFalse(RelayDiagnosticExport.exportable("hint", true, "ALWAYS_ON", false, "", true))
+        assertFalse(RelayDiagnosticExport.exportable("hint", true, "REALTIME", false, "", true))
+        assertFalse(RelayDiagnosticExport.exportable("hint", true, "NATIVE", false, "agent_probe", true))
+        assertFalse(RelayDiagnosticExport.exportable("hint", true, "NATIVE", false, "record_followup", true))
+    }
+
+    @Test fun theStageLineKeepsItsFixedVocabulary() {
+        assertEquals("at=1796315000000 kind=hint state=completed direct=true delivered=true",
+            RelayDiagnosticExport.stage(1_796_315_000_000L, "hint", "completed", true, true))
+    }
+
+    @Test fun aTurnBlockKeepsTheExistingThreeLineShape() {
+        val lines = block(text = "답").lines()
+        assertEquals(3, lines.size)
+        assertTrue(lines[0].startsWith("at="))
+        assertEquals("Q: 강남역까지 걸어서 안내해줘", lines[1])
+        assertEquals("A: 답", lines[2])
+    }
+
+    @Test fun theExportedQuestionAndAnswerStayBounded() {
+        val row = block(text = "가".repeat(9_000))
+        assertEquals(RelayDiagnosticExport.ANSWER_CHARS, row.substringAfterLast("A: ").length)
+        val long = RelayDiagnosticExport.turn(1L, "task", "completed", false, true,
+            "나".repeat(9_000), null, true)
+        assertEquals(RelayDiagnosticExport.QUESTION_CHARS, long.substringAfterLast("Q: ").substringBefore('\n').length)
+    }
+}
