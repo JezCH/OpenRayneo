@@ -16,6 +16,30 @@ internal object OrdinaryContextPolicy {
         fun allows(wearable: Boolean) = enabled && (!wearable || glasses)
     }
 
+    /** A per-request snapshot, not a renewed grant. A revoked or unreadable
+     * scope must never widen or resurrect the already prepared attachment. */
+    class Prepared<T>(private val payload: T, private val onMaterialized: () -> Unit = {},
+                      private val allowed: () -> Boolean) {
+        private val invalidated = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun isCurrent(): Boolean {
+            if (invalidated.get()) return false
+            if (!runCatching(allowed).getOrDefault(false)) invalidated.set(true)
+            return !invalidated.get()
+        }
+        fun current(): T? = if (isCurrent()) {
+            onMaterialized()
+            payload
+        } else null
+    }
+
+    /** Local-only turn marker. A materialized payload may influence the reply
+     * even when we cannot prove delivery or model use. Never retain its bytes here. */
+    class Turn<T>(private val prepare: (() -> Unit) -> Prepared<T>?) : () -> Prepared<T>? {
+        private val materialized = java.util.concurrent.atomic.AtomicBoolean(false)
+        val mayIncludeMemory: Boolean get() = materialized.get()
+        override fun invoke(): Prepared<T>? = prepare { materialized.set(true) }
+    }
+
     fun hash(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
 
