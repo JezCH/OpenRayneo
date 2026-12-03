@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   capture:
-    if: github.head_ref == 'wearable/ui-optical-frame' || github.head_ref == 'wearable/optical-v4-task-first' || github.head_ref == 'wearable/optical-v4-ai-workspace' || github.head_ref == 'wearable/optical-v4-settings-ux' || github.head_ref == 'wearable/optical-v4-integrated-tools' || github.head_ref == 'wearable/optical-v4-clock-ux' || github.head_ref == 'wearable/shared-ai-work-queue-20261203' || github.head_ref == 'wearable/optical-v5-native-20261203' || github.head_ref == 'wearable/integrated-validation-20261203' || github.head_ref == 'wearable/optical-native-density-20261203'
+    if: github.head_ref == 'wearable/ui-optical-frame' || github.head_ref == 'wearable/optical-v4-task-first' || github.head_ref == 'wearable/optical-v4-ai-workspace' || github.head_ref == 'wearable/optical-v4-settings-ux' || github.head_ref == 'wearable/optical-v4-integrated-tools' || github.head_ref == 'wearable/optical-v4-clock-ux' || github.head_ref == 'wearable/shared-ai-work-queue-20261203' || github.head_ref == 'wearable/optical-v5-native-20261203' || github.head_ref == 'wearable/integrated-validation-20261203' || github.head_ref == 'wearable/optical-native-density-20261203' || github.head_ref == 'wearable/integrated-validation-20261203-am'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -117,8 +117,8 @@ jobs:
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-ai-workspace" ]; then args+=(--task-first --ai-edit); fi
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-settings-ux" ]; then args+=(--task-first --ai-edit --settings-ux); fi
           if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-integrated-tools" ]; then args+=(--task-first --ai-edit --settings-ux --daily-tools); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-clock-ux" ] || [ "$GITHUB_HEAD_REF" = "wearable/shared-ai-work-queue-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-v5-native-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-native-density-20261203" ]; then args+=(--task-first --ai-edit --settings-ux --daily-tools --clock-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-native-density-20261203" ]; then args+=(--caption-ux); fi
+          if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-clock-ux" ] || [ "$GITHUB_HEAD_REF" = "wearable/shared-ai-work-queue-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-v5-native-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-native-density-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203-am" ]; then args+=(--task-first --ai-edit --settings-ux --daily-tools --clock-ux); fi
+          if [ "$GITHUB_HEAD_REF" = "wearable/optical-native-density-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203-am" ]; then args+=(--caption-ux); fi
           python3 scripts/capture-android-ui.py --apk android/app/build/outputs/apk/debug/app-debug.apk --out "$RUNNER_TEMP/optical-ui" "${args[@]}"
       - name: Preserve emulator exit and host resource evidence
         if: always()
