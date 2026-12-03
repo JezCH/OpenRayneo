@@ -3,6 +3,15 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -318,6 +327,7 @@ private data class ToolDestination(
     val subtitle: String,
     val icon: ImageVector,
     val status: String? = null,
+    val symbol: OpticalCommand? = null,
     val open: () -> Unit,
 )
 
@@ -326,23 +336,40 @@ private data class ToolDestination(
 private fun ToolDestinationGroup(title: String, destinations: List<ToolDestination>) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
         destinations.forEach { destination ->
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = destination.open)
-                .padding(vertical = 10.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-                    Icon(destination.icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+            val colors = MaterialTheme.colorScheme
+            val interaction = remember { MutableInteractionSource() }
+            val focused by interaction.collectIsFocusedAsState()
+            val pressed by interaction.collectIsPressedAsState()
+            val enlarged = LocalDensity.current.fontScale > 1.3f
+            HorizontalDivider(color = colors.outlineVariant)
+            Surface(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(interactionSource = interaction, indication = LocalIndication.current,
+                        role = androidx.compose.ui.semantics.Role.Button, onClick = destination.open),
+                color = if (pressed) colors.surfaceContainerHigh else colors.background,
+                shape = MaterialTheme.shapes.small,
+                border = if (focused || pressed) BorderStroke(if (focused) 2.dp else 1.dp, colors.primary) else null,
+            ) {
+                Row(Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                    verticalAlignment = if (enlarged) Alignment.Top else Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (enlarged) 8.dp else 12.dp)) {
+                    Box(Modifier.size(if (enlarged) 24.dp else 32.dp), contentAlignment = Alignment.Center) {
+                        if (destination.symbol != null)
+                            OpticalCommandGlyph(destination.symbol, colors.primary, Modifier.size(24.dp))
+                        else Icon(destination.icon, null, tint = colors.primary, modifier = Modifier.size(24.dp))
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(destination.title, style = MaterialTheme.typography.titleMedium)
+                        Note(destination.subtitle)
+                        destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary) }
+                    }
+                    if (!enlarged) Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp))
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(destination.title, style = MaterialTheme.typography.titleMedium)
-                    Note(destination.subtitle)
-                    destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
-                }
-                Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -357,7 +384,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     val groups = listOf(
         "자막" to listOf(
-            ToolDestination("실시간 자막", "안경 마이크 · YouTube · 미디어 · 원문 · 번역 · 통역", Icons.Outlined.GraphicEq,
+            ToolDestination("실시간 자막", "안경 마이크 · YouTube · 미디어 · 원문 · 번역 · 통역", Icons.Outlined.GraphicEq, symbol = OpticalCommand.CAPTION,
                 status = when {
                     !visible -> null
                     s.realtimeCaptionActive -> s.realtimeCaptionLabel
@@ -366,23 +393,23 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 }) { open("captions") },
         ),
         "AI 및 기록" to listOf(
-                ToolDestination("한국어 호출", "내 호출어 설정 · 듣기 시작/중지", Icons.Outlined.Mic, status = when {
+                ToolDestination("한국어 호출", "내 호출어 설정 · 듣기 시작/중지", Icons.Outlined.Mic, symbol = OpticalCommand.WAKE, status = when {
                     !visible -> null
                     s.wakeActive -> "호출 대기 중"
                     s.wakePending -> "질문 응답 대기 중"
                     s.nativeWakeAvailable -> "기본 호출 처리 중"
                     else -> null
                 }) { open("korean-wake") },
-                ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus) { navigate(2) },
+                ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus, symbol = OpticalCommand.RECORD) { navigate(2) },
             ),
         "생활 및 업무" to listOf(
-                ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
-                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · GPX · 오프라인 경로", Icons.Outlined.NearMe, status = if (visible && s.glasses.navigation.enabled) "길 안내 세션 사용 중" else null) { open("navigation") },
-                ToolDestination("할 일 · 일정 · 날씨", "할 일 목록 · 일정 확인 · 날씨 관리", Icons.Outlined.Dashboard) { open("content-tasks") },
-                ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer) { open("local-clock") },
+                ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
+                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · GPX · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, status = if (visible && s.glasses.navigation.enabled) "길 안내 세션 사용 중" else null) { open("navigation") },
+                ToolDestination("할 일 · 일정 · 날씨", "할 일 목록 · 일정 확인 · 날씨 관리", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
+                ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
             ),
         "안경 확인" to listOf(
-                ToolDestination("안경 화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility) { open("display-controls") },
+                ToolDestination("안경 화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility, symbol = OpticalCommand.DISPLAY) { open("display-controls") },
             ),
     )
     val matches = groups.mapNotNull { (group, destinations) ->
@@ -394,12 +421,9 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     }
     LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("기능 라이브러리", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-                Text("전체 ${groups.sumOf { it.second.size }}개", style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            Text("전체 도구 ${groups.sumOf { it.second.size }}개",
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
             OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(),
                 label = { Text("도구 찾기") }, singleLine = true,
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
@@ -497,8 +521,8 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
             ToolDestinationGroup("안경 사용 및 설정", listOf(
                 ToolDestination("안경 설정", "밝기 · 배터리 · 화면 위치 · 제스처 · 언어", Icons.Outlined.Settings) { open("device-settings") },
                 ToolDestination("휴대폰 알림", "앱별 전달 · 본문 표시", Icons.Outlined.NotificationsNone) { open("phone-notifications") },
-                ToolDestination("홈 화면 및 위젯", "레이아웃 · 콘텐츠", Icons.Outlined.Dashboard) { open("content") },
-                ToolDestination("화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility) { open("display-controls") },
+                ToolDestination("홈 화면 및 위젯", "레이아웃 · 콘텐츠", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content") },
+                ToolDestination("화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility, symbol = OpticalCommand.DISPLAY) { open("display-controls") },
             ))
         }
         item {

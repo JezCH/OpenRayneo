@@ -220,10 +220,10 @@ internal fun OpticalRecoveryLink(title: String, detail: String, onClick: () -> U
 }
 
 /** Original optical symbols for distinct commands; decorative, never telemetry. */
-internal enum class OpticalCommand { QUESTION, RECORD, HINT, WAKE, VIDEO, INTERPRET, AMBIENT, TUNE, ROUTE }
+internal enum class OpticalCommand { QUESTION, RECORD, HINT, WAKE, VIDEO, INTERPRET, AMBIENT, TUNE, ROUTE, CAPTION, PROMPTER, TASKS, CLOCK, DISPLAY }
 
 @Composable
-private fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: Modifier) {
+internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: Modifier) {
     Canvas(modifier) {
         val u = size.minDimension
         val stroke = 1.65.dp.toPx()
@@ -283,6 +283,34 @@ private fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: M
             OpticalCommand.TUNE -> {
                 line(.1f,.26f,.9f,.26f); line(.1f,.5f,.9f,.5f); line(.1f,.74f,.9f,.74f)
                 drawCircle(ink,u*.07f,p(.35f,.26f)); drawCircle(ink,u*.07f,p(.67f,.5f)); drawCircle(ink,u*.07f,p(.43f,.74f))
+            }
+            OpticalCommand.CAPTION -> {
+                box(.09f,.18f,.82f,.64f)
+                line(.22f,.43f,.78f,.43f)
+                line(.22f,.62f,.47f,.62f); line(.58f,.62f,.78f,.62f)
+            }
+            OpticalCommand.PROMPTER -> {
+                box(.16f,.09f,.68f,.82f)
+                line(.30f,.29f,.70f,.29f)
+                line(.30f,.46f,.70f,.46f)
+                line(.30f,.63f,.55f,.63f)
+            }
+            OpticalCommand.TASKS -> {
+                box(.12f,.16f,.76f,.72f)
+                line(.12f,.35f,.88f,.35f)
+                line(.32f,.08f,.32f,.25f); line(.68f,.08f,.68f,.25f)
+                line(.29f,.57f,.43f,.70f); line(.43f,.70f,.70f,.48f)
+            }
+            OpticalCommand.CLOCK -> {
+                circle(.5f,.55f,.35f)
+                line(.5f,.20f,.5f,.08f); line(.38f,.08f,.62f,.08f)
+                line(.5f,.55f,.5f,.32f); line(.5f,.55f,.66f,.64f)
+            }
+            OpticalCommand.DISPLAY -> {
+                box(.08f,.18f,.84f,.62f)
+                line(.20f,.50f,.31f,.50f); line(.31f,.50f,.39f,.35f)
+                line(.39f,.35f,.50f,.65f); line(.50f,.65f,.61f,.42f)
+                line(.61f,.42f,.69f,.50f); line(.69f,.50f,.80f,.50f)
             }
             OpticalCommand.ROUTE -> {
                 val route = Path().apply {
