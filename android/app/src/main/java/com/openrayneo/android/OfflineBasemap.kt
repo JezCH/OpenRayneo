@@ -3,8 +3,6 @@ package com.openrayneo.android
 
 import android.content.Context
 import android.net.Uri
-import org.mapsforge.core.model.Tile
-import org.mapsforge.map.reader.MapFile
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -51,7 +49,7 @@ internal object OfflineBasemap {
                     output.fd.sync()
                 }
             }
-            MapFile(temporary).close()
+            check(OfflineMapReaderClient.validate(context, temporary)) { "지도 파일 형식 또는 읽기 상태를 확인하세요." }
             Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING)
             setEnabled(context, true)
@@ -64,7 +62,7 @@ internal object OfflineBasemap {
     // Proprietary route data is not combined with a third-party basemap until
     // its provider-specific display/combination terms have been checked.
     fun selected(context: Context, provider: String): Session? =
-        if (provider in setOf("brouter", "gpx") && enabled(context)) Session(pack(context)) else null
+        if (provider in setOf("brouter", "gpx") && enabled(context)) Session(context.applicationContext, pack(context)) else null
 
     internal data class Window(val zoom: Int, val x0: Int, val y0: Int, val x1: Int, val y1: Int)
     internal fun window(latitude: Double, longitude: Double, latRadius: Double,
@@ -101,18 +99,19 @@ internal object OfflineBasemap {
     /** Separate bounded I/O worker: map file decoding must never delay a fresh
      * GPS/guidance frame. At most one load per view, two cached windows.
      * Never display a cached window for a different request or replaced pack. */
-    class Session internal constructor(private val file: File) : AutoCloseable {
+    class Session internal constructor(private val context: Context, private val file: File) : AutoCloseable {
         private val size = file.length()
         private val stamp = file.lastModified()
         private val worker = Executors.newSingleThreadExecutor()
         private val cache = mutableMapOf<NativeRasterFrame.View, Cached>()
         private val loading = mutableSetOf<NativeRasterFrame.View>()
         private var closed = false
+        @Volatile private var readerUnavailable = false
         private fun samePack() = file.isFile && file.length() == size && file.lastModified() == stamp
 
         @Synchronized fun lookup(view: NativeRasterFrame.View, latitude: Double, longitude: Double,
                                  latRadius: Double, lonRadius: Double, pixelsPerLonDegree: Double): List<Feature>? {
-            if (closed || !samePack()) return null
+            if (closed || readerUnavailable || !samePack()) return null
             val key = window(latitude, longitude, latRadius, lonRadius, pixelsPerLonDegree) ?: return null
             cache[view]?.takeIf { it.key == key }?.let { return it.features }
             if (loading.add(view)) worker.execute {
@@ -126,38 +125,18 @@ internal object OfflineBasemap {
         }
 
         private fun read(key: Window): List<Feature>? {
-            if (Thread.currentThread().isInterrupted || !samePack()) return null
-            val fileReader = MapFile(file)
-            try {
-                val a = Tile(key.x0, key.y0, key.zoom.toByte(), 256)
-                val b = Tile(key.x1, key.y1, key.zoom.toByte(), 256)
-                if (!fileReader.supportsFullArea(Tile.getBoundingBox(a, b), key.zoom.toByte())) return null
-                val result = fileReader.readMapData(a, b) ?: return null
-                if (result.ways.size > 4_000) return null
-                val output = ArrayList<Feature>()
-                var count = 0L
-                for (way in result.ways) {
-                    if (Thread.currentThread().isInterrupted) return null
-                    val kind = when {
-                        way.tags.any { it.key == "highway" && it.value !in setOf("proposed", "construction") } -> Kind.ROAD
-                        way.tags.any { it.key == "building" && it.value != "no" } -> Kind.BUILDING
-                        else -> continue
-                    }
-                    for (line in way.latLongs) {
-                        if (line.size < 2) continue
-                        count += line.size
-                        if (count > 60_000 || output.size >= 4_000) return null
-                        val points = line.map { p ->
-                            if (!p.latitude.isFinite() || !p.longitude.isFinite() ||
-                                p.latitude !in -90.0..90.0 || p.longitude !in -180.0..180.0) return null
-                            NaverWalkingCourse.Point(p.latitude, p.longitude)
-                        }
-                        output.add(Feature(kind, points))
-                    }
-                }
-                return output.takeIf { it.isNotEmpty() && samePack() }
-            } finally {
-                fileReader.close()
+            if (Thread.currentThread().isInterrupted || readerUnavailable || !samePack()) return null
+            val bytes = OfflineMapReaderClient.read(context, file, key)
+            if (bytes == null) {
+                // An isolated parser crash, bind failure or timeout is not a
+                // reason to restart it repeatedly during the same journey.
+                readerUnavailable = true
+                return null
+            }
+            if (!samePack() || bytes.isEmpty()) return null
+            return runCatching { OfflineMapReaderWire.decode(bytes) }.getOrElse {
+                readerUnavailable = true
+                null
             }
         }
 
