@@ -19,6 +19,21 @@ import java.util.concurrent.atomic.AtomicInteger
  * A provider name never makes a coarse, old or mock location trustworthy. */
 internal object RouteLocationPolicy {
     const val MAX_ACCURACY_METERS = 25.0
+
+    /** Android bearing is direction of travel, not phone/head orientation.
+     * A stationary or uncertain fix must not rotate the map. These thresholds
+     * are conservative phone-side presentation policy, not firmware constants. */
+    fun travelBearing(bearing: Float?, bearingAccuracy: Float?, speed: Float?,
+                      speedAccuracy: Float?, positionAccuracy: Float): Float? {
+        if (bearing == null || !bearing.isFinite() || bearing !in 0f..<360f ||
+            bearingAccuracy == null || !bearingAccuracy.isFinite() || bearingAccuracy !in 0f..30f ||
+            speed == null || !speed.isFinite() || speed !in 0f..6f ||
+            speedAccuracy == null || !speedAccuracy.isFinite() || speedAccuracy < 0f ||
+            speed - speedAccuracy < 0.5f ||
+            !positionAccuracy.isFinite() || positionAccuracy !in 0f..15f) return null
+        return bearing
+    }
+
     fun rejection(mock: Boolean, hasAccuracy: Boolean, accuracy: Double,
                   latitude: Double, longitude: Double, stamp: Long, now: Long, ttl: Long): String? = when {
         mock -> "mock"
@@ -88,8 +103,13 @@ internal object OfflineRouteLocation {
     private fun toFix(value: Location): OfflineRouteProgress.Fix {
         val speed = if (value.hasSpeed() && value.speed.isFinite() && value.speed in 0f..200f)
             kotlin.math.round(value.speed * 100f).toInt() else null
+        val bearing = RouteLocationPolicy.travelBearing(
+            value.bearing.takeIf { value.hasBearing() },
+            value.bearingAccuracyDegrees.takeIf { value.hasBearingAccuracy() },
+            value.speed.takeIf { value.hasSpeed() },
+            value.speedAccuracyMetersPerSecond.takeIf { value.hasSpeedAccuracy() }, value.accuracy)
         return OfflineRouteProgress.Fix(NaverWalkingCourse.Point(value.latitude, value.longitude),
-            value.accuracy.toDouble(), value.elapsedRealtimeNanos / 1_000_000L, speed)
+            value.accuracy.toDouble(), value.elapsedRealtimeNanos / 1_000_000L, speed, bearing)
     }
 
     @SuppressLint("MissingPermission")

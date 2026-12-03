@@ -13,7 +13,9 @@ import kotlin.math.cos
  * Render the actual user-selected route coordinates into a stock-sized PNG.
  * No basemap, position, turn instruction, ETA, or route/provider identity
  * is invented. A full-course thumbnail is distinct from the optional
- * mini view centered on a measured, validated GPS fix.
+ * mini view centered on a measured, validated GPS fix. Only an independently
+ * valid measured direction of travel may rotate that mini view; never infer
+ * direction from the route, a stale fix, or phone orientation.
  * Session.submitRaster still requires a correlated view and negotiated limits.
  */
 internal object NativeCourseRaster {
@@ -53,7 +55,8 @@ internal object NativeCourseRaster {
         private val minX = xy.minOf { it.first }; private val maxX = xy.maxOf { it.first }
         private val minY = xy.minOf { it.second }; private val maxY = xy.maxOf { it.second }
 
-        fun render(view: NativeRasterFrame.View, measured: NaverWalkingCourse.Point? = null): ByteArray {
+        fun render(view: NativeRasterFrame.View, measured: NaverWalkingCourse.Point? = null,
+                   travelBearingDegrees: Float? = null): ByteArray {
             val width = if (view == NativeRasterFrame.View.MINI) 184 else 540
             val height = if (view == NativeRasterFrame.View.MINI) 90 else 220
             val upperBound = if (view == NativeRasterFrame.View.MINI) 65_536 else 262_144
@@ -66,6 +69,11 @@ internal object NativeCourseRaster {
                 lon*longitudeScale to it.latitude
             }
             val moving=position!=null && view==NativeRasterFrame.View.MINI
+            // Clockwise bearing from true north; the screen rotates in the
+            // opposite direction about the measured marker. No bearing cache.
+            val rotation = if (moving) travelBearingDegrees?.takeIf {
+                it.isFinite() && it >= 0f && it < 360f
+            }?.let { -it } ?: 0f else 0f
             val scale = if(moving) 111_195.0 * 0.8 else minOf(
                 (width - 2 * margin) / (maxX - minX).coerceAtLeast(1e-12),
                 (height - 2 * margin) / (maxY - minY).coerceAtLeast(1e-12))
@@ -92,6 +100,8 @@ internal object NativeCourseRaster {
                         strokeJoin = Paint.Join.ROUND
                         style = Paint.Style.STROKE
                     }
+                    val saved = canvas.save()
+                    canvas.rotate(rotation, width / 2f, height / 2f)
                     canvas.drawPath(path, paint)
                     // Circle = recorded start; square = recorded end; measured marker below.
                     val (sx, sy) = pixel(xy.first())
@@ -105,6 +115,24 @@ internal object NativeCourseRaster {
                         canvas.drawCircle(px,py,3f,paint)
                         paint.style=Paint.Style.STROKE
                         canvas.drawCircle(px,py,6f,paint)
+                    }
+                    canvas.restoreToCount(saved)
+                    if (moving) {
+                        // A fixed north reference distinguishes travel-up from
+                        // north-up fallback. Rotate only the arrow, not its label.
+                        val nx = width - 14f
+                        val ny = 12f
+                        val north = canvas.save()
+                        canvas.rotate(rotation, nx, ny)
+                        paint.strokeWidth = 1.3f
+                        canvas.drawLine(nx, ny + 5f, nx, ny - 5f, paint)
+                        canvas.drawLine(nx, ny - 5f, nx - 3f, ny - 1f, paint)
+                        canvas.drawLine(nx, ny - 5f, nx + 3f, ny - 1f, paint)
+                        canvas.restoreToCount(north)
+                        paint.style = Paint.Style.FILL
+                        paint.textSize = 8f
+                        paint.textAlign = Paint.Align.CENTER
+                        canvas.drawText("N", nx, ny + 14f, paint)
                     }
                     return ByteArrayOutputStream().use { output ->
                         check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
