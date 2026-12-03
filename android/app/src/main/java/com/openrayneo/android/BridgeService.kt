@@ -1188,7 +1188,8 @@ internal class BridgeService : Service() {
     @Volatile private var destroyed = false
     private var initialized = false
     private var hostVisible = false
-    private var hostVisibilityRevision = 0L
+    // Main thread advances the revision; the SPP worker checks its captured value.
+    @Volatile private var hostVisibilityRevision = 0L
     private var hostVisibilitySequence = 0x6800
     var hostVisibilityStatus = "연결 후 전송 대기"; private set
     var recordingVisibilityStatus = "연결 후 전송 대기"; private set
@@ -1317,21 +1318,23 @@ internal class BridgeService : Service() {
     private fun syncHostVisibility() {
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting) return
         val revision = ++hostVisibilityRevision
-        val label = if (hostVisible) "전경" else "백그라운드"
+        val current = { revision == hostVisibilityRevision }
+        val visible = hostVisible
+        val label = if (visible) "전경" else "백그라운드"
         hostVisibilityStatus = "$label 상태 전송 중"
-        diagnosticEvent("link-visibility", "event=send visible=$hostVisible")
+        diagnosticEvent("link-visibility", "event=send visible=$visible")
         recordingVisibilityStatus = "$label 상태 전송 중"
         runCatching {
-            connection.sendFrame(ProtocolCodec.hostVisibility(hostVisibilitySequence++ and 65535, hostVisible)) { result ->
-                if (revision != hostVisibilityRevision || destroyed || state.link.phase != LinkPhase.FULL) return@sendFrame
+            connection.sendFrame(ProtocolCodec.hostVisibility(hostVisibilitySequence++ and 65535, visible), current) { result ->
+                if (!current() || destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting) return@sendFrame
                 diagnosticEvent("link-visibility", "event=host-write success=${result.isSuccess} peerAppliedUnknown=true")
                 hostVisibilityStatus = if (result.isSuccess) "$label 상태 전송됨 · 기기 적용 미확인" else "$label 상태 전송 실패"
                 notifyUI()
             }
         }.onFailure { hostVisibilityStatus = "$label 상태 전송 실패"; diagnosticEvent("link-visibility", "event=host-write-exception") }
         runCatching {
-            connection.sendFrame(ProtocolCodec.recordingVisibility(hostVisibilitySequence++ and 65535, hostVisible)) { result ->
-                if (revision != hostVisibilityRevision || destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting) return@sendFrame
+            connection.sendFrame(ProtocolCodec.recordingVisibility(hostVisibilitySequence++ and 65535, visible), current) { result ->
+                if (!current() || destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting) return@sendFrame
                 diagnosticEvent("link-visibility", "event=recording-write success=${result.isSuccess} peerAppliedUnknown=true")
                 recordingVisibilityStatus = if (result.isSuccess) "$label 녹음 상태 전송됨 · 적용 미확인" else "$label 녹음 상태 전송 실패"
                 notifyUI()
@@ -1787,6 +1790,8 @@ internal class BridgeService : Service() {
                 val transition = GlassesCoordinator.reduce(state, currentEvent)
                 val previous = state
                 state = transition.state
+                // Retire queued visibility notifications before waiting for a page to close.
+                if (!previous.disconnecting && state.disconnecting) hostVisibilityRevision++
                 if (previous.link.phase != state.link.phase) diagnosticEvent("link-phase", "from=${previous.link.phase.name} to=${state.link.phase.name} recovery=${state.link.reconnectWaiting}")
                 if (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING) {
                     initialAssistantWake = null
@@ -4780,6 +4785,7 @@ internal class BridgeService : Service() {
         }
     }
     override fun onDestroy() {
+        hostVisibilityRevision++
         diagnosticEvent("service", "stop")
         if (mediaCaptionState.busy) stopMediaCaption("안경 연결 서비스 종료")
         agentProbeToken = null; agentProbeRequest = null; agentProbe.reset()

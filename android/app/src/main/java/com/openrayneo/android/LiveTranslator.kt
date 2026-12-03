@@ -214,7 +214,8 @@ internal class LiveTranslator(
         return speech.put("mediaTwoPass", twoPass)
     }
     fun startMediaCaption(id: String, options: MediaCaptionOptions, credentials: JSONObject = JSONObject()) =
-        startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, credentials).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback), true, false, id,
+        startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, credentials).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback)
+            .put("mediaTranslationDrafts", MediaTranslationRoute.required(options.language, options.translateToKorean)), true, false, id,
         MediaTranslationRoute.required(options.language, options.translateToKorean), options.language,
         autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean)
 
@@ -478,27 +479,43 @@ internal class LiveTranslator(
         val automatic = autoKoreanSession != null
         val id = autoKoreanSession ?: mediaSessionId?.takeIf { mediaTranslate } ?: return
         val route = if (automatic) MediaTranslationRoute.AUTO else mediaLanguage
-        val current = text.trim()
+        val current = text.trim().replace(Regex("\\s+"), " ")
         if (autoDraftLanguage != language) { draftSource.reset(); draftTarget.reset(); autoDraftSubmitted = "" }
         autoDraftLanguage = language
         autoDraftText = current
-        // A rewrite of the agreed prefix restarts agreement inside [SourceAgreement].
-        draftSource.push(captionWords(current))
+        val words = captionWords(current)
+        val utterance = latestFinal + 1
+        // Do not withdraw a displayed commitment. Before the first draft is
+        // displayed, however, a corrected source can safely start agreement
+        // again, invalidating any outstanding translation of its old prefix.
+        val committed = draftSource.committed
+        val keepsCommitment = words.size >= committed.size && words.subList(0, committed.size) == committed
+        if (!keepsCommitment) {
+            autoDraftSubmitted = ""
+            if (autoDraftShownFor == utterance) return
+            draftSource.reset()
+            draftTarget.reset()
+        }
+        draftSource.push(words)
         val prefix = draftSource.confirmedText(if (current.any { it.isWhitespace() }) " " else "")
         // A hypothesis that rewrote the agreed prefix is not translated against the old one.
         if (!current.startsWith(prefix)) return
         if (prefix.length < (if (language == "en") 24 else 12) || prefix == autoDraftSubmitted) return
         if (language == "en" && !CaptionText.hasClauseVerb(prefix) && !prefix.endsWith(",")) return
-        val utterance = latestFinal + 1
         if (mediaTranslation.submitDraft(id, route, language, prefix) { result ->
                 val sameSession = if (automatic) autoKoreanSession == id else mediaTranslate && mediaSessionId == id && mediaLanguage == route
                 if (!active || token != generation || epoch != roundEpoch || !sameSession ||
                     latestFinal + 1 != utterance || autoDraftLanguage != language ||
                     !autoDraftText.startsWith(prefix) || autoDraftSubmitted != prefix) return@submitDraft
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() } ?: return@submitDraft
+                val previous = draftTarget.display
+                val next = draftTarget.merge(translated)
+                // A conflicting target hypothesis retains the prior display;
+                // do not pair that retained target with a new source prefix.
+                if (next == previous && next != translated.trim()) return@submitDraft
                 autoDraftShownFor = utterance
                 emit(if (automatic) "한국어 자막 · 임시" else clip(prefix, SOURCE_LIMIT),
-                    clip(draftTarget.merge(translated), TARGET_LIMIT), false)
+                    clip(next, TARGET_LIMIT), false)
             }) {
             autoDraftSubmitted = prefix
         }
