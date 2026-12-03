@@ -89,6 +89,12 @@ internal object TmapWalkingRoute {
 
     fun calculate(key: String, start: NaverWalkingCourse.Point, destination: String): OfflineWalkingRoute.Route {
         runCatching { OfflineWalkingRoute.coordinate(destination) }.getOrNull()?.let { return calculate(key,start,it) }
+        val places = searchCandidates(key, destination)
+        if(places.isEmpty()) fail("TMAP 장소 검색 결과 없음 · 정확한 목적지 또는 좌표 입력")
+        throw KakaoWalkingRoute.ChoiceRequired(places)
+    }
+
+    fun searchCandidates(key: String, destination: String): List<KakaoWalkingRoute.Candidate> {
         if (!validKey(key) || destination.length !in 1..120 || destination.any(Char::isISOControl)) fail("TMAP 키 또는 목적지 확인")
         val params = mapOf("version" to "1", "searchKeyword" to destination,
             "page" to "1", "count" to "20", "searchType" to "all", "searchtypCd" to "A",
@@ -118,8 +124,7 @@ internal object TmapWalkingRoute {
         } catch(e: Failure) { throw e }
         catch(_: Exception) { fail("TMAP 장소 연결 또는 응답 규격 오류") }
         finally { conn.disconnect() }
-        if(places.isEmpty()) fail("TMAP 장소 검색 결과 없음 · 정확한 목적지 또는 좌표 입력")
-        throw KakaoWalkingRoute.ChoiceRequired(places)
+        return places
     }
 
     fun calculate(key: String, start: NaverWalkingCourse.Point, end: NaverWalkingCourse.Point): OfflineWalkingRoute.Route {

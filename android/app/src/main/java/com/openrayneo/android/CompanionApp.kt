@@ -967,9 +967,9 @@ private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
         } }, enabled = saved != null && configIdle && (!enabled || key.isNotBlank()),
             modifier = Modifier.fillMaxWidth()) { Text("선택 및 API 키 저장") }
         }
-        Note("안경이나 GPS 없이 TMAP 공식 예제 좌표로 실제 도보 API 1회 호출 및 PNG 생성을 확인합니다. API 쿼터가 소모됩니다.")
+        Note("안경이나 GPS 없이 공개 장소 검색 1회, 공식 예제 도보 경로 1회 및 PNG 생성을 각각 확인합니다. API 쿼터가 소모됩니다.")
         ToolOutlinedButton(onClick = model::checkTmapProvider,
-            enabled = unchanged && saved?.configured == true && !model.tmapProviderCheckBusy && !s.nativeStartTestPending,
+            enabled = unchanged && saved?.key?.let(TmapWalkingRoute::validKey) == true && !model.tmapProviderCheckBusy && !s.nativeStartTestPending,
             modifier = Modifier.fillMaxWidth()) { Text("TMAP API 독립 검증") }
         if (model.tmapProviderCheckBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         Note(model.tmapProviderCheckStatus)
@@ -1057,7 +1057,9 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
     var offlineExpanded by remember { mutableStateOf(false) }
     var tmapExpanded by remember { mutableStateOf(false) }
     // Manual test reuses the encrypted provider credential; no second key field.
-    val tmapConfig = runCatching { TmapNativeRouteSettings.read(model.getApplication<android.app.Application>()) }.getOrNull()
+    val tmapConfig = remember(model.tmapSettingsRevision) {
+        runCatching { TmapNativeRouteSettings.read(model.getApplication<android.app.Application>()) }.getOrNull()
+    }
     // Coordinates are not rememberSaveable or stored in app settings.
     var start by remember { mutableStateOf("") }
     var end by remember { mutableStateOf("") }
@@ -1085,7 +1087,7 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
                 enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(end, { end = it }, label = { Text("도착 위도, 경도") }, singleLine = true,
                 enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth())
-            ToolButton(onClick = { model.calculateTmapWalkingRoute(tmapConfig?.key.orEmpty(), start, end) },
+            ToolButton(onClick = { model.calculateTmapWalkingRoute(start, end) },
                 enabled = !model.walkingCourseBusy && tmapConfig?.key?.let(TmapWalkingRoute::validKey) == true &&
                     start.isNotBlank() && end.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
                 Text("TMAP 실제 경로 요청 (1회)")
