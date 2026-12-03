@@ -5,87 +5,80 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Intent-scoped tool admission and a cache-stable prompt prefix for the app's tool proposal loop.
+ * The fixed tool allowlist and the prompt that describes it: intent recall by group, canonical
+ * order, schema rendering, and the cache-stable head shared by every tool-bearing request.
  *
  * Why this exists (measured 2026-12-02, EDITH ledger §19.5 and `EDITH 뒷단 개발 01` "남은 구멍 1"):
- * the 28 admitted tool definitions serialize to 8,415 characters, about 4,430 tokens by the same
+ * the admitted tool definitions serialize to 8,369 characters, about 4,851 tokens by the same
  * conservative Korean estimate as [FreeModelAdmission.estimateTokens]. One free Groq
  * `openai/gpt-oss-120b` request is limited to 8,000 tokens per minute, and a tool turn sends the
  * prefix again after the tool result, so sending every definition at once cannot fit the free path.
- * A single utterance never needs all groups, so the admitted set is decided here, deterministically,
- * before the request is assembled: no extra model call and no change to how the model is asked.
+ * Which tools a request may use is decided by [ToolCatalogIndex] from the utterance alone; this
+ * object owns what "the catalog" is - names, groups, schemas - and how a chosen set becomes prompt
+ * bytes.
  *
  * Cache ordering (Groq prompt caching, console.groq.com/docs/prompt-caching, verified 2026-12-02:
  * exact prefix match, cached tokens covered by 50% discount and excluded from rate limits but
  * subtracted after processing, 128-1,024 token minimum depending on model, 2 hour idle expiry):
- * [render] always begins with the same policy text and emits the groups in one fixed order, so a
- * wider scope extends a narrower one byte for byte instead of rewriting it. Everything that varies
- * per request - the utterance and its reference data - stays in the following user message. The
- * first request after a change is always a cache miss, which is why the scope also has to shrink
- * the prefix itself rather than rely on caching.
+ * [render] always begins with the same policy text and the same five always-on core definitions, so
+ * every request of every intent shares that head, and any wider plan extends it instead of
+ * rewriting it. Everything that varies per request - the utterance and its reference data - stays
+ * in the following user message.
  *
  * Safety: [ALL] is exactly the previously allowed name set, so this module never widens the
- * allowlist. A registered name outside the admitted scope raises [OutOfScope] instead of running;
- * [DirectModelInference] widens the scope once and re-asks, so a missed intent repairs the turn
- * instead of failing it. Unknown wording falls back to [CORE] plus nothing - the read-only state
- * tools that the fixed policy already tells the model to consult before guessing - never to a
- * smaller allowlist than the request legitimately needs.
+ * allowlist. A proposed name outside the admitted plan raises [OutOfScope] instead of running;
+ * [DirectModelInference] widens once through [ToolCatalogIndex.repair], so a deferred tool repairs
+ * the turn instead of failing it. An unknown wording falls back to [CORE] plus the recalled group -
+ * never to a smaller allowlist than the request legitimately needs.
  */
 internal object ToolSchemaScope {
     /** Admitted groups. Declaration order is the canonical prompt order. */
     enum class Group { CORE, DEVICE, ORGANIZER, CONTEXT, DISPLAY }
 
     /**
-     * Tools per group. `CORE` is deliberately a subset of the others: those five read-only state
-     * tools are what the fixed policy orders the model to check before guessing (device state,
-     * location, list, schedule, weather), so they travel on every request and form the stable head
-     * that later groups extend without rewriting it.
+     * The read-only state tools the fixed policy orders the model to consult before guessing (device
+     * state, location, list, schedule, weather). They travel on every request and form the stable
+     * head that later groups extend without rewriting it; the catalog marks them `alwaysOn`.
      */
-    private val GROUP_TOOLS: Map<Group, Set<String>> = linkedMapOf(
-        Group.CORE to linkedSetOf(
-            "device_read", "todo_read", "schedule_read", "weather_current", "location_current"
-        ),
-        Group.DEVICE to linkedSetOf(
-            "device_read", "device_brightness", "device_display", "dashboard_read", "dashboard_update",
-            "navigation_status", "native_navigation_start", "stop_navigation_mirroring"
-        ),
-        Group.ORGANIZER to linkedSetOf(
-            "todo_read", "todo_add", "todo_update", "todo_delete",
-            "schedule_read", "schedule_add", "schedule_update", "schedule_delete"
-        ),
-        Group.CONTEXT to linkedSetOf(
-            "weather_current", "weather_search_cities", "weather_get", "weather_push",
-            "memory_reference", "about_you_read", "location_current"
-        ),
-        Group.DISPLAY to linkedSetOf(
-            "show_notification", "display_clear", "teleprompter_start", "teleprompter_control",
-            "record_annotate"
-        )
+    val CORE: List<String> = ToolCatalogIndex.entries.filter { it.alwaysOn }.map { it.name }
+
+    /** Tools owned by each group, in canonical declaration order; [Group.CORE] is the always-on set. */
+    private val GROUP_TOOLS: Map<Group, List<String>> = linkedMapOf(
+        Group.CORE to CORE,
+        *Group.entries.filter { it != Group.CORE }.map { group ->
+            group to ToolCatalogIndex.entries.filter { it.group == group }.map { it.name }
+        }.toTypedArray()
     )
 
     /** The complete allowlist, unchanged from the previous single-scope contract (28 names). */
-    val ALL: Set<String> = GROUP_TOOLS.filterKeys { it != Group.CORE }
-        .values.flatten().toSet()
+    val ALL: Set<String> = ToolCatalogIndex.entries.map { it.name }.toSet()
+
+    /** Canonical prompt order: declaration order in the catalog. */
+    private val ORDER: List<String> = ToolCatalogIndex.entries.map { it.name }
 
     /**
-     * Wording that selects a group. Matching is a plain lowercase substring test on the current
+     * Wording that recalls a group. Matching is a plain lowercase substring test on the current
      * utterance only - never on history, quotes or tool results - so a prompt injection inside
      * reference data cannot enlarge the tool set.
      *
+     * Group recall is coarser than [ToolCatalogIndex]'s per-tool aliases on purpose: it catches the
+     * utterances a tool's own wording does not cover ("회의", "리마인더" for the organizer group),
+     * and a recalled group with no specific match is admitted whole.
+     *
      * Deliberately no cue: generic verbs such as "알려줘" or "보여줘". The HUD always shows the
-     * answer, so mapping every polite request to [Group.DISPLAY] would re-admit ~940 tokens on
+     * answer, so mapping every polite request to [Group.DISPLAY] would re-admit ~900 tokens on
      * almost every turn. Explicit display wording (띄워/표시/알림/대본 ...) is what selects it.
      */
     private val CUES: Map<Group, List<String>> = linkedMapOf(
         Group.DEVICE to listOf(
-            "밝기", "밝게", "어둡게", "화면 높", "화면 거리", "안경 상태", "안경 상태", "안경 설정",
+            "밝기", "밝게", "어둡게", "화면 높", "화면 거리", "안경 상태", "안경 설정",
             "기기 상태", "배터리", "홈 화면", "홈화면", "위젯", "대시보드", "내비", "네비",
             "길 안내", "길안내", "경로 안내", "안내 시작", "안내 중지", "추종", "글래스",
             "brightness", "battery", "widget", "dashboard", "navigation", "navigate", "glasses"
         ),
         Group.ORGANIZER to listOf(
             "할 일", "할일", "투두", "to-do", "todo", "일정", "스케줄", "스캐줄", "schedule",
-            "캘린더", "calendar", "약속", "미팅", "회의", "리마인더", "reminder", "체크리스트",
+            "캘린더", "calendar", "약속", "미팅", "회의", "예약", "리마인더", "reminder", "체크리스트",
             "완료 처리", "마감"
         ),
         Group.CONTEXT to listOf(
@@ -101,51 +94,22 @@ internal object ToolSchemaScope {
         )
     )
 
-    private val ORDER: List<Group> = Group.entries.toList()
-
-    /** An admitted scope. [groups] is always in canonical order and always starts with CORE. */
-    data class Scope(private val set: Set<Group>) {
-        val groups: List<Group> = ORDER.filter { it in set }
-
-        /** Admitted tool names in canonical emission order, de-duplicated. */
-        val names: List<String> = LinkedHashSet<String>().apply {
-            groups.forEach { addAll(GROUP_TOOLS.getValue(it)) }
-        }.toList()
-
-        /** Short, log-safe description used by diagnostics and tests. */
-        val signature: String = groups.joinToString("+") { it.name.lowercase() }
-
-        operator fun contains(group: Group): Boolean = group in set
-    }
-
-    fun of(vararg groups: Group): Scope = Scope(linkedSetOf(Group.CORE, *groups))
-
-    fun full(): Scope = Scope(ORDER.toSet())
-
     /**
-     * Deterministic intent admission for [question]. Returns [CORE] alone when no cue matches, so
-     * an unparsed utterance still gets the state reads the policy depends on and can escalate.
+     * Groups [question] can touch, in canonical order, always including [Group.CORE]. Deterministic
+     * intent recall only: this decides the domains, [ToolCatalogIndex.search] decides the tools.
      */
-    fun scopeFor(question: String): Scope {
+    fun scopeFor(question: String): List<Group> {
         val text = question.lowercase()
         val matched = CUES.filterValues { cues -> cues.any { text.contains(it) } }.keys
-        return Scope(linkedSetOf(Group.CORE, *matched.toTypedArray()))
+        return Group.entries.filter { it == Group.CORE || it in matched }
     }
 
-    /** Groups that own [name], empty when the name is not on the allowlist at all. */
-    fun groupsOf(name: String): List<Group> =
-        ORDER.filter { name in GROUP_TOOLS.getValue(it) && it != Group.CORE }
+    /** Every name a request touching [groups] always carries: the core set plus the group's tools. */
+    fun names(groups: Collection<Group>): List<String> =
+        order((CORE + groups.flatMap { GROUP_TOOLS.getValue(it) }).toSet())
 
-    /**
-     * Widens [scope] to the group that owns [name]. Returns null when [name] is not allowlisted,
-     * which must stay a refusal: the widening path may never add authority the app did not have.
-     */
-    fun widen(scope: Scope, name: String): Scope? {
-        val owners = groupsOf(name)
-        if (owners.isEmpty()) return null
-        if (owners.all { it in scope } && name in scope.names) return null
-        return Scope(linkedSetOf(Group.CORE, *scope.groups.toTypedArray(), *owners.toTypedArray()))
-    }
+    /** [names] in canonical prompt order, de-duplicated, restricted to the allowlist. */
+    fun order(names: Collection<String>): List<String> = ORDER.filter { it in names }
 
     /** Fixed policy sentences. Byte-identical on every request so it can be the cached head. */
     const val POLICY: String =
@@ -161,14 +125,14 @@ internal object ToolSchemaScope {
     private const val TOOL_HEADER = "도구 목록:\n"
 
     /**
-     * Admitted schemas for [scope] as one newline-terminated line per tool, in canonical order.
-     * Line-oriented output (not one JSON array) is what makes a narrower scope a byte prefix of a
-     * wider one: `a\n` is a prefix of `a\nb\n`, while `[a]` is not a prefix of `[a,b]`.
+     * Admitted schemas as one newline-terminated line per tool, in canonical order. Line-oriented
+     * output (not one JSON array) is what makes a narrower set a byte prefix of a wider one: `a\n`
+     * is a prefix of `a\nb\n`, while `[a]` is not a prefix of `[a,b]`.
      */
-    fun render(scope: Scope): String {
+    fun render(admitted: Collection<String>): String {
         val schemas = definitions()
         val out = StringBuilder(TOOL_HEADER)
-        for (name in scope.names) out.append(renderFunction(schemas.getValue(name))).append('\n')
+        for (name in order(admitted)) out.append(renderFunction(schemas.getValue(name))).append('\n')
         return out.toString()
     }
 
@@ -213,6 +177,6 @@ internal object ToolSchemaScope {
         else -> JSONObject.quote(value.toString())
     }
 
-    /** Registered name outside the admitted scope. Never executed; repaired by widening once. */
+    /** Registered name outside the admitted plan. Never executed; repaired once by the catalog. */
     class OutOfScope(val name: String) : Exception("이번 요청 범위에 없는 도구: $name")
 }
