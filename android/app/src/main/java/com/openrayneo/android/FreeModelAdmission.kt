@@ -14,11 +14,12 @@ import java.net.URI
  * Only three cases change today's behaviour:
  *  - a provider on the free allowlist gets its published free request/token budget reserved
  *    before the request leaves the phone and settled from the reported `usage`;
- *  - a selected model whose vendor or base model is Chinese is refused on any free provider,
- *    because a `:free` id alone says nothing about who made the model;
- *  - a newly selected custom endpoint on a blocked supply chain is refused.
- * Legacy connections, the ChatGPT subscription route, phone loopback servers and any other
- * paid or unknown endpoint are [Kind.UNMANAGED] and keep the existing behaviour (GT-02/05).
+ *  - a model whose known vendor or base model is blocked is refused regardless of profile
+ *    or endpoint, including a previously saved legacy profile and phone loopback;
+ *  - a known blocked host is refused before any legacy or custom profile exception.
+ * Known free providers use the same budget and model rules for legacy and custom profiles.
+ * The separate ChatGPT subscription route and remaining unknown endpoints are unmanaged:
+ * that is not proof of a free or verified supply chain (GT-02/05).
  *
  * Reservation is deliberate, not exact: a provider can still answer 429 for shared or
  * account-specific limits, and a request may be refused that would in fact have fitted.
@@ -150,32 +151,33 @@ internal class FreeModelAdmission(
     fun routeOf(profile: AiModelSelection.Profile): Route = route(profile.id, profile.url, profile.model)
 
     fun route(profileId: String, url: String, model: String): Route {
-        if (profileId == AiModelSelection.LEGACY || profileId == AiModelSelection.CHATGPT_PLAN)
-            return unmanaged(profileId)
-        val host = hostOf(url) ?: return unmanaged(url)
+        // The subscription transport validates its own official endpoint and model separately.
+        if (profileId == AiModelSelection.CHATGPT_PLAN) return unmanaged(profileId)
+        val host = hostOf(url)
         val name = model.trim()
+        // Check provenance before profile-specific or unknown-host exceptions. A legacy
+        // summary connection and a localhost proxy must not exempt a known blocked model.
+        if (modelSupplyChainBlocked(name)) return Route(host?.let { providers[it]?.id } ?: "blocked",
+            Kind.BLOCKED, null,
+            "비중국계 AI 공급망 원칙에 따라 이 모델은 실행하지 않습니다 · 비중국계 모델을 선택하세요",
+            supplyChainBlocked = true)
+        if (host == null) return unmanaged(profileId)
+        if (supplyChainBlocked(host)) return Route("blocked", Kind.BLOCKED, null,
+            "비중국계 AI 공급망 원칙에 따라 이 주소는 실행하지 않습니다", supplyChainBlocked = true)
         providers[host]?.let { provider ->
-            // The provider gate alone cannot keep a Chinese model out. OpenRouter serves
-            // `baidu/ernie-5.5-flash-preview:free` from the same free endpoint as NVIDIA and
-            // Google models, so the `:free` suffix admits it, and a provider's own catalog can
-            // add one at any time. The model itself is therefore checked before the provider.
-            if (modelSupplyChainBlocked(name)) return Route(provider.id, Kind.BLOCKED, null,
-                "비중국계 AI 공급망 원칙에 따라 이 모델은 실행하지 않습니다 · 비중국계 모델을 선택하세요",
-                supplyChainBlocked = true)
+            // The same known-provider free rule and budget apply to every saved profile.
             return if (provider.accepts(name))
                 Route(provider.id, Kind.FREE, provider.limit, provider.note,
                     provider.answerCeiling, provider.outputCapParam)
             else Route(provider.id, Kind.BLOCKED, null,
                 "이 무료 공급자에서는 무료 모델만 실행합니다. 유료 모델은 0원 원칙상 호출하지 않습니다")
         }
-        if (supplyChainBlocked(host)) return Route("blocked", Kind.BLOCKED, null,
-            "비중국계 AI 공급망 원칙에 따라 $host 주소는 실행하지 않습니다", supplyChainBlocked = true)
-        return unmanaged(host)
+        return unmanaged(if (profileId == AiModelSelection.LEGACY) profileId else host)
     }
 
     /** The hosted provider behind a response URL, for failure accounting. */
     fun routeForHost(host: String?): Route? {
-        val provider = providers[host?.lowercase()?.trim()] ?: return null
+        val provider = providers[host?.lowercase()?.trim()?.trimEnd('.')] ?: return null
         return Route(provider.id, Kind.FREE, provider.limit, provider.note)
     }
 
@@ -400,7 +402,7 @@ internal class FreeModelAdmission(
 
     private fun unmanaged(source: String) = Route(source, Kind.UNMANAGED, null, "기존 설정 그대로 · 0원 예산 관리 대상 아님")
 
-    private fun hostOf(url: String): String? = runCatching { URI(url.trim()).host?.lowercase() }
+    private fun hostOf(url: String): String? = runCatching { URI(url.trim()).host?.lowercase()?.trimEnd('.') }
         .getOrNull()?.takeIf { it.isNotBlank() }
 
     /** Drops charges that no window can still see, then the oldest beyond the ledger size cap. */
@@ -479,9 +481,8 @@ internal class FreeModelAdmission(
     /**
      * A model whose vendor or base model belongs to the Chinese AI supply chain.
      *
-     * This is the user's fixed constraint, applied to every free provider rather than to the
-     * OpenRouter host only: a free catalog is not a stable list, and Groq can serve a model from
-     * anywhere. The id's vendor segment is what OpenRouter publishes ("vendor/model[:variant]",
+     * This is the user's fixed constraint, applied before the known-provider free policy:
+     * a free catalog or a locally configured proxy is not a stable provenance list. The id's vendor segment is what OpenRouter publishes ("vendor/model[:variant]",
      * `https://openrouter.ai/api/v1/models`), and OpenRouter prefixes a version alias with `~`
      * (`~deepseek/deepseek-v4-flash-latest`), so that prefix is dropped first.
      *
@@ -496,7 +497,13 @@ internal class FreeModelAdmission(
         val family = id.substringAfter('/', id)
             .split('/', '-', '.', ':', '_')
             .filter { it.isNotEmpty() }
-        return family.any { it in CHINESE_MODEL_FAMILIES }
+        return family.any { token ->
+            token in CHINESE_MODEL_FAMILIES || CHINESE_MODEL_FAMILIES.any { prefix ->
+                // Common compact version spellings: qwen3, glm4, ernie5. Avoid substring
+                // matches in unrelated model names such as inkling or yield.
+                token.startsWith(prefix) && token.getOrNull(prefix.length)?.isDigit() == true
+            }
+        }
     }
 
     companion object {
