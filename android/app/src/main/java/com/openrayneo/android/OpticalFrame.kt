@@ -2,6 +2,10 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -14,6 +18,8 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,8 +59,10 @@ internal fun Modifier.opticalFocalEdge(): Modifier {
         val inset = .5f
         val radius = (14.dp.toPx() - inset).coerceAtLeast(0f)
         val edge = Brush.linearGradient(
-            colors = listOf(colors.primary.copy(alpha = if (dark) .58f else .24f),
-                colors.outlineVariant, colors.outlineVariant),
+            0f to colors.primary.copy(alpha = if (dark) .48f else .28f),
+            .24f to colors.primary.copy(alpha = if (dark) .19f else .12f),
+            .58f to colors.outlineVariant,
+            1f to colors.outlineVariant,
             start = Offset.Zero, end = Offset(size.width * .62f, size.height * .72f),
         )
         onDrawWithContent {
@@ -106,12 +114,26 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
             FrameTabs.forEachIndexed { index, label ->
                 val active = selected == index
                 val ink = if (active) colors.primary else colors.onSurfaceVariant
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                val pressed by interaction.collectIsPressedAsState()
+                val shape = RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp)
+                // The shallow selected plane is distinct from a press or keyboard focus.
+                // Do not change the destination, selection semantics, or tab hit area.
                 Column(Modifier.weight(1f).heightIn(min = 60.dp)
-                    .selectable(selected = active, onClick = { select(index) }, role = Role.Tab),
+                    .clip(shape)
+                    .background(when {
+                        pressed -> colors.surfaceContainerHigh
+                        active -> colors.surfaceContainerLow
+                        else -> Color.Transparent
+                    })
+                    .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+                    .selectable(selected = active, onClick = { select(index) }, role = Role.Tab,
+                        interactionSource = interaction, indication = LocalIndication.current),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Box(Modifier.width(24.dp).height(2.dp)
-                        .background(if (active) colors.primary else Color.Transparent))
+                        .background(if (active) colors.primary else Color.Transparent, RoundedCornerShape(bottomStart = 1.dp, bottomEnd = 1.dp)))
                     BadgedBox(badge = {
                         if (index == 1 && pending > 0) Badge { Text(pending.toString()) }
                     }) {

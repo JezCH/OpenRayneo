@@ -498,26 +498,58 @@ def check_optical_device(root, size, out, case):
     finally:
         back_to_root(out, case, "optical-device")
 
+def visible_status_filter(root, title, size):
+    # Match only an actual labelled radio action. Ordinary status rows can
+    # contain the same wording, but cannot satisfy this role/selection check.
+    parents = {child: parent for parent in root.iter() for child in parent}
+    width, _ = map(int, size.split("x"))
+    for node in root.iter("node"):
+        if node.get("package") != PACKAGE:
+            continue
+        fields = (node.get("text", ""), node.get("content-desc", ""))
+        if not any(value.split("\n", 1)[0].split(", ", 1)[0] == title for value in fields):
+            continue
+        current = node
+        while current is not None and current.get("package") == PACKAGE:
+            if current.get("class") == "android.widget.RadioButton" and current.get("clickable") == "true" and current.get("enabled") == "true":
+                x1, y1, x2, y2 = bounds(current)
+                if x2-x1 >= width*.08 and y2-y1 >= width*.06:
+                    return current
+            current = parents.get(current)
+    return None
+
+def seek_status_filter(root, title, size, direction):
+    # Prefer the current viewport; reverse the search when a large-font
+    # reflow or restored LazyColumn offset puts the filter above it.
+    for step_direction in (direction, -direction):
+        for _ in range(24):
+            node = visible_status_filter(root, title, size)
+            if node is not None:
+                return node, root
+            scroll_content(root, size, step_direction)
+            _, root = tree()
+    raise RuntimeError("visible radio filter not reachable: " + title)
+
 def check_optical_system(root, size, out, case):
-    # Each tile exposes one stable accessibility label, a live count state,
-    # and radio selection. Never infer selection from visual text or a count.
     entry = matching_nodes(root, "시스템 현황 열기")
     assert entry, "global status strip missing"
     tap_node(entry[0])
     try:
         _, root = tree()
         _, root = seek_label(root, "현재 시스템 상태", size, steps=24)
-        for label, suffix, direction in (("전체", "all", 1), ("작동 중", "active", 1),
+        save_check(out, case + "-optical-status-initial", tree()[0])
+        for label, suffix, direction in (("전체", "all", -1), ("작동 중", "active", 1),
                                          ("확인 필요", "attention", 1), ("전체", "restored", -1)):
-            token = "상태 필터 " + label
-            node, root = seek_exact_action(root, token, size, direction=direction, steps=24)
+            node, root = seek_status_filter(root, label, size, direction)
             tap_node(node)
             _, root = tree()
-            node, root = seek_exact_action(root, token, size, direction=-1, steps=24)
-            assert selected_label(root, token), "filter selection not observed: " + token
+            node, root = seek_status_filter(root, label, size, -1)
+            assert node.get("selected") == "true" or node.get("checked") == "true", "filter selection not observed: " + label
             for other in ("전체", "작동 중", "확인 필요"):
                 if other != label:
-                    assert not selected_label(root, "상태 필터 " + other), "two filters selected"
+                    candidate = visible_status_filter(root, other, size)
+                    if candidate is not None:
+                        assert candidate.get("selected") != "true" and candidate.get("checked") != "true", "two visible filters selected"
             save_check(out, case + "-optical-status-" + suffix, tree()[0])
         return {"filter_selection": True, "all_restored": True}
     finally:

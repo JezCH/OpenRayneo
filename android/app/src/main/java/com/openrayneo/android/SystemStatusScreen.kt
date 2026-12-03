@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
@@ -22,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -372,9 +372,10 @@ private fun StatusFilterBank(total: Int, active: Int, attention: Int, filter: St
     )
     BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
         if (maxWidth >= 300.dp && LocalDensity.current.fontScale <= 1.3f) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items.forEach { (title, count, ink) ->
-                    StatusFilterTile(title, count, ink, filter == title, true, Modifier.weight(1f)) { select(title) }
+                    StatusFilterTile(title, count, ink, filter == title, true,
+                        Modifier.weight(1f).fillMaxHeight()) { select(title) }
                 }
             }
         } else {
@@ -393,26 +394,34 @@ private fun StatusFilterTile(title: String, count: Int, ink: Color, selected: Bo
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
     val surface = modifier.heightIn(min = 48.dp).clip(OpticalControlShape)
-        .background(if (selected) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
-        .border(if (focused) 2.dp else 1.dp, if (selected || focused) colors.primary else colors.outlineVariant, OpticalControlShape)
+        .background(when {
+            pressed -> colors.surfaceContainerHighest
+            selected -> colors.surfaceContainerHigh
+            else -> colors.surfaceContainerLowest
+        })
+        .border(if (focused) 2.dp else 1.dp, if (selected || focused) colors.primary else colors.outline, OpticalControlShape)
+        // Use the actual visible title as the accessible name. Only the numeric
+        // child is suppressed, because the live count is already the state description.
         .selectable(selected = selected, role = Role.RadioButton, interactionSource = interaction,
             indication = LocalIndication.current, onClick = onClick)
-        .semantics { contentDescription = "상태 필터 $title"; stateDescription = "${count}개" }
+        .semantics { stateDescription = "${count}개" }
         .padding(horizontal = 8.dp, vertical = 10.dp)
     if (wide) {
-        Column(surface, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(surface, verticalArrangement = Arrangement.SpaceBetween) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f).clearAndSetSemantics {})
+                Text(title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                 if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                 else Spacer(Modifier.size(16.dp))
             }
+            Spacer(Modifier.height(6.dp))
             Text(count.toString(), style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), color = ink,
                 modifier = Modifier.clearAndSetSemantics {})
         }
     } else {
         Row(surface, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).clearAndSetSemantics {})
+            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             Text(count.toString(), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = ink,
                 modifier = Modifier.clearAndSetSemantics {})
             if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
