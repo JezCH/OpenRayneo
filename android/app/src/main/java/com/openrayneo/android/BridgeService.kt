@@ -778,6 +778,12 @@ internal class BridgeService : Service() {
             return
         }
         if (!probe.readyObserved) return
+        // Once the measured arrival frame's write completed, settle it before
+        // asking the route/raster watchdog for another observation.
+        if (live.arrived) {
+            closeNativeStartTest(probe, "실측 도착 판정 · 종료 안내 전송 완료")
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         val write = runCatching { live.next(navProbeTransportSequence++ and 65535, now) }.getOrElse {
             closeNativeStartTest(probe, "순정 내비 경로 데이터 규격 오류")
@@ -797,16 +803,15 @@ internal class BridgeService : Service() {
             } else closeNativeStartTest(probe, failure)
             return
         }
-        if (live.arrived) { closeNativeStartTest(probe, "경로 공급자 도착 확인"); return }
         if (write == null) return
         runCatching {
             connection.sendFrame(write.packet, { live.canWrite(write, SystemClock.elapsedRealtime()) }) { result ->
-                main.post {
-                    if (nativeStartProbe === probe && !probe.closing) {
-                        live.written(write, result.isSuccess, SystemClock.elapsedRealtime())
-                        recordNavigationEvidence()
-                        pumpNativeNavigation()
-                    }
+                // RayneoConnection already posts completion to this main loop.
+                // A second post can lose a completed write behind a due watchdog.
+                if (nativeStartProbe === probe && !probe.closing) {
+                    live.written(write, result.isSuccess, SystemClock.elapsedRealtime())
+                    recordNavigationEvidence()
+                    pumpNativeNavigation()
                 }
             }
         }.onFailure { closeNativeStartTest(probe, "순정 내비 전송 실패") }
