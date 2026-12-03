@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * The local reading of a Korean navigation request (2026-12-04 nav utterance slice, Notion §6.2/§10).
+ *
+ * The field evidence is v1886: "버거킹청라점까지 도보로 길안해줘" was answered as ordinary chat and
+ * `native_navigation_start` never ran. The cause was not one missing word but four gates - group
+ * recall, the tool catalog, the direct start policy and the selected-model approval - each holding its
+ * own list. These tests hold the one list they now share, and hold the guards that keep an ordinary
+ * sentence out of it.
+ */
+class NavigationIntentPolicyTest {
+    private fun start(utterance: String) = NavigationIntentPolicy.parse(utterance).startRequest
+
+    private fun destination(utterance: String) = NavigationIntentPolicy.parse(utterance).destination
+
+    @Test fun observedAsrSpellingsAreAStartToThePlaceTheUserSaid() {
+        // The exact recorded utterance from v1886, then the spellings Korean ASR produces for the
+        // same request. A human reads all of them as "walk me there"; the app must too.
+        val cases = mapOf(
+            "버거킹청라점까지도보로길안해줘." to "버거킹청라점",
+            "버거킹 청라점까지 도보로 길안해줘" to "버거킹 청라점",
+            "도보로 길안해줘" to null,                              // no place: ask, never guess
+            "강남역으로 걸어서 안내해줘" to "강남역",
+            "강남역 걸어서 안내해줘" to "강남역",
+            "강남역 데려다줘" to "강남역",
+            "강남역까지 데려다줘" to "강남역",
+            "집까지 가는 길 찾아줘" to "집",
+            "집으로 가는 길 찾아줘" to "집",
+            "회사까지 걸어서 길안내해줘" to "회사",
+            "강남역까지 가는 길 알려줘" to "강남역",
+            "버거킹을길안네해봐." to "버거킹",
+            "청라 국제도시역까지 길 안내 해봐" to "청라 국제도시역",
+            "가까운 버거킹으로 길안내 해봐" to "가까운 버거킹",
+            "버거킹 청라점으로 길안내 해봐" to "버거킹 청라점"
+        )
+        for ((utterance, expected) in cases) {
+            assertEquals(utterance, expected, destination(utterance))
+            assertEquals(utterance, expected != null, start(utterance))
+        }
+        // The place is the user's own span: spacing and particles are not rewritten.
+        assertEquals("버거킹 청라점", destination("버거킹 청라점까지 도보로 길안해줘"))
+        assertEquals(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.WALK)
+        assertEquals("강남역", NativeDirectNavigationPolicy.explicitRequest("강남역으로 걸어서 안내해줘")?.destination)
+        assertEquals(NaverVoiceCommand.Mode.WALK,
+            NativeDirectNavigationPolicy.explicitRequest("버거킹청라점까지도보로길안해줘")?.mode)
+    }
+
+    @Test fun aMisheardPlaceIsNotSilentlyCorrected() {
+        // Observed ASR may hear 홍라 for 청라. Only the command word is repaired; the place stays the
+        // user's span, and this one is not a well-formed start at all, so it must ask.
+        val intent = NavigationIntentPolicy.parse("홍라버거킹으로길을안내줘?")
+        assertNull(intent.destination)
+        assertFalse(intent.startRequest)
+        assertNull(NativeDirectNavigationPolicy.explicitRequest("홍라버거킹으로길을안내줘?"))
+        // "서울역에서 강남역 가는 길" states an origin and a destination: ask, do not choose one.
+        assertNull(destination("서울역에서 강남역 가는 길 알려줘"))
+    }
+
+    @Test fun questionsStatusNegationQuotesAndOtherModesAreNotStarts() {
+        val notStarts = listOf(
+            "버거킹 청라점으로 길안내 하지 마",
+            "버거킹을길안내하지마",
+            "버거킹을길안네해봐라고 말했어",
+            "버거킹 길 안내 방법 설명해줘",
+            "버거킹 길 안내 가능해?",
+            "버거킹 길 안내 해줘라고 말했어",
+            "만약 길 안내해줘라고 하면",
+            "길 안내 명령 예시",
+            "여기를 길 안내 해줘",
+            "버거킹을 차로 길 안내 해줘",
+            "대중교통으로 강남역까지 안내해줘",
+            "지하철 안내해줘",
+            "휴대폰에서 버거킹 경로 검색해줘",
+            "네이버로 버거킹을 길 안내 해줘",
+            "카카오로 길안내해줘",
+            "네비 상태 알려줘",
+            "네비상태는 왜 조회가 안돼?",
+            "길 안내 시작해줘",
+            "내비 켜줘",
+            "도보 안내 해줘",
+            "걸어서 안내해줘",
+            "사용법 안내해줘",
+            "번역 안내해줘"
+        )
+        for (utterance in notStarts) {
+            val intent = NavigationIntentPolicy.parse(utterance)
+            assertFalse(utterance, intent.startRequest)
+            assertNull(utterance, NativeDirectNavigationPolicy.explicitRequest(utterance))
+        }
+        // A proposal from the model is refused for the same utterances, except that the previous
+        // contract keeps allowing an explicit NAVER request to be decoded (never a native start).
+        for (utterance in notStarts - setOf("네이버로 버거킹을 길 안내 해줘")) {
+            assertNull(utterance, NativeDirectNavigationPolicy.decode(
+                """{"route":"native_navigation","destination":"버거킹"}""", utterance))
+        }
+        // The reasons are kept apart, so a later slice can tell "asked for state" from "denied".
+        assertTrue(NavigationIntentPolicy.parse("버거킹을 차로 길 안내 해줘").mode == NavigationIntentPolicy.Mode.CAR)
+        assertTrue(NavigationIntentPolicy.parse("대중교통으로 강남역까지 안내해줘").mode == NavigationIntentPolicy.Mode.PUBLIC)
+        assertTrue(NavigationIntentPolicy.parse("네비 상태 알려줘").status)
+        assertTrue(NavigationIntentPolicy.parse("휴대폰에서 버거킹 경로 검색해줘").phone)
+        assertTrue(NavigationIntentPolicy.parse("버거킹 길 안내 방법 설명해줘").explanatory)
+        assertTrue(NavigationIntentPolicy.parse("버거킹 청라점으로 길안내 하지 마").denied)
+        // A bare place is not a command, and neither is a bare navigation word.
+        assertFalse(NavigationIntentPolicy.parse("버거킹 청라점").namesNavigation)
+        assertFalse(NavigationIntentPolicy.parse("길 찾아줘").startRequest)
+        assertTrue(NavigationIntentPolicy.parse("길 찾아줘").namesNavigation)
+    }
+
+    @Test fun oneWordingListDrivesRecallTheCatalogAndTheStartPolicy() {
+        // Anti-drift: every command form the catalog indexes must be read as navigation here, and
+        // every recall cue must recall the device group. Adding a word in one place only would fail.
+        for (form in NavigationIntentPolicy.commandForms()) {
+            assertTrue(form, NavigationIntentPolicy.parse(form).namesNavigation)
+            assertTrue(form, ToolCatalogIndex.search(form).any { it.name == "native_navigation_start" })
+            assertEquals(form, form, ToolCatalogIndex.normalize(form))
+        }
+        for (cue in NavigationIntentPolicy.recallCues()) {
+            assertEquals(cue, cue.lowercase())
+            assertTrue(cue, ToolSchemaScope.scopeFor(cue).contains(ToolSchemaScope.Group.DEVICE))
+        }
+        // The same utterance gets the same answer from every gate that used to decide alone.
+        val variants = listOf(
+            "버거킹청라점까지도보로길안해줘",
+            "강남역으로 걸어서 안내해줘",
+            "강남역 데려다줘",
+            "집까지 가는 길 찾아줘",
+            "길 찾아줘"
+        )
+        for (utterance in variants) {
+            assertTrue(utterance, NavigationIntentPolicy.parse(utterance).navigational)
+            assertTrue(utterance, NativeDirectNavigationPolicy.eligible(utterance))
+            assertTrue(utterance, ToolSchemaScope.scopeFor(utterance).contains(ToolSchemaScope.Group.DEVICE))
+            assertTrue(utterance, ToolCatalogIndex.plan(utterance).admitted.contains("native_navigation_start"))
+        }
+    }
+
+    @Test fun ordinaryConversationDoesNotRecallOrAdmitNavigation() {
+        val ordinary = listOf(
+            "오늘 날씨 알려줘", "할 일 추가해줘", "이거 안경에 띄워줘", "대본 스크롤 시작해줘",
+            "엄마한테 전화해줘", "안 되는 이유가 뭐야", "버거킹까지 5분 거리야?", "운전 중이야",
+            "사용법 안내해줘", "번역 안내해줘"
+        )
+        for (utterance in ordinary) {
+            assertFalse(utterance, ToolSchemaScope.scopeFor(utterance).contains(ToolSchemaScope.Group.DEVICE))
+            assertFalse(utterance, ToolCatalogIndex.plan(utterance).admitted.contains("native_navigation_start"))
+        }
+    }
+
+    @Test fun normalizationFoldsWidthSpacingAndSentencePunctuation() {
+        assertEquals("버거킹 청라점까지 도보로 길안해줘",
+            NavigationIntentPolicy.normalize("  버거킹  청라점까지   도보로 길안해줘。  "))
+        assertEquals("버거킹청라점", NavigationIntentPolicy.compact("버거킹 청라점"))
+        assertEquals("burger", NavigationIntentPolicy.normalize("ｂｕｒｇｅｒ"))
+        assertEquals("집", destination("집까지 가는 길 찾아줘"))
+        // A navigation word inside reference data or a report is not an instruction; only the
+        // current utterance is read, and this policy is given only that.
+        assertTrue(NavigationIntentPolicy.isVaguePlace("여기"))
+        assertFalse(NavigationIntentPolicy.isVaguePlace("강남역"))
+    }
+}

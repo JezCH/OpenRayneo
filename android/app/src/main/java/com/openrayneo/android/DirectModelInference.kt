@@ -79,7 +79,7 @@ internal class DirectModelInference {
                     allowAlternate, ::memoryCurrent)
                 val routed = callWithRouting(profile, route, allowedAlternates, messages, work,
                     { !work.cancelled && valid() && memoryCurrent() }, allowFailover = allowAlternate)
-                Answer(routed.answer.text, routed.answer.reportedModel, route = routed.decision.summary)
+                Answer(terminus(routed.answer.text, text, emptyList()), routed.answer.reportedModel, route = routed.decision.summary)
             }
             if (active.remove(id, work) && !work.cancelled) complete(result)
         }
@@ -160,6 +160,21 @@ internal class DirectModelInference {
     private fun withEffectEvidence(answer: String, evidence: List<String>): String =
         if (evidence.isEmpty()) answer else effectSummary(evidence) + "\nAI 설명: " + answer
 
+    /**
+     * A plain answer ends the tool turn without any receipt. When the current utterance itself asked
+     * to start guidance to a place, the model's wording cannot stand in for the missing receipt: say
+     * that nothing started, so "알겠습니다" is never read as a route that exists (2026-12-04 v1886
+     * 실기: the spoken command was answered as ordinary chat and no navigation tool ran). Also applied
+     * to a tool-free turn, where no navigation tool could have run at all.
+     */
+    private fun terminus(answer: String, question: String, evidence: List<String>): String {
+        if (evidence.isNotEmpty()) return withEffectEvidence(answer, evidence)
+        val intent = NavigationIntentPolicy.parse(question)
+        val destination = intent.destination
+        if (!intent.startRequest || destination == null) return answer
+        return "안경 길 안내는 시작되지 않았습니다 · 목적지: " + destination + "\nAI 설명: " + answer
+    }
+
     private fun runTask(taskId: String, profile: AiModelSelection.Profile, requestRoute: TaskClassifier.DirectRoute,
                         alternates: List<AiModelSelection.Profile>, instruction: String, question: String, messages: JSONArray,
                         initialPlan: ToolCatalogIndex.Plan, work: Work,
@@ -215,7 +230,7 @@ internal class DirectModelInference {
                     messages.getJSONObject(0).put("content", instruction + "\n" + SelectedModelToolTransport.instruction(plan.names))
                     continue
                 }
-                val tool = turn.call ?: return Answer(withEffectEvidence(checkNotNull(turn.answer), evidence), modelAnswer.reportedModel, usedTools, route = routeWithPlan())
+                val tool = turn.call ?: return Answer(terminus(checkNotNull(turn.answer), question, evidence), modelAnswer.reportedModel, usedTools, route = routeWithPlan())
                 check(round < SelectedModelToolTransport.MAX_ROUNDS) { "도구 호출 한도 도달 · 실제 실행 결과를 확인하세요" }
                 val args = JSONObject(tool.arguments.toString())
                 val callKey = tool.name + ":" + SelectedModelToolTransport.canonical(args)
