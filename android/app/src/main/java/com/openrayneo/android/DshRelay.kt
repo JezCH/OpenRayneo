@@ -80,7 +80,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                     RelayOutboxPolicy.COMPLETED -> if (request.answer != null) receipts().completed(request.id)
                     RelayOutboxPolicy.FAILED -> receipts().failed(request.id)
                 }
-                if (request.state == RelayOutboxPolicy.COMPLETED && request.delivered)
+                if (request.state == RelayOutboxPolicy.COMPLETED && request.delivered &&
+                    receipts().execution(request.id) == TaskReceiptBook.Execution.COMPLETED)
                     receipts().noteDelivered(request.id)
             }
             if (request.state == "queued" && request.kind == "task") scheduleUnclaimed(request)
@@ -94,6 +95,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         }
     }
     private fun persist(writeOutbox: Boolean = true) {
+        // The repository intentionally skips a write if its original bytes could not be read.
+        // Do not trim the live map as if that skipped write had committed.
+        if (writeOutbox && recovery.writeBlocked) return
         // B4: only a row whose answer reached the caller and whose outcome is settled may be
         // forgotten; a claim without an outcome always stays, because the Agent can still report
         // how it ended. Both windows are sized here, and a row that still holds an outcome or an
@@ -124,6 +128,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     /** Publish a terminal report only after its outbox snapshot is saved. Retain the
      * prior state on failure so the same Agent report can be accepted again, not the task. */
     private fun commitTerminalReport(request: Request, state: String, answer: String? = request.answer) {
+        check(!request.persistedRow || !recovery.writeBlocked) { "AI 작업 대기열을 저장할 수 없습니다 · 완료 보고를 다시 전달하세요" }
         val beforeState = request.state
         val beforeAnswer = request.answer
         request.state = state
@@ -280,7 +285,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             receipts().noteDelivered(request.id)
             // The callback already returned; do not crash the service or execute it again
             // in this process merely because the delivery marker could not be saved.
-            runCatching { persist(writeOutbox = request.persistedRow) }.onFailure {
+            runCatching {
+                check(!request.persistedRow || !recovery.writeBlocked)
+                persist(writeOutbox = request.persistedRow)
+            }.onFailure {
                 runCatching { diagnostic("outbox-delivery-save-failed") }
             }
         }
