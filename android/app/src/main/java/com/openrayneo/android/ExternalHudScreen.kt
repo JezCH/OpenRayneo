@@ -7,6 +7,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -16,6 +18,7 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
     val draft = model.externalHudDraft
     val pages = remember(draft) { ExternalHudText.pages(draft) }
     var page by remember(draft) { mutableIntStateOf(0) }
+    var inputRejected by remember(draft) { mutableStateOf(false) }
     val transfer = model.externalHudTransfer
     val incoming = model.externalHudIncoming
     val s = model.state
@@ -39,9 +42,8 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
             Note("공유하거나 붙여넣은 텍스트를 추가 AI 요청 없이 안경에 표시합니다.")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
-            Text(problem ?: "전송 조건 확인됨 · 실제 안경 표시 미확인",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OpticalStateLine(problem ?: "전송 조건 확인됨 · 실제 안경 표시 미확인",
+                if (problem == null) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
         }
         incoming?.let { text ->
             OpticalPanel {
@@ -66,27 +68,54 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
         SectionLabel("표시할 텍스트")
         OutlinedTextField(draft, { value ->
             if (value.length <= ExternalHudText.MAX_INPUT) {
+                inputRejected = false
                 model.resetExternalHudTransfer(); model.externalHudDraft = value
-            } else model.notice = "4000자 이하의 텍스트를 선택하세요."
-        }, Modifier.fillMaxWidth(), label = { Text("복사한 답변 붙여넣기") }, minLines = 3, maxLines = 8, enabled = !transfer.busy)
-        Note("${draft.length}/${ExternalHudText.MAX_INPUT}자 · ${pages.size}페이지")
+            } else {
+                inputRejected = true
+                model.notice = "4000자 이하의 텍스트를 선택하세요."
+            }
+        }, Modifier.fillMaxWidth(), label = { Text("복사한 답변 붙여넣기") }, minLines = 3, maxLines = 8,
+            enabled = !transfer.busy, shape = OpticalControlShape,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+            ),
+            isError = inputRejected,
+            supportingText = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (inputRejected) Text("4000자 이하로 줄여 다시 붙여넣으세요. 기존 입력은 유지했습니다.")
+                    Text("${draft.length}/${ExternalHudText.MAX_INPUT}자 · ${pages.size}페이지")
+                }
+            })
+        TextButton(onClick = { model.resetExternalHudTransfer(); model.externalHudDraft = ""; inputRejected = false },
+            enabled = draft.isNotEmpty() && !transfer.busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("편집창 비우기") }
         if (pages.isEmpty()) {
             Note("텍스트를 입력하면 안경에 보낼 페이지를 미리 확인할 수 있습니다.")
         }
         if (pages.isNotEmpty()) OpticalPanel {
             Text("전송 미리보기", style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.semantics { heading() })
-            Text("${page + 1} / ${pages.size} 페이지", style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text(pages[page], style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+            Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("현재 미리보기", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${page + 1} / ${pages.size} 페이지",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"))
+            }
+            Surface(shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentColor = MaterialTheme.colorScheme.onSurface) {
+                Text(pages[page], style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp))
+            }
             Note("텍스트 미리보기이며 실제 안경 글꼴·줄바꿈과 다를 수 있습니다.")
             OpticalQuickPair(
                 first = { modifier -> ToolOutlinedButton(onClick = { previous() },
-                    enabled = !transfer.busy && page > 0, modifier = modifier.heightIn(min = 48.dp)) { Text("이전") } },
+                    enabled = !transfer.busy && page > 0, modifier = modifier.heightIn(min = 48.dp)) { Text("이전 페이지") } },
                 second = { modifier -> ToolOutlinedButton(onClick = { next() },
-                    enabled = !transfer.busy && page < pages.lastIndex, modifier = modifier.heightIn(min = 48.dp)) { Text("다음") } },
+                    enabled = !transfer.busy && page < pages.lastIndex, modifier = modifier.heightIn(min = 48.dp)) { Text("다음 페이지") } },
             )
             ToolButton(onClick = { send() }, enabled = canSend, modifier = Modifier.fillMaxWidth()) {
                 Text(if (transfer.busy) "전송 중…" else if (transfer.page == page && transfer.phase != ExternalHudTransfer.Phase.IDLE) "이 페이지 다시 전송" else "이 페이지 안경에 표시")
@@ -94,9 +123,15 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
             if (incoming != null) Note("공유받은 텍스트를 사용하거나 취소한 뒤 전송하세요.")
             if (problem != null) Note(problem)
             if (transfer.phase != ExternalHudTransfer.Phase.IDLE) {
-                Text("페이지 ${transfer.page + 1} · " + transfer.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (transfer.phase == ExternalHudTransfer.Phase.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("최근 전송 결과", style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.semantics { heading() })
+                OpticalStateLine("페이지 ${transfer.page + 1} · " + transfer.label,
+                    when (transfer.phase) {
+                        ExternalHudTransfer.Phase.WRITING -> OpticalStatusTone.WAITING
+                        ExternalHudTransfer.Phase.FAILED -> OpticalStatusTone.ERROR
+                        else -> OpticalStatusTone.NEUTRAL
+                    }, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 if (transfer.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -109,8 +144,6 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
                 previous = { previous() }, next = { next() }, show = { send() },
             )
         }
-        TextButton(onClick = { model.resetExternalHudTransfer(); model.externalHudDraft = "" },
-            enabled = draft.isNotEmpty() && !transfer.busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("편집창 비우기") }
         Note("제어문자는 공백으로 표시하고 공백뿐인 페이지는 생략합니다. 일반 텍스트만 사용하며 링크·첨부 파일 열기, AI 요청, 장기 기억 저장, 자동 페이지 전환은 하지 않습니다. 공유받은 내용은 직접 확인하고 전송하세요.")
     }
 }
