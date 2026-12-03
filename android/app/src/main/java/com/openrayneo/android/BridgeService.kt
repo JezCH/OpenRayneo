@@ -4735,16 +4735,20 @@ internal class BridgeService : Service() {
     }
     override fun onDestroy() {
         diagnosticEvent("service", "stop")
-        if (mediaCaptionState.busy) stopMediaCaption("안경 연결 서비스 종료")
-        agentProbeToken = null; agentProbeRequest = null; agentProbe.reset()
-        nativeStartProbe?.live?.close()
-        clearPreparedNativeRoute()
-        nativeRouteWorker.shutdownNow()
-        nativeStartProbe = null
-        localClock.clear(); voiceAlwaysOnStart.cancel(); reconnectCapture.cancel(); destroyed = true
-        // Synchronous media/route teardown can record events after the stop marker.
-        // Fence further diagnostic events first, then cancel the journal's own delayed writer.
-        if (::diagnosticTrace.isInitialized) runCatching { diagnosticTrace.flush() }
+        try {
+            if (mediaCaptionState.busy) stopMediaCaption("안경 연결 서비스 종료")
+            agentProbeToken = null; agentProbeRequest = null; agentProbe.reset()
+            nativeStartProbe?.live?.close()
+            clearPreparedNativeRoute()
+            nativeRouteWorker.shutdownNow()
+            nativeStartProbe = null
+            localClock.clear(); voiceAlwaysOnStart.cancel(); reconnectCapture.cancel()
+        } finally {
+            // Fence further diagnostic events even if media/route teardown throws.
+            // Flush cancels the journal's own delayed writer, not the service Handler.
+            destroyed = true
+            if (::diagnosticTrace.isInitialized) runCatching { diagnosticTrace.flush() }
+        }
         memoryReferenceWorker.shutdownNow(); observers.clear(); main.removeCallbacksAndMessages(null)
         clearVoiceNavigation()
         NaverVoiceLaunch.onOpened = null
