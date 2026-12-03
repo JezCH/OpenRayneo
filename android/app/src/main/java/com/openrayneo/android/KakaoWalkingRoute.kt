@@ -121,6 +121,7 @@ internal object KakaoWalkingRoute {
         }
     }.getOrNull()
     private fun query(key: String, path: String, params: Map<String, String>): String {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
         require(key.matches(Regex("[A-Za-z0-9_-]{16,128}")))
         val suffix = params.entries.joinToString("&") { (k,v) -> "$k=" + URLEncoder.encode(v, "UTF-8") }
         val connection = URL("https://dapi.kakao.com/$path?$suffix").openConnection() as HttpURLConnection
@@ -148,21 +149,57 @@ internal object KakaoWalkingRoute {
         finally { connection.disconnect() }
     }
 
+    /** The address API has no POI id. Local row IDs are scoped to the existing
+     * expiring candidate session; the actual returned coordinate is retained.
+     * Null means a verified empty response, not a parse or network failure. */
+    internal fun selectAddressDestination(raw: String, destination: String, start: NaverWalkingCourse.Point): Candidate? {
+        val root = JSONObject(raw)
+        val docs = root.getJSONArray("documents")
+        if (docs.length() > 10) fail("주소 검색 응답 범위 오류")
+        val meta = root.getJSONObject("meta")
+        val complete = meta.opt("is_end") == true &&
+            meta.optInt("total_count", -1) == docs.length() &&
+            meta.optInt("pageable_count", -1) == docs.length()
+        if (docs.length() == 0) {
+            if (complete) return null
+            fail("주소 검색 응답을 확인할 수 없습니다.")
+        }
+        fun safe(value: String) = value.filterNot(Char::isISOControl).trim().take(160)
+        val places = (0 until docs.length()).mapNotNull { i ->
+            runCatching {
+                val doc = docs.getJSONObject(i)
+                val address = safe(doc.optString("address_name")).takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val road = safe(doc.optJSONObject("road_address")?.optString("address_name").orEmpty())
+                val x = doc.optString("x").toDoubleOrNull() ?: return@mapNotNull null
+                val y = doc.optString("y").toDoubleOrNull() ?: return@mapNotNull null
+                val target = point(x, y)
+                Candidate("address-$i", address, road.ifBlank { address }, target,
+                    distance(start, target).roundToInt())
+            }.getOrNull()
+        }
+        if (complete && docs.length() == 1 && places.size == 1) {
+            val only = places.single()
+            fun canonical(value: String) = value.filterNot(Char::isWhitespace)
+            if (canonical(destination) in setOf(canonical(only.name), canonical(only.address))) return only
+        }
+        if (places.isNotEmpty()) throw ChoiceRequired(places.take(5))
+        fail("주소 좌표를 확인할 수 없습니다. 정확한 주소 또는 좌표를 입력하세요.")
+    }
+
     private fun resolve(key: String, destination: String, start: NaverWalkingCourse.Point): NaverWalkingCourse.Point {
         runCatching { OfflineWalkingRoute.coordinate(destination) }.getOrNull()?.let { return it }
-        if (Regex("""(?:로|길|동|리|가)\s+\d""").containsMatchIn(destination)) {
-            val address = JSONObject(query(key, "v2/local/search/address.json", mapOf("query" to destination, "size" to "10")))
-            val docs = address.getJSONArray("documents")
-            if (address.getJSONObject("meta").optBoolean("is_end", false) && docs.length() == 1) {
-                val match = docs.getJSONObject(0)
-                val x = match.optString("x").toDoubleOrNull() ?: fail("주소 좌표 오류")
-                val y = match.optString("y").toDoubleOrNull() ?: fail("주소 좌표 오류")
-                return point(x, y)
-            }
-            fail("주소 검색 결과가 없거나 여러 개입니다. 정확한 주소 또는 좌표를 입력하세요.")
-        }
         fun search(keyword: String): String = query(key, "v2/local/search/keyword.json", mapOf("query" to keyword,
             "x" to start.longitude.toString(), "y" to start.latitude.toString(), "size" to "15", "sort" to "distance"))
+        if (Regex("""(?:로|길|동|리|가)\s+\d""").containsMatchIn(destination)) {
+            val raw = query(key, "v2/local/search/address.json", mapOf("query" to destination, "size" to "10"))
+            selectAddressDestination(raw, destination, start)?.let { return it.point }
+            // Only a well-formed, complete zero-result address search permits
+            // one keyword search of the SAME input. Even a singleton requires
+            // explicit selection. No fallback on API errors or partial results.
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            return selectKeywordDestination(search(destination), destination, requireChoice = true).point
+        }
         val proximity = Regex("""^(가장 가까운|제일 가까운|가까운|근처의|근처)\s+""").containsMatchIn(destination.trim())
         // A proximity qualifier is an instruction, not part of the POI name.
         // Even a singleton broadened result needs explicit selection.
