@@ -125,6 +125,9 @@ internal class OfflineNativeRoute(
     override val token = UUID.randomUUID().toString()
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    // Initialized and used only on the route worker, not the service main loop.
+    private val matcher by lazy(LazyThreadSafetyMode.NONE) { OfflineRouteProgress.Matcher(course) }
+    private val renderer by lazy(LazyThreadSafetyMode.NONE) { NativeCourseRaster.Renderer(course.course) }
     private var watch: AutoCloseable? = null
     private var closed = false
     private var busy = false
@@ -169,7 +172,7 @@ internal class OfflineNativeRoute(
         busy = true
         worker.execute {
             val result = runCatching {
-                val assessment = OfflineRouteProgress.assess(course, fix, SystemClock.elapsedRealtime(), previous)
+                val assessment = matcher.assess(fix, SystemClock.elapsedRealtime(), previous)
                 diagnostic(if (assessment.progress != null) "gps-route-matched" else if (assessment.confidentlyOffRoute) "gps-off-route-candidate" else "gps-route-match-unavailable")
                 val guidance = assessment.progress?.let { snapshot(it, wire, fix.speedMpsX100) }
                 if (assessment.progress != null && guidance == null) diagnostic("guidance-encoding-rejected")
@@ -178,8 +181,8 @@ internal class OfflineNativeRoute(
                 // Nonterminal output still requires both real PNGs; no fake map.
                 val observation = guidance?.let {
                     runCatching {
-                        val mini = NativeCourseRaster.render(course.course, NativeRasterFrame.View.MINI, fix.point)
-                        val full = NativeCourseRaster.render(course.course, NativeRasterFrame.View.OVERVIEW, fix.point)
+                        val mini = renderer.render(NativeRasterFrame.View.MINI, fix.point)
+                        val full = renderer.render(NativeRasterFrame.View.OVERVIEW, fix.point)
                         diagnostic("raster-ready miniBytes=${mini.size} overviewBytes=${full.size}")
                         NativeLiveNavigation.Observation(it, mini, full)
                     }.onFailure {

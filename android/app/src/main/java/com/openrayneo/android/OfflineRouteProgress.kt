@@ -65,84 +65,97 @@ internal object OfflineRouteProgress {
     /** Absence of a match is not proof of deviation: ambiguous crossings,
      * poor GPS and incomplete geometry must never trigger a new route. */
     fun assess(route: OfflineWalkingRoute.Route, fix: Fix, nowMs: Long,
-               previous: Anchor? = null): Assessment {
-        if (!route.usableAt(nowMs) || fix.observedAtMs < 0 || nowMs < fix.observedAtMs ||
-            nowMs-fix.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS ||
-            !fix.accuracyMeters.isFinite() || fix.accuracyMeters !in 0.0..25.0 ||
-            !fix.point.latitude.isFinite() || !fix.point.longitude.isFinite() ||
-            fix.point.latitude !in -90.0..90.0 || fix.point.longitude !in -180.0..180.0) return Assessment(null)
-        val points=route.course.points
-        if (points.size !in 2..30_000) return Assessment(null)
-        val prefix=DoubleArray(points.size)
-        val candidates=ArrayList<Candidate>()
-        val scale=cos(Math.toRadians(fix.point.latitude))
-        fun xy(p: NaverWalkingCourse.Point) = Pair(
-            R*Math.toRadians(longitudeDelta(fix.point.longitude,p.longitude))*scale,
-            R*Math.toRadians(p.latitude-fix.point.latitude))
-        val maxLateral=minOf(30.0,fix.accuracyMeters+12.0)
-        var minLateral=Double.POSITIVE_INFINITY
-        var incomplete=false
-        for(i in 0 until points.lastIndex) {
-            val length=distance(points[i],points[i+1])
-            prefix[i+1]=prefix[i]+length
-            if(length > 1000.0) { incomplete=true; continue }
-            if(length < 0.01) continue
-            val (ax,ay)=xy(points[i]); val (bx,by)=xy(points[i+1])
-            val dx=bx-ax; val dy=by-ay; val squared=dx*dx+dy*dy
-            if(squared < 0.0001) continue
-            val f=(-(ax*dx+ay*dy)/squared).coerceIn(0.0,1.0)
-            val lateral=hypot(ax+f*dx,ay+f*dy)
-            minLateral=minOf(minLateral,lateral)
-            if(lateral<=maxLateral) candidates.add(Candidate(i,f,lateral,prefix[i]+f*length))
+               previous: Anchor? = null): Assessment =
+        Matcher(route).assess(fix, nowMs, previous)
+
+    /** One immutable course's expensive length calculation belongs to the
+     * session, not each incoming location. Only the projections depend on GPS.
+     * The route worker owns this matcher. No global route cache. */
+    class Matcher(private val route: OfflineWalkingRoute.Route) {
+        private val points = route.course.points
+        private val lengths = DoubleArray(if (points.size in 2..30_000) points.size - 1 else 0) {
+            distance(points[it], points[it + 1])
         }
-        val nearest=candidates.minByOrNull { it.lateral } ?: return Assessment(null,
-            !incomplete && minLateral.isFinite() && fix.accuracyMeters <= 15.0 &&
-                minLateral > 45.0 + fix.accuracyMeters)
-        // Adjacent projections of the same junction are equivalent. When
-        // there are distinct possible positions, a recent verified observation
-        // may exclude branches that cannot be reached at walking speed.
-        // Keep the global GPS error test; continuity alone cannot create a match.
-        val plausible=candidates.filter { it.lateral<=nearest.lateral+fix.accuracyMeters }
-        val separation=maxOf(25.0,2*fix.accuracyMeters)
-        fun ambiguous(pool: List<Candidate>, best: Candidate) =
-            pool.any { abs(it.along-best.along)>separation }
-        val prior=previous?.takeIf { it.route===route && fix.observedAtMs-it.observedAtMs in 1L..5_000L }
-        val best=if(prior==null) {
-            if(ambiguous(plausible,nearest)) return Assessment(null)
-            nearest
-        } else {
-            // Generous upper bound (6 m/s plus both GNSS error radii);
-            // allows backtracking. No forced monotonic progress or snapped jump.
-            val reach=6.0*(fix.observedAtMs-prior.observedAtMs)/1000.0+
-                prior.accuracyMeters+fix.accuracyMeters
-            val reachable=plausible.filter { abs(it.along-prior.alongMeters)<=reach }
-            val candidate=reachable.minByOrNull { it.lateral } ?: return Assessment(null)
-            if(ambiguous(reachable,candidate)) return Assessment(null)
-            candidate
+        private val prefix = DoubleArray(lengths.size + 1).also { sums ->
+            lengths.forEachIndexed { i, length -> sums[i + 1] = sums[i] + length }
         }
-        val remaining=(prefix.last()-best.along).coerceAtLeast(0.0)
-        // If a fix is near a turn, retain it until the measured progress
-        // exceeds its location by the uncertainty margin; never declare arrival.
-        val nextIndex=route.turns.indexOfFirst {
-            it.pointIndex in prefix.indices && prefix[it.pointIndex]>=best.along-fix.accuracyMeters
+        private val incomplete = lengths.any { it > 1000.0 }
+
+        fun assess(fix: Fix, nowMs: Long, previous: Anchor? = null): Assessment {
+            if (!route.usableAt(nowMs) || fix.observedAtMs < 0 || nowMs < fix.observedAtMs ||
+                nowMs-fix.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS ||
+                !fix.accuracyMeters.isFinite() || fix.accuracyMeters !in 0.0..25.0 ||
+                !fix.point.latitude.isFinite() || !fix.point.longitude.isFinite() ||
+                fix.point.latitude !in -90.0..90.0 || fix.point.longitude !in -180.0..180.0) return Assessment(null)
+            if (lengths.isEmpty()) return Assessment(null)
+            val candidates=ArrayList<Candidate>()
+            val scale=cos(Math.toRadians(fix.point.latitude))
+            fun xy(p: NaverWalkingCourse.Point) = Pair(
+                R*Math.toRadians(longitudeDelta(fix.point.longitude,p.longitude))*scale,
+                R*Math.toRadians(p.latitude-fix.point.latitude))
+            val maxLateral=minOf(30.0,fix.accuracyMeters+12.0)
+            var minLateral=Double.POSITIVE_INFINITY
+            for(i in lengths.indices) {
+                val length=lengths[i]
+                if(length > 1000.0) continue
+                if(length < 0.01) continue
+                val (ax,ay)=xy(points[i]); val (bx,by)=xy(points[i+1])
+                val dx=bx-ax; val dy=by-ay; val squared=dx*dx+dy*dy
+                if(squared < 0.0001) continue
+                val f=(-(ax*dx+ay*dy)/squared).coerceIn(0.0,1.0)
+                val lateral=hypot(ax+f*dx,ay+f*dy)
+                minLateral=minOf(minLateral,lateral)
+                if(lateral<=maxLateral) candidates.add(Candidate(i,f,lateral,prefix[i]+f*length))
+            }
+            val nearest=candidates.minByOrNull { it.lateral } ?: return Assessment(null,
+                !incomplete && minLateral.isFinite() && fix.accuracyMeters <= 15.0 &&
+                    minLateral > 45.0 + fix.accuracyMeters)
+            // Adjacent projections of the same junction are equivalent. When
+            // there are distinct possible positions, a recent verified observation
+            // may exclude branches that cannot be reached at walking speed.
+            // Keep the global GPS error test; continuity alone cannot create a match.
+            val plausible=candidates.filter { it.lateral<=nearest.lateral+fix.accuracyMeters }
+            val separation=maxOf(25.0,2*fix.accuracyMeters)
+            fun ambiguous(pool: List<Candidate>, best: Candidate) =
+                pool.any { abs(it.along-best.along)>separation }
+            val prior=previous?.takeIf { it.route===route && fix.observedAtMs-it.observedAtMs in 1L..5_000L }
+            val best=if(prior==null) {
+                if(ambiguous(plausible,nearest)) return Assessment(null)
+                nearest
+            } else {
+                // Generous upper bound (6 m/s plus both GNSS error radii);
+                // allows backtracking. No forced monotonic progress or snapped jump.
+                val reach=6.0*(fix.observedAtMs-prior.observedAtMs)/1000.0+
+                    prior.accuracyMeters+fix.accuracyMeters
+                val reachable=plausible.filter { abs(it.along-prior.alongMeters)<=reach }
+                val candidate=reachable.minByOrNull { it.lateral } ?: return Assessment(null)
+                if(ambiguous(reachable,candidate)) return Assessment(null)
+                candidate
+            }
+            val remaining=(prefix.last()-best.along).coerceAtLeast(0.0)
+            // If a fix is near a turn, retain it until the measured progress
+            // exceeds its location by the uncertainty margin; never declare arrival.
+            val nextIndex=route.turns.indexOfFirst {
+                it.pointIndex in prefix.indices && prefix[it.pointIndex]>=best.along-fix.accuracyMeters
+            }
+            val next=route.turns.getOrNull(nextIndex)
+            val following=if(next!=null) route.turns.drop(nextIndex+1).firstOrNull {
+                it.pointIndex>next.pointIndex
+            } else null
+            val nextDistance=next?.let { (prefix[it.pointIndex]-best.along).coerceAtLeast(0.0).roundToInt() }
+            val times=route.pointTimesSeconds
+            val estimate=if(times!=null && times.size==points.size && times.last()>times.first()) {
+                val elapsed=times[best.segment]+best.fraction*(times[best.segment+1]-times[best.segment])
+                (times.last()-elapsed).takeIf { it.isFinite() && it in 0.0..604800.0 }?.roundToInt()
+            } else null
+            // Require both requested and snapped endpoint, including GPS uncertainty.
+            val end = route.requestedEnd
+            val nearDestination = !incomplete && end != null && fix.accuracyMeters <= 10.0 &&
+                remaining <= 20.0 && distance(fix.point, end)+fix.accuracyMeters <= 25.0 &&
+                distance(fix.point, points.last())+fix.accuracyMeters <= 25.0
+            return Assessment(Progress(fix.observedAtMs,remaining.roundToInt(),next,nextDistance,estimate,best.lateral.roundToInt(),following),
+                arrivalCandidate = nearDestination,
+                anchor = Anchor(route,best.along,fix.observedAtMs,fix.accuracyMeters))
         }
-        val next=route.turns.getOrNull(nextIndex)
-        val following=if(next!=null) route.turns.drop(nextIndex+1).firstOrNull {
-            it.pointIndex>next.pointIndex
-        } else null
-        val nextDistance=next?.let { (prefix[it.pointIndex]-best.along).coerceAtLeast(0.0).roundToInt() }
-        val times=route.pointTimesSeconds
-        val estimate=if(times!=null && times.size==points.size && times.last()>times.first()) {
-            val elapsed=times[best.segment]+best.fraction*(times[best.segment+1]-times[best.segment])
-            (times.last()-elapsed).takeIf { it.isFinite() && it in 0.0..604800.0 }?.roundToInt()
-        } else null
-        // Require both requested and snapped endpoint, including GPS uncertainty.
-        val end = route.requestedEnd
-        val nearDestination = !incomplete && end != null && fix.accuracyMeters <= 10.0 &&
-            remaining <= 20.0 && distance(fix.point, end)+fix.accuracyMeters <= 25.0 &&
-            distance(fix.point, points.last())+fix.accuracyMeters <= 25.0
-        return Assessment(Progress(fix.observedAtMs,remaining.roundToInt(),next,nextDistance,estimate,best.lateral.roundToInt(),following),
-            arrivalCandidate = nearDestination,
-            anchor = Anchor(route,best.along,fix.observedAtMs,fix.accuracyMeters))
     }
 }
