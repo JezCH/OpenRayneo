@@ -33,7 +33,22 @@ internal object KakaoWalkingRoute {
         override fun toString() = "Candidate(redacted)"
     }
     class ChoiceRequired(val candidates: List<Candidate>) : Failure("목적지가 여러 개입니다. 장소를 선택하세요.")
-    internal fun selectKeywordDestination(raw: String, destination: String): Candidate {
+    private class NoKeywordResults : Failure("목적지 검색 결과가 없습니다. 실제 장소명 또는 좌표를 입력하세요.")
+
+    internal fun fallbackKeyword(destination: String): String? {
+        val trimmed = destination.trim().replace(Regex("""\s+"""), " ")
+        // Only broaden the same named place. Never invent a different branch.
+        val withoutProximity = trimmed.replace(Regex("""^(가장 가까운|제일 가까운|가까운|근처의|근처)\s+"""), "")
+        if (withoutProximity.isNotBlank() && withoutProximity != trimmed) return withoutProximity
+        val tokens = trimmed.split(" ")
+        if (tokens.size >= 2 && tokens.last().length >= 3 && tokens.last().endsWith("점")) {
+            return (tokens.dropLast(1) + tokens.last().dropLast(1)).joinToString(" ")
+        }
+        return null
+    }
+
+    internal fun selectKeywordDestination(raw: String, destination: String,
+                                          requireChoice: Boolean = false): Candidate {
         val root = JSONObject(raw)
         val docs = root.getJSONArray("documents")
         require(docs.length() <= 15) { "장소 검색 응답 범위 오류" }
@@ -52,10 +67,11 @@ internal object KakaoWalkingRoute {
         // Invalid/duplicate rows never turn ambiguous results into automatic selection.
         val complete = root.getJSONObject("meta").opt("is_end") == true && places.size == docs.length()
         val exact = places.filter { destination == it.name || destination == it.address }
-        if (complete && exact.size == 1) return exact.single()
-        if (complete && places.size == 1) return places.single()
+        if (!requireChoice && complete && exact.size == 1) return exact.single()
+        if (!requireChoice && complete && places.size == 1) return places.single()
         if (places.isNotEmpty()) throw ChoiceRequired(places.take(5))
-        fail("목적지 검색 결과가 없습니다. 실제 장소명 또는 좌표를 입력하세요.")
+        if (complete && docs.length() == 0) throw NoKeywordResults()
+        fail("목적지 검색 응답을 확인할 수 없습니다. 실제 장소명 또는 좌표를 입력하세요.")
     }
     private fun fail(message: String): Nothing = throw Failure(message)
     private fun number(value: Any?): Double = (value as? Number)?.toDouble()?.takeIf { it.isFinite() }
@@ -145,9 +161,21 @@ internal object KakaoWalkingRoute {
             }
             fail("주소 검색 결과가 없거나 여러 개입니다. 정확한 주소 또는 좌표를 입력하세요.")
         }
-        val raw = query(key, "v2/local/search/keyword.json", mapOf("query" to destination,
+        fun search(keyword: String): String = query(key, "v2/local/search/keyword.json", mapOf("query" to keyword,
             "x" to start.longitude.toString(), "y" to start.latitude.toString(), "size" to "15", "sort" to "distance"))
-        return selectKeywordDestination(raw, destination).point
+        val proximity = Regex("""^(가장 가까운|제일 가까운|가까운|근처의|근처)\s+""").containsMatchIn(destination.trim())
+        // A proximity qualifier is an instruction, not part of the POI name.
+        // Even a singleton broadened result needs explicit selection.
+        val primary = if (proximity) fallbackKeyword(destination) ?: destination else destination
+        return try {
+            selectKeywordDestination(search(primary), destination, requireChoice = primary != destination).point
+        } catch (empty: NoKeywordResults) {
+            val fallback = fallbackKeyword(primary)?.takeIf { it != primary } ?: throw empty
+            if (Thread.currentThread().isInterrupted) throw empty
+            // Exactly one additional lookup on a genuine, complete zero-result response.
+            // No retry on auth/quota/network/malformed response; no automatic branch choice.
+            selectKeywordDestination(search(fallback), destination, requireChoice = true).point
+        }
     }
 
     fun calculate(key: String, start: NaverWalkingCourse.Point, destination: String): OfflineWalkingRoute.Route {
