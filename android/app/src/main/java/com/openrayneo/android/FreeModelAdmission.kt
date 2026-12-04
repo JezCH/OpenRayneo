@@ -498,6 +498,24 @@ internal class FreeModelAdmission(
     }
 
     /**
+     * The largest input one admitted request may carry: the published per-minute tokens minus the
+     * answer this request may produce, narrowed further by a size the provider itself refused (413).
+     * Null when this endpoint is outside the free policy, so an unmanaged endpoint keeps whatever
+     * body it produced before. Both numbers are call-side facts: nothing is charged or reserved by
+     * asking, and a request trimmed to this ceiling is still admitted under the same rules.
+     */
+    fun inputBudget(route: Route, answerTokens: Int): Int? {
+        if (route.kind != Kind.FREE) return null
+        val limit = route.limit ?: return null
+        if (limit.tokensPerMinute <= 0) return null
+        val key = (route.scope
+            ?: QuotaScope(route.provider, route.provider, null, limit, DayWindow.Rolling24h)).id
+        val published = (limit.tokensPerMinute - route.answerBudget(answerTokens)).coerceAtLeast(0)
+        val learned = synchronized(lock) { inputCeiling[key] }
+        return if (learned == null) published else minOf(published, learned)
+    }
+
+    /**
      * The free-budget state of one model before a call, or null when this policy does not manage
      * it. A scope the ledger has failed closed on reports that state rather than an empty one.
      */
