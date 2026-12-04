@@ -2,6 +2,7 @@
 package com.openrayneo.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,6 +82,32 @@ class FreeModelAdmissionTest {
         assertEquals("too-large", a.noteFailure(route, 413))
         assertTrue(a.admit(route, fitting) is FreeModelAdmission.Outcome.Managed)
         assertEquals("too-large", (a.admit(route, "a".repeat(9_000)) as FreeModelAdmission.Outcome.Refused).code)
+    }
+
+    @Test fun publishedMinuteBudgetLeavesRoomForTheAnswerThisRequestMayProduce() {
+        val a = admission()
+        val route = groq(a)
+        // Groq publishes 8,000 tokens per minute; the answer is reserved from the same bucket, so
+        // one request may carry 8,000 - 2,048 = 5,952 (summary) or 8,000 - 512 = 7,488 (hint).
+        assertEquals(7_488, a.inputBudget(route, 512))
+        assertEquals(5_952, a.inputBudget(route, 2_048))
+        assertNull("an endpoint outside the free policy has no ceiling to fit",
+            a.inputBudget(a.route(custom, "https://example.org/v1", "any-model"), 512))
+        // A daily-only bucket cannot bound one request by tokens.
+        val daily = admission(mapOf("api.groq.com" to FreeModelAdmission.Provider(
+            "groq", FreeModelAdmission.Limit(requestsPerDay = 50), "test")))
+        assertNull(daily.inputBudget(groq(daily), 512))
+    }
+
+    @Test fun aProviderRefusedSizeAlsoBoundsWhatTheNextTurnCarries() {
+        val a = admission()
+        val route = groq(a)
+        assertTrue(a.admit(route, "a".repeat(2_500)) is FreeModelAdmission.Outcome.Managed)
+        assertEquals("too-large", a.noteFailure(route, 413))
+        // 413 halves the learned ceiling (8,000 -> 4,000), so a later request is fitted below it
+        // instead of repeating the same refused size.
+        assertEquals(4_000, a.inputBudget(route, 2_048))
+        assertEquals(0L, requireNotNull(a.quota("groq", "openai/gpt-oss-120b")).coolingRemainingMillis)
     }
 
     @Test fun rateLimitAnswerCoolsDownForTheGivenSeconds() {

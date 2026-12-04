@@ -319,4 +319,105 @@ class DirectModelInferenceTest {
             server.shutdown()
         }
     }
+
+    // ---- free input ceiling: the turn is fitted before it is sent
+
+    private fun longTurn(index: Int) = JSONObject()
+        .put("question", "질문$index " + "가나다라".repeat(60))
+        .put("answer", "답변$index " + "라마바사".repeat(90))
+
+    private fun history(vararg turns: Int) = JSONObject()
+        .put("purpose", "explicit_question")
+        .put("history", org.json.JSONArray(turns.map { longTurn(it) }))
+
+    /** The payload the selected model actually received, after any trimming. */
+    private fun receivedPayload(server: MockWebServer): JSONObject {
+        val body = JSONObject(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
+        val messages = body.getJSONArray("messages")
+        val content = messages.getJSONObject(messages.length() - 1).getString("content")
+        return JSONObject(content.substringAfter("\n참고 데이터: "))
+    }
+
+    @Test fun aTurnThatWouldExceedTheFreeCeilingIsFittedBeforeItIsSent() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"답"}}]}"""))
+        // The model accepts about 1,500 input tokens, which holds one of these four long turns.
+        val inference = DirectModelInference(inputBudget = { _, _ -> 1_500 })
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val answer = AtomicReference<DirectModelInference.Answer>()
+            val failure = AtomicReference<Throwable>()
+            inference.submit("fit-1", profile, "지난 이야기 이어서 알려줘", "instruction", history(0, 1, 2, 3), null, { true }) {
+                it.onSuccess { value -> answer.set(value) }.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertNull(failure.get())
+            val payload = receivedPayload(server)
+            val sent = payload.getJSONArray("history")
+            assertTrue("fewer than four turns must be sent", sent.length() < 4)
+            assertTrue("the newest turn stays", sent.length() >= 1)
+            assertEquals("the newest turn is the last of the original order",
+                longTurn(3).getString("question"), sent.getJSONObject(sent.length() - 1).getString("question"))
+            // What the model did not see is stated in the answer, not hidden.
+            val text = requireNotNull(answer.get()).text
+            assertTrue(text, text.endsWith("을 보내지 않았습니다"))
+            assertTrue(text, text.contains("이전 대화"))
+            val route = answer.get()!!.route.orEmpty()
+            assertTrue(route, route.contains("context=history-"))
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
+
+    @Test fun aRequestThatCannotFitEvenTrimmedIsRefusedWithoutSpendingTheFreeBucket() {
+        val server = MockWebServer()
+        val inference = DirectModelInference(inputBudget = { _, _ -> 20 })
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val failure = AtomicReference<Throwable>()
+            inference.submit("fit-2", profile, "아주 긴 문장", "instruction", history(0, 1), null, { true }) {
+                it.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertTrue(failure.get()?.message.orEmpty().contains("문맥 한도"))
+            assertEquals("nothing may be sent when it cannot fit", 0, server.requestCount)
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
+
+    @Test fun anEndpointOutsideTheFreePolicyKeepsItsWholeContext() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"답"}}]}"""))
+        // Default seam: this profile is a loopback endpoint, so the free policy does not manage it.
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val answer = AtomicReference<DirectModelInference.Answer>()
+            inference.submit("fit-3", profile, "질문", "instruction", history(0, 1, 2, 3), null, { true }) {
+                it.onSuccess { value -> answer.set(value) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertEquals(4, receivedPayload(server).getJSONArray("history").length())
+            assertFalse(answer.get()!!.text.contains("보내지 않았습니다"))
+            assertTrue(answer.get()!!.route.orEmpty().contains("context=full"))
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
 }

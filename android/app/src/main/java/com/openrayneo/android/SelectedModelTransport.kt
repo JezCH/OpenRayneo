@@ -52,6 +52,40 @@ internal object SelectedModelTransport : LlmPort {
      */
     fun estimate(messages: JSONArray): Int = admission.estimateTokens(messages.toString())
 
+    /** The same conservative estimate for any text the request path measures before sending it. */
+    fun estimateText(text: String): Int = admission.estimateTokens(text)
+
+    /**
+     * The largest input the selected model accepts in one request, or null when the endpoint is
+     * outside the free policy. The caller fits the turn to it before the request is built.
+     */
+    fun inputBudget(profile: AiModelSelection.Profile, answerTokens: Int): Int? =
+        runCatching { admission.inputBudget(admission.routeOf(profile), answerTokens) }.getOrNull()
+
+    /**
+     * What the admission charges for this exact turn, or null when this endpoint is outside the
+     * free policy. The body is built by the same code the send uses, so a turn fitted to this
+     * number cannot still be refused on size by a few wrapper tokens the fit did not see.
+     */
+    fun payloadTokens(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int): Int? {
+        if (profile.id == AiModelSelection.CHATGPT_PLAN) return null
+        val route = admission.route(profile.id, profile.url, profile.model)
+        if (route.kind != FreeModelAdmission.Kind.FREE) return null
+        return admission.estimateTokens(body(profile, messages, answerTokens, route).toString())
+    }
+
+    /** The JSON body one call sends, before admission charges it. */
+    private fun body(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int,
+                     route: FreeModelAdmission.Route): JSONObject {
+        val body = JSONObject().put("model", profile.model).put("stream", false).put("messages", messages)
+        val answerBudget = route.answerBudget(answerTokens)
+        // Only a parameter the registry has verified for this provider is written, and with the
+        // exact amount that is reserved. An unverified provider gets a body identical to before.
+        if (route.kind == FreeModelAdmission.Kind.FREE && route.outputCapParam != null && answerBudget > 0)
+            body.put(route.outputCapParam, answerBudget)
+        return body
+    }
+
     override fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request =
         request(profile, messages, DEFAULT_ANSWER_TOKENS)
 
@@ -69,16 +103,8 @@ internal object SelectedModelTransport : LlmPort {
                 .header("Accept", "text/event-stream")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         }
-        val body = JSONObject().put("model", profile.model).put("stream", false).put("messages", messages)
-        // 0-won admission: a free provider's published request/token budget is reserved before
-        // the request leaves the phone, and a blocked supply chain is refused here. Every other
-        // endpoint returns Unmanaged and keeps the previous behaviour exactly.
         val route = admission.route(profile.id, profile.url, profile.model)
-        val answerBudget = route.answerBudget(answerTokens)
-        // Only a parameter the registry has verified for this provider is written, and with the
-        // exact amount that is reserved. An unverified provider gets a body identical to before.
-        if (route.kind == FreeModelAdmission.Kind.FREE && route.outputCapParam != null && answerBudget > 0)
-            body.put(route.outputCapParam, answerBudget)
+        val body = body(profile, messages, answerTokens, route)
         val reservation = when (val outcome = admission.admit(route, body.toString(), answerTokens)) {
             is FreeModelAdmission.Outcome.Refused ->
                 throw ModelCallRefusal(ModelCallRefusal.of(outcome.code), outcome.code, outcome.message)
