@@ -1344,6 +1344,8 @@ internal class BridgeService : Service() {
     var mediaCaptionState = MediaCaptionState(); private set
     private var mediaCaptureStop: ((String?) -> Unit)? = null
     private var mediaCaptureTimeout: Runnable? = null
+    /** Start of the open capture attempt; reported once in its `caption-session` row. */
+    private var mediaCaptureEpoch = 0L
     lateinit var speechOutput: KoreanSpeechOutput; private set
     var state = GlassesState(); private set
     val status get() = state.link.detail
@@ -3975,6 +3977,8 @@ internal class BridgeService : Service() {
         else check(resultCode == null && consent == null) { "별도 오디오 경로에는 화면 공유 토큰이 필요하지 않습니다." }
         checkMediaCaption(options)
         val id = java.util.UUID.randomUUID().toString()
+        mediaCaptureEpoch = System.currentTimeMillis()
+        translator.resetMediaFinals()
         mediaCaptionState = MediaCaptionState(MediaCapturePhase.STARTING, id, options, "미디어 캡처 준비 중")
         try {
             translator.startMediaCaption(id, options, settings.read())
@@ -4059,9 +4063,14 @@ internal class BridgeService : Service() {
     fun mediaCaptureEnded(id: String, reason: String?) {
         if (mediaCaptionState.id != id) return
         mediaCaptureTimeout?.let(main::removeCallbacks); mediaCaptureTimeout = null; mediaCaptureStop = null
-        mediaCaptionState = mediaCaptionState.copy(id = null, phase = if (reason == null) MediaCapturePhase.IDLE else MediaCapturePhase.ERROR,
-            detail = reason ?: "미디어 자막 종료")
+        // One row per attempt, with its own counters, then a cleared state: the next
+        // attempt (and every later snapshot) starts from zero instead of this attempt's
+        // totals. The ASR final count belongs to this attempt until the state is cleared.
+        val (summary, cleared) = MediaCaptureDiagnostics.close(mediaCaptionState, mediaCaptureEpoch, translator.mediaFinalCount, reason)
+        mediaCaptionState = cleared
+        mediaCaptureEpoch = 0L
         if (translator.mediaSessionId == id) translator.stop(reason)
+        diagnosticEvent("caption-session", summary)
         if (state.mediaCaptionMode) dispatch(GlassesEvent.PauseDisplay)
         notifyUI()
     }
@@ -5028,7 +5037,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
-            diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} media=${mediaCaptionState.phase} mediaPCM=${mediaCaptionState.samples > 0} mediaFinal=${translator.mediaFinalCount > 0}", true)
+            diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount), true)
             if (translator.active) diagnosticEvent("caption-latency", translator.diagnosticCaptionTiming, true)
             if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
             diagnosticEvent("ai", "phoneRunning=${agent.running} computerRunning=${codex.running} voicePending=$voiceAiPending hintPending=${pendingNativeHint != null} stream=${realtimeStreamId != null} preview=${realtimePreviewRequest != 0L} answerPresent=${state.answer != null}", true)

@@ -72,6 +72,9 @@ internal class LiveTranslator(
     private var mediaFinalTarget = ""
     private var mediaRenderedSequence = 0L
     var mediaFinalCount = 0L; private set
+    /** A new playback attempt owns its final count from the moment it opens: an earlier
+     * attempt's total must not be attributed to it before ASR is even opened. */
+    fun resetMediaFinals() { mediaFinalCount = 0 }
     @Volatile private var firstMediaSignalAt = -1L
     private var firstMediaPartialMs: Long? = null
     private var firstMediaFinalMs: Long? = null

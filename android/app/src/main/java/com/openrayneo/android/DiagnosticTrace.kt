@@ -81,7 +81,7 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
         }
         private val STRUCTURAL = setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase",
             "native-gate", "hint-result", "voice-delivery", "route-provider", "navigation-result")
-        private val PROGRESS = setOf("caption-latency", "media-asr-timing")
+        private val PROGRESS = setOf("caption-latency", "media-asr-timing", "caption-session")
     }
 }
 
