@@ -498,6 +498,63 @@ internal class FreeModelAdmission(
     }
 
     /**
+     * How long this bucket needs before it could admit a request of [inputTokens] plus its answer:
+     * 0 when it could be admitted now, a positive number of milliseconds when only the minute
+     * window is in the way, and [Long.MAX_VALUE] when waiting cannot help (a spent day, a
+     * fail-closed state, a size this model already refused).
+     *
+     * A long summary is written as several requests over the same bucket, and each one reserves
+     * most of a minute's tokens, so the caller has to know whether the next part can go now or has
+     * to wait for the charges in front of it to age out of the window. This is read-only: it
+     * reserves and spends nothing, and a caller that waits still sends through [admit].
+     */
+    fun waitFor(route: Route, inputTokens: Int, answerTokens: Int): Long {
+        if (route.kind != Kind.FREE) return 0
+        val limit = route.limit ?: return 0
+        val scope = route.scope ?: QuotaScope(route.provider, route.provider, null, limit, DayWindow.Rolling24h)
+        val key = scope.id
+        val reserved = inputTokens.coerceAtLeast(0) + route.answerBudget(answerTokens)
+        val now = clock()
+        synchronized(lock) {
+            if (ledgerBroken) return Long.MAX_VALUE
+            if (ineligible[key] != null) return Long.MAX_VALUE
+            inputCeiling[key]?.let { ceiling -> if (inputTokens > ceiling) return Long.MAX_VALUE }
+            coolingUntil[key]?.let { until -> if (until > now) return until - now }
+            // A request larger than the whole minute window can never be admitted, however long
+            // the caller waits; this is the fail-closed direction the caller must report.
+            if (limit.tokensPerMinute > 0 && reserved > limit.tokensPerMinute) return Long.MAX_VALUE
+            val spend = spendOf(key, scope, now)
+            if (limit.tokensPerDay > 0 && spend.dayTokens + reserved > limit.tokensPerDay) return Long.MAX_VALUE
+            if (limit.requestsPerDay > 0 && spend.dayRequests + 1 > limit.requestsPerDay) return Long.MAX_VALUE
+            val minuteBlocked = (limit.tokensPerMinute > 0 && spend.minuteTokens + reserved > limit.tokensPerMinute) ||
+                (limit.requestsPerMinute > 0 && spend.minuteRequests + 1 > limit.requestsPerMinute)
+            if (!minuteBlocked) return 0
+            return minuteWait(key, scope.provider, now, limit, reserved)
+        }
+    }
+
+    /**
+     * The earliest instant at which the charges already in the minute window, plus [reserved],
+     * fit the limit again: the time the oldest charges age out of the 60-second window.
+     */
+    private fun minuteWait(key: String, provider: String, now: Long, limit: Limit, reserved: Int): Long {
+        val rows = ArrayList<Charge>()
+        ledgers[key]?.let { rows += it }
+        if (key != provider) providerWide[provider]?.let { rows += it }
+        val live = rows.filter { it.at > now - MINUTE }
+        fun fits(at: Long): Boolean {
+            var tokens = 0
+            var requests = 0
+            for (charge in live) if (charge.at > at - MINUTE) { tokens += charge.tokens; requests += charge.requests }
+            return (limit.tokensPerMinute <= 0 || tokens + reserved <= limit.tokensPerMinute) &&
+                (limit.requestsPerMinute <= 0 || requests + 1 <= limit.requestsPerMinute)
+        }
+        val candidates = live.map { it.at + MINUTE }.filter { it > now }.distinct().sorted()
+        for (at in candidates) if (fits(at)) return at - now
+        return candidates.lastOrNull()?.minus(now) ?: 0L
+    }
+
+    /**
      * The largest input one admitted request may carry: the published per-minute tokens minus the
      * answer this request may produce, narrowed further by a size the provider itself refused (413).
      * Null when this endpoint is outside the free policy, so an unmanaged endpoint keeps whatever
