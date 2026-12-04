@@ -50,6 +50,28 @@ class NavigationIntentPolicyTest {
             NativeDirectNavigationPolicy.explicitRequest("버거킹청라점까지도보로길안해줘")?.mode)
     }
 
+    @Test fun explicitPhoneStartsAreLocalButRestrictedTurnsCannotExecute() {
+        val question = "버거킹 청라점으로 길안내해"
+        val command = PhoneNavigationTurn.parse(question, true, true, false, true)
+        assertTrue(command is PhoneNavigationTurn.Command.Start)
+        assertEquals("버거킹 청라점", (command as PhoneNavigationTurn.Command.Start).request.destination)
+        assertEquals("청라점", destination("청라점으로 길을 안내해봐"))
+        assertEquals("버거킹 청라점", destination("그래 버거킹 청라점으로 길안내해"))
+        assertNull(PhoneNavigationTurn.parse(question, false, true, false, true))
+        assertNull(PhoneNavigationTurn.parse(question, true, false, false, true))
+        assertNull(PhoneNavigationTurn.parse(question, true, true, true, true))
+        assertNull(PhoneNavigationTurn.parse(question, true, true, false, false))
+        assertNull(PhoneNavigationTurn.parse("버거킹 길 안내 가능해?", true, true, false, true))
+        assertNull(PhoneNavigationTurn.parse("버거킹으로 길안내 하지 마", true, true, false, true))
+        assertNull(PhoneNavigationTurn.parse("버거킹으로 길안내해줘라고 말했어", true, true, false, true))
+        assertEquals(PhoneNavigationTurn.Command.Status,
+            PhoneNavigationTurn.parse("내비연결확인해봐", true, true, false, true))
+        // This has no destination and carries no executable route permission.
+        assertEquals(PhoneNavigationTurn.Command.Followup,
+            PhoneNavigationTurn.parse("그래 안내해", true, true, false, true))
+        assertNull(NativeDirectNavigationPolicy.explicitRequest("그래 안내해"))
+    }
+
     @Test fun aMisheardPlaceIsNotSilentlyCorrected() {
         // Observed ASR may hear 홍라 for 청라. Only the command word is repaired; the place stays the
         // user's span, and this one is not a well-formed start at all, so it must ask.
