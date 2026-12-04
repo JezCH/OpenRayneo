@@ -255,10 +255,14 @@ internal class LiveTranslator(
     fun mediaCaptionConfig(language: String, koreanModel: KoreanMediaModel = KoreanMediaModel.DEFAULT,
                            twoPass: Boolean = false, credentials: JSONObject = JSONObject()): JSONObject {
         require(language in setOf("auto", "en", "ja", "zh", "ko"))
-        require(koreanModel == KoreanMediaModel.DEFAULT || language == "ko")
+        require(koreanModel == KoreanMediaModel.DEFAULT || language == "ko" || (language == "auto" && !twoPass))
+        if (language == "auto" && koreanModel != KoreanMediaModel.DEFAULT) {
+            require(LocalModels.senseVoice.installed(context)) { "자동 언어 감지용 SenseVoice 모델을 먼저 준비하세요" }
+            require(LocalModels.koreanPreviewModels(koreanModel).first().installed(context)) { "선택한 한국어 스트리밍 모델을 먼저 준비하세요" }
+        }
         require(!twoPass || language == "auto")
         require(!twoPass || LocalModels.nemotron.installed(context)) { "고속 2단계 인식용 Nemotron 모델을 먼저 준비하세요" }
-        val engine = koreanModel.engine ?: when {
+        val engine = koreanModel.engine?.takeIf { language == "ko" } ?: when {
             language == "ko" && LocalModels.zipformer.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM
             // Fixed English has no need for SenseVoice language detection. Keep the automatic
             // route on the installed language-tagged engine (including optional two-pass).
@@ -270,7 +274,7 @@ internal class LiveTranslator(
         val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (language == "auto") "" else language)
         if (engine == SpeechEnginePolicy.GEMINI) speech.put("geminiKey", credentials.optString("geminiKey"))
         require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
-        return speech.put("mediaTwoPass", twoPass)
+        return speech.put("mediaTwoPass", twoPass).put("mediaKoreanPreview", koreanModel.name)
     }
     fun startMediaCaption(id: String, options: MediaCaptionOptions, credentials: JSONObject = JSONObject()) =
         startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, credentials).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback)
