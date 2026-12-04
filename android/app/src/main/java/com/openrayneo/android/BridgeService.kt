@@ -203,7 +203,7 @@ internal class BridgeService : Service() {
     // Preparation must precede registry for a genuine one-off BRouter route.
     // Only transmitting START requires the positive registry write.
     val nativeRouteCanPrepare get() = nativeSessionCanStart &&
-        navigation.activeNavigationCount == 0 && preparedNativeRoute == null && !nativeRouteWaiting
+        navigation.activeNavigationCount == 0 && preparedNativeRoute == null && !nativeRouteWaiting && phoneNavigationHandoff == null
     val nativeStartTestCanRun get() = nativeRouteCanPrepare && nativeHostRegisteredForStart()
     private fun liveNativeCanStart(route: NativeLiveNavigation.Route) =
         nativeSessionCanStart && nativeHostRegisteredForStart() && liveNativeSourceMatches(route)
@@ -475,8 +475,8 @@ internal class BridgeService : Service() {
             }
         }
         if (hostVisible) enableLocationWhileVisible()
-        val result = requestNativeNavigation(NaverVoiceCommand.Request(target, NaverVoiceCommand.Mode.WALK))
-        if (!nativeRouteWaiting && nativeStartProbe == null) { nativeStartTestStatus = result; notifyUI() }
+        val result = startPhoneNativeNavigation(NaverVoiceCommand.Request(target, NaverVoiceCommand.Mode.WALK))
+        if (!nativeStartTestPending) { nativeStartTestStatus = result; notifyUI() }
     }
     private fun requestOfflineNativeRoute(destination: String, mode: NaverVoiceCommand.Mode, peerSid: String? = null,
                                           reroute: OfflineReroute? = null,
@@ -932,6 +932,7 @@ internal class BridgeService : Service() {
         if (phoneNavigationHandoff != null) {
             phoneNavigationHandoff = null
             nativeStartTestStatus = "길 안내 화면 전환 취소"
+            notifyUI()
         }
         if (realtimeNavigationHandoff != null) {
             realtimeNavigationHandoff = null
@@ -1084,6 +1085,7 @@ internal class BridgeService : Service() {
         notifyUI()
     }
     private fun resetNativeNavigationProbe() {
+        phoneNavigationHandoff = null
         realtimeNavigationHandoff = null
         nativeStartProbe?.live?.close()
         clearPreparedNativeRoute()
@@ -1583,7 +1585,7 @@ internal class BridgeService : Service() {
         if (source != ConversationSource.REALTIME)
             check(state.session == null && state.intent == DisplayIntent.Idle) { "기존 안경 화면을 먼저 종료하세요" }
     }
-    private fun hudAnswerAvailable(): Boolean = !destroyed && nativeStartProbe == null && !prompterReserved && !translator.active &&
+    private fun hudAnswerAvailable(): Boolean = !destroyed && nativeStartProbe == null && phoneNavigationHandoff == null && !nativeRouteWaiting && !prompterReserved && !translator.active &&
         !voiceTransport.nativeActive && !conversations.state.running && !conversations.state.stopping &&
         voiceTransport.source == null
     private fun cancelPrompterLaunch() { prompterLaunchGeneration++; prompterLaunchPending = false }
@@ -2411,6 +2413,7 @@ internal class BridgeService : Service() {
         kakaoChoice?.takeIf { nativeChoiceMatchesRequest(it, request) }
 
     private fun requestNativeNavigation(request: NaverVoiceCommand.Request?): String {
+        if (phoneNavigationHandoff != null) return "기존 길 안내 화면 전환 중 · 완료 또는 취소 후 다시 요청하세요."
         realtimeNavigationHandoff = null
         diagnosticEvent("navigation-action", "explicit start; destinationSpecified=${request != null}")
         val existingChoice = matchingNativeChoice(request)
@@ -2910,7 +2913,7 @@ internal class BridgeService : Service() {
         }
     }
     private fun resumeBackground() {
-        if (nativeRouteWaiting || nativeStartProbe != null || kakaoChoice != null || nativeRouteFailureNotice != null) {
+        if (phoneNavigationHandoff != null || nativeRouteWaiting || nativeStartProbe != null || kakaoChoice != null || nativeRouteFailureNotice != null) {
             if (resumeAlwaysOn != null) resumeAfterNativeNavigation = true
             return
         }
@@ -4520,6 +4523,7 @@ internal class BridgeService : Service() {
             request.naverRequested || verifiedNativeNavCapabilities?.raster == null)
             return requestNativeNavigation(request)
         val provider = selectedNativeProvider() ?: return nativeNavigationVoiceStatus()
+        if (hostVisible) runCatching { enableLocationWhileVisible() }
         if (!offlineProviderAvailable(provider) || migration.state.busy || prompterReserved ||
             translator.active || mediaCaptionState.busy || voiceTransport.nativeActive ||
             deviceSettings.state.initialization.recorder.occupied || navigation.enabled || navigation.activeNavigationCount != 0 ||
