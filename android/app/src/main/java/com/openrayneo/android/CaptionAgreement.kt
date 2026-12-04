@@ -42,6 +42,31 @@ internal class SourceAgreement {
     fun reset() { committed.clear(); pending = emptyList(); last = null }
 }
 
+/** Bounded language context based only on authoritative SenseVoice observations.
+ * PCM sample positions are captured when inference is requested, not when it returns. */
+internal class KoreanPreviewLanguage {
+    private var observedAt = -1L
+    private var korean = false
+
+    fun observe(language: String?, at: Long) {
+        if (at < 0 || at < observedAt) return
+        observedAt = at
+        korean = language == "ko"
+    }
+
+    fun canCarry(now: Long): Boolean = korean && observedAt >= 0 &&
+        now - observedAt in 0..32000L
+
+    companion object {
+        const val EARLY_CHECK = 10240 // 640 ms of buffered audio
+        const val RECHECK = 64000 // 4 s
+        const val GRACE = 16000 // maximum extra 1 s
+        fun recheckAt(carried: Boolean) = if (carried) EARLY_CHECK else RECHECK
+        fun validFor(carried: Boolean, checking: Boolean) =
+            recheckAt(carried) + if (carried || checking) GRACE else 0
+    }
+}
+
 internal class CaptionInterimGate {
     private var last: Pair<String, String>? = null
     private var repeated = false
