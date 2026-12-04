@@ -188,7 +188,7 @@ internal class BridgeService : Service() {
     }
     @Volatile private var nativeStartProbe: NativeStartProbe? = null
     var nativeStartTestStatus = "순정 시작·종료 시험 미실행"; private set
-    val nativeStartTestPending get() = nativeStartProbe != null || nativeRouteWaiting || realtimeNavigationHandoff != null
+    val nativeStartTestPending get() = nativeStartProbe != null || nativeRouteWaiting || realtimeNavigationHandoff != null || phoneNavigationHandoff != null
     private val nativeSessionCanStart get() = nativePresetCanSync &&
         verifiedNativeNavCapabilities?.raster != null && nativeStartProbe == null &&
         state.error == null && pendingNativeHint == null && audioOwner == null &&
@@ -753,6 +753,7 @@ internal class BridgeService : Service() {
         return nativeStartTestStatus
     }
     private fun pumpNativeNavigation() {
+        pollPhoneNavigationHandoff()
         val pending = offlinePreparation
         val prepared = preparedNativeRoute as? OfflineNativeRoute
         val preparationFailure = prepared?.failureReason
@@ -928,6 +929,7 @@ internal class BridgeService : Service() {
         main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.WRITE_MS)
     }
     fun cancelNativeStartTest() {
+        phoneNavigationHandoff = null
         if (realtimeNavigationHandoff != null) {
             realtimeNavigationHandoff = null
             nativeStartTestStatus = "기록 종료 후 내비 요청 취소"
@@ -1942,6 +1944,15 @@ internal class BridgeService : Service() {
         try {
             while (events.isNotEmpty()) {
                 val currentEvent = events.removeFirst()
+                if (phoneNavigationHandoff != null && (currentEvent == GlassesEvent.StopNavigation ||
+                    currentEvent == GlassesEvent.Disconnect || currentEvent == GlassesEvent.BeginConnection ||
+                    currentEvent is GlassesEvent.ExternalPage || currentEvent is GlassesEvent.StartNativeHint ||
+                    currentEvent is GlassesEvent.StartNativeSubtitle || currentEvent == GlassesEvent.StartCaption ||
+                    currentEvent == GlassesEvent.StartMediaCaption || currentEvent == GlassesEvent.StartTranslation ||
+                    currentEvent == GlassesEvent.OpenStandby || currentEvent is GlassesEvent.SelectNavigation ||
+                    currentEvent is GlassesEvent.RevealAnswer || currentEvent is GlassesEvent.AnswerRequested ||
+                    (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL)))
+                    phoneNavigationHandoff = null
                 if (realtimeNavigationHandoff != null &&
                     (currentEvent == GlassesEvent.StopNavigation || currentEvent == GlassesEvent.Disconnect ||
                         currentEvent == GlassesEvent.BeginConnection || currentEvent is GlassesEvent.ExternalPage ||
@@ -2136,7 +2147,7 @@ internal class BridgeService : Service() {
         when (effect) {
             is GlassesEffect.StartPage -> display.start(effect.session)
             is GlassesEffect.UpdatePage -> display.update(effect.id, effect.content)
-            is GlassesEffect.ClosePage -> display.stop(effect.id)
+            is GlassesEffect.ClosePage -> display.stop(effect.id, awaitNativeHintClose = phoneNavigationHandoff?.pageId == effect.id)
             GlassesEffect.ResetPage -> display.reset()
             is GlassesEffect.StartAudio -> { audioOwner = effect.id; audio.start(effect.channels) }
             GlassesEffect.StopAudio -> { audioOwner = null; audio.stop() }
@@ -2814,6 +2825,7 @@ internal class BridgeService : Service() {
     }
 
     private fun nativeWake() {
+        phoneNavigationHandoff = null
         realtimeNavigationHandoff = null
         // Type 1 or ordinary type 11 may create another wake. Neither is
         // navigation cancellation consent. Retire only the old exit ticket;
@@ -4489,10 +4501,77 @@ internal class BridgeService : Service() {
                                               val epoch: String, val deadline: Long)
     private var phoneNavigationContext: PhoneNavigationContext? = null
 
+    // Explicit phone command owns only this bounded transition, never an external page.
+    private data class PhoneNavigationHandoff(val request: NaverVoiceCommand.Request, val epoch: String,
+        val provider: String, val pageId: Long, val deadline: Long)
+    private var phoneNavigationHandoff: PhoneNavigationHandoff? = null
+
+    private fun startPhoneNativeNavigation(request: NaverVoiceCommand.Request): String {
+        if (phoneNavigationHandoff != null) return "기존 길 안내 화면 전환 중 · 완료 또는 취소 후 다시 요청하세요."
+        if (nativeRouteWaiting || nativeStartProbe != null || matchingNativeChoice(request) != null)
+            return requestNativeNavigation(request)
+        if (destroyed || !foreground || state.disconnecting || state.link.phase != LinkPhase.FULL ||
+            request.mode !in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED) ||
+            request.naverRequested || verifiedNativeNavCapabilities?.raster == null)
+            return requestNativeNavigation(request)
+        val provider = selectedNativeProvider() ?: return nativeNavigationVoiceStatus()
+        if (!offlineProviderAvailable(provider) || migration.state.busy || prompterReserved ||
+            translator.active || mediaCaptionState.busy || voiceTransport.nativeActive ||
+            deviceSettings.state.initialization.recorder.occupied || navigation.enabled || navigation.activeNavigationCount != 0)
+            return "기존 기능 또는 경로 공급자 상태 확인 필요 · 길 안내를 시작하지 않았습니다."
+        if (state.ownership == DisplayOwnership.YIELDED && state.nativeHintEnded &&
+            !conversations.state.running && !conversations.state.stopping && audioOwner == null && voiceTransport.source == null)
+            dispatch(GlassesEvent.ReselectAfterNativeHint)
+        if (state.ownership != DisplayOwnership.APP || state.error != null)
+            return "안경 화면 소유권 확인 필요 · 기존 화면을 종료하고 다시 요청하세요."
+        val page = state.session
+        if (page?.nativeHint != null && conversations.state.source == ConversationSource.REALTIME &&
+            conversations.state.running && !conversations.state.stopping && page.phase != PagePhase.CLOSING) {
+            val ticket = PhoneNavigationHandoff(request, nativePresetConsentEpoch, provider, page.id,
+                SystemClock.elapsedRealtime() + 20_000L)
+            phoneNavigationHandoff = ticket
+            // Release the owned hint page explicitly; avoid a second PauseDisplay from capture-stop.
+            conversationOwnsDisplay = false
+            conversations.stop()
+            dispatch(GlassesEvent.PauseDisplay)
+            nativeStartTestStatus = "기존 AI 힌트 종료·기록 저장 후 길 안내 시작 대기"
+            diagnosticEvent("navigation-action", "phone hint handoff requested")
+            notifyUI()
+            return nativeStartTestStatus
+        }
+        if (state.intent != DisplayIntent.Idle || page != null || conversations.state.running ||
+            conversations.state.stopping || audioOwner != null || voiceTransport.source != null)
+            return "기존 안경 화면 또는 음성 기능을 종료한 후 다시 요청하세요."
+        return requestNativeNavigation(request)
+    }
+
+    private fun pollPhoneNavigationHandoff() {
+        val ticket = phoneNavigationHandoff ?: return
+        val invalid = destroyed || !foreground || state.disconnecting || state.link.phase != LinkPhase.FULL ||
+            ticket.epoch != nativePresetConsentEpoch || selectedNativeProvider() != ticket.provider ||
+            !offlineProviderAvailable(ticket.provider) || state.ownership != DisplayOwnership.APP || state.error != null ||
+            state.intent != DisplayIntent.Idle || state.session?.let { it.id != ticket.pageId } == true ||
+            voiceTransport.nativeActive || translator.active || mediaCaptionState.busy || prompterReserved || migration.state.busy
+        if (invalid || SystemClock.elapsedRealtime() >= ticket.deadline) {
+            phoneNavigationHandoff = null
+            nativeStartTestStatus = "길 안내 전환 실패 · 기존 화면/기록 종료 확인 필요"
+            diagnosticEvent("navigation-action", "phone hint handoff refused or expired")
+            notifyUI()
+            return
+        }
+        if (state.session != null || conversations.state.running || conversations.state.stopping ||
+            voiceTransport.source != null || audioOwner != null || agent.running) return
+        phoneNavigationHandoff = null
+        diagnosticEvent("navigation-action", "phone hint handoff released")
+        requestNativeNavigation(ticket.request)
+    }
+
     private fun phoneNavigationFollowup(context: PhoneNavigationContext): String {
         if (context.epoch != nativePresetConsentEpoch || SystemClock.elapsedRealtime() >= context.deadline ||
             destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL)
             return "이전 길 안내 요청이 만료되었습니다. 목적지를 다시 말씀해 주세요."
+        if (phoneNavigationHandoff?.let { it.epoch == context.epoch && it.request == context.request } == true)
+            return nativeStartTestStatus
         matchingNativeChoice(context.request)?.let { return kakaoChoiceText(it) }
         if (nativePendingMatchesRequest(context.request)) return nativeStartTestStatus
         val live = nativeStartProbe?.takeIf { !it.closing }?.live?.route
@@ -4526,7 +4605,7 @@ internal class BridgeService : Service() {
                 })
                 val result = when (local) {
                     is PhoneNavigationTurn.Command.Start -> {
-                        val result = requestNativeNavigation(local.request)
+                        val result = startPhoneNativeNavigation(local.request)
                         phoneNavigationContext = PhoneNavigationContext(local.request, nativePresetConsentEpoch,
                             SystemClock.elapsedRealtime() + 120_000L)
                         result
@@ -4660,7 +4739,7 @@ internal class BridgeService : Service() {
             allowTools = false, retainHistory = false, references = references, memoryAllowed = ::authorized)
     }
     fun cancelAnswer(source: AnswerSource) {
-        if (source == AnswerSource.MOBILE_AGENT) phoneNavigationContext = null
+        if (source == AnswerSource.MOBILE_AGENT) { phoneNavigationContext = null; phoneNavigationHandoff = null }
         invalidateAnswer(source)
         when (source) {
             AnswerSource.MOBILE_AGENT -> { agentServer.cancelOutstanding("휴대폰 AI 중지"); agent.cancel() }
