@@ -123,12 +123,13 @@ internal object SpeechRounds {
 /**
  * A model bundled in the APK, or an existing downloaded/copied model. Resolve the file-backed
  * native runtime on its worker without network or storage permission; loaded while rounds use it and freed after a
- * minute idle. All loading, decoding and releasing happens on [LocalModels.executor].
+ * minute idle. Each model is confined to its serial owner; SenseVoice has its own owner.
  */
 internal class LocalModel<T>(val title: String, val size: String, private val folderName: String,
     /** Folder name of the official sherpa-onnx archive, looked up under [LocalModels.SHARED_ROOT] so copied files survive reinstalls. */
     val sharedName: String, private val base: String,
-    private val files: List<Pair<String, Float>>, private val load: (File) -> T, private val free: (T) -> Unit) {
+    private val files: List<Pair<String, Float>>, private val load: (File) -> T, private val free: (T) -> Unit,
+    private val owner: ScheduledExecutorService = LocalModels.executor) {
     var downloading by mutableStateOf(false); private set
     var progress by mutableStateOf(0f); private set
     var message by mutableStateOf<String?>(null); private set
@@ -305,7 +306,7 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
         users = (users - 1).coerceAtLeast(0)
         if (users == 0 && loaded != null && LocalModels.resident !== this) {
             idle?.cancel(false)
-            idle = LocalModels.executor.schedule(Runnable { if (users == 0) { loaded?.let(free); loaded = null }; idle = null }, 60, TimeUnit.SECONDS)
+            idle = owner.schedule(Runnable { if (users == 0) { loaded?.let(free); loaded = null }; idle = null }, 60, TimeUnit.SECONDS)
         }
     }
 }
@@ -321,13 +322,17 @@ internal object LocalModels {
         val target = if (config.optString("asrKeepLoaded", "true") != "false") SpeechRounds.model(config) else null
         executor.execute {
             resident = target
-            listOf(senseVoice, zipformer, nemotron, zipformer72, zipformer174).forEach { it.settle(context.applicationContext, it === target) }
+            senseVoiceExecutor.execute { senseVoice.settle(context.applicationContext, senseVoice === target) }
+            listOf(zipformer, nemotron, zipformer72, zipformer174).forEach { it.settle(context.applicationContext, it === target) }
         }
     }
     /** Copy official model folders here (e.g. from a PC over USB): /sdcard/OpenRayneo/models/<archive folder>/ */
     const val SHARED_ROOT = "OpenRayneo/models"
-    /** All recognizer work (load, decode, release) for every on-device round is serialized here. */
+    /** Streaming models and PCM/VAD state remain on this serial worker. */
     val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { Thread(it, "local-asr").apply { isDaemon = true } }
+    /** One owner for ALL SenseVoice load, decode, and release. No shared native handle is
+     * decoded concurrently or released while an asynchronous language check is running. */
+    val senseVoiceExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { Thread(it, "sensevoice-asr").apply { isDaemon = true } }
 
     private fun spec(id: String): CapabilityRegistry.Speech =
         requireNotNull(CapabilityRegistry.bundled.speech(id)) { "능력 레지스트리에 음성 엔진이 없습니다: $id" }
@@ -337,10 +342,11 @@ internal object LocalModels {
      * registry, so a moved or re-pinned upstream model is a registry edit (blueprint §8.6).
      */
     private fun <T> deviceModel(id: String, files: List<Pair<String, Float>>,
-                                load: (File) -> T, free: (T) -> Unit): LocalModel<T> {
+                                load: (File) -> T, free: (T) -> Unit,
+                                owner: ScheduledExecutorService = executor): LocalModel<T> {
         val speech = spec(id)
         val device = requireNotNull(speech.device) { "기기 음성 엔진이 아닙니다: $id" }
-        return LocalModel(speech.label, device.size, device.folder, device.sharedName, device.baseUrl, files, load, free)
+        return LocalModel(speech.label, device.size, device.folder, device.sharedName, device.baseUrl, files, load, free, owner)
     }
 
     /** SenseVoice int8 (zh/en/ja/ko/yue), automatic language detection; rounds filter by their language hints. */
@@ -353,7 +359,7 @@ internal object LocalModels {
                 modelConfig = OfflineModelConfig(
                     senseVoice = OfflineSenseVoiceModelConfig(File(dir, "model.int8.onnx").absolutePath, "", useInverseTextNormalization = true),
                     tokens = File(dir, "tokens.txt").absolutePath, numThreads = threads)))
-        }, { it.release() })
+        }, { it.release() }, owner = senseVoiceExecutor)
 
     /** Korean-only streaming zipformer transducer (KsponSpeech recipe); int8 encoder/joiner, fp32 decoder as in upstream examples. */
     val zipformer = deviceModel("zipformer-ko",
@@ -464,6 +470,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     // SenseVoice remains the language authority and final correction. Use an existing
     // Korean streaming model for early hypotheses when the utterance is identified as Korean.
     private val koreanPreview = adaptiveMediaInterim && allowed.isEmpty() && !mediaTwoPass
+    private var previewAttempted = false
+    private var previewEpoch = 0L
+    private var languageCheckInFlight = false
     private var previewSource: LocalModel<OnlineRecognizer>? = null
     private var streamingModel: OnlineRecognizer? = null
     private var streamingPass: OnlineStream? = null
@@ -514,15 +523,14 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     }
     private fun prepare(): Vad {
         vad?.let { return it }
-        if (recognizer == null) recognizer = LocalModels.senseVoice.acquire(context)
+        if (recognizer == null) recognizer = LocalModels.senseVoiceExecutor.submit<OfflineRecognizer> {
+            LocalModels.senseVoice.acquire(context)
+        }.get()
         if (mediaTwoPass && streamingModel == null) {
             streamingModel = LocalModels.nemotron.acquire(context)
             previewSource = LocalModels.nemotron
-        } else if (koreanPreview && LocalModels.zipformer.installed(context)) {
-            // Optional acceleration must not break the proven multilingual path on load failure.
-            streamingModel = runCatching { LocalModels.zipformer.acquire(context) }.getOrNull()
-            if (streamingModel != null) previewSource = LocalModels.zipformer
         }
+        // Do not load the optional Korean preview model before the first recognized text.
         if (!rawPlayback && denoiser == null) denoiser = LocalModels.denoiser(context)
         // A slightly longer silence keeps short pauses inside one sentence instead of decoding fragments.
         return Vad(context.assets, VadModelConfig(
@@ -534,7 +542,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (streamingModel != null) { streamingModel = null; previewSource?.releaseUser(); previewSource = null }
         vad?.release(); vad = null
         denoiser?.release(); denoiser = null
-        if (recognizer != null) { recognizer = null; LocalModels.senseVoice.releaseUser() }
+        if (recognizer != null) {
+            recognizer = null
+            LocalModels.senseVoiceExecutor.execute { LocalModels.senseVoice.releaseUser() }
+        }
     }
 
     private fun feed(samples: FloatArray) {
@@ -603,6 +614,13 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             val queueLimit = if (adaptiveMediaInterim) MEDIA_QUEUE_LIMIT else INTERIM_STEP
             if (liveSize - liveDecodedAt >= step && queued.get() < queueLimit) {
                 liveDecodedAt = liveSize
+                // Korean preview is already emitting fresh words. Re-identification of its
+                // language is optional work, not a barrier on the streaming/PCM worker.
+                if (koreanPreview && useStreaming && confirmedLanguage == "ko" && liveSize <= MAX_INTERIM) {
+                    requestKoreanLanguageCheck()
+                    remember(chunk)
+                    return
+                }
                 val started = System.nanoTime()
                 val result = decode(live.copyOfRange(maxOf(0, liveSize - MAX_INTERIM), liveSize))
                 if (adaptiveMediaInterim) {
@@ -625,7 +643,16 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     publishInterim(result, freshDecode = true)
                     if (koreanPreview && result.second == "ko" && !streamingSuppressed &&
                         liveSize <= KOREAN_PREVIEW_START_LIMIT && queued.get() < MEDIA_QUEUE_LIMIT) {
-                        streamingModel?.let { model ->
+                        if (!previewAttempted) {
+                            previewAttempted = true
+                            // First recognized text is already posted. A cold or failed preview
+                            // acquisition must not delay that first output or start an old replay.
+                            if (LocalModels.zipformer.installed(context)) {
+                                streamingModel = runCatching { LocalModels.zipformer.acquire(context) }.getOrNull()
+                                if (streamingModel != null) previewSource = LocalModels.zipformer
+                            }
+                        }
+                        streamingModel?.takeIf { queued.get() < MEDIA_QUEUE_LIMIT }?.let { model ->
                             streamingPass = model.createStream()
                             confirmedLanguage = "ko"
                             languageCheckedAt = liveSize
@@ -644,9 +671,37 @@ internal class LocalASR(private val context: Context, config: JSONObject,
 
     private fun publishStreamingInterim(freshDecode: Boolean) {
         // Never emit a cached catch-up prefix or use an indefinitely stale language tag.
+        val validFor = LANGUAGE_RECHECK_STEP + if (languageCheckInFlight) LANGUAGE_CHECK_GRACE else 0
         if (freshDecode && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank() &&
-            liveSize - languageCheckedAt in 0..LANGUAGE_RECHECK_STEP) {
+            liveSize - languageCheckedAt in 0..validFor) {
             publishInterim(streamingText to confirmedLanguage, freshDecode = true)
+        }
+    }
+
+    /** Only one optional check can be in flight, and it belongs to one utterance.
+     * Keep emitting streaming hypotheses while SenseVoice checks a short recent window.
+     * The full-segment final remains ordered and authoritative, never a late old partial. */
+    private fun requestKoreanLanguageCheck() {
+        if (languageCheckInFlight) return
+        val model = checkNotNull(recognizer)
+        val epoch = previewEpoch
+        val checkedAt = liveSize
+        val audio = live.copyOfRange(maxOf(0, checkedAt - LANGUAGE_CHECK_WINDOW), checkedAt)
+        languageCheckInFlight = true
+        LocalModels.senseVoiceExecutor.execute {
+            val result = runCatching { if (ended) null else decodeOnOwner(model, audio) }.getOrNull()
+            executor.execute {
+                languageCheckInFlight = false
+                if (!ended && previewEpoch == epoch && streamingPass != null && confirmedLanguage == "ko") {
+                    if (result?.second == "ko") languageCheckedAt = checkedAt
+                    else {
+                        // A short language-check transcript is not a whole utterance: never
+                        // substitute it for the live text. Resume normal SenseVoice decoding.
+                        suppressStreamingPass()
+                        liveDecodedAt = (liveSize - adaptiveStep).coerceAtLeast(0)
+                    }
+                }
+            }
         }
     }
 
@@ -673,6 +728,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     }
 
     private fun resetStreamingPass() {
+        previewEpoch++
         streamingPass?.release(); streamingPass = null
         streamingText = ""; confirmedLanguage = ""; languageCheckedAt = 0; streamingSuppressed = false
     }
@@ -717,7 +773,12 @@ internal class LocalASR(private val context: Context, config: JSONObject,
 
     /** Returns null for empty results or a detected language outside the configured hints (noise is often read as zh). */
     private fun decode(samples: FloatArray): Pair<String, String>? {
-        val recognizer = checkNotNull(recognizer)
+        val model = checkNotNull(recognizer)
+        return LocalModels.senseVoiceExecutor.submit<Pair<String, String>?> { decodeOnOwner(model, samples) }.get()
+    }
+
+    /** Called only on senseVoiceExecutor, including final decode and language checks. */
+    private fun decodeOnOwner(recognizer: OfflineRecognizer, samples: FloatArray): Pair<String, String>? {
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, 16000)
@@ -742,6 +803,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         const val MEDIA_MAX_STEP = 48000 // 3 s under sustained inference load
         const val STREAMING_BACKLOG_LIMIT = 16000 // 1 s waiting PCM: fall back for this utterance
         const val LANGUAGE_RECHECK_STEP = 64000 // 4 s; final language still comes from the full segment
+        const val LANGUAGE_CHECK_WINDOW = 32000 // only recent 2 s for optional language recheck
+        const val LANGUAGE_CHECK_GRACE = 16000 // bounded 1 s while the check is running
         const val KOREAN_PREVIEW_START_LIMIT = 32000 // do not replay a long old utterance to start a preview
         val MEDIA_LANGUAGES = setOf("ko", "en", "ja", "zh")
         const val MAX_LIVE = 16000 * 12

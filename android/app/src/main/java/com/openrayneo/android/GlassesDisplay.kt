@@ -4,6 +4,7 @@ package com.openrayneo.android
 
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Keep at most the newest unsent final and the newest live hypothesis.
  * Only native subtitle sessions opt in; other pages still use latest-wins.
@@ -70,6 +71,8 @@ internal class GlassesDisplay(
     private var navigationFrameSent = false
     private var sequence = 0x4000
     private val pending = PendingDisplayContent()
+    // SPP sees only this volatile revision, not the main-thread pending queue.
+    @Volatile private var liveContentRevision = 0L
     private var lastWritten: PageContent? = null
     private val recentAudioSequences = ArrayDeque<Long>()
     private var audioReported = false
@@ -129,6 +132,7 @@ internal class GlassesDisplay(
         val active = session ?: return
         if (active.id != id || failed || closingSubtitle) return
         validate(active.mode, content)
+        liveContentRevision++
         // Playback favors live speech: an unsent old final must not get ahead of a newer
         // hypothesis. Ambient captions retain their existing final protection.
         if (pending.offer(content, retainFinal = active.nativeSubtitle != null && active.receivesGlassesAudio && !nativePaused))
@@ -313,9 +317,22 @@ internal class GlassesDisplay(
                 .put("content", JSONObject().put("source_transcript", text).apply { if (!active.nativeSubtitle.captions && !content.answer.isNullOrBlank()) put("target_translation", content.answer) })
             else JSONObject().put("sid", id).put("mode", 4).put("status", 1).put("content", JSONObject()
                 .put("source_transcript", text).put("target_translation", content.answer.orEmpty()).put("keyword_info", JSONObject.NULL).put("label", 0))
-        send(protocol(active), 5, payload) { result ->
+        val revision = liveContentRevision
+        val replaceable = active.nativeSubtitle != null && !active.receivesGlassesAudio && !content.final
+        val superseded = AtomicBoolean(false)
+        send(protocol(active), 5, payload, beforeWrite = {
+            // A partial may have been admitted to the serial transport queue but not written.
+            // Only replace it before socket I/O begins; preserve finals and actual failures.
+            val stale = replaceable && revision != liveContentRevision
+            if (stale) superseded.set(true)
+            !stale
+        }) { result ->
             if (generation != ownerGeneration || sid != id) return@send
             writing = false
+            if (superseded.get()) {
+                flush()
+                return@send
+            }
             if (result.isSuccess) {
                 lastWritten = content
                 if (active.mode == PageMode.NAVIGATION) navigationFrameSent = true
@@ -382,7 +399,8 @@ internal class GlassesDisplay(
     private fun validate(mode: PageMode, content: PageContent) {
         if (mode == PageMode.NAVIGATION) require(NavigationFrame.isGrid(content.text)) { "내비게이션 화면은 20열 × 5행을 유지해야 함" }
     }
-    private fun send(protocol: Int, type: Int, json: JSONObject, completion: (Result<Unit>) -> Unit) {
+    private fun send(protocol: Int, type: Int, json: JSONObject,
+                     beforeWrite: () -> Boolean = { true }, completion: (Result<Unit>) -> Unit) {
         // Never expose content, session identity or binary payload. Successful
         // write is not physical display confirmation. Avoid logging each partial.
         val meta = "0x${protocol.toString(16)} type=$type"
@@ -390,7 +408,7 @@ internal class GlassesDisplay(
         val current = writeFence.ticket(content = type == 5)
         // The SPP worker evaluates this ticket immediately before its socket write.
         // A late result from an invalidated page must not change the current page.
-        try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, json.toString()), current) { result ->
+        try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, json.toString()), { current() && beforeWrite() }) { result ->
             if (!current()) {
                 if (type != 5) diagnostic("write $meta superseded")
             } else {
