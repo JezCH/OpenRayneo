@@ -64,6 +64,17 @@ internal class ConversationSummarizer(
      */
     private val progress = object : LinkedHashMap<String, Progress>(4, 0.75f, true) {}
 
+    /**
+     * Parts already written of a day summary whose records' contributions have not changed.
+     *
+     * A day written in several parts is the same situation as a long record: a free minute window
+     * can end the run after some parts landed, and the next automatic attempt must continue instead
+     * of paying for the same parts again. Parts are keyed by what they were written from, so a
+     * record whose summary changed (or a new record of that day) starts the day over rather than
+     * mixing two days' text.
+     */
+    private val dayProgress = object : LinkedHashMap<String, List<String>>(4, 0.75f, true) {}
+
     fun summarize(record: ConversationRecord, people: List<VoicePerson>, config: JSONObject): ConversationRecord {
         cancelled = false
         val profile = checkNotNull(AiModelSelection.endpoint(config)) { "모델 선택에서 AI 연결을 설정하세요" }
@@ -246,6 +257,132 @@ internal class ConversationSummarizer(
     /** A free limit that ends a running-summary pass after some of its parts already landed. */
     private class RunStopped(val reason: SummaryPacing.Reason, override val message: String) : Exception(message)
 
+    /**
+     * A day's summary, written from the summaries its records already have ([DayDigest]).
+     *
+     * The day used to be planned and sent as one transcript, so an all-day recording cost a second
+     * full read of the day (the live summaries had already read it once), the 15-second retry
+     * re-planned every utterance each time a free limit cut the run short, and the parts already
+     * paid for were lost with the process. Now the day reads at most one summary per record: a
+     * record whose own summary covers all of its speech and all of it lies in this day is used as
+     * it stands; any other record is read from its own transcript, that record alone. Only the
+     * day's records are compressed by a model here, so a normal day is one request.
+     *
+     * The verbatim block of constraints and identifiers is always appended, from the day's own
+     * speech: the record-level blocks are not fed to the model (they would be paraphrased and paid
+     * for twice), so this is what keeps a prohibition or a file name checkable in the day's text.
+     */
+    fun summarizeDay(records: List<ConversationRecord>, date: String, people: List<VoicePerson>,
+                     config: JSONObject): String? {
+        cancelled = false
+        val profile = checkNotNull(AiModelSelection.endpoint(config)) { "모델 선택에서 AI 연결을 설정하세요" }
+        val picks = DayDigest.picks(records, date, ::dayOf)
+        if (picks.isEmpty()) return null
+        val sections = picks.map { pick ->
+            when (pick) {
+                is DayDigest.Pick.Written -> DayDigest.Section(pick.recordId, pick.fromMS, pick.toMS, pick.summary)
+                // The record's own day part, read the way any record is read: in parts that fit one
+                // free request, each utterance once, its constraints quoted from its own speech.
+                is DayDigest.Pick.Unwritten -> DayDigest.Section(pick.record.id, pick.fromMS, pick.toMS,
+                    SummaryConservation.narrative(summarize(pick.record, people, config).summary))
+            }
+        }
+        val system = dayInstruction(config)
+        fun messagesOf(part: List<DayDigest.Section>) = dayMessages(date, part, system)
+        fun tokensOf(target: AiModelSelection.Profile, part: List<DayDigest.Section>): Int {
+            val turn = messagesOf(part)
+            return tokensFor(target, turn, DAY_ANSWER_TOKENS) ?: estimateFor(turn)
+        }
+        val plan = DayDigest.pack(sections, budgetFor(profile, DAY_ANSWER_TOKENS)) { part -> tokensOf(profile, part) }
+        if (plan is DayDigest.Plan.TooLarge)
+            throw IllegalStateException("기록 하나의 요약이 무료 모델 한 요청의 입력 한도를 넘습니다(기록 ${plan.section.recordId} / ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
+        val parts = (plan as DayDigest.Plan.Ready).parts
+        var decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
+            AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, parts.first()))
+        if (parts.size == 1) {
+            val text = decodeDay(send(decision, messagesOf(parts.first())).text)
+            return mergeDay(records, date, people, listOf(parts.first()), listOf(text))
+        }
+        val fingerprint = dayFingerprint(date, sections)
+        val written = ArrayList(synchronized(dayProgress) { dayProgress[fingerprint] }.orEmpty())
+        val pacing = Pacing()
+        try {
+            parts.forEachIndexed { index, part ->
+                if (index < written.size) return@forEachIndexed
+                fun halt(reason: SummaryPacing.Reason): Nothing =
+                    throw RunStopped(reason, SummaryPacing.message(reason, written.size + 1, parts.size, committed = written.isNotEmpty()))
+                if (index > 0) await(decision.chosen.profile, tokensOf(decision.chosen.profile, part), pacing, ::halt)
+                val answer = sendPart(decision, messagesOf(part), tokensOf(decision.chosen.profile, part),
+                    index + 1, parts.size, pacing, { next ->
+                        decision = next
+                        // A different provider is a different bucket: ask it, not the one that refused.
+                        await(next.chosen.profile, tokensOf(next.chosen.profile, part), pacing, ::halt)
+                    }, { reason -> SummaryPacing.message(reason, written.size + 1, parts.size, committed = written.isNotEmpty()) })
+                written += decodeDay(answer.text)
+                synchronized(dayProgress) {
+                    dayProgress[fingerprint] = written.toList()
+                    while (dayProgress.size > MAX_REMEMBERED_RUNS) dayProgress.remove(dayProgress.keys.first())
+                }
+            }
+        } catch (stopped: RunStopped) {
+            throw IllegalStateException(stopped.message)
+        }
+        synchronized(dayProgress) { dayProgress.remove(fingerprint) }
+        return mergeDay(records, date, people, parts, written, parts.size)
+    }
+
+    /** The day's parts in time order, then what must not be compressed away, quoted from the day. */
+    private fun mergeDay(records: List<ConversationRecord>, date: String, people: List<VoicePerson>,
+                         parts: List<List<DayDigest.Section>>, written: List<String>, total: Int = 1): String {
+        val text = StringBuilder()
+        parts.forEachIndexed { index, part ->
+            if (index > 0) text.append("\n\n")
+            if (total > 1) text.append(rangeLabel(part.first().fromMS, part.last().toMS)).append('\n')
+            text.append(written[index].trim())
+        }
+        val daySegments = ArrayList<SpeechSegment>()
+        val labels = HashMap<String, String>()
+        records.forEach { record ->
+            record.segments.filter { dayOf(record.timeOf(it)) == date }.forEach { segment ->
+                daySegments += segment
+                labels[segment.id] = label(record, people, segment)
+            }
+        }
+        SummaryConservation.render(SummaryConservation.extract(daySegments)) { labels[it] }
+            ?.let { block -> text.append("\n\n").append(block) }
+        return text.toString()
+    }
+
+    /** Everything a day part was written from; a changed record starts the day over. */
+    private fun dayFingerprint(date: String, sections: List<DayDigest.Section>): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(date.toByteArray())
+        for (section in sections) {
+            digest.update(section.recordId.toByteArray())
+            digest.update(section.fromMS.toString().toByteArray())
+            digest.update(section.toMS.toString().toByteArray())
+            digest.update(section.text.toByteArray())
+        }
+        return digest.digest().joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
+    }
+
+    private fun decodeDay(content: String): String {
+        val text = content.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        return JSONObject(text).getString("summary").trim()
+    }
+
+    private fun dayInstruction(config: JSONObject) = ConversationPrompts.render(config.optString("dayPrompt"), DAY_PROMPT) +
+        "\nJSON 반환: summary 문자열 하나. 입력에 없는 내용을 만들지 말고, 나온 사람·수치·날짜는 주어진 요약의 표기를 그대로 쓴다. 텍스트는 한국어로 작성."
+
+    private fun dayMessages(date: String, sections: List<DayDigest.Section>, system: String): JSONArray = JSONArray()
+        .put(JSONObject().put("role", "system").put("content", system))
+        .put(JSONObject().put("role", "user").put("content", JSONObject().put("date", date).put("sections",
+            JSONArray(sections.map { section -> JSONObject().put("recordId", section.recordId)
+                .put("from", clockLabel(section.fromMS)).put("to", clockLabel(section.toMS)).put("summary", section.text) })).toString()))
+
+    /** Which day an instant belongs to, in this device's timezone. */
+    private fun dayOf(at: Long): String = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+
     /** One request with the existing quota failover — the single-part path, unchanged. */
     private fun send(decision: ModelRouter.Decision, messages: JSONArray): LlmPort.Answer {
         var current = decision
@@ -402,9 +539,12 @@ internal class ConversationSummarizer(
                 .put("people", JSONArray(people.map { JSONObject().put("id", it.id).put("name", it.name).put("self", it.self) }))
                 .put("segments", SummaryTranscript.payload(segments)).toString()))
 
-    private fun rangeLabel(record: ConversationRecord, segments: List<SpeechSegment>): String {
-        val from = clockLabel(record.timeOf(segments.first()))
-        val to = clockLabel(record.endTimeOf(segments.last()))
+    private fun rangeLabel(record: ConversationRecord, segments: List<SpeechSegment>): String =
+        rangeLabel(record.timeOf(segments.first()), record.endTimeOf(segments.last()))
+
+    private fun rangeLabel(fromMS: Long, toMS: Long): String {
+        val from = clockLabel(fromMS)
+        val to = clockLabel(toMS)
         return if (from == to) from else "$from–$to"
     }
 
@@ -428,11 +568,18 @@ internal class ConversationSummarizer(
     /** How long this run has already waited for free-tier windows. */
     private class Pacing(var spent: Long = 0L)
 
+
     fun cancel() { cancelled = true; call?.cancel() }
     fun close() { cancel(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }
 
     private companion object {
         const val SUMMARY_ANSWER_TOKENS = 2_048
+        /** The day reads record summaries, not speech, so its answer is the same size as a record's. */
+        const val DAY_ANSWER_TOKENS = 2_048
+        val DAY_PROMPT = """너는 하루 동안의 기록을 정리한다. 입력은 그날 기록들의 시간별 요약이다.
+            |하루 전체를 시간 순서로 하나의 일일 요약으로 정리한다. 시간대별로 무엇이 있었는지, 결정·할 일·확인할 것이 무엇인지 드러나게 쓴다.
+            |주어진 요약에 없는 내용을 추측해 쓰지 않고, 같은 말을 반복하지 않는다. 화자 이름·수치·날짜·파일 이름은 입력의 표기를 그대로 옮긴다.
+            |요약들 사이의 시각(from·to)으로 순서를 확인하고, 하루에 여러 기록이 있으면 기록 경계를 넘어 같은 주제를 이어 쓴다.""".trimMargin()
         /** Pauses one part may take before this run gives up on the free tier's window. */
         const val MAX_PACING_STEPS = 4
         /** A wait turns these into an answer; anything else is a day, a size or a closed state. */
