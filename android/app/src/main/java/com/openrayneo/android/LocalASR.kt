@@ -556,7 +556,16 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 // A ready final has priority over an expensive speculative re-decode.
                 if (interim != null) {
                     if (!adaptiveMediaInterim || detector.empty()) track(detector, chunk)
-                    else remember(chunk)
+                    else {
+                        // A streaming hypothesis already available at the boundary must reach
+                        // the HUD before the expensive full-segment correction. Do not run a
+                        // second offline partial decode or delay finalization under load.
+                        if (streamingPass != null && queued.get() < STREAMING_BACKLOG_LIMIT) {
+                            val decoded = feedStreamingPass(chunk)
+                            publishStreamingInterim(decoded)
+                        }
+                        remember(chunk)
+                    }
                 }
                 drain(detector)
                 if (!speaking && nativeSpeaking) { nativeSpeaking = false; nativeActivity?.invoke(false) }
@@ -584,6 +593,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             // If combined inference cannot keep pace, retain the baseline final path for this utterance.
             if (streamingPass != null && queued.get() >= STREAMING_BACKLOG_LIMIT) suppressStreamingPass()
             val streamingDecoded = feedStreamingPass(chunk)
+            // Publish the freshly recognized text before potentially expensive language recheck.
+            // It is provisional; a recheck or final may correct it immediately afterwards.
+            publishStreamingInterim(streamingDecoded)
             // Confirm language with SenseVoice, not guessed script or removed Nemotron tags.
             // Recheck occasionally for language changes; final always decodes the entire VAD segment.
             val useStreaming = streamingPass != null && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank()
@@ -603,10 +615,11 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 if (streamingPass != null) {
                     val detected = result?.second.orEmpty()
                     // Never re-label an accumulated stream after a language change.
-                    if (confirmedLanguage.isNotBlank() && detected != confirmedLanguage) suppressStreamingPass()
+                    val firstLanguage = confirmedLanguage.isBlank()
+                    if (!firstLanguage && detected != confirmedLanguage) suppressStreamingPass()
                     confirmedLanguage = if (streamingSuppressed) "" else detected
                     languageCheckedAt = liveSize
-                    if (result != null && (streamingSuppressed || confirmedLanguage !in MEDIA_LANGUAGES || streamingText.isBlank())) publishInterim(result, freshDecode = true)
+                    if (result != null && (firstLanguage || streamingSuppressed || confirmedLanguage !in MEDIA_LANGUAGES || streamingText.isBlank())) publishInterim(result, freshDecode = true)
                 } else if (result != null) {
                     // Publish the first actual recognition before replaying audio to a preview model.
                     publishInterim(result, freshDecode = true)
@@ -621,18 +634,20 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     }
                 }
             }
-            // Only new decoder evidence may update the provisional stream result.
-            // Never replace the first SenseVoice result with a cached catch-up prefix.
-            if (streamingDecoded && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank() &&
-                liveSize - languageCheckedAt in 0..LANGUAGE_RECHECK_STEP * 2) {
-                publishInterim(streamingText to confirmedLanguage, freshDecode = true)
-            }
         } else {
             liveSize = 0
             interimGate.reset()
             resetStreamingPass()
         }
         remember(chunk)
+    }
+
+    private fun publishStreamingInterim(freshDecode: Boolean) {
+        // Never emit a cached catch-up prefix or use an indefinitely stale language tag.
+        if (freshDecode && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank() &&
+            liveSize - languageCheckedAt in 0..LANGUAGE_RECHECK_STEP) {
+            publishInterim(streamingText to confirmedLanguage, freshDecode = true)
+        }
     }
 
     private fun publishInterim(result: Pair<String, String>, freshDecode: Boolean) {
