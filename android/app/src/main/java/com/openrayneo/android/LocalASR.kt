@@ -507,6 +507,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var nativeSpeaking = false
     private var previousText = ""
     private var boundary = FloatArray(0)
+    private val mediaBoundary = MediaCaptionBoundary()
 
     override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
@@ -712,6 +713,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         val checkedAt = liveSize
         val evidenceAt = audioPosition
         val limit = if (languageOnly) LANGUAGE_CHECK_WINDOW else MAX_INTERIM
+        val fullSnapshot = checkedAt <= limit
         val audio = live.copyOfRange(maxOf(0, checkedAt - limit), checkedAt)
         interimInFlight = true
         liveDecodedAt = checkedAt
@@ -739,13 +741,33 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 if (!ended && previewEpoch == epoch) attempt {
                     if (languageOnly) {
                         if (streamingPass != null && confirmedLanguage == "ko") {
-                            val detected = result.getOrNull()?.second
+                            val recognized = result.getOrNull()
+                            val detected = recognized?.second
                             rememberLanguage(detected, evidenceAt)
-                            if (detected == "ko") { languageCheckedAt = checkedAt; carriedLanguage = false }
-                            else {
-                                // This is only a short language check, not the full transcript.
+                            if (detected == "ko") {
+                                languageCheckedAt = checkedAt
+                                carriedLanguage = false
+                                // A carried stream may still be catching up. When the
+                                // check covered the whole utterance, its real words
+                                // are usable now, without another model call.
+                                if (fullSnapshot && streamingText.isBlank() && recognized != null)
+                                    publishInterim(recognized, freshDecode = true)
+                            } else {
                                 suppressStreamingPass()
-                                liveDecodedAt = (liveSize - adaptiveStep).coerceAtLeast(0)
+                                if (fullSnapshot && recognized != null) {
+                                    // Early carried-language verification already
+                                    // decoded the complete current buffer. Reuse it
+                                    // instead of immediately decoding it a second time.
+                                    publishInterim(recognized, freshDecode = true)
+                                    val samplesPerMs = if (queued.get() < MEDIA_QUEUE_LIMIT) 32L else 48L
+                                    adaptiveStep = (elapsed / 1_000_000L * samplesPerMs)
+                                        .coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                                    liveDecodedAt = checkedAt
+                                } else {
+                                    // A tail-only language check is not a full
+                                    // transcript; schedule the original full path.
+                                    liveDecodedAt = (liveSize - adaptiveStep).coerceAtLeast(0)
+                                }
                             }
                         }
                     } else {
@@ -881,9 +903,13 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             val segmentEpoch = previewEpoch
             liveSize = 0; liveDecodedAt = 0; interimGate.reset()
             resetStreamingPass()
-            val overlap = if (interim != null) boundary else FloatArray(0)
-            val audio = if (overlap.isEmpty()) segment.samples else overlap + segment.samples
             val begin = segment.start.toLong()
+            val overlap = when {
+                interim == null -> FloatArray(0)
+                adaptiveMediaInterim -> mediaBoundary.prefixFor(begin)
+                else -> boundary
+            }
+            val audio = if (overlap.isEmpty()) segment.samples else overlap + segment.samples
             if (koreanPreview && !finishing) {
                 val model = checkNotNull(recognizer)
                 val task = FutureTask<Pair<String, String>?> {
@@ -925,9 +951,20 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             suppressStreamingPass()
             liveDecodedAt = (liveSize - adaptiveStep).coerceAtLeast(0)
         }
-        val (text, lang) = result ?: return
-        val emitted = if (overlap) CaptionText.stripRepeatedPrefix(previousText, text) else text
-        if (interim != null) boundary = samples.takeLast(minOf(OVERLAP_SAMPLES, samples.size)).toFloatArray()
+        if (result == null) {
+            if (adaptiveMediaInterim) mediaBoundary.remember(segmentStart, samples, "")
+            return
+        }
+        val (text, lang) = result
+        val emitted = when {
+            !overlap -> text
+            adaptiveMediaInterim -> mediaBoundary.removeReplay(previousText, text)
+            else -> CaptionText.stripRepeatedPrefix(previousText, text)
+        }
+        if (interim != null) {
+            if (adaptiveMediaInterim) mediaBoundary.remember(segmentStart, samples, emitted)
+            else boundary = samples.takeLast(minOf(OVERLAP_SAMPLES, samples.size)).toFloatArray()
+        }
         if (emitted.isEmpty()) return
         previousText = emitted
         val begin = segmentStart * 1000 / 16000

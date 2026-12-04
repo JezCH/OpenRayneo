@@ -67,6 +67,32 @@ internal class KoreanPreviewLanguage {
     }
 }
 
+/** Only replay a prior tail across a contiguous VAD split, never splice speech
+ * from a different sentence across a silence gap or replay samples already
+ * present in a pre-rolled segment. Both positions use the VAD PCM sample axis. */
+internal class MediaCaptionBoundary(private val maxSamples: Int = 8000) {
+    private var end = -1L
+    private var tail = FloatArray(0)
+
+    fun prefixFor(start: Long): FloatArray =
+        if (start >= 0 && start == end) tail else FloatArray(0)
+
+    fun remember(start: Long, samples: FloatArray, emitted: String) {
+        if (start < 0 || samples.isEmpty() || emitted.isBlank()) {
+            end = -1L
+            tail = FloatArray(0)
+            return
+        }
+        end = start + samples.size
+        tail = samples.copyOfRange((samples.size - maxSamples).coerceAtLeast(0), samples.size)
+    }
+
+    // Text alone cannot prove that an entire newly recognized utterance consists
+    // of replayed words. Preserve that real hypothesis instead of erasing it.
+    fun removeReplay(previous: String, current: String): String =
+        CaptionText.stripRepeatedPrefix(previous, current).ifBlank { current }
+}
+
 internal class CaptionInterimGate {
     private var last: Pair<String, String>? = null
     private var repeated = false
