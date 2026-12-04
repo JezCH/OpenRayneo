@@ -17,6 +17,13 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Encrypted authoritative phone records; every available voice is retained while capture is enabled. */
 internal class ConversationRepository(context: Context) {
+    companion object {
+        private var processRepository: ConversationRepository? = null
+        // AtomicFile is not a lock. Keep one authoritative metadata snapshot
+        // and monitor even when the old Service is finishing asynchronously.
+        @Synchronized fun shared(context: Context): ConversationRepository =
+            processRepository ?: ConversationRepository(context.applicationContext).also { processRepository = it }
+    }
     private val folder = File(context.filesDir, "conversations").apply { mkdirs() }
     private val alias = "openrayneo.conversations"
     // A11: each file is settled on its own, so one damaged file cannot keep the service from starting.
@@ -26,9 +33,9 @@ internal class ConversationRepository(context: Context) {
     private var outboxLoad: RelayOutboxArchive.Loaded? = null
     /** Files set aside or awaiting a retry; the phone shows this instead of failing to open records. */
     val recovery = loaded.recovery
-    var people = loaded.people ?: emptyList()
+    @Volatile var people = loaded.people ?: emptyList()
         private set
-    var records: List<ConversationRecord> = loaded.records.sortedByDescending { it.createdAt }
+    @Volatile var records: List<ConversationRecord> = loaded.records.sortedByDescending { it.createdAt }
         private set
 
     private var sequence = (records.map { it.changeSequence } + people.map { it.changeSequence }).maxOrNull() ?: 0L
@@ -212,11 +219,13 @@ internal class ConversationRepository(context: Context) {
      * bridge service (and every AI path behind it) from starting. Opened once per process.
      */
     @Synchronized fun openAgentOutbox(): RelayOutboxArchive.Loaded =
-        outboxLoad ?: outboxArchive.load { recovery.keyUnavailable }.also { outboxLoad = it }
-    @Synchronized fun saveAgentOutbox(items: JSONArray) {
-        // Bytes this process could not read are the only copy of the tasks they hold: a write would
-        // rename them to `.bak` and put a fresh, empty outbox in their place. The next start retries.
-        if (outboxLoad?.recovery?.writeBlocked == true) return
+        outboxArchive.load { recovery.keyUnavailable }.also { outboxLoad = it }
+    @Synchronized fun ownsAgentOutbox(owner: RelayOutboxArchive.Loaded): Boolean = outboxLoad === owner
+    @Synchronized fun saveAgentOutbox(items: JSONArray, owner: RelayOutboxArchive.Loaded) {
+        // A late callback from an earlier Service must not replace the
+        // current relay's outbox or treat a skipped write as a commit.
+        check(outboxLoad === owner) { "이전 AI 작업 대기열 세션이 종료되었습니다" }
+        check(!owner.recovery.writeBlocked) { "읽지 못한 AI 작업 대기열은 덮어쓰지 않습니다" }
         write("agent-outbox", JSONObject().put("items", items))
     }
     @Synchronized private fun read(name: String): JSONObject? {
