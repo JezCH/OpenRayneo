@@ -151,6 +151,7 @@ internal object NavigationIntentPolicy {
         Regex("^(.{1,120}?)${WALK_MODE}(?:안내)$PLAIN_ASK$"),
         // Preserve the observed #272 command shape without broadly accepting a bare "봐".
         Regex("^(.{1,120}?)(?:까지|으로|로)(?:기를안내|길안내)봐$"),
+        Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?길을안내(?:해줘|해주세요|해봐|해보세요|해)$"),
         Regex("^(.{1,120}?)${PARTICLE}?${WALK_MODE}?$HEAD(?:를)?$ASK$")
     )
 
@@ -195,7 +196,7 @@ internal object NavigationIntentPolicy {
     }
 
     fun parse(raw: String): Intent {
-        val text = normalize(raw)
+        val text = normalize(raw).replaceFirst(Regex("^(?:그래|그럼|그러면)\\s+"), "")
         if (text.isEmpty()) return Intent(fits = false)
         val folded = fold(text)
         val foldedText = folded.value
@@ -280,4 +281,27 @@ internal object NavigationIntentPolicy {
         "내비", "네비", "데려다", "데려주", "도보안내", "도보 안내",
         "걸어서안내", "걸어서 안내", "가는길", "가는 길", "갈길"
     )
+}
+
+// Explicit, foreground phone turns share the native voice parser. Never make
+// question-only, memory-attached or external-Agent turns executable.
+internal object PhoneNavigationTurn {
+    sealed interface Command {
+        data class Start(val request: NaverVoiceCommand.Request) : Command
+        data object Status : Command
+        data object Followup : Command
+    }
+
+    fun parse(question: String, allowTools: Boolean, retainHistory: Boolean,
+              hasReferences: Boolean, selectedModel: Boolean): Command? {
+        if (!allowTools || !retainHistory || hasReferences || !selectedModel) return null
+        NativeDirectNavigationPolicy.explicitRequest(question)?.let { return Command.Start(it) }
+        if (NaverVoiceCommand.control(question) == NaverVoiceCommand.Control.STATUS ||
+            NativeStatusQuestion.parseExplicit(question) == NativeStatusQuestion.Kind.NAVIGATION)
+            return Command.Status
+        val normalized = NavigationIntentPolicy.compact(NavigationIntentPolicy.normalize(question))
+        if (normalized in setOf("그래안내해", "그래안내해줘", "그래길안내해", "그래길안내해줘",
+                "응안내해", "응안내해줘", "그럼안내해", "그럼안내해줘")) return Command.Followup
+        return null
+    }
 }
