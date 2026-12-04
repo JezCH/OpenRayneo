@@ -63,6 +63,18 @@ internal object SelectedModelTransport : LlmPort {
         runCatching { admission.inputBudget(admission.routeOf(profile), answerTokens) }.getOrNull()
 
     /**
+     * How long this model's free bucket needs before it can admit one more request of
+     * [inputTokens] plus [answerTokens]: 0 for now, a wait in milliseconds, or [Long.MAX_VALUE].
+     * Only a call that is already going to be sent asks this; nothing is charged by asking.
+     */
+    fun bucketWait(profile: AiModelSelection.Profile, inputTokens: Int, answerTokens: Int): Long {
+        if (profile.id == AiModelSelection.CHATGPT_PLAN) return 0
+        return runCatching {
+            admission.waitFor(admission.route(profile.id, profile.url, profile.model), inputTokens, answerTokens)
+        }.getOrDefault(0L)
+    }
+
+    /**
      * What the admission charges for this exact turn, or null when this endpoint is outside the
      * free policy. The body is built by the same code the send uses, so a turn fitted to this
      * number cannot still be refused on size by a few wrapper tokens the fit did not see.
