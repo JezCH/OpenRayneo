@@ -2269,7 +2269,8 @@ internal class BridgeService : Service() {
         NaverVoiceCommand.Control.START_NATIVE -> requestNativeNavigation(null)
         NaverVoiceCommand.Control.STOP_NATIVE -> {
             val active = nativeStartProbe != null
-            val queued = nativeRouteWaiting || kakaoChoice != null || realtimeNavigationHandoff != null
+            val queued = nativeRouteWaiting || kakaoChoice != null || realtimeNavigationHandoff != null || phoneNavigationHandoff != null
+            phoneNavigationHandoff = null
             realtimeNavigationHandoff = null
             val sid = offlinePreparation?.peerSid ?: queuedNativePeerSid
             clearPreparedNativeRoute()
@@ -2740,6 +2741,7 @@ internal class BridgeService : Service() {
         if (pending) { updateNotification(); notifyUI() }
     }
     fun stopConversation() {
+        phoneNavigationHandoff = null
         realtimeNavigationHandoff = null
         cancelNavigationSwitch()
         resetAmbientWake()
@@ -4517,7 +4519,8 @@ internal class BridgeService : Service() {
         val provider = selectedNativeProvider() ?: return nativeNavigationVoiceStatus()
         if (!offlineProviderAvailable(provider) || migration.state.busy || prompterReserved ||
             translator.active || mediaCaptionState.busy || voiceTransport.nativeActive ||
-            deviceSettings.state.initialization.recorder.occupied || navigation.enabled || navigation.activeNavigationCount != 0)
+            deviceSettings.state.initialization.recorder.occupied || navigation.enabled || navigation.activeNavigationCount != 0 ||
+            reconnectCapture.pending || voiceAlwaysOnStart.pending || wakePending || speechOutput.speaking || codex.running)
             return "기존 기능 또는 경로 공급자 상태 확인 필요 · 길 안내를 시작하지 않았습니다."
         if (state.ownership == DisplayOwnership.YIELDED && state.nativeHintEnded &&
             !conversations.state.running && !conversations.state.stopping && audioOwner == null && voiceTransport.source == null)
@@ -4551,7 +4554,10 @@ internal class BridgeService : Service() {
             ticket.epoch != nativePresetConsentEpoch || selectedNativeProvider() != ticket.provider ||
             !offlineProviderAvailable(ticket.provider) || state.ownership != DisplayOwnership.APP || state.error != null ||
             state.intent != DisplayIntent.Idle || state.session?.let { it.id != ticket.pageId } == true ||
-            voiceTransport.nativeActive || translator.active || mediaCaptionState.busy || prompterReserved || migration.state.busy
+            voiceTransport.nativeActive || translator.active || mediaCaptionState.busy || prompterReserved || migration.state.busy ||
+            deviceSettings.state.initialization.recorder.occupied || navigation.enabled || navigation.activeNavigationCount != 0 ||
+            reconnectCapture.pending || voiceAlwaysOnStart.pending || wakePending || speechOutput.speaking || codex.running ||
+            nativeRouteWaiting || nativeStartProbe != null || kakaoChoice != null
         if (invalid || SystemClock.elapsedRealtime() >= ticket.deadline) {
             phoneNavigationHandoff = null
             nativeStartTestStatus = "길 안내 전환 실패 · 기존 화면/기록 종료 확인 필요"
@@ -4772,6 +4778,7 @@ internal class BridgeService : Service() {
         clearAgent(resetContext = false)
     }
     fun clearAgent(resetContext: Boolean = true) {
+        phoneNavigationHandoff = null
         phoneNavigationContext = null
         if (resetContext) chatContinuity.clear()
         cancelNativeChat(clearHistory = true); invalidateAnswer(AnswerSource.MOBILE_AGENT); agent.clear()
