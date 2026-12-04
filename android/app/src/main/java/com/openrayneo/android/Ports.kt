@@ -137,6 +137,8 @@ internal class ModelCallRefusal(
             "payment" -> TransportFailure.PAYMENT_REQUIRED
             "auth" -> TransportFailure.UNAUTHORIZED
             "too-large" -> TransportFailure.PAYLOAD_TOO_LARGE
+            "retired" -> TransportFailure.DEPRECATED
+            "unavailable" -> TransportFailure.SERVER
             "cooling-down", "requests-minute", "requests-day", "tokens-minute", "tokens-day" ->
                 TransportFailure.RATE_LIMITED
             "ledger", "ledger-write" -> TransportFailure.INELIGIBLE

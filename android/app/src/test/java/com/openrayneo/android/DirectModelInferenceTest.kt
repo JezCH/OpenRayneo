@@ -136,7 +136,7 @@ class DirectModelInferenceTest {
             override fun route(profile: AiModelSelection.Profile) = FreeModelAdmission.Route(
                 if (profile.model == "model-a") "a" else "b", FreeModelAdmission.Kind.FREE,
                 FreeModelAdmission.Limit(requestsPerMinute = 10), "테스트")
-            override fun quota(providerId: String) = null
+            override fun quota(providerId: String, modelId: String) = null
         }
         return port to listOf(a, b)
     }

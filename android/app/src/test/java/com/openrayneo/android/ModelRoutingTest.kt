@@ -132,10 +132,42 @@ class ModelRoutingTest {
             now = now + 1_000, port = port(sheet, admission))
         assertNotNull(moved)
         assertEquals(ModelRouter.Reason.QUOTA_FAILOVER, moved!!.reason)
-        assertEquals(example.id, moved.chosen.profile.id)
-        // The same provider's other model is skipped: a provider-wide 429 is provider-wide.
-        assertTrue(moved.excluded.any { it.reason == ModelRouter.Exclusion.COOLDOWN })
+        // The same provider's other model spends its own bucket, so it can take the turn.
+        assertEquals(groqB.id, moved.chosen.profile.id)
         assertEquals(2, ModelRouter.recentDecisions().size)
+    }
+
+    @Test fun aDayLevelRefusalMovesTheTurnToTheSiblingModelFirst() {
+        val sheet = sheet(plans = """
+            "CONVERSATION": ["groq:openai/gpt-oss-20b", "examplefree:alpha-1"]
+        """)
+        val admission = admission(sheet)
+        val decision = ModelRouter.decide(groqA, TaskClass.CONVERSATION, TurnLane.TASK,
+            profiles = listOf(groqA, groqB, example), estimateTokens = 600, now = now, port = port(sheet, admission))
+        // The selected model's own day is spent (Google/Groq say so in the body).
+        assertEquals("cooling-down", admission.noteFailure(admission.routeOf(groqA), 429, null,
+            "You exceeded your quota: requests per day (RPD)"))
+        val moved = ModelRouter.next(decision, refusal(ModelCallRefusal.of("cooling-down"), "cooling-down"),
+            now = now + 1_000, port = port(sheet, admission))
+        assertNotNull(moved)
+        // The same provider's sibling spends its own day, so it takes the turn first.
+        assertEquals(groqB.id, moved!!.chosen.profile.id)
+        assertEquals(ModelRouter.Reason.QUOTA_FAILOVER, moved.reason)
+    }
+
+    @Test fun aSharedPoolStillCoolsEveryModelOfThatPool() {
+        val admission = FreeModelAdmission(clock = { now }, providers = CapabilityRegistry.bundled.admissionProviders())
+        val shared = AiModelSelection.Profile("custom-77777777-7777-7777-7777-777777777777", "OR",
+            "https://openrouter.ai/api/v1", "meta/llama-3.3-70b:free", "key")
+        admission.noteFailure(admission.routeOf(shared), 429, 30)
+        // Both models are the same 50 RPD bucket, so a 429 on one cools the pool.
+        assertTrue(admission.quota("openrouter", "meta/llama-3.3-70b:free")!!.coolingRemainingMillis > 0)
+        assertTrue(admission.quota("openrouter", "nvidia/nemotron-3.5-lightning:free")!!.coolingRemainingMillis > 0)
+        // A provider with per-model buckets is unaffected by its sibling's 429.
+        admission.noteFailure(admission.route("custom", "https://api.groq.com/openai/v1",
+            "openai/gpt-oss-120b"), 429, 30)
+        assertEquals(0, admission.quota("groq", "openai/gpt-oss-20b")!!.coolingRemainingMillis)
+        assertTrue(admission.quota("groq", "openai/gpt-oss-120b")!!.coolingRemainingMillis > 0)
     }
 
     @Test fun aPaymentOrSizeRefusalNeverMovesTheTurn() {
@@ -239,10 +271,13 @@ class ModelRoutingTest {
 
     private fun port(registry: CapabilityRegistry,
                      admission: FreeModelAdmission = FreeModelAdmission(clock = { now }, providers = registry.admissionProviders())) =
+        portCall(registry, admission)
+
+    private fun portCall(registry: CapabilityRegistry, admission: FreeModelAdmission) =
         object : RouterPort {
             override fun plan() = registry.routing
             override fun route(profile: AiModelSelection.Profile) = admission.routeOf(profile)
-            override fun quota(providerId: String) = admission.quota(providerId)
+            override fun quota(providerId: String, modelId: String) = admission.quota(providerId, modelId)
         }
 
     private fun sheet(plans: String) = admissionSheet(plans)
