@@ -90,7 +90,7 @@ internal object SummaryConservation {
     fun render(extracted: Extracted, labelOf: (String) -> String?): String? {
         if (extracted.items.isEmpty()) return null
         return buildString {
-            append("원문 그대로 보존 (나눠 요약하며 요약문에서 빠질 수 있는 제약·식별자):")
+            append(HEADER)
             for (item in extracted.items) {
                 append("\n- ")
                 val label = labelOf(item.sourceId)
@@ -99,6 +99,22 @@ internal object SummaryConservation {
             }
             if (extracted.omitted > 0) append("\n- 그 밖 ").append(extracted.omitted).append("건은 기록 원문에 그대로 있습니다")
         }
+    }
+
+    /** The line that starts the appended block, so a reader (and [narrative]) can tell it apart. */
+    const val HEADER = "원문 그대로 보존 (나눠 요약하며 요약문에서 빠질 수 있는 제약·식별자):"
+
+    /**
+     * A summary without the block it appended, which is what another summary reads.
+     *
+     * A day summary is written from the summaries of its records; carrying each record's block into
+     * the day's request would spend tokens on quotes the day appends again, once, from the day's own
+     * speech — and a model reading them would be free to paraphrase them, which is exactly what the
+     * block exists to prevent.
+     */
+    fun narrative(summary: String): String {
+        val at = summary.lastIndexOf(HEADER)
+        return if (at < 0) summary.trim() else summary.substring(0, at).trimEnd()
     }
 
     /** Sentences of one utterance; a quote never crosses a sentence the speaker ended. */
