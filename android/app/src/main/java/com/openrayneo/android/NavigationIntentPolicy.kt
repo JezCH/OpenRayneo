@@ -205,7 +205,12 @@ internal object NavigationIntentPolicy {
     fun parse(raw: String): Intent {
         // ASR may omit every space. A standalone confirmation is never a place.
         if (isFollowup(raw)) return Intent(fits = false)
-        val text = normalize(raw).replaceFirst(Regex("^(?:그래|그럼|그러면)\\s+"), "")
+        val addressed = normalize(raw).replaceFirst(Regex("^(?:그래|그럼|그러면)\\s+"), "")
+        // Observed phone command: "어 도보로 <place>으로 길안내해줘".
+        // Strip only a bounded leading walking directive, never a destination fragment.
+        val leadingWalk = Regex("^(?:(?:어|응|네)\\s+)?(?:도보로|걸어서)\\s+")
+        val walkingPrefix = leadingWalk.containsMatchIn(addressed)
+        val text = addressed.replaceFirst(leadingWalk, "")
             .replaceFirst(Regex("^안경(?:에서|으로)?\\s+"), "")
             // The recorded ASR suffix contains NFKC jamo U+1165. Repair only the command suffix.
             .replace(Regex("(?<=안내)해보ᅥ$"), "해봐")
@@ -215,7 +220,7 @@ internal object NavigationIntentPolicy {
         val heads = HEADS.map { head -> head to foldedText.indexOf(head) }
             .filter { it.second >= 0 }.sortedBy { it.second }.map { it.first }
         val mode = when {
-            WALK_WORDS.any { foldedText.contains(it) } -> Mode.WALK
+            walkingPrefix || WALK_WORDS.any { foldedText.contains(it) } -> Mode.WALK
             CAR_WORDS.any { foldedText.contains(it) } -> Mode.CAR
             PUBLIC_WORDS.any { foldedText.contains(it) } -> Mode.PUBLIC
             else -> Mode.UNSPECIFIED
