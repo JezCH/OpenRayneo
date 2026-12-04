@@ -45,6 +45,7 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var activeScan: ScanCallback? = null
     private var scanTimeout: Runnable? = null
     private var presenceScan: ScanCallback? = null
+    private val presence = PresenceWatchLedger()
     private var automaticConnection = false
     private var ready = false
     // One in-place recovery per unstable interval; a stable data link earns a new recovery.
@@ -176,11 +177,21 @@ internal class RayneoConnection(private val context: Context, private val listen
     /** A filtered, low-power presence watch for a previously authenticated device.
      * No connection attempt, bonding, scan timeout or public scan-state events while absent.
      * The service must remain running; a stopped scan cannot deliver a valid match.
+     *
+     *  The owner decides how long one registration is trusted ([PresenceWatchLedger]);
+     * [newStreak] `false` re-registers the same wait after a bounded window ended with no
+     * decision, so a scan whose callbacks stopped silently is replaced instead of waited on
+     * forever. Every attempt is counted, and nothing about a peer (address, advertisement
+     * payload, name) leaves this class.
      */
-    fun watchPresence(device: Device, found: (Device) -> Unit, failed: (String) -> Unit) {
+    fun watchPresence(device: Device, found: (Device) -> Unit, failed: (String) -> Unit, newStreak: Boolean = true) {
         check(adapter.isEnabled) { "블루투스 꺼짐" }
-        check(gatt == null && socket == null) { "기존 연결 정리 대기" }
+        if (gatt != null || socket != null) {
+            evidence("link-presence", "event=watch-blocked reason=previous-link watch=${presence.watch}")
+            throw IllegalStateException("기존 연결 정리 대기")
+        }
         stopScan()
+        if (newStreak) presence.begin()?.let { evidence("link-presence", "event=abandoned ${it.summary}") }
         val scanner = checkNotNull(adapter.bluetoothLeScanner)
         val classic = checkNotNull(device.classicAddress)
         val addressBytes = classic.split(':').map { it.toInt(16).toByte() }.toByteArray()
@@ -190,26 +201,26 @@ internal class RayneoConnection(private val context: Context, private val listen
             ScanFilter.Builder().setManufacturerData(0x5716, byteArrayOf(6) + addressBytes).build()
         )
         val callback = object : ScanCallback() {
-            // One observation per reason per watch, not one log per advertisement.
-            private val observed = mutableSetOf<String>()
-            private fun note(reason: String) {
-                if (observed.add(reason)) evidence("link-presence", "event=$reason")
-            }
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 main.post {
                     if (presenceScan !== this || activeScan !== this) return@post
-                    note("filtered-advertisement")
-                    if (!result.isConnectable) { note("not-connectable"); return@post }
+                    presence.advertisement(result.isConnectable)
+                    if (!result.isConnectable) return@post
                     val data = result.scanRecord?.getManufacturerSpecificData(0x5716)
                     val advertised = data?.takeIf { it.size >= 7 && it[0] == 6.toByte() }?.copyOfRange(1, 7)?.let(::addressString)
-                    if (advertised != null && !advertised.equals(classic, true)) { note("advertised-identity-mismatch"); return@post }
+                    if (advertised != null && !advertised.equals(classic, true)) {
+                        presence.reject(PresenceWatchLedger.Reject.IDENTITY_MISMATCH); return@post
+                    }
                     if (!result.device.address.equals(device.bluetooth.address, true) && !classic.equals(advertised, true)) {
-                        note("identity-unconfirmed"); return@post
+                        presence.reject(PresenceWatchLedger.Reject.IDENTITY_UNCONFIRMED); return@post
                     }
                     // Automatic recovery must never recreate a removed system bond.
                     val bonded = runCatching { adapter.getRemoteDevice(classic).bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
-                    if (!bonded) { note("bond-not-confirmed"); stopScan(); failed("기존 페어링을 확인해야 합니다"); return@post }
-                    note("matched-connectable-bonded")
+                    if (!bonded) {
+                        presence.reject(PresenceWatchLedger.Reject.BOND_NOT_CONFIRMED)
+                        stopScan(); failed("기존 페어링을 확인해야 합니다"); return@post
+                    }
+                    presence.match()
                     stopScan()
                     found(Device(device.name, result.device, classic))
                 }
@@ -217,7 +228,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             override fun onScanFailed(errorCode: Int) {
                 main.post {
                     if (presenceScan !== this) return@post
-                    evidence("link-presence", "event=scan-failed code=$errorCode")
+                    presence.scanFailed(errorCode)
                     stopScan(); failed("자동 감지 일시 중단: $errorCode")
                 }
             }
@@ -226,12 +237,20 @@ internal class RayneoConnection(private val context: Context, private val listen
         try {
             scanner.startScan(filters, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
                 .setReportDelay(0L).build(), callback)
-            evidence("link-presence", "event=scan-registered")
+            presence.arm(true)
+            // One registration per window; re-arming the same wait is counted but not logged,
+            // so a long absence leaves a bounded number of rows (see PresenceWatchLedger).
+            if (newStreak) evidence("link-presence", "event=watch-armed watch=${presence.watch} windows=${presence.windows} filters=${filters.size} mode=low-power")
         } catch (error: Exception) {
-            evidence("link-presence", "event=scan-registration-failed error=" + error.javaClass.simpleName)
+            presence.arm(false)
+            evidence("link-presence", "event=watch-arm-failed watch=${presence.watch} windows=${presence.windows}")
             stopScan(); throw error
         }
     }
+
+    /** Closes the bounded window that is open now. `null` means this streak never armed, so
+     * there is nothing to report; the caller keeps its previous reported outcome. */
+    fun closePresenceWindow(): PresenceWatchLedger.Window? = presence.close()
     fun stopPresenceWatch() { if (presenceScan != null) stopScan() }
 
     // A stopped scan can still have callbacks queued on Android's main thread.
