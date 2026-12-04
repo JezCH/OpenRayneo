@@ -301,6 +301,10 @@ internal class MediaPlaybackCaptureService : Service() {
                 main.post { if (!finished) owner.mediaCaptureStats(session, total, lost, rms, first, heard) }
             }
         }
+        // The stop path reads the attempt's counters for its one summary row; the
+        // periodic report above can be up to 500 ms behind the last accepted chunk.
+        val total = samples; val lost = dropped; val first = firstPcm; val heard = nonzero
+        main.post { if (!finished) owner.mediaCaptureStats(session, total, lost, 0.0, first, heard) }
     }
 
     /** Main-thread stop; worker owns AudioRecord teardown, never join it on UI thread. */
