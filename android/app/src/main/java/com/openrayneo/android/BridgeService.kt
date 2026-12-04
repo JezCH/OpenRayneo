@@ -2166,7 +2166,12 @@ internal class BridgeService : Service() {
             GlassesEffect.CancelRestore -> { restoreTask?.let(main::removeCallbacks); restoreTask = null }
             is GlassesEffect.ScheduleCloseTimeout -> {
                 closeTask?.let(main::removeCallbacks)
-                closeTask = Runnable { dispatch(GlassesEvent.CloseTimedOut(effect.id)) }.also { main.postDelayed(it, 1_500) }
+                // For the explicit hint handoff, keep the SID alive for the existing
+                // navigation write + peer-reply budget, rather than dropping a queued
+                // close after the legacy page UI timeout. No other close is changed.
+                val timeout = if (phoneNavigationHandoff?.pageId == effect.id)
+                    NativeNavigationStartup.WriteDeadline.WRITE_MS + NativeNavigationStartup.WriteDeadline.REPLY_MS else 1_500L
+                closeTask = Runnable { dispatch(GlassesEvent.CloseTimedOut(effect.id)) }.also { main.postDelayed(it, timeout) }
             }
             GlassesEffect.CancelCloseTimeout -> { closeTask?.let(main::removeCallbacks); closeTask = null }
             GlassesEffect.DisconnectTransport -> supervisor.disconnect()
@@ -4537,8 +4542,10 @@ internal class BridgeService : Service() {
         val page = state.session
         if (page?.nativeHint != null && conversations.state.source == ConversationSource.REALTIME &&
             conversations.state.running && !conversations.state.stopping && page.phase != PagePhase.CLOSING) {
+            // Existing realtime handoff allows 40s for the record finalization barrier
+            // (ASR drain alone is bounded at 30s); route freshness starts only afterwards.
             val ticket = PhoneNavigationHandoff(request, nativePresetConsentEpoch, provider, page.id,
-                SystemClock.elapsedRealtime() + 20_000L)
+                SystemClock.elapsedRealtime() + 40_000L)
             phoneNavigationHandoff = ticket
             // Release the owned hint page explicitly; avoid a second PauseDisplay from capture-stop.
             conversationOwnsDisplay = false
@@ -5045,7 +5052,7 @@ internal class BridgeService : Service() {
         try { when (name) {
             "navigation_status" -> completion(Result.success(JSONObject().put("following", state.navigation.enabled)
                 .put("notificationPresent", navigation.selected != null)
-                .put("nativeSessionPending", realtimeNavigationHandoff != null || nativeRouteWaiting || kakaoChoice != null ||
+                .put("nativeSessionPending", phoneNavigationHandoff != null || realtimeNavigationHandoff != null || nativeRouteWaiting || kakaoChoice != null ||
                     nativeStartProbe?.let { !it.readyObserved && !it.closing } == true)
                 .put("nativeSessionStarted", nativeStartProbe?.let { it.live != null && it.readyObserved && !it.closing } == true)
                 .put("candidateCount", kakaoChoice?.takeIf(::validKakaoChoice)?.places?.size ?: 0)
