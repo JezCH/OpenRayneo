@@ -40,9 +40,17 @@ internal object SummaryPacing {
         else -> Step.Pause(waitMillis)
     }
 
-    /** What the user is told when a record could not be summarized in one run. */
-    fun message(reason: Reason, part: Int, total: Int): String = when (reason) {
-        Reason.LIMITED -> "무료 모델의 한도 때문에 ${total}구간 중 ${part}구간에서 이어서 요약할 수 없습니다 · 이전 요약은 그대로 두었고 다음 자동 요약에서 다시 시도합니다 · 유료 경로로 전환하지 않음"
-        Reason.BUDGET -> "무료 분당 한도에 맞춰 나눠 요약하는 데 필요한 대기가 이번 실행의 한도를 넘었습니다(${total}구간 중 ${part}구간까지 완료) · 이전 요약은 그대로 두었고 다음 자동 요약에서 다시 시도합니다"
+    /**
+     * What the user is told when a record could not be summarized in one run. [committed] is true
+     * when the parts written before the stop are already saved, so the next pass only continues
+     * instead of rewriting them.
+     */
+    fun message(reason: Reason, part: Int, total: Int, committed: Boolean = false): String = when (reason) {
+        Reason.LIMITED -> if (committed)
+            "무료 모델의 한도 때문에 ${total}구간 중 ${part}구간까지 정리했습니다 · 남은 구간은 다음에 이어서 정리합니다 · 유료 경로로 전환하지 않음"
+        else "무료 모델의 한도 때문에 ${total}구간 중 ${part}구간에서 이어서 요약할 수 없습니다 · 이전 요약은 그대로 두었고 다음 자동 요약에서 다시 시도합니다 · 유료 경로로 전환하지 않음"
+        Reason.BUDGET -> if (committed)
+            "무료 분당 한도에 맞춰 나눠 정리하는 데 필요한 대기가 이번 실행의 한도를 넘었습니다(${total}구간 중 ${part}구간까지 저장) · 남은 구간은 다음에 이어서 정리합니다"
+        else "무료 분당 한도에 맞춰 나눠 요약하는 데 필요한 대기가 이번 실행의 한도를 넘었습니다(${total}구간 중 ${part}구간까지 완료) · 이전 요약은 그대로 두었고 다음 자동 요약에서 다시 시도합니다"
     }
 }

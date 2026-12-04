@@ -121,11 +121,11 @@ internal class ConversationSummarizer(
             // the minute is spent, and a doomed request would only repeat the same refusal.
             if (index > 0) await(decision.chosen.profile, tokensOf(decision.chosen.profile, segments), pacing, ::stop)
             val answer = sendPart(decision, messagesOf(segments),
-                tokensOf(decision.chosen.profile, segments), index + 1, chunks.size, pacing) { next ->
-                decision = next
-                // A different provider is a different bucket: ask it, not the one that refused.
-                await(next.chosen.profile, tokensOf(next.chosen.profile, segments), pacing, ::stop)
-            }
+                tokensOf(decision.chosen.profile, segments), index + 1, chunks.size, pacing, moved = { next ->
+                    decision = next
+                    // A different provider is a different bucket: ask it, not the one that refused.
+                    await(next.chosen.profile, tokensOf(next.chosen.profile, segments), pacing, ::stop)
+                })
             val parsed = decode(answer.text, segments, people)
             parts += Part(segments, parsed.summary, parsed.memories)
             remember(record.id, fingerprint, parts, ids)
@@ -155,6 +155,97 @@ internal class ConversationSummarizer(
         return digest.digest().joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
     }
 
+    /**
+     * One part of a running summary, handed over as soon as it is written.
+     *
+     * A record that is summarized *while it grows* must not lose the parts already paid for when a
+     * later part meets a free limit, so every part is committed on its own. [coveredThrough] is the
+     * boundary this part advances the record's summary to, [segmentIds] and [fingerprint] bind the
+     * words it was written from, and [memories] is the whole memory list the record should hold now
+     * (this record's earlier memories merged with this part's).
+     */
+    class RunningPart(val text: String, val memories: List<AttributedMemory>, val coveredThrough: Long,
+                      val segmentIds: List<String>, val fingerprint: String)
+
+    /** What one running-summary pass did: parts that landed, and why it stopped before the end. */
+    class RunningOutcome(val written: Int, val total: Int, val stop: SummaryPacing.Reason?, val message: String?) {
+        /** Nothing new was said since the last pass, so no request was made. */
+        val idle: Boolean get() = total == 0
+        val done: Boolean get() = total == 0 || (stop == null && written == total)
+    }
+
+    /**
+     * Writes only the part of [record] its running summary has not covered yet.
+     *
+     * Each part is passed to [commit] the moment it is written; commit returns false when the record
+     * no longer holds the speech the part was written from, and this pass then stops without
+     * advancing anything further. A free limit that ends the pass after some parts were committed is
+     * returned, not thrown, so the caller keeps the completed parts and tells the user they are
+     * continued later; a limit on the very first part is thrown exactly as before.
+     */
+    fun coverTail(record: ConversationRecord, people: List<VoicePerson>, config: JSONObject,
+                  commit: (RunningPart) -> Boolean): RunningOutcome {
+        cancelled = false
+        val profile = checkNotNull(AiModelSelection.endpoint(config)) { "모델 선택에서 AI 연결을 설정하세요" }
+        val system = systemInstruction(config)
+        fun messagesOf(segments: List<SpeechSegment>) = messages(record, people, segments, system)
+        fun tokensOf(target: AiModelSelection.Profile, segments: List<SpeechSegment>): Int {
+            val turn = messagesOf(segments)
+            return tokensFor(target, turn, SUMMARY_ANSWER_TOKENS) ?: estimateFor(turn)
+        }
+        val tail = SummaryCoverage.tail(record)
+        if (tail.empty) return RunningOutcome(written = 0, total = 0, stop = null, message = null)
+        val plan = SummaryPacking.plan(tail.segments, budgetFor(profile, SUMMARY_ANSWER_TOKENS)) { segments -> tokensOf(profile, segments) }
+        if (plan is SummaryPacking.Plan.TooLarge)
+            throw IllegalStateException("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
+        val chunks = (plan as SummaryPacking.Plan.Ready).chunks
+        var decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
+            AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, chunks.first()))
+        val labels = record.segments.associate { segment -> segment.id to label(record, people, segment) }
+        // One part over a record nothing has covered yet is exactly the whole-record summary this
+        // app wrote before: no time label, the same answer contract.
+        val labelled = chunks.size > 1 || record.summary.isNotBlank()
+        val pacing = Pacing()
+        var memories = record.memories
+        var written = 0
+        try {
+            chunks.forEachIndexed { index, segments ->
+                val message = { reason: SummaryPacing.Reason ->
+                    // Parts already saved are what the user is told about; before the first part
+                    // lands the message says which part could not be sent at all.
+                    SummaryPacing.message(reason, if (written > 0) written else index + 1, chunks.size, committed = written > 0)
+                }
+                fun halt(reason: SummaryPacing.Reason): Nothing = throw RunStopped(reason, message(reason))
+                if (index > 0) await(decision.chosen.profile, tokensOf(decision.chosen.profile, segments), pacing, ::halt)
+                val answer = sendPart(decision, messagesOf(segments), tokensOf(decision.chosen.profile, segments),
+                    index + 1, chunks.size, pacing, { next ->
+                        decision = next
+                        // A different provider is a different bucket: ask it, not the one that refused.
+                        await(next.chosen.profile, tokensOf(next.chosen.profile, segments), pacing, ::halt)
+                    }, message)
+                val parsed = decode(answer.text, segments, people)
+                val text = buildString {
+                    if (labelled) append(rangeLabel(record, segments)).append('\n')
+                    append(parsed.summary.trim())
+                    SummaryConservation.render(SummaryConservation.extract(segments)) { labels[it] }
+                        ?.let { block -> append("\n\n").append(block) }
+                }
+                memories = dedupe(memories + parsed.memories).take(MAX_MEMORIES)
+                val through = record.endTimeOf(segments.last())
+                val landed = commit(RunningPart(text, memories, through, segments.map { it.id },
+                    SummaryCoverage.fingerprint(record, segments)))
+                if (!landed) return RunningOutcome(written, chunks.size, null, null)
+                written++
+            }
+        } catch (stopped: RunStopped) {
+            return RunningOutcome(written, chunks.size, stopped.reason, stopped.message)
+        }
+        return RunningOutcome(written, chunks.size, null, null)
+    }
+
+    /** A free limit that ends a running-summary pass after some of its parts already landed. */
+    private class RunStopped(val reason: SummaryPacing.Reason, override val message: String) : Exception(message)
+
     /** One request with the existing quota failover — the single-part path, unchanged. */
     private fun send(decision: ModelRouter.Decision, messages: JSONArray): LlmPort.Answer {
         var current = decision
@@ -174,7 +265,8 @@ internal class ConversationSummarizer(
      */
     private fun sendPart(decision: ModelRouter.Decision, messages: JSONArray, inputTokens: Int,
                          part: Int, total: Int, pacing: Pacing,
-                         moved: (ModelRouter.Decision) -> Unit): LlmPort.Answer {
+                         moved: (ModelRouter.Decision) -> Unit,
+                         messageOf: (SummaryPacing.Reason) -> String = { SummaryPacing.message(it, part, total) }): LlmPort.Answer {
         var current = decision
         var waited = 0
         while (true) {
@@ -185,8 +277,7 @@ internal class ConversationSummarizer(
                     // A minute window is not the user's to fix by shortening anything, so the
                     // pacing message says what happened to this record instead of the refusal's
                     // advice about the request. A day or a cooldown speaks for itself.
-                    refusal.code in MINUTE_CODES ->
-                        throw IllegalStateException(SummaryPacing.message(reason, part, total))
+                    refusal.code in MINUTE_CODES -> throw IllegalStateException(messageOf(reason))
                     else -> throw refusal
                 }
                 if (refusal.code in MINUTE_CODES && waited < MAX_PACING_STEPS) {

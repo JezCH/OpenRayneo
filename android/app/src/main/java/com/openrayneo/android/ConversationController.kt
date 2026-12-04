@@ -10,7 +10,9 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 internal data class VoiceRequest(val text: String, val context: String, val source: ConversationSource,
@@ -813,6 +815,9 @@ internal class ConversationController(private val context: Context, private val 
         val input = if (kind == "day_end") target.copy(segments = sources.flatMap(::selectedSegments),
             transcriptIncomplete = sources.any { it.transcriptIncomplete }) else target
         if (input.segments.isEmpty()) return drainSummaries()
+        // A recording that is still growing is summarized over the speech it has not covered yet;
+        // the whole-record rewrite below stays for a summary the user asked for and for a day.
+        if (kind == "rolling" || kind == "record_end") return runRunningSummary(input, kind, date)
         val versions = sources.associate { it.id to sourceVersion(it) }
         activeSummary = Triple(id, kind, date); publish(state.copy(summarizing = true))
         inference.execute {
@@ -833,7 +838,9 @@ internal class ConversationController(private val context: Context, private val 
                         val snapshot = RecordSummary(kind, summarized.summary, recordIds = sources.map { it.id }, day = date)
                         val snapshots = current.summaries.filterNot { kind == "day_end" && it.kind == kind && it.day == date } + snapshot
                         val updated = if (kind == "day_end") current.copy(summaries = snapshots) else current.copy(summary = summarized.summary,
-                            memories = summarized.memories, summaryStale = false, summaries = snapshots)
+                            memories = summarized.memories, summaryStale = false, summaries = snapshots,
+                            // The user asked for this summary: it covers the record as it stands now.
+                            summaryCoveredThrough = current.segments.maxOfOrNull { current.endTimeOf(it) } ?: 0L)
                         try {
                             val saved = repository.save(updated)
                             if (record?.id == id) record = saved
@@ -849,6 +856,67 @@ internal class ConversationController(private val context: Context, private val 
                 activeSummary = null; publish(state.copy(summarizing = false, records = repository.records, activeRecord = if (state.running) record else null)); drainSummaries()
             }
         }
+    }
+    /**
+     * A live or record-end summary reads only the speech this record has not covered yet
+     * ([SummaryCoverage]). Every minute of speech is read once instead of the whole record being
+     * re-sent every minute, a minute without new speech makes no request at all, and each written
+     * part is saved before the next one is sent, so a free limit ends the pass without losing what
+     * was already paid for.
+     */
+    private fun runRunningSummary(input: ConversationRecord, kind: String, date: String) {
+        // Nothing new was said since the last pass: no request, and no "정리 중" flicker every minute.
+        if (SummaryCoverage.tail(input).empty) return drainSummaries()
+        activeSummary = Triple(input.id, kind, date); publish(state.copy(summarizing = true))
+        val id = input.id
+        inference.execute {
+            try {
+                val currentConfig = settings.read()
+                val outcome = if (!disposed && SummaryDispatchPolicy.allows(kind, currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
+                    summarizer.coverTail(input, repository.people, currentConfig) { part -> applyRunningPart(kind, id, part) }
+                else null
+                // The user is told once per pass, not once per minute of a spent free tier.
+                outcome?.message?.let { message -> publish(state.copy(error = message)) }
+            } catch (error: Exception) {
+                publish(state.copy(error = "요약은 나중에 다시 시도할 수 있음: ${error.message}"))
+            } finally {
+                activeSummary = null
+                publish(state.copy(summarizing = false, records = repository.records, activeRecord = if (state.running) record else null))
+                drainSummaries()
+            }
+        }
+    }
+
+    /** Saves one written part on the worker thread and reports whether it landed. */
+    private fun applyRunningPart(kind: String, id: String, part: ConversationSummarizer.RunningPart): Boolean {
+        val latch = CountDownLatch(1)
+        var landed = false
+        worker.post {
+            try { landed = saveRunningPart(kind, id, part) }
+            catch (_: Exception) {
+                summaryWritesBlocked = true
+                publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요"))
+            } finally { latch.countDown() }
+        }
+        return latch.await(20, TimeUnit.SECONDS) && landed
+    }
+
+    /** Worker thread. A part written from speech that has since changed is dropped, not saved. */
+    private fun saveRunningPart(kind: String, id: String, part: ConversationSummarizer.RunningPart): Boolean {
+        val current = repository.records.firstOrNull { it.id == id } ?: return false
+        if (!SummaryCoverage.bound(current, part.segmentIds, part.fingerprint, part.coveredThrough)) return false
+        val text = if (current.summary.isBlank()) part.text else current.summary.trimEnd() + "\n\n" + part.text
+        val snapshot = RecordSummary(kind, text, recordIds = listOf(id))
+        val updated = current.copy(summary = text, memories = part.memories,
+            summaryStale = !SummaryCoverage.upToDate(current, part.coveredThrough),
+            summaryCoveredThrough = maxOf(current.summaryCoveredThrough, part.coveredThrough),
+            // One running summary per record, replaced where it stands instead of a new copy a minute.
+            summaries = current.summaries.filterNot { it.kind == kind } + snapshot)
+        val saved = repository.save(updated)
+        if (record?.id == id) record = saved
+        summaryWritesBlocked = false
+        publish(state.copy(records = repository.records, activeRecord = if (state.running) record else null))
+        return true
     }
     fun refreshRecords() { worker.post {
         record?.let { active -> record = repository.records.firstOrNull { it.id == active.id } ?: active }
