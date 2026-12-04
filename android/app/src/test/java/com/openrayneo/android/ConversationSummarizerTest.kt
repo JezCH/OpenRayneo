@@ -111,7 +111,7 @@ class ConversationSummarizerTest {
         var asks = 0
         val summarizer = ConversationSummarizer(
             budgetFor = { _, _ -> 1_500 },
-            bucketWaitFor = { _, _, _ -> asks++; if (asks == 1) 0L else if (asks % 2 == 0) 60_000L else 0L },
+            bucketWaitFor = { _, _, _ -> asks++; if (asks % 2 == 1) 60_000L else 0L },
             pauseFor = { pauses += it })
         val record = recording(12)
         val result = summarizer.summarize(record, emptyList(), config())
@@ -134,7 +134,7 @@ class ConversationSummarizerTest {
         var asks = 0
         val summarizer = ConversationSummarizer(
             budgetFor = { _, _ -> 1_500 },
-            bucketWaitFor = { _, _, _ -> asks++; if (asks == 1) 0L else Long.MAX_VALUE })
+            bucketWaitFor = { _, _, _ -> asks++; Long.MAX_VALUE })
         val failure = runCatching { summarizer.summarize(recording(12), emptyList(), config()) }.exceptionOrNull()
         assertNotNull(failure)
         assertTrue(failure!!.message.orEmpty().contains("이어서 요약할 수 없습니다"))

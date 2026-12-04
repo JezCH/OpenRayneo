@@ -116,7 +116,10 @@ internal class ConversationSummarizer(
                 remember(record.id, fingerprint, parts, ids)
                 throw IllegalStateException(SummaryPacing.message(reason, index + 1, chunks.size))
             }
-            await(decision.chosen.profile, tokensOf(decision.chosen.profile, segments), pacing, ::stop)
+            // The first part asks the provider directly, so a refusal speaks for itself (payment,
+            // auth, retired). Every later part asks the bucket first: a part already written means
+            // the minute is spent, and a doomed request would only repeat the same refusal.
+            if (index > 0) await(decision.chosen.profile, tokensOf(decision.chosen.profile, segments), pacing, ::stop)
             val answer = sendPart(decision, messagesOf(segments),
                 tokensOf(decision.chosen.profile, segments), index + 1, chunks.size, pacing) { next ->
                 decision = next
