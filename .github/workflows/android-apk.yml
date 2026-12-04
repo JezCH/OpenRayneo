@@ -134,6 +134,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Cache only stripped public native libraries and their recipe/digests.
+      # Exact key, no broad restore keys; source/license preparation still runs.
+      # PRs and promotion refs restore only. A successful trusted main run seeds it.
+      - name: Restore pinned Mozilla native binaries
+        id: mozilla-native-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: .build/android-mozilla/compiled-v1
+          key: mozilla-native-v1-ubuntu24.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-android-mozilla.py') }}
+      - name: Enable validated native binary reuse
+        run: echo "OPENRAYNEO_CI_NATIVE_CACHE=1" >> "$GITHUB_ENV"
+
       # Fork run numbers start independently of upstream; keep the version non-negative and traceable.
       - name: Set version
         run: echo "OPENRAYNEO_VERSION_NAME=1.2.0-wearable.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
@@ -193,6 +206,14 @@ jobs:
       - name: Check DSH plugin policies
         working-directory: integrations/dsh-go
         run: node --test tests/ambient-model.test.mjs tests/hint-preview.test.mjs
+
+      - name: Save verified Mozilla native binaries from main
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'JezCH/OpenRayneo' && steps.mozilla-native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .build/android-mozilla/compiled-v1
+          key: mozilla-native-v1-ubuntu24.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-android-mozilla.py') }}
 
       - name: Pack DSH Go plugin
         if: env.DISTRIBUTE_APK == 'true'
