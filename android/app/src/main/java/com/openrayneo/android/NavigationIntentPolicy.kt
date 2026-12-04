@@ -109,7 +109,8 @@ internal object NavigationIntentPolicy {
     private val VAGUE = setOf(
         "여기", "거기", "저기", "어디", "길", "지도", "목적지", "이전목적지", "경로", "장소",
         "도보", "도보로", "걸어서", "걸어", "차", "차로", "운전", "대중교통", "버스", "지하철",
-        "택시", "자전거", "내비", "네비", "내비게이션", "안내", "가는길", "갈길", "길안내"
+        "택시", "자전거", "내비", "네비", "내비게이션", "안내", "가는길", "갈길", "길안내",
+        "그래", "응", "그럼", "그러면", "안경"
     )
 
     /** Words that make the captured span a sentence fragment rather than a place name. */
@@ -195,7 +196,15 @@ internal object NavigationIntentPolicy {
         return Folded(builder.toString(), text, origin.toIntArray())
     }
 
+    private val FOLLOWUPS = setOf("그래안내해", "그래안내해줘", "그래길안내해", "그래길안내해줘",
+        "응안내해", "응안내해줘", "응길안내해", "응길안내해줘",
+        "그럼안내해", "그럼안내해줘", "그럼길안내해", "그럼길안내해줘",
+        "그러면안내해", "그러면안내해줘", "그러면길안내해", "그러면길안내해줘")
+    fun isFollowup(raw: String): Boolean = compact(normalize(raw)) in FOLLOWUPS
+
     fun parse(raw: String): Intent {
+        // ASR may omit every space. A standalone confirmation is never a place.
+        if (isFollowup(raw)) return Intent(fits = false)
         val text = normalize(raw).replaceFirst(Regex("^(?:그래|그럼|그러면)\\s+"), "")
             .replaceFirst(Regex("^안경(?:에서|으로)?\\s+"), "")
             // The recorded ASR suffix contains NFKC jamo U+1165. Repair only the command suffix.
@@ -298,13 +307,11 @@ internal object PhoneNavigationTurn {
     fun parse(question: String, allowTools: Boolean, retainHistory: Boolean,
               hasReferences: Boolean, selectedModel: Boolean): Command? {
         if (!allowTools || !retainHistory || hasReferences || !selectedModel) return null
+        if (NavigationIntentPolicy.isFollowup(question)) return Command.Followup
         NativeDirectNavigationPolicy.explicitRequest(question)?.let { return Command.Start(it) }
         if (NaverVoiceCommand.control(question) == NaverVoiceCommand.Control.STATUS ||
             NativeStatusQuestion.parseExplicit(question) == NativeStatusQuestion.Kind.NAVIGATION)
             return Command.Status
-        val normalized = NavigationIntentPolicy.compact(NavigationIntentPolicy.normalize(question))
-        if (normalized in setOf("그래안내해", "그래안내해줘", "그래길안내해", "그래길안내해줘",
-                "응안내해", "응안내해줘", "그럼안내해", "그럼안내해줘")) return Command.Followup
         return null
     }
 }
