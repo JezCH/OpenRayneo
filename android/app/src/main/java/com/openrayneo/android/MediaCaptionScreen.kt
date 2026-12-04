@@ -357,6 +357,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             }
             if ((ambient && output == "korean") || (!ambient && translated)) {
                 if (ambient || sourceLanguage == "auto") Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
+                if (!ambient && sourceLanguage == "auto" && !twoPass) {
+                    Note(if (LocalModels.zipformer.installed(context)) "한국어 감지 후 스트리밍 중간 자막을 즉시 표시하고 SenseVoice 확정 결과로 수정합니다. 다른 언어는 기존 자동 인식을 유지합니다." else "기존 자동 인식 사용 · 한국어 스트리밍 모델이 준비되면 빠른 중간 자막을 사용합니다.")
+                }
                 if (!ambient && sourceLanguage == "auto") {
                     CaptionCheckboxRow("고속 2단계 인식 (실험)", twoPass, editable) { twoPass = it }
                     if (twoPass) {
@@ -366,7 +369,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                             Text(if (local.downloading) "모델 받는 중 ${(local.progress * 100).toInt()}%" else "Nemotron 모델 받기 (${local.size})")
                         }
                         local.message?.let { Note(it) }
-                        Note("언어 확인 뒤 Nemotron 스트리밍 중간 결과를 표시하고 SenseVoice가 전체 문장을 다시 인식합니다. 추가 모델 메모리와 연산으로 느려질 수도 있습니다. 자동 언어/최종 정확도 비교 전 기본값은 끔.")
+                        Note("한국어 전용 빠른 표시 대신 Nemotron 다국어 중간 인식을 선택합니다. SenseVoice 최종 보정은 유지합니다. 추가 모델 연산으로 느려질 수도 있습니다.")
                     }
                 }
 

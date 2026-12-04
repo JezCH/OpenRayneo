@@ -83,7 +83,7 @@ internal class GlassesDisplay(
         validate(next.mode, next.content)
         session = next
         val id = next.nativeSubtitle?.sid ?: next.nativeHint?.sid ?: UUID.randomUUID().toString().replace("-", "")
-        sid = id; pending.offer(next.content, retainFinal = next.nativeSubtitle != null)
+        sid = id; pending.offer(next.content, retainFinal = next.nativeSubtitle != null && next.receivesGlassesAudio)
         val incoming = next.nativeSubtitle?.takeUnless { it.phoneOriginated }?.reply() ?: next.nativeHint?.reply()
         if (incoming != null) {
             val ownerGeneration = generation
@@ -129,7 +129,9 @@ internal class GlassesDisplay(
         val active = session ?: return
         if (active.id != id || failed || closingSubtitle) return
         validate(active.mode, content)
-        if (pending.offer(content, retainFinal = active.nativeSubtitle != null && !nativePaused))
+        // Playback favors live speech: an unsent old final must not get ahead of a newer
+        // hypothesis. Ambient captions retain their existing final protection.
+        if (pending.offer(content, retainFinal = active.nativeSubtitle != null && active.receivesGlassesAudio && !nativePaused))
             diagnostic("subtitle-final-retained")
         flush()
     }

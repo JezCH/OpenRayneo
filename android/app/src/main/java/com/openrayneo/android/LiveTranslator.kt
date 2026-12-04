@@ -558,7 +558,8 @@ internal class LiveTranslator(
         val keepsCommitment = words.size >= committed.size && words.subList(0, committed.size) == committed
         if (!keepsCommitment) {
             autoDraftSubmitted = ""
-            if (autoDraftShownFor == utterance) return
+            // Media subtitles are intentionally revisable; do not freeze a shown draft.
+            if (mediaSessionId == null && autoDraftShownFor == utterance) return
             draftSource.reset()
             draftTarget.reset()
         }
@@ -573,11 +574,14 @@ internal class LiveTranslator(
                     latestFinal + 1 != utterance || autoDraftLanguage != language ||
                     !autoDraftText.startsWith(prefix) || autoDraftSubmitted != prefix) return@submitDraft
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() } ?: return@submitDraft
-                val previous = draftTarget.display
-                val next = draftTarget.merge(translated)
-                // A conflicting target hypothesis retains the prior display;
-                // do not pair that retained target with a new source prefix.
-                if (next == previous && next != translated.trim()) return@submitDraft
+                // Playback may revise the entire provisional translation; never splice
+                // old words into the new sentence. Ambient policy remains unchanged.
+                val next = if (mediaSessionId != null) translated.trim() else {
+                    val previous = draftTarget.display
+                    val agreed = draftTarget.merge(translated)
+                    if (agreed == previous && agreed != translated.trim()) return@submitDraft
+                    agreed
+                }
                 autoDraftShownFor = utterance
                 markMediaTranslation()
                 emit(if (automatic) "한국어 자막 · 임시" else clip(prefix, SOURCE_LIMIT),
