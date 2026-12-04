@@ -9,22 +9,28 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Keep at most the newest unsent final and the newest live hypothesis.
  * Only native subtitle sessions opt in; other pages still use latest-wins.
  * No dwell timer or growing backlog: a newer final supersedes the old one. */
-internal class PendingDisplayContent {
+internal class PendingDisplayContent(private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
     private var latest: PageContent? = null
     private var deferredFinal: PageContent? = null
+    private var latestAt = 0L
+    private var deferredAt = 0L
 
     /** Returns true when a live hypothesis would otherwise erase an unsent final. */
     fun offer(content: PageContent, retainFinal: Boolean): Boolean {
         val retained = if (retainFinal && !content.final && content.text.isNotBlank())
             latest?.takeIf { it.final && it.text.isNotBlank() } else null
         if (!retainFinal || content.final || content.text.isBlank()) deferredFinal = null
-        else if (retained != null) deferredFinal = retained
+        else if (retained != null) { deferredFinal = retained; deferredAt = latestAt }
         latest = content
+        latestAt = nowMs()
         return retained != null
     }
 
-    fun take(): PageContent? {
-        deferredFinal?.let { deferredFinal = null; return it }
+    fun take(maxDeferredAgeMs: Long? = null): PageContent? {
+        deferredFinal?.let {
+            deferredFinal = null
+            if (maxDeferredAgeMs == null || nowMs() - deferredAt <= maxDeferredAgeMs) return it
+        }
         return latest.also { latest = null }
     }
 
@@ -133,9 +139,9 @@ internal class GlassesDisplay(
         if (active.id != id || failed || closingSubtitle) return
         validate(active.mode, content)
         liveContentRevision++
-        // Playback favors live speech: an unsent old final must not get ahead of a newer
-        // hypothesis. Ambient captions retain their existing final protection.
-        if (pending.offer(content, retainFinal = active.nativeSubtitle != null && active.receivesGlassesAudio && !nativePaused))
+        // Preserve a fresh correction if possible, but never build a playback
+        // backlog of old finals. Ambient subtitles keep their original policy.
+        if (pending.offer(content, retainFinal = active.nativeSubtitle != null && !nativePaused))
             diagnostic("subtitle-final-retained")
         flush()
     }
@@ -303,11 +309,14 @@ internal class GlassesDisplay(
         if (!accepted || !settled || writing || failed || nativePaused || closingSubtitle) return
         val id = sid ?: return
         val active = session ?: return
+        // Playback gives a displaced correction one short opportunity to be
+        // sent. If already stale, prefer the current words. This is not a dwell.
+        val maxDeferredAgeMs = if (active.nativeSubtitle != null && !active.receivesGlassesAudio) 250L else null
         // A retained duplicate or blank must not strand a newer queued update.
-        var content = pending.take() ?: return
+        var content = pending.take(maxDeferredAgeMs) ?: return
         while (content == lastWritten || (active.nativeSubtitle != null && content.text.isBlank()) ||
             (active.nativeHint != null && content.text.isBlank() && content.answer.isNullOrBlank())) {
-            content = pending.take() ?: return
+            content = pending.take(maxDeferredAgeMs) ?: return
         }
         writing = true
         val ownerGeneration = generation

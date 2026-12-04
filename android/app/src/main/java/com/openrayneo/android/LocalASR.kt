@@ -480,7 +480,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     // Native type 5 cannot address an already closed historical segment. Keep final
     // delivery ordered, even while PCM ingestion proceeds during correction.
     private data class FinalWork(val task: FutureTask<Pair<String, String>?>,
-                                 val segmentStart: Long, val samples: FloatArray, val overlap: Boolean)
+                                 val segmentEpoch: Long, val segmentStart: Long,
+                                 val samples: FloatArray, val overlap: Boolean)
     private var pendingFinal: FinalWork? = null
     private var previewSource: LocalModel<OnlineRecognizer>? = null
     private var streamingModel: OnlineRecognizer? = null
@@ -701,6 +702,18 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             backgroundWork.addAndGet(elapsed)
             executor.execute {
                 interimInFlight = false
+                if (!ended && previewEpoch != epoch && !languageOnly) {
+                    // A real Korean hypothesis from the just-closed utterance is still
+                    // displayable while its correction is pending. No newer utterance
+                    // can publish a partial until that ordered final has been delivered.
+                    val final = pendingFinal
+                    val recognized = result.getOrNull()
+                    if (final != null && final.segmentEpoch == epoch && !final.task.isDone && recognized?.second == "ko") {
+                        val callback = detectedInterim
+                        if (callback != null) callback(recognized.first, recognized.second)
+                        else interim?.invoke(recognized.first)
+                    }
+                }
                 if (!ended && previewEpoch == epoch) attempt {
                     if (languageOnly) {
                         if (streamingPass != null && confirmedLanguage == "ko") {
@@ -796,6 +809,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             completePendingFinal(wait = true)
             if (ended) return
             val segment = detector.front(); detector.pop()
+            val segmentEpoch = previewEpoch
             liveSize = 0; liveDecodedAt = 0; interimGate.reset()
             resetStreamingPass()
             val overlap = if (interim != null) boundary else FloatArray(0)
@@ -808,7 +822,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     try { if (ended) null else decodeOnOwner(model, audio) }
                     finally { backgroundWork.addAndGet((System.nanoTime() - started).coerceAtLeast(0L)) }
                 }
-                val work = FinalWork(task, begin, segment.samples, overlap.isNotEmpty())
+                val work = FinalWork(task, segmentEpoch, begin, segment.samples, overlap.isNotEmpty())
                 pendingFinal = work
                 LocalModels.senseVoiceExecutor.execute {
                     task.run()
