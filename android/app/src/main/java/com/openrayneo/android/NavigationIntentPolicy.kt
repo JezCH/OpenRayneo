@@ -147,11 +147,11 @@ internal object NavigationIntentPolicy {
     private val START_PATTERNS = listOf(
         Regex("^(.{1,120}?)(?:까지|으로|로|에(?!서))(?:가는|갈)길(?:찾아줘|찾아봐|알려줘|알려|찾아|안내해줘)$"),
         Regex("^(.{1,120}?)${PARTICLE}?(?:데려다|데려|데리고가)(?:줘|주세요|주|가줘|가)$"),
+        Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?길을안내(?:해줘|해주세요|해봐|해보세요|해)$"),
         Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?(?:안내)$PLAIN_ASK$"),
         Regex("^(.{1,120}?)${WALK_MODE}(?:안내)$PLAIN_ASK$"),
         // Preserve the observed #272 command shape without broadly accepting a bare "봐".
         Regex("^(.{1,120}?)(?:까지|으로|로)(?:기를안내|길안내)봐$"),
-        Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?길을안내(?:해줘|해주세요|해봐|해보세요|해)$"),
         Regex("^(.{1,120}?)${PARTICLE}?${WALK_MODE}?$HEAD(?:를)?$ASK$")
     )
 
@@ -197,6 +197,9 @@ internal object NavigationIntentPolicy {
 
     fun parse(raw: String): Intent {
         val text = normalize(raw).replaceFirst(Regex("^(?:그래|그럼|그러면)\\s+"), "")
+            .replaceFirst(Regex("^안경(?:에서|으로)?\\s+"), "")
+            // The recorded ASR suffix contains NFKC jamo U+1165. Repair only the command suffix.
+            .replace(Regex("(?<=안내)해보ᅥ$"), "해봐")
         if (text.isEmpty()) return Intent(fits = false)
         val folded = fold(text)
         val foldedText = folded.value
@@ -253,7 +256,7 @@ internal object NavigationIntentPolicy {
      */
     fun commandForms(): List<String> {
         val heads = listOf(
-            "길안내", "길안네", "길안해", "길알려", "기를안내", "길가르쳐",
+            "길안내", "길을안내", "길안네", "길안해", "길알려", "기를안내", "길가르쳐",
             "길찾기", "길찾아", "경로안내", "경로찾기", "경로찾아"
         )
         val forms = LinkedHashSet<String>()
@@ -276,7 +279,7 @@ internal object NavigationIntentPolicy {
      * "사용법 안내해줘" is not navigation, and the group fallback would inline twelve schemas.
      */
     fun recallCues(): List<String> = listOf(
-        "길안내", "길 안내", "길안네", "길안해", "길알려", "길찾", "길 찾",
+        "길안내", "길 안내", "길을안내", "길을 안내", "길안네", "길안해", "길알려", "길찾", "길 찾",
         "경로안내", "경로 안내", "경로찾", "경로 찾",
         "내비", "네비", "데려다", "데려주", "도보안내", "도보 안내",
         "걸어서안내", "걸어서 안내", "가는길", "가는 길", "갈길"
