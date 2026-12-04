@@ -234,7 +234,8 @@ internal class GlassesDisplay(
                 }
             }
             reset()
-            signal(active.id, PageSignal.Ended("안경이 현재 페이지 종료 또는 일시정지를 요청함 (사유 $reason), 표시를 양보함"))
+            signal(active.id, PageSignal.Ended("안경이 현재 페이지 종료 또는 일시정지를 요청함 (사유 $reason), 표시를 양보함",
+                nativeHintClosed = active.nativeHint != null && reason == 1))
             return
         }
         if (accepted) return
@@ -323,11 +324,11 @@ internal class GlassesDisplay(
         }
     }
 
-    fun stop(token: Long) {
+    fun stop(token: Long, awaitNativeHintClose: Boolean = false) {
         val active = session; val id = sid
         if (active == null || active.id != token || id == null) { signal(token, PageSignal.Closed()); return }
         if (closingSubtitle) return
-        if (active.nativeSubtitle != null) {
+        if (active.nativeSubtitle != null || (awaitNativeHintClose && active.nativeHint != null)) {
             // Invalidate old asynchronous writes immediately, but keep the SID
             // for receive(). The coordinator already owns a bounded close timer.
             // Its timeout resets this executor and blocks automatic continuation.
@@ -338,9 +339,9 @@ internal class GlassesDisplay(
             pending.clear()
             audioAccepted = false; accepted = false; settled = false; writing = false
             val closingGeneration = generation
-            diagnostic("subtitle-close awaiting-peer")
-            send(0x13, 3, JSONObject().put("sid", id)
-                .put("reason_code", 10).put("text", "")) { result ->
+            diagnostic("native-page-close awaiting-peer")
+            send(protocol(active), 3, JSONObject().put("sid", id)
+                .put("reason_code", if (active.nativeSubtitle != null) 10 else 2).put("text", "")) { result ->
                 if (generation != closingGeneration || sid != id || !closingSubtitle) return@send
                 if (result.isFailure) {
                     reset()
