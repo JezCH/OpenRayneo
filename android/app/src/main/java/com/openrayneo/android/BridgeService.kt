@@ -3112,7 +3112,7 @@ internal class BridgeService : Service() {
             input.put("phoneId", identity.getString("phoneId")).put("conversationKey", identity.getString("conversationKey"))
         }
         val navCommand = if (request.source == ConversationSource.NATIVE)
-            NaverVoiceCommand.parse(request.text) ?: NativeDirectNavigationPolicy.explicitRequest(request.text) else null
+            NativeDirectNavigationPolicy.explicitRequest(request.text) ?: NaverVoiceCommand.parse(request.text) else null
         val navControl = if (request.source == ConversationSource.NATIVE) NaverVoiceCommand.control(request.text) else null
         val choiceCommand = if (request.source == ConversationSource.NATIVE) KakaoCandidateVoicePolicy.parse(request.text) else null
         if (navCommand != null || navControl != null || choiceCommand != null) {
@@ -4181,7 +4181,7 @@ internal class BridgeService : Service() {
         }
         if (local != null) { answer(local); return true }
         val navControl = NaverVoiceCommand.control(question)
-        val navCommand = NaverVoiceCommand.parse(question) ?: NativeDirectNavigationPolicy.explicitRequest(question)
+        val navCommand = NativeDirectNavigationPolicy.explicitRequest(question) ?: NaverVoiceCommand.parse(question)
         val choiceCommand = KakaoCandidateVoicePolicy.parse(question)
         if (navControl != null || navCommand != null || choiceCommand != null) {
             // Only a live, explicitly addressed wearer-channel command may change
@@ -4314,7 +4314,7 @@ internal class BridgeService : Service() {
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting || state.intent != DisplayIntent.Idle ||
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
         val navControl = NaverVoiceCommand.control(question)
-        val navCommand = NaverVoiceCommand.parse(question) ?: NativeDirectNavigationPolicy.explicitRequest(question)
+        val navCommand = NativeDirectNavigationPolicy.explicitRequest(question) ?: NaverVoiceCommand.parse(question)
         val choiceCommand = KakaoCandidateVoicePolicy.parse(question)
         if (navCommand != null || navControl != null || choiceCommand != null) {
             val wasWaiting = nativeRouteWaiting
