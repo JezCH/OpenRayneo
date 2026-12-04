@@ -18,6 +18,12 @@ import java.net.URI
  *    or endpoint, including a previously saved legacy profile and phone loopback;
  *  - a known blocked host is refused before any legacy or custom profile exception.
  * Known free providers use the same budget and model rules for legacy and custom profiles.
+ *
+ * Every budget, cooldown, learned input ceiling and fail-closed state is keyed by
+ * [QuotaScope], never by the provider alone: the free bucket a provider hands out is per model
+ * (or per shared pool) and resets on the provider's own clock, so one model running out must not
+ * stop its sibling and one model's one oversized request must not narrow another's.
+ *
  * The separate ChatGPT subscription route and remaining unknown endpoints are unmanaged:
  * that is not proof of a free or verified supply chain (GT-02/05).
  *
@@ -41,9 +47,36 @@ internal class FreeModelAdmission(
     )
 
     /**
+     * One listed free model and the budget it really spends (EDITH ledger §12-A).
+     *
+     * [limit] already carries the provider's values for anything the model row does not publish,
+     * so a model that is only known to have a 20-request day still inherits the provider's
+     * conservative per-minute numbers instead of becoming unbounded. [quotaGroup] names a pool the
+     * provider shares between several models; without it the model gets a bucket of its own.
+     */
+    data class ModelQuota(
+        val model: String,
+        val aliases: List<String> = emptyList(),
+        val limit: Limit,
+        val dayWindow: DayWindow = DayWindow.Rolling24h,
+        val quotaGroup: String? = null
+    ) {
+        private val names: Set<String> =
+            (listOf(model) + aliases).map { it.trim().lowercase().removePrefix("~") }.toSet()
+
+        fun matches(idOrAlias: String): Boolean =
+            idOrAlias.trim().lowercase().removePrefix("~") in names
+    }
+
+    /**
      * [answerCeiling] is the largest answer this provider's request format lets the app ask for
      * and enforce ([outputCapParam], from [CapabilityRegistry]). Zero means the provider declares
      * no output parameter: the caller's estimate is reserved and nothing is enforced remotely.
+     *
+     * [sharedScope] is the sheet's claim that every model of this provider spends one bucket
+     * (OpenRouter's `:free` pool). [models] are the models whose own free limits the sheet states;
+     * a model that is not listed falls back to [limit] in a provider-wide scope, which is the
+     * conservative direction: it never borrows a listed model's larger day.
      */
     data class Provider(
         val id: String,
@@ -51,8 +84,14 @@ internal class FreeModelAdmission(
         val note: String,
         val accepts: (String) -> Boolean = { true },
         val answerCeiling: Int = 0,
-        val outputCapParam: String? = null
-    )
+        val outputCapParam: String? = null,
+        val sharedScope: Boolean = false,
+        val dayWindow: DayWindow = DayWindow.Rolling24h,
+        val models: List<ModelQuota> = emptyList()
+    ) {
+        fun modelEntry(idOrAlias: String): ModelQuota? =
+            models.firstOrNull { it.matches(idOrAlias) }
+    }
 
     data class Route(
         val provider: String,
@@ -62,7 +101,12 @@ internal class FreeModelAdmission(
         val answerCeiling: Int = 0,
         val outputCapParam: String? = null,
         /** True when the refusal is the non-Chinese rule, not the free-model rule. */
-        val supplyChainBlocked: Boolean = false
+        val supplyChainBlocked: Boolean = false,
+        /**
+         * The bucket this request is charged to. Null only for a route built by hand (tests, or a
+         * model-less host lookup); [admit] then uses a provider-wide scope with [limit].
+         */
+        val scope: QuotaScope? = null
     ) {
         /**
          * The answer size this route reserves and, when it names an output parameter, enforces.
@@ -89,12 +133,16 @@ internal class FreeModelAdmission(
         val at: Long,
         val id: Long = 0L,
         val generation: Long = 0L,
-        val answerTokens: Int = 0
+        val answerTokens: Int = 0,
+        /** The quota scope the spend belongs to; empty only for a legacy hand-built reservation. */
+        val scope: String = ""
     )
 
     data class Snapshot(val provider: String, val minuteTokens: Int, val minuteRequests: Int,
                         val dayTokens: Int, val dayRequests: Int, val unknownUsage: Int, val note: String,
-                        val ledgerBroken: Boolean = false)
+                        val ledgerBroken: Boolean = false,
+                        /** Scope ids the numbers above were summed over, for diagnostics. */
+                        val scopes: List<String> = emptyList())
 
     /**
      * What the router needs to judge one provider before a call: its published limit, the spend
@@ -109,7 +157,14 @@ internal class FreeModelAdmission(
         val dayTokens: Int,
         val dayRequests: Int,
         val coolingRemainingMillis: Long,
-        val ineligible: String? = null
+        val ineligible: String? = null,
+        /** The scope these numbers belong to: `provider`, `provider/model` or `provider#group`. */
+        val scope: String = "",
+        val model: String? = null,
+        /** `rolling-24h` or `calendar-day:<zone>` — where this bucket's day begins. */
+        val dayWindow: String = DayWindow.ROLLING,
+        /** The provider's next daily reset in epoch millis, or 0 when the window rolls. */
+        val dayResetAtMillis: Long = 0L
     )
 
     sealed class Outcome {
@@ -120,12 +175,23 @@ internal class FreeModelAdmission(
 
     /** One charge, tagged with the reservation that produced it so a settle can correct it. */
     private data class Charge(val at: Long, val tokens: Int, val requests: Int, val reservation: Long = 0L)
+
+    /** What one scope has spent inside the two windows that matter before a call. */
+    private data class Spend(val minuteTokens: Int, val minuteRequests: Int,
+                             val dayTokens: Int, val dayRequests: Int)
     private val lock = Any()
+    /** Every map below is keyed by [QuotaScope.id], never by a provider alone. */
     private val ledgers = mutableMapOf<String, ArrayDeque<Charge>>()
     private val coolingUntil = mutableMapOf<String, Long>()
     private val inputCeiling = mutableMapOf<String, Int>()
     private val ineligible = mutableMapOf<String, String>()
     private val usageUnknown = mutableMapOf<String, Int>()
+    /**
+     * Charges an earlier build wrote under the provider id alone. They are also in [ledgers] under
+     * that same key (the provider's fallback scope), and every other scope of the provider counts
+     * them too until they age out: an upgrade must not hand back a day that was already spent.
+     */
+    private val providerWide = mutableMapOf<String, ArrayDeque<Charge>>()
     private val settled = LinkedHashSet<Long>()
     private var nextReservationId = 1L
 
@@ -147,7 +213,6 @@ internal class FreeModelAdmission(
     val durable: Boolean get() = store !== DurableTextStore.None
 
     /** Resolves the provider a selected profile would talk to. Never mutates the profile. */
-    /** Resolves the provider a selected profile would talk to. Never mutates the profile. */
     fun routeOf(profile: AiModelSelection.Profile): Route = route(profile.id, profile.url, profile.model)
 
     fun route(profileId: String, url: String, model: String): Route {
@@ -165,20 +230,39 @@ internal class FreeModelAdmission(
         if (supplyChainBlocked(host)) return Route("blocked", Kind.BLOCKED, null,
             "비중국계 AI 공급망 원칙에 따라 이 주소는 실행하지 않습니다", supplyChainBlocked = true)
         providers[host]?.let { provider ->
-            // The same known-provider free rule and budget apply to every saved profile.
+            // The same known-provider free rule and budget apply to every saved profile. Which
+            // bucket the model spends is the sheet's business: a listed model gets its own scope,
+            // a provider that shares one pool keeps all its models in that pool.
             return if (provider.accepts(name))
-                Route(provider.id, Kind.FREE, provider.limit, provider.note,
-                    provider.answerCeiling, provider.outputCapParam)
+                Route(provider.id, Kind.FREE, scopeOf(provider, name).limit, provider.note,
+                    provider.answerCeiling, provider.outputCapParam,
+                    scope = scopeOf(provider, name))
             else Route(provider.id, Kind.BLOCKED, null,
                 "이 무료 공급자에서는 무료 모델만 실행합니다. 유료 모델은 0원 원칙상 호출하지 않습니다")
         }
         return unmanaged(if (profileId == AiModelSelection.LEGACY) profileId else host)
     }
 
+    /**
+     * The bucket [model] spends at [provider]. A model the sheet does not list falls back to the
+     * provider's declared limits in a provider-wide scope, never to another model's larger day.
+     */
+    fun scopeOf(provider: Provider, model: String): QuotaScope {
+        val fallback = QuotaScope(provider.id, provider.id, null, provider.limit, provider.dayWindow)
+        if (provider.sharedScope) return fallback.copy(shared = true)
+        val entry = provider.modelEntry(model) ?: return fallback
+        val group = entry.quotaGroup
+        return if (group != null)
+            QuotaScope("${provider.id}#$group", provider.id, null, entry.limit, entry.dayWindow, shared = true)
+        else QuotaScope("${provider.id}/${entry.model}", provider.id, entry.model,
+            entry.limit, entry.dayWindow)
+    }
+
     /** The hosted provider behind a response URL, for failure accounting. */
     fun routeForHost(host: String?): Route? {
         val provider = providers[host?.lowercase()?.trim()?.trimEnd('.')] ?: return null
-        return Route(provider.id, Kind.FREE, provider.limit, provider.note)
+        return Route(provider.id, Kind.FREE, provider.limit, provider.note,
+            scope = QuotaScope(provider.id, provider.id, null, provider.limit, provider.dayWindow))
     }
 
     /**
@@ -189,6 +273,8 @@ internal class FreeModelAdmission(
         if (route.kind == Kind.BLOCKED) return Outcome.Refused("blocked", route.note)
         if (route.kind == Kind.UNMANAGED) return Outcome.Unmanaged
         val limit = route.limit ?: return Outcome.Unmanaged
+        val scope = route.scope ?: QuotaScope(route.provider, route.provider, null, limit, DayWindow.Rolling24h)
+        val key = scope.id
         val input = estimateTokens(body)
         // What the ledger reserves is exactly what the request may produce: the route's output
         // cap and the reservation are the same number, so an answer can never come back larger
@@ -198,37 +284,29 @@ internal class FreeModelAdmission(
         val now = clock()
         synchronized(lock) {
             if (ledgerBroken) return Outcome.Refused("ledger", LEDGER_MESSAGE)
-            ineligible[route.provider]?.let { code -> return Outcome.Refused(code, ineligibleMessage(code)) }
-            coolingUntil[route.provider]?.let { until ->
-                if (until > now) return Outcome.Refused("cooling-down",
-                    "무료 한도에 도달해 ${((until - now + 999) / 1000)}초 동안 요청을 보내지 않습니다 · 유료 경로로 전환하지 않음")
+            ineligible[key]?.let { code -> return Outcome.Refused(code, ineligibleMessage(code)) }
+            coolingUntil[key]?.let { until ->
+                if (until > now) return Outcome.Refused("cooling-down", coolingMessage(until - now))
             }
-            inputCeiling[route.provider]?.let { ceiling ->
+            inputCeiling[key]?.let { ceiling ->
                 if (input > ceiling) return Outcome.Refused("too-large",
                     "무료 모델이 이전에 거절한 요청 크기입니다(예상 $input 토큰 / 상한 $ceiling). 문맥을 줄여 다시 시도하세요")
             }
-            val ledger = ledgers.getOrPut(route.provider) { ArrayDeque() }
+            val ledger = ledgers.getOrPut(key) { ArrayDeque() }
             prune(ledger, now)
-            var minuteTokens = 0
-            var minuteRequests = 0
-            var dayTokens = 0
-            var dayRequests = 0
-            for (charge in ledger) {
-                if (charge.at > now - MINUTE) { minuteTokens += charge.tokens; minuteRequests += charge.requests }
-                if (charge.at > now - DAY) { dayTokens += charge.tokens; dayRequests += charge.requests }
-            }
-            if (limit.requestsPerMinute > 0 && minuteRequests + 1 > limit.requestsPerMinute)
+            val spend = spendOf(key, scope, now)
+            if (limit.requestsPerMinute > 0 && spend.minuteRequests + 1 > limit.requestsPerMinute)
                 return Outcome.Refused("requests-minute",
                     "무료 요청 한도(분당 ${limit.requestsPerMinute}회)에 도달했습니다. 잠시 후 다시 시도합니다 · 유료 대체 호출 없음")
-            if (limit.requestsPerDay > 0 && dayRequests + 1 > limit.requestsPerDay)
+            if (limit.requestsPerDay > 0 && spend.dayRequests + 1 > limit.requestsPerDay)
                 return Outcome.Refused("requests-day",
-                    "무료 일일 요청 한도(${limit.requestsPerDay}회)에 도달했습니다. 한도가 회복될 때까지 기다립니다 · 유료 대체 호출 없음")
-            if (limit.tokensPerMinute > 0 && minuteTokens + reserved > limit.tokensPerMinute)
+                    "무료 일일 요청 한도(${limit.requestsPerDay}회)에 도달했습니다${recoveryNote(scope, now)} · 유료 대체 호출 없음")
+            if (limit.tokensPerMinute > 0 && spend.minuteTokens + reserved > limit.tokensPerMinute)
                 return Outcome.Refused("tokens-minute",
-                    "이번 요청이 무료 분당 토큰 한도를 넘습니다(예상 ${minuteTokens + reserved} / 한도 ${limit.tokensPerMinute}). 문맥을 줄이거나 잠시 후 다시 시도하세요")
-            if (limit.tokensPerDay > 0 && dayTokens + reserved > limit.tokensPerDay)
+                    "이번 요청이 무료 분당 토큰 한도를 넘습니다(예상 ${spend.minuteTokens + reserved} / 한도 ${limit.tokensPerMinute}). 문맥을 줄이거나 잠시 후 다시 시도하세요")
+            if (limit.tokensPerDay > 0 && spend.dayTokens + reserved > limit.tokensPerDay)
                 return Outcome.Refused("tokens-day",
-                    "무료 일일 토큰 한도(${limit.tokensPerDay})에 도달했습니다. 한도가 회복될 때까지 기다립니다 · 유료 대체 호출 없음")
+                    "무료 일일 토큰 한도(${limit.tokensPerDay})에 도달했습니다${recoveryNote(scope, now)} · 유료 대체 호출 없음")
             val id = nextReservationId++
             ledger.addLast(Charge(now, reserved, 1, id))
             // The reservation is only allowed out after it is durable: a request that is not
@@ -237,7 +315,7 @@ internal class FreeModelAdmission(
                 ledger.removeLast()
                 return Outcome.Refused("ledger-write", LEDGER_WRITE_MESSAGE)
             }
-            return Outcome.Managed(Reservation(route.provider, reserved, now, id, generation, answer))
+            return Outcome.Managed(Reservation(route.provider, reserved, now, id, generation, answer, key))
         }
     }
 
@@ -257,16 +335,19 @@ internal class FreeModelAdmission(
     fun settle(reservation: Reservation?, usage: Usage?) {
         if (reservation == null) return
         val actual = usage?.total
+        // The correction belongs to the bucket that admitted the request, not to the provider:
+        // settling one model must not reset another model's spend or cooldown.
+        val key = reservation.scope.ifEmpty { reservation.provider }
         val now = clock()
         synchronized(lock) {
             // One reservation is settled once. A repeated settle would count the same usage twice
             // and make the next request look more expensive than it is.
             if (reservation.id != 0L && !settled.add(reservation.id)) return
             if (settled.size > MAX_SETTLED) settled.remove(settled.first())
-            val ledger = ledgers.getOrPut(reservation.provider) { ArrayDeque() }
+            val ledger = ledgers.getOrPut(key) { ArrayDeque() }
             prune(ledger, now)
             if (actual == null || actual <= 0) {
-                usageUnknown[reservation.provider] = (usageUnknown[reservation.provider] ?: 0) + 1
+                usageUnknown[key] = (usageUnknown[key] ?: 0) + 1
                 persist(now)
                 return
             }
@@ -280,50 +361,97 @@ internal class FreeModelAdmission(
             // A successful answer proves the provider is answering, not that a limit it reported
             // after this request was reserved has lifted. A cooldown learned later stays: two
             // requests in flight at once must not erase a 429 that the newer one earned.
-            val cooldown = coolingUntil[reservation.provider]
-            if (cooldown != null && cooldown <= reservation.at) coolingUntil.remove(reservation.provider)
-            if (ineligible[reservation.provider] == "auth") ineligible.remove(reservation.provider)
+            val cooldown = coolingUntil[key]
+            if (cooldown != null && cooldown <= reservation.at) coolingUntil.remove(key)
+            if (ineligible[key] == "auth") ineligible.remove(key)
             persist(now)
         }
     }
 
-    /** Records a provider reply that must change the next admission. Returns a fixed code. */
-    fun noteFailure(route: Route?, status: Int, retryAfterSeconds: Long? = null): String? {
+    /**
+     * Records a provider reply that must change the next admission of *the bucket that was
+     * refused*. Returns a fixed code, or null when the reply says nothing this policy can learn.
+     *
+     * 413 narrows the learned input ceiling of that one model and consumes no day request, so a
+     * request that was too large for the 8K-TPM model neither blocks nor charges the model that
+     * could have taken it. A 429 is split by [ProviderFailureSignals]: a minute window cools for
+     * seconds, a daily window waits for the provider's own reset — never a flat 60 seconds, which
+     * is what used to turn a spent day into a loop of 429s. 5xx is a short bounded cooldown, and
+     * 402/401/403/404/410 fail closed for that model until the user acts.
+     */
+    fun noteFailure(route: Route?, status: Int, retryAfterSeconds: Long? = null,
+                    errorBody: String? = null): String? {
         if (route == null || route.limit == null || route.kind != Kind.FREE) return null
+        val limit = route.limit
+        val scope = route.scope ?: QuotaScope(route.provider, route.provider, null, limit, DayWindow.Rolling24h)
+        val key = scope.id
+        val signal = ProviderFailureSignals.classify(status, retryAfterSeconds, errorBody)
         val now = clock()
-        val code = when (status) {
-            413 -> "too-large"
-            429 -> "cooling-down"
-            402 -> "payment"
-            401, 403 -> "auth"
-            else -> return null
+        val code = when (signal.kind) {
+            ProviderFailureSignals.Kind.REQUEST_TOO_LARGE -> "too-large"
+            ProviderFailureSignals.Kind.RATE_MINUTE,
+            ProviderFailureSignals.Kind.RATE_DAY -> "cooling-down"
+            ProviderFailureSignals.Kind.UNAVAILABLE -> "unavailable"
+            ProviderFailureSignals.Kind.PAYMENT -> "payment"
+            ProviderFailureSignals.Kind.AUTH -> "auth"
+            ProviderFailureSignals.Kind.RETIRED -> "retired"
+            ProviderFailureSignals.Kind.UNKNOWN -> return null
         }
         synchronized(lock) {
-            when (code) {
+            when (signal.kind) {
                 // A rejected payload is above this account's real per-request budget; halve the
-                // learned ceiling instead of repeating the identical oversized request.
-                "too-large" -> {
-                    val budget = route.limit.tokensPerMinute.takeIf { it > 0 } ?: MIN_TOKENS_PER_MINUTE
-                    val known = inputCeiling[route.provider] ?: budget
-                    inputCeiling[route.provider] = maxOf(MIN_INPUT_CEILING, minOf(known, budget) / 2)
+                // learned ceiling instead of repeating the identical oversized request. The
+                // ceiling belongs to one model: another model's request is a different size.
+                ProviderFailureSignals.Kind.REQUEST_TOO_LARGE -> {
+                    val budget = limit.tokensPerMinute.takeIf { it > 0 } ?: MIN_TOKENS_PER_MINUTE
+                    val known = inputCeiling[key] ?: budget
+                    inputCeiling[key] = maxOf(MIN_INPUT_CEILING, minOf(known, budget) / 2)
                 }
-                "cooling-down" -> coolingUntil[route.provider] =
-                    now + (retryAfterSeconds ?: 60L).coerceIn(1L, 3_600L) * 1_000L
-                "payment" -> ineligible[route.provider] = "payment"
-                "auth" -> ineligible[route.provider] = "auth"
+                ProviderFailureSignals.Kind.RATE_MINUTE -> cool(key,
+                    now + (signal.retryAfterSeconds ?: 60L).coerceIn(1L, MAX_COOLDOWN / 1_000L) * 1_000L)
+                ProviderFailureSignals.Kind.RATE_DAY -> cool(key, dayWaitUntil(scope, now, signal.retryAfterSeconds))
+                ProviderFailureSignals.Kind.UNAVAILABLE -> cool(key,
+                    now + (signal.retryAfterSeconds ?: 30L).coerceIn(1L, MAX_UNAVAILABLE_COOLDOWN / 1_000L) * 1_000L)
+                ProviderFailureSignals.Kind.PAYMENT -> ineligible[key] = "payment"
+                ProviderFailureSignals.Kind.AUTH -> ineligible[key] = "auth"
+                ProviderFailureSignals.Kind.RETIRED -> ineligible[key] = "retired"
+                ProviderFailureSignals.Kind.UNKNOWN -> Unit
             }
             // The cooldown and the learned failure state survive a restart: a new process must
-            // not send a request that the provider just refused with 429.
+            // not send a request that the provider just refused.
             persist(now)
         }
         return code
     }
 
+    /**
+     * Extends a cooldown but never shortens one. A minute 429 that arrives after a day wait was
+     * learned must not open the bucket before the provider's reset.
+     */
+    private fun cool(key: String, until: Long) {
+        val existing = coolingUntil[key] ?: 0L
+        if (until > existing) coolingUntil[key] = until
+    }
+
+    /**
+     * The instant a daily refusal may be retried: the provider's own reset when it publishes one
+     * (a calendar-day bucket), otherwise a bounded wait that re-probes rather than assuming a day.
+     */
+    private fun dayWaitUntil(scope: QuotaScope, now: Long, retryAfterSeconds: Long?): Long {
+        val reset = scope.nextReset(now)
+        val target = if (reset > now) reset
+            else now + (retryAfterSeconds ?: DAY_PROBE_SECONDS).coerceIn(60L, DAY / 1_000L) * 1_000L
+        return minOf(target, now + MAX_DAY_WAIT)
+    }
+
     /** Clears learned failure state after the user edits the profile or reconnects the provider.
      * Spend is deliberately kept: a key change does not restore an already used free bucket. */
     fun clearFailures(provider: String? = null) = synchronized(lock) {
-        val targets = if (provider == null) providers.values.map { it.id } else listOf(provider)
-        targets.forEach { coolingUntil.remove(it); inputCeiling.remove(it); ineligible.remove(it) }
+        val targets = if (provider == null) providers.values.map { it.id }.toSet() else setOf(provider)
+        fun belongs(key: String) = targets.any { key == it || key.startsWith("$it/") || key.startsWith("$it#") }
+        coolingUntil.keys.filter(::belongs).forEach { coolingUntil.remove(it) }
+        inputCeiling.keys.filter(::belongs).forEach { inputCeiling.remove(it) }
+        ineligible.keys.filter(::belongs).forEach { ineligible.remove(it) }
         persist(clock())
     }
 
@@ -333,51 +461,65 @@ internal class FreeModelAdmission(
      */
     fun resetAfterUserAction() = synchronized(lock) {
         ledgers.clear(); coolingUntil.clear(); inputCeiling.clear(); ineligible.clear();
-        usageUnknown.clear(); settled.clear()
+        usageUnknown.clear(); settled.clear(); providerWide.clear()
         generation++
         ledgerBroken = false
         persist(clock())
     }
 
-    /** Free-of-charge view for diagnostics: model calls are never needed to show this. */
+    /**
+     * Free-of-charge view for diagnostics: model calls are never needed to show this.
+     *
+     * The numbers are one provider's total, summed over every quota scope it has spent from. The
+     * day part uses the provider's declared window; [quota] reports one model exactly, with that
+     * model's own reset policy.
+     */
     fun snapshot(provider: String): Snapshot = synchronized(lock) {
         val now = clock()
-        val ledger = ledgers[provider] ?: ArrayDeque()
-        prune(ledger, now)
+        val row = providers.values.firstOrNull { it.id == provider }
+        val window = row?.dayWindow ?: DayWindow.Rolling24h
         var minuteTokens = 0
         var minuteRequests = 0
         var dayTokens = 0
         var dayRequests = 0
-        for (charge in ledger) {
-            if (charge.at > now - MINUTE) { minuteTokens += charge.tokens; minuteRequests += charge.requests }
-            if (charge.at > now - DAY) { dayTokens += charge.tokens; dayRequests += charge.requests }
+        val used = mutableListOf<String>()
+        for (key in keysOf(provider)) {
+            val ledger = ledgers[key] ?: continue
+            prune(ledger, now)
+            used += key
+            for (charge in ledger) {
+                if (charge.at > now - MINUTE) { minuteTokens += charge.tokens; minuteRequests += charge.requests }
+                if (window.counts(charge.at, now)) { dayTokens += charge.tokens; dayRequests += charge.requests }
+            }
         }
-        Snapshot(provider, minuteTokens, minuteRequests, dayTokens, dayRequests,
-            usageUnknown[provider] ?: 0, providers.values.firstOrNull { it.id == provider }?.note.orEmpty(),
-            ledgerBroken)
+        val unknown = keysOf(provider).sumOf { usageUnknown[it] ?: 0 }
+        Snapshot(provider, minuteTokens, minuteRequests, dayTokens, dayRequests, unknown,
+            row?.note.orEmpty(), ledgerBroken, used)
     }
 
     /**
-     * The free-budget state of [provider] before a call, or null when this policy does not manage
-     * it. A provider the ledger has failed closed on reports that state rather than an empty one.
+     * The free-budget state of one model before a call, or null when this policy does not manage
+     * it. A scope the ledger has failed closed on reports that state rather than an empty one.
      */
-    fun quota(provider: String): Quota? = synchronized(lock) {
-        val row = providers.values.firstOrNull { it.id == provider } ?: return null
+    fun quota(providerId: String, model: String): Quota? = synchronized(lock) {
+        val row = providers.values.firstOrNull { it.id == providerId } ?: return null
+        val scope = scopeOf(row, model)
         val now = clock()
-        val ledger = ledgers.getOrPut(provider) { ArrayDeque() }
-        prune(ledger, now)
-        var minuteTokens = 0
-        var minuteRequests = 0
-        var dayTokens = 0
-        var dayRequests = 0
-        for (charge in ledger) {
-            if (charge.at > now - MINUTE) { minuteTokens += charge.tokens; minuteRequests += charge.requests }
-            if (charge.at > now - DAY) { dayTokens += charge.tokens; dayRequests += charge.requests }
-        }
-        val cooling = (coolingUntil[provider] ?: 0L).let { if (it > now) it - now else 0L }
-        Quota(provider, row.limit, minuteTokens, minuteRequests, dayTokens, dayRequests, cooling,
-            if (ledgerBroken) "ledger" else ineligible[provider])
+        val spend = spendOf(scope.id, scope, now)
+        val cooling = (coolingUntil[scope.id] ?: 0L).let { if (it > now) it - now else 0L }
+        Quota(row.id, scope.limit, spend.minuteTokens, spend.minuteRequests, spend.dayTokens,
+            spend.dayRequests, cooling, if (ledgerBroken) "ledger" else ineligible[scope.id],
+            scope.id, scope.model, scope.dayWindowLabel, scope.nextReset(now))
     }
+
+    /**
+     * The ledger keys that belong to [provider]: its fallback bucket and every model/group scope
+     * it has spent from. Matching is by the scope-id shape, so a scope that exists only in a
+     * restored payload is still found.
+     */
+    private fun keysOf(provider: String): List<String> =
+        listOf(provider) + ledgers.keys.filter { it.startsWith("$provider/") || it.startsWith("$provider#") }
+            .sorted()
 
     /**
      * Conservative token estimate: Hangul and CJK count as one token per character and ASCII
@@ -397,7 +539,42 @@ internal class FreeModelAdmission(
     private fun ineligibleMessage(code: String) = when (code) {
         "payment" -> "무료 제공자가 결제를 요구했습니다. 0원 원칙에 따라 호출하지 않습니다 · 다른 무료 경로를 선택하세요"
         "auth" -> "무료 제공자 인증이 거부되었습니다. 모델 선택에서 연결을 다시 확인하세요"
+        "retired" -> "무료 제공자가 이 모델을 더 이상 제공하지 않습니다 · 다른 모델을 선택하거나 연결을 갱신하세요"
         else -> "무료 제공자 상태 때문에 호출하지 않습니다"
+    }
+
+    /** A calendar-day bucket says when it comes back; a rolling one cannot. */
+    private fun recoveryNote(scope: QuotaScope, now: Long): String =
+        if (scope.nextReset(now) > now) " · 공급자 일일 리셋 시각에 회복됩니다" else ""
+
+    private fun coolingMessage(remainingMillis: Long): String =
+        if (remainingMillis > MAX_COOLDOWN)
+            "무료 일일 한도에 도달해 한도가 회복될 때까지 요청을 보내지 않습니다 · 유료 경로로 전환하지 않음"
+        else "무료 한도에 도달해 ${((remainingMillis + 999) / 1000)}초 동안 요청을 보내지 않습니다 · 유료 경로로 전환하지 않음"
+
+    /**
+     * Every charge that counts for one bucket: its own ledger, plus the provider-wide rows an
+     * earlier build wrote when the provider had a single bucket. Those count for this bucket too
+     * (never for the fallback one a second time), so an upgrade cannot hand back a spent day.
+     */
+    private fun spendOf(key: String, scope: QuotaScope, now: Long): Spend {
+        var minuteTokens = 0
+        var minuteRequests = 0
+        var dayTokens = 0
+        var dayRequests = 0
+        fun add(rows: ArrayDeque<Charge>?) {
+            if (rows == null) return
+            prune(rows, now)
+            for (charge in rows) {
+                if (charge.at > now - MINUTE) { minuteTokens += charge.tokens; minuteRequests += charge.requests }
+                if (scope.dayWindow.counts(charge.at, now)) {
+                    dayTokens += charge.tokens; dayRequests += charge.requests
+                }
+            }
+        }
+        add(ledgers[key])
+        if (key != scope.provider) add(providerWide[scope.provider])
+        return Spend(minuteTokens, minuteRequests, dayTokens, dayRequests)
     }
 
     private fun unmanaged(source: String) = Route(source, Kind.UNMANAGED, null, "기존 설정 그대로 · 0원 예산 관리 대상 아님")
@@ -405,9 +582,11 @@ internal class FreeModelAdmission(
     private fun hostOf(url: String): String? = runCatching { URI(url.trim()).host?.lowercase()?.trimEnd('.') }
         .getOrNull()?.takeIf { it.isNotBlank() }
 
-    /** Drops charges that no window can still see, then the oldest beyond the ledger size cap. */
+    /** Drops charges no window can still see, then the oldest beyond the ledger size cap. */
     private fun prune(ledger: ArrayDeque<Charge>, now: Long) {
-        while (ledger.isNotEmpty() && ledger.first().at <= now - DAY) ledger.removeFirst()
+        // A calendar day can be 25 hours long where daylight saving ends, so the storage window
+        // is wider than one day; which charges *count* is decided by the scope's own day window.
+        while (ledger.isNotEmpty() && ledger.first().at <= now - KEEP) ledger.removeFirst()
         while (ledger.size > MAX_CHARGES) ledger.removeFirst()
     }
 
@@ -435,18 +614,27 @@ internal class FreeModelAdmission(
         synchronized(lock) {
             val now = clock()
             var futureDated = false
-            for ((provider, rows) in state.records) {
-                val ledger = ledgers.getOrPut(provider) { ArrayDeque() }
+            val providerIds = providers.values.map { it.id }.toSet()
+            for ((key, rows) in state.records) {
+                val ledger = ledgers.getOrPut(key) { ArrayDeque() }
+                val legacy = key in providerIds
+                val wide = if (legacy) providerWide.getOrPut(key) { ArrayDeque() } else null
                 rows.forEach { row ->
                     if (row.at > now) futureDated = true
                     // A restored charge has no live reservation: nothing can settle it, because a
                     // request does not survive the process that sent it.
-                    ledger.addLast(Charge(minOf(row.at, now), row.tokens, row.requests))
+                    val charge = Charge(minOf(row.at, now), row.tokens, row.requests)
+                    ledger.addLast(charge)
+                    wide?.addLast(charge)
                 }
                 prune(ledger, now)
+                wide?.let { prune(it, now) }
             }
-            for ((provider, until) in state.coolingUntil) {
-                if (until > now) coolingUntil[provider] = minOf(until, now + MAX_COOLDOWN)
+            for ((key, until) in state.coolingUntil) {
+                if (until <= now) continue
+                // A day wait is stored like any other cooldown; its length says which it was.
+                val limit = if (until - state.writtenAt > MAX_COOLDOWN) MAX_DAY_WAIT else MAX_COOLDOWN
+                coolingUntil[key] = minOf(until, now + limit)
             }
             inputCeiling.putAll(state.inputCeiling)
             ineligible.putAll(state.ineligible)
@@ -509,12 +697,19 @@ internal class FreeModelAdmission(
     companion object {
         private const val MINUTE = 60_000L
         private const val DAY = 86_400_000L
+        /** Charges older than this cannot count in any window, including a 25-hour local day. */
+        private const val KEEP = DAY + 7_200_000L
         private const val MESSAGE_ENVELOPE_TOKENS = 16
         private const val MIN_TOKENS_PER_MINUTE = 8_000
         private const val MIN_INPUT_CEILING = 2_000
         private const val MAX_CHARGES = 4_096
         private const val MAX_SETTLED = 4_096
         private const val MAX_COOLDOWN = 3_600_000L
+        private const val MAX_UNAVAILABLE_COOLDOWN = 300_000L
+        /** Re-probe interval for a rolling day bucket, which publishes no reset instant. */
+        private const val DAY_PROBE_SECONDS = 3_600L
+        /** A calendar day plus the longest daylight-saving hour. */
+        private const val MAX_DAY_WAIT = 93_600_000L
         private const val LEDGER_MESSAGE =
             "무료 예산 장부를 읽을 수 없어 요청을 보내지 않습니다 · 자동으로 초기화하지 않음"
         private const val LEDGER_WRITE_MESSAGE =

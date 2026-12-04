@@ -18,8 +18,66 @@ class CapabilityRegistryTest {
     private val registry = CapabilityRegistry.bundled
 
     @Test fun bundledSheetParsesAndIsVersioned() {
-        assertEquals(2, registry.schema)
-        assertEquals("2026-12-02", registry.updatedAt)
+        assertEquals(3, registry.schema)
+        assertEquals("2026-12-04", registry.updatedAt)
+    }
+
+    @Test fun everyFreeBucketIsDescribedPerScopeWithItsOwnReset() {
+        val gemini = requireNotNull(registry.provider("gemini"))
+        // A listed provider: only the models the sheet verified spend the free budget.
+        assertEquals("listed", gemini.freeModelRule)
+        assertTrue(gemini.accepts("gemini-3.5-flash-lite"))
+        assertFalse("a paid Gemini model must not be admitted as free", gemini.accepts("gemini-4-carbon"))
+        assertEquals(DayWindow.CalendarDay("America/Los_Angeles"), gemini.dayWindow)
+        val flashLite = requireNotNull(registry.model("gemini", "gemini-3.5-flash-lite"))
+        assertEquals(15, requireNotNull(flashLite.limits).requestsPerMinute)
+        assertEquals(250_000, requireNotNull(flashLite.limits).tokensPerMinute)
+        assertEquals(500, requireNotNull(flashLite.limits).requestsPerDay)
+        val hydrogen = requireNotNull(registry.model("gemini", "gemini-4-hydrogen"))
+        assertEquals(20, requireNotNull(hydrogen.limits).requestsPerDay)
+        // A model that publishes no day-token limit inherits the provider's conservative one.
+        assertEquals(250_000, requireNotNull(registry.limits("gemini", "gemini-4-hydrogen")).tokensPerDay)
+        assertEquals(60_000, registry.admissionProviders()
+            .getValue("generativelanguage.googleapis.com").limit.tokensPerMinute)
+
+        val providers = registry.admissionProviders()
+        val admissionProvider = providers.getValue("generativelanguage.googleapis.com")
+        val a = FreeModelAdmission(providers = providers)
+        val lite = a.route("custom", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite")
+        val h2 = a.route("custom", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-hydrogen")
+        assertEquals("gemini/gemini-3.5-flash-lite", lite.scope!!.id)
+        assertEquals("gemini/gemini-4-hydrogen", h2.scope!!.id)
+        assertEquals("calendar-day:America/Los_Angeles", lite.scope!!.dayWindowLabel)
+        // The provider's own scope stays what it always was: a conservative fallback.
+        assertEquals(100, admissionProvider.limit.requestsPerDay)
+        assertEquals("free", requireNotNull(registry.model("gemini", "gemini-4-hydrogen")).tier)
+    }
+
+    @Test fun aProviderThatSharesOnePoolSaysSoInTheSheet() {
+        assertEquals("provider", requireNotNull(registry.provider("openrouter")).quotaScope)
+        assertEquals("model", requireNotNull(registry.provider("groq")).quotaScope)
+        val a = FreeModelAdmission(providers = registry.admissionProviders())
+        val first = a.route("custom", "https://openrouter.ai/api/v1", "meta/llama-3.3-70b:free")
+        val second = a.route("custom", "https://openrouter.ai/api/v1", "nvidia/nemotron-3.5-lightning:free")
+        // Two different :free models, one 50 RPD bucket.
+        assertEquals("openrouter", first.scope!!.id)
+        assertEquals("openrouter", second.scope!!.id)
+        val groqA = a.route("custom", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b")
+        val groqB = a.route("custom", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b")
+        assertEquals("groq/openai/gpt-oss-120b", groqA.scope!!.id)
+        assertEquals("groq/openai/gpt-oss-20b", groqB.scope!!.id)
+    }
+
+    @Test fun aResetPolicyTheSheetCannotMeanIsRefused() {
+        val broken = CapabilityRegistry.BUNDLED_JSON.replace(
+            "\"reset\": \"calendar-day:America/Los_Angeles\"", "\"reset\": \"midnight-ish\"")
+        assertFailsWithMessage("일일 리셋") { CapabilityRegistry.parse(broken) }
+        val badZone = CapabilityRegistry.BUNDLED_JSON.replace(
+            "\"reset\": \"calendar-day:America/Los_Angeles\"", "\"reset\": \"calendar-day:Mars/Olympus\"")
+        assertFailsWithMessage("시간대") { CapabilityRegistry.parse(badZone) }
+        val badScope = CapabilityRegistry.BUNDLED_JSON.replace(
+            "\"quotaScope\": \"provider\"", "\"quotaScope\": \"whatever\"")
+        assertFailsWithMessage("할당량 범위") { CapabilityRegistry.parse(badScope) }
     }
 
     @Test fun admissionLimitsAreTheSameAsTheHardCodedTableTheyReplaced() {
@@ -105,7 +163,7 @@ class CapabilityRegistryTest {
 
     @Test fun aFutureSchemaIsRefused() {
         assertFailsWithMessage("스키마") {
-            CapabilityRegistry.parse(CapabilityRegistry.BUNDLED_JSON.replace("\"schema\": 2", "\"schema\": 99"))
+            CapabilityRegistry.parse(CapabilityRegistry.BUNDLED_JSON.replace("\"schema\": 3", "\"schema\": 99"))
         }
     }
 

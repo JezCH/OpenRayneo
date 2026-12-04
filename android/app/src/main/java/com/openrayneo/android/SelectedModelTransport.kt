@@ -43,7 +43,8 @@ internal object SelectedModelTransport : LlmPort {
     fun routeOf(profile: AiModelSelection.Profile): FreeModelAdmission.Route = admission.routeOf(profile)
 
     /** Free-budget state before a call ([ModelRouter] judges candidates with it), null if unmanaged. */
-    fun quota(provider: String): FreeModelAdmission.Quota? = runCatching { admission.quota(provider) }.getOrNull()
+    fun quota(provider: String, model: String): FreeModelAdmission.Quota? =
+        runCatching { admission.quota(provider, model) }.getOrNull()
 
     /**
      * What the router measures a request against before choosing a provider: the same conservative
@@ -87,6 +88,9 @@ internal object SelectedModelTransport : LlmPort {
         val builder = Request.Builder().url(MobileModelEndpoint.resolve(profile.url, profile.key))
             .apply { if (profile.key.isNotBlank()) header("Authorization", "Bearer ${profile.key}") }
         if (reservation != null) builder.tag(FreeModelAdmission.Reservation::class.java, reservation)
+        // The failure path needs the same bucket the reservation was charged to; a host-only
+        // lookup would charge a sibling model's refusal to the whole provider again.
+        if (route.kind == FreeModelAdmission.Kind.FREE) builder.tag(FreeModelAdmission.Route::class.java, route)
         return builder.post(body.toString().toRequestBody("application/json".toMediaType())).build()
     }
 
@@ -95,10 +99,16 @@ internal object SelectedModelTransport : LlmPort {
             check(response.isSuccessful) { "ChatGPT 구독 응답 실패 (HTTP ${response.code})" }
             return readSubscription(checkNotNull(response.body).source())
         }
-        val route = admission.routeForHost(response.request.url.host)
+        val route = response.request.tag(FreeModelAdmission.Route::class.java)
+            ?: admission.routeForHost(response.request.url.host)
         if (!response.isSuccessful) {
+            // The error body is read only for the metric it names (per-minute vs per-day). It is
+            // never stored, logged or shown, and only its first few kilobytes are looked at.
+            val detail = runCatching {
+                response.peekBody(ProviderFailureSignals.MAX_BODY_SCAN.toLong()).string()
+            }.getOrNull()
             val reason = admission.noteFailure(route, response.code,
-                runCatching { response.header("Retry-After")?.trim()?.toLong() }.getOrNull())
+                runCatching { response.header("Retry-After")?.trim()?.toLong() }.getOrNull(), detail)
             // Keep the fixed prefix DshRelay maps to a diagnostic category, and add only the
             // operational next step - never a provider body, URL, key or conversation text.
             throw ModelCallRefusal(TransportFailure.ofHttp(response.code) ?: TransportFailure.SERVER,
@@ -129,8 +139,10 @@ internal object SelectedModelTransport : LlmPort {
         "선택 모델 응답 실패 (HTTP $status)" + when (reason) {
             "too-large" -> " · 무료 모델이 요청 크기를 거절했습니다. 문맥을 줄여 다시 시도하세요"
             "cooling-down" -> " · 무료 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요"
+            "unavailable" -> " · 무료 제공자가 일시적으로 응답하지 않습니다. 잠시 후 다시 시도하세요"
             "payment" -> " · 무료 제공자가 결제를 요구합니다. 호출하지 않습니다"
             "auth" -> " · 무료 모델 인증을 확인하세요"
+            "retired" -> " · 무료 제공자가 이 모델을 더 이상 제공하지 않습니다"
             else -> ""
         }
 
