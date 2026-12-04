@@ -156,7 +156,8 @@ internal class TargetDraft {
  * - 같은 가설이 여러 디코드 단계 동안 그대로면 디코더가 멈춘 것으로 보고, 문장이 끝났을 때 닫는다.
  * - 종결 어미가 없으면 힌트 뒤 1.5배까지 기다리고, 그래도 안 끝나면 상한에서 자른다.
  */
-internal class CaptionEndpoint(private val silence: AdaptiveSilence = AdaptiveSilence(low = 0.6f, high = 1.3f)) {
+internal class CaptionEndpoint(private val silence: AdaptiveSilence = AdaptiveSilence(low = 0.6f, high = 1.3f),
+                               private val maxSegmentSeconds: Float = 18f) {
     enum class Reason { ENDPOINT, SENTENCE, STABILITY, LIMIT }
 
     private var segmentAt = 0L
@@ -191,7 +192,7 @@ internal class CaptionEndpoint(private val silence: AdaptiveSilence = AdaptiveSi
         if (finished && quiet >= silence.delay()) return if (endpoint) Reason.ENDPOINT else Reason.SENTENCE
         if (finished && stable >= STABLE_DECODES) return Reason.STABILITY
         if (endpoint && quiet >= silence.delay() * FORCE_FACTOR) return Reason.LIMIT
-        if ((atSamples - segmentAt) / SAMPLE_RATE >= MAX_SEGMENT) return Reason.LIMIT
+        if ((atSamples - segmentAt) / SAMPLE_RATE >= maxSegmentSeconds) return Reason.LIMIT
         return null
     }
 
@@ -200,6 +201,5 @@ internal class CaptionEndpoint(private val silence: AdaptiveSilence = AdaptiveSi
         const val MIN_LEARNED_PAUSE = 0.3f
         const val STABLE_DECODES = 6
         const val FORCE_FACTOR = 1.5f
-        const val MAX_SEGMENT = 18f
     }
 }

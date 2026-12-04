@@ -79,12 +79,15 @@ internal class LiveTranslator(
     private var firstMediaPartialMs: Long? = null
     private var firstMediaFinalMs: Long? = null
     private var firstMediaDisplayMs: Long? = null
+    private var firstMediaTranslationMs: Long? = null
 
     /** Main-thread snapshot. Times are relative to first accepted nonzero PCM, not true speech onset. */
     @Synchronized fun mediaTimingSummary(): String {
         if (mediaSessionId == null) return ""
         val work = asr?.timing()
-        return "첫 비무음 PCM 기준 · ASR 중간=${firstMediaPartialMs ?: -1}ms 확정=${firstMediaFinalMs ?: -1}ms 표시요청=${firstMediaDisplayMs ?: -1}ms" +
+        val mt = mediaTranslation.state
+        return "첫 비무음 PCM 기준 · engine=${SpeechRounds.engine(config)} ASR 중간=${firstMediaPartialMs ?: -1}ms 확정=${firstMediaFinalMs ?: -1}ms 번역출력=${firstMediaTranslationMs ?: -1}ms 표시요청=${firstMediaDisplayMs ?: -1}ms" +
+            (if (mediaTranslate || autoKoreanSession != null) " · MT 대기=${mt.lastQueueMs ?: -1}ms 연산=${mt.lastMs ?: -1}ms 합계=${mt.lastTotalMs ?: -1}ms 생략=${mt.skipped}" else "") +
             (work?.let { " · ASR 대기=${it.queuedSamples / 16}ms 최대=${it.peakQueuedSamples / 16}ms 처리=${it.processedSamples / 16}ms RTF×1000=${it.rtfPermille ?: -1}" } ?: "")
     }
     private fun mediaElapsed(): Long? = firstMediaSignalAt.takeIf { mediaSessionId != null && it >= 0 }?.let {
@@ -92,6 +95,7 @@ internal class LiveTranslator(
     }
     private fun markMediaPartial() { if (firstMediaPartialMs == null) firstMediaPartialMs = mediaElapsed() }
     private fun markMediaFinal() { if (firstMediaFinalMs == null) firstMediaFinalMs = mediaElapsed() }
+    private fun markMediaTranslation() { if (firstMediaTranslationMs == null) firstMediaTranslationMs = mediaElapsed() }
     private fun emit(source: String, target: String, final: Boolean) {
         if (target.isNotBlank() && target != "…" && firstMediaDisplayMs == null) firstMediaDisplayMs = mediaElapsed()
         show(source, target, final)
@@ -256,6 +260,9 @@ internal class LiveTranslator(
         require(!twoPass || LocalModels.nemotron.installed(context)) { "고속 2단계 인식용 Nemotron 모델을 먼저 준비하세요" }
         val engine = koreanModel.engine ?: when {
             language == "ko" && LocalModels.zipformer.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM
+            // Fixed English has no need for SenseVoice language detection. Keep the automatic
+            // route on the installed language-tagged engine (including optional two-pass).
+            language == "en" && LocalModels.nemotron.installed(context) -> SpeechEnginePolicy.NEMOTRON
             LocalModels.senseVoice.installed(context) -> SpeechEnginePolicy.SENSEVOICE_LEGACY
             LocalModels.nemotron.installed(context) -> SpeechEnginePolicy.NEMOTRON
             else -> SpeechEnginePolicy.captionEngine(language, SpeechRounds.availability(context, credentials))
@@ -291,7 +298,7 @@ internal class LiveTranslator(
         if (mediaId != null) {
             mediaFinalCount = 0
             firstMediaSignalAt = -1L
-            firstMediaPartialMs = null; firstMediaFinalMs = null; firstMediaDisplayMs = null
+            firstMediaPartialMs = null; firstMediaFinalMs = null; firstMediaDisplayMs = null; firstMediaTranslationMs = null
         }
         diagnosticPartialSeen = false; diagnosticFinalSeen = false; diagnosticRoundStarted = false
         diagnosticSessionStart = android.os.SystemClock.elapsedRealtime()
@@ -542,7 +549,7 @@ internal class LiveTranslator(
         if (autoDraftLanguage != language) { draftSource.reset(); draftTarget.reset(); autoDraftSubmitted = "" }
         autoDraftLanguage = language
         autoDraftText = current
-        val words = captionWords(current)
+        val words = if (language == "en") current.split(' ').filter { it.isNotEmpty() } else captionWords(current)
         val utterance = latestFinal + 1
         // Do not withdraw a displayed commitment. Before the first draft is
         // displayed, however, a corrected source can safely start agreement
@@ -556,11 +563,10 @@ internal class LiveTranslator(
             draftTarget.reset()
         }
         draftSource.push(words)
-        val prefix = draftSource.confirmedText(if (current.any { it.isWhitespace() }) " " else "")
+        val prefix = draftSource.confirmedText(if (language == "en" || current.any { it.isWhitespace() }) " " else "")
         // A hypothesis that rewrote the agreed prefix is not translated against the old one.
         if (!current.startsWith(prefix)) return
-        if (prefix.length < (if (language == "en") 24 else 12) || prefix == autoDraftSubmitted) return
-        if (language == "en" && !CaptionText.hasClauseVerb(prefix) && !prefix.endsWith(",")) return
+        if (prefix == autoDraftSubmitted || !CaptionText.readyMediaDraft(prefix, language)) return
         if (mediaTranslation.submitDraft(id, route, language, prefix) { result ->
                 val sameSession = if (automatic) autoKoreanSession == id else mediaTranslate && mediaSessionId == id && mediaLanguage == route
                 if (!active || token != generation || epoch != roundEpoch || !sameSession ||
@@ -573,6 +579,7 @@ internal class LiveTranslator(
                 // do not pair that retained target with a new source prefix.
                 if (next == previous && next != translated.trim()) return@submitDraft
                 autoDraftShownFor = utterance
+                markMediaTranslation()
                 emit(if (automatic) "한국어 자막 · 임시" else clip(prefix, SOURCE_LIMIT),
                     clip(next, TARGET_LIMIT), false)
             }) {
@@ -617,6 +624,7 @@ internal class LiveTranslator(
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() }
                 if (translated != null) {
                     mediaRenderedSequence = sequence
+                    markMediaTranslation()
                     emit("한국어 자막", clip(translated, TARGET_LIMIT), true)
                 } else {
                     status = "한국어 번역 실패 · 내장 모델 확인"
@@ -658,6 +666,7 @@ internal class LiveTranslator(
                     emit("번역 실패 · 원문", clip(text, TARGET_LIMIT), true)
                 } else {
                     mediaFinalSource = text; mediaFinalTarget = translated
+                    markMediaTranslation()
                     emit(clip(text, SOURCE_LIMIT), clip(translated, TARGET_LIMIT), true)
                 }
                 status = listening(); changed()

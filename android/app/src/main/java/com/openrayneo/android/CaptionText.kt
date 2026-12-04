@@ -84,6 +84,17 @@ internal object CaptionText {
         return words.any { w -> w in AUX || w in IRREGULAR || w.endsWith("ed") || w.endsWith("ing") }
     }
 
+    /** Only an agreed source prefix may reach this check. A short complete clause may be
+     * translated provisionally; a longer stable phrase need not wait for a limited English
+     * verb dictionary (e.g. a regular present-tense verb). Final translation stays authoritative. */
+    fun readyMediaDraft(prefix: String, language: String): Boolean {
+        if (language != "en") return prefix.length >= 12
+        val words = prefix.trim().split(Regex("\\s+")).count { it.any(Char::isLetterOrDigit) }
+        val boundary = prefix.lastOrNull() in listOf(',', '.', '!', '?', ';', ':')
+        return (prefix.length >= 16 && words >= 3 && (hasClauseVerb(prefix) || boundary)) ||
+            (prefix.length >= 32 && words >= 5)
+    }
+
     /**
      * Removes the leading part of [current] that repeats the tail of [previous].
      *

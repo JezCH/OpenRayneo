@@ -79,7 +79,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     var translatedLanguage by rememberSaveable { mutableStateOf("auto") }
     var koreanModel by rememberSaveable { mutableStateOf(KoreanMediaModel.DEFAULT.name) }
     var twoPass by rememberSaveable { mutableStateOf(false) }
-    var enhancePlayback by rememberSaveable { mutableStateOf(true) }
+    // Playback is already digital PCM; start new screens on the direct path. The user can
+    // enable denoising for music/noisy content without changing the microphone pipeline.
+    var enhancePlayback by rememberSaveable { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
     var pending by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
@@ -112,7 +114,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     // Observe completion at the screen level so the start button is revalidated even when
     // the download progress is rendered in a separate LazyColumn item.
     val twoPassDownloading = (request as? RealtimeCaptionRequest.Media)?.options?.twoPass == true && LocalModels.nemotron.downloading
-    val englishDownloading = !ambient && translated && sourceLanguage == "en" && LocalModels.nemotron.downloading
+    val englishDownloading = !ambient && sourceLanguage == "en" && LocalModels.nemotron.downloading
     val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading || englishDownloading
     val prep = preparation(request)
     val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") &&
@@ -285,7 +287,8 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     if (details) {
                         Note("PCM ${capture.samples / 16000}초 · ASR 미수용 ${capture.dropped}샘플 · 첫 PCM ${capture.firstPcmMs ?: "대기"} ms")
                         Note("ASR 입력 수락 ${(capture.samples - capture.dropped).coerceAtLeast(0) / 16000}초 · " + s.mediaAsrStatus)
-                        Note(mt.detail + " · 생략 ${mt.skipped}문장 · 번역 지연 ${mt.lastMs ?: "대기"} ms")
+                        Note(mt.detail + " · 생략 ${mt.skipped}문장")
+                        Note("최근 확정 번역 · 대기 ${mt.lastQueueMs ?: "대기"} ms · 연산 ${mt.lastMs ?: "대기"} ms · 합계 ${mt.lastTotalMs ?: "대기"} ms (HUD 표시 시간 제외)")
                     }
         } }
         if (!active) item(key = "caption-mode") { OpticalPanel {
@@ -316,7 +319,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 Note("오디오 권한: " + if (audioGranted) "허용됨" else "미허용")
                 Note("오디오 권한 허용만으로 자막은 시작되지 않습니다.")
                 CaptionCheckboxRow("배경음 감소", enhancePlayback, editable) { enhancePlayback = it }
-                Note("음악·효과음이 큰 영상에서 켜보세요.")
+                Note("강연·뉴스는 원본 PCM으로 시작합니다. 음악·효과음이 큰 영상에서 배경음 감소를 켜 비교하세요.")
                 if (backend == MediaCaptionBackend.SHIZUKU.name) Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
             }
             if (!ambient) {
@@ -325,7 +328,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     labels.forEach { (code, label) -> FilterChip(sourceLanguage == code, { if (translated) translatedLanguage = code else language = code }, label = { Text(label) }, enabled = editable) }
                 }
                 Note(if (!translated) "언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다." else if (sourceLanguage == "auto") "혼합 언어를 자동 감지합니다." else "선택한 원문 언어의 인식과 한국어 번역 경로만 사용합니다. 다른 언어가 섞이면 자동 감지로 변경하세요.")
-                if (translated && sourceLanguage == "en") {
+                if (sourceLanguage == "en") {
                     val english = LocalModels.nemotron
                     Note(if (english.installed(context)) "영어 Nemotron 스트리밍 사용" else "영어 SenseVoice 사용 · Nemotron을 받으면 스트리밍 인식 사용")
                     if (!english.installed(context) || english.downloading) ToolOutlinedButton(onClick = { english.download(context.applicationContext) }, enabled = editable && !english.downloading) {

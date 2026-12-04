@@ -112,7 +112,7 @@ internal object SpeechRounds {
             SpeechEnginePolicy.KOREAN_STREAM -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
             SpeechEnginePolicy.KOREAN_STREAM_72 -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
             SpeechEnginePolicy.KOREAN_STREAM_174 -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
-            SpeechEnginePolicy.NEMOTRON -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            SpeechEnginePolicy.NEMOTRON -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"), mediaTranslationDrafts = config.optBoolean("mediaTranslationDrafts") && languageHints(config) == "en")
             SpeechEnginePolicy.GEMINI -> GeminiLiveAsr(config, sentence, failed, completed, interim)
             // [engine] only returns a known id, so nothing reaches this branch; the non-Chinese
             // on-device default is the only safe thing to run if it ever did.
@@ -561,6 +561,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 // Long previous utterances must not delay the first partial of a new one.
                 // Keep the queue guard and recalculate the cadence from actual inference cost.
                 if (adaptiveMediaInterim) adaptiveStep = MEDIA_FIRST_STEP
+                // Do not create a second recognizer stream or replay its lead-in when already behind.
+                if (mediaTwoPass && queued.get() >= STREAMING_BACKLOG_LIMIT) streamingSuppressed = true
                 streamingModel?.takeUnless { streamingSuppressed }?.let { model ->
                     streamingPass = model.createStream().also { it.setOption("language", "auto") }
                     recent.forEach { feedStreamingPass(it) }
@@ -581,7 +583,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 val result = decode(live.copyOfRange(maxOf(0, liveSize - MAX_INTERIM), liveSize))
                 if (adaptiveMediaInterim) {
                     val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-                    adaptiveStep = (elapsedMs * 48L).coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                    // A healthy queue can afford a faster partial cadence. Under pressure retain
+                    // the previous one-third compute budget and final-first scheduling.
+                    val samplesPerMs = if (queued.get() < MEDIA_QUEUE_LIMIT) 32L else 48L
+                    adaptiveStep = (elapsedMs * samplesPerMs).coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
                 }
                 if (mediaTwoPass && streamingPass != null) {
                     val detected = result?.second.orEmpty()
@@ -712,7 +717,8 @@ internal class StreamASR(private val context: Context, private val source: Local
     private val interim: ((String) -> Unit)? = null,
     private val nativeActivity: ((Boolean) -> Unit)? = null,
     private val mediaPlayback: Boolean = false,
-    private val rawPlayback: Boolean = false) : SpeechRound {
+    private val rawPlayback: Boolean = false,
+    private val mediaTranslationDrafts: Boolean = false) : SpeechRound {
     private val task = UUID.randomUUID().toString()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -738,7 +744,10 @@ internal class StreamASR(private val context: Context, private val source: Local
     private var index = 0
     // Caption segmentation: the model's blank-run endpoint is only a hint here.
     private val endpointing = mediaPlayback
-    private val endpoint = CaptionEndpoint()
+    // Fixed-English translation should not accumulate an 18-second streaming segment:
+    // retain the 8-second ceiling of the existing SenseVoice media route.
+    private val endpoint = CaptionEndpoint(maxSegmentSeconds = if (mediaTranslationDrafts) 8f else 18f)
+    private val mediaInterimGate = CaptionInterimGate()
     private val overlapChunks = ArrayDeque<FloatArray>()
     private var overlapSamples = 0
     private var dedupeTail = ""
@@ -839,7 +848,11 @@ internal class StreamASR(private val context: Context, private val source: Local
         if (mediaPlayback && nativeActivity == null && !decoded) return
         val result = model.getResult(current)
         val text = displayed(mediaResultText(result))
-        if (text.isNotEmpty() && text != partial) { partial = text; interim?.invoke(text) }
+        // A freshly decoded identical streaming hypothesis is valid agreement evidence once,
+        // just like the SenseVoice media path. Original captions still suppress repeats.
+        if (text.isNotEmpty() && (if (mediaTranslationDrafts) mediaInterimGate.offer(text to "en", true, decoded) else text != partial)) {
+            partial = text; interim?.invoke(text)
+        }
         val hinted = model.isEndpoint(current)
         // Dictation keeps the model's own endpoint; captions add the 3-fold judgment.
         if (if (endpointing) endpoint.decide(fed, hinted, text) != null else hinted) {
@@ -874,6 +887,7 @@ internal class StreamASR(private val context: Context, private val source: Local
     private fun startNextSegment(model: OnlineRecognizer, current: OnlineStream, emitted: String) {
         model.reset(current); configure(current)
         partial = ""
+        mediaInterimGate.reset()
         var start = fed
         if (endpointing && overlapSamples > 0) {
             val audio = overlapAudio()
