@@ -4482,6 +4482,25 @@ internal class BridgeService : Service() {
         } else if ((state.intent as? DisplayIntent.Answer)?.ref?.source == source) dismissAnswer()
     }
 
+    // This is only a reference to the last explicit phone navigation request.
+    // A bare confirmation may read the matching live state, never replay an
+    // earlier route or authorize a new destination from model history.
+    private data class PhoneNavigationContext(val request: NaverVoiceCommand.Request,
+                                              val epoch: String, val deadline: Long)
+    private var phoneNavigationContext: PhoneNavigationContext? = null
+
+    private fun phoneNavigationFollowup(context: PhoneNavigationContext): String {
+        if (context.epoch != nativePresetConsentEpoch || SystemClock.elapsedRealtime() >= context.deadline ||
+            destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL)
+            return "이전 길 안내 요청이 만료되었습니다. 목적지를 다시 말씀해 주세요."
+        matchingNativeChoice(context.request)?.let { return kakaoChoiceText(it) }
+        if (nativePendingMatchesRequest(context.request)) return nativeStartTestStatus
+        val live = nativeStartProbe?.takeIf { !it.closing }?.live?.route
+        if (live != null && nativeRouteMatchesRequest(live, context.request) && liveNativeSourceMatches(live))
+            return nativeStartTestStatus
+        return "이전 목적지의 활성 길 안내 요청이 없습니다. 목적지를 다시 말씀해 주세요."
+    }
+
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         check(!translator.active || !translator.captionOnly) { "실시간 자막을 먼저 종료하세요" }
@@ -4489,6 +4508,35 @@ internal class BridgeService : Service() {
         check(references == null || (source == AnswerSource.MOBILE_AGENT && !allowTools && !retainHistory && memoryAllowed != null)) { "기억 첨부는 현재 동의가 있는 휴대폰 질문 전용에서만 지원합니다" }
         check(source != AnswerSource.COMPUTER_CODEX || (allowTools && retainHistory)) { "PC 작업은 도구와 세션 기록을 사용합니다. 질문 전용은 휴대폰 AI를 선택하세요" }
         if (source == AnswerSource.MOBILE_AGENT) {
+            check(!agent.running) { "답변을 기다리거나 먼저 중지하세요" }
+            val local = PhoneNavigationTurn.parse(text, allowTools, retainHistory, references != null,
+                !AiModelSelection.legacy(settings.read()))
+            val previous = phoneNavigationContext
+            phoneNavigationContext = null
+            if (local != null && (local != PhoneNavigationTurn.Command.Followup || previous != null)) {
+                // The explicit phone turn must not reserve an answer display,
+                // which would itself prevent the real native START admission.
+                invalidateAnswer(source)
+                voiceReply = null
+                autoClearFor = null; cancelScheduledAnswerClear()
+                diagnosticEvent("ai-navigation", "local phone command=" + when (local) {
+                    is PhoneNavigationTurn.Command.Start -> "start"
+                    PhoneNavigationTurn.Command.Status -> "status"
+                    PhoneNavigationTurn.Command.Followup -> "followup"
+                })
+                val result = when (local) {
+                    is PhoneNavigationTurn.Command.Start -> {
+                        val result = requestNativeNavigation(local.request)
+                        phoneNavigationContext = PhoneNavigationContext(local.request, nativePresetConsentEpoch,
+                            SystemClock.elapsedRealtime() + 120_000L)
+                        result
+                    }
+                    PhoneNavigationTurn.Command.Status -> nativeNavigationVoiceStatus()
+                    PhoneNavigationTurn.Command.Followup -> phoneNavigationFollowup(checkNotNull(previous))
+                }
+                agent.completeLocal(text, result)
+                return
+            }
             check(aiConfigured() && aiReady()) { "모델 선택에서 선택한 AI 연결을 설정하고 상태를 확인하세요" }
         } else check(AiModelSelection.legacy(settings.read())) {
             "선택 모델과 별도의 Codex 실행은 기존 연결 모드에서만 가능합니다"
@@ -4612,6 +4660,7 @@ internal class BridgeService : Service() {
             allowTools = false, retainHistory = false, references = references, memoryAllowed = ::authorized)
     }
     fun cancelAnswer(source: AnswerSource) {
+        if (source == AnswerSource.MOBILE_AGENT) phoneNavigationContext = null
         invalidateAnswer(source)
         when (source) {
             AnswerSource.MOBILE_AGENT -> { agentServer.cancelOutstanding("휴대폰 AI 중지"); agent.cancel() }
@@ -4644,6 +4693,7 @@ internal class BridgeService : Service() {
         clearAgent(resetContext = false)
     }
     fun clearAgent(resetContext: Boolean = true) {
+        phoneNavigationContext = null
         if (resetContext) chatContinuity.clear()
         cancelNativeChat(clearHistory = true); invalidateAnswer(AnswerSource.MOBILE_AGENT); agent.clear()
     }
