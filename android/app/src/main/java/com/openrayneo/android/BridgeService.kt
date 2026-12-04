@@ -929,7 +929,10 @@ internal class BridgeService : Service() {
         main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.WRITE_MS)
     }
     fun cancelNativeStartTest() {
-        phoneNavigationHandoff = null
+        if (phoneNavigationHandoff != null) {
+            phoneNavigationHandoff = null
+            nativeStartTestStatus = "길 안내 화면 전환 취소"
+        }
         if (realtimeNavigationHandoff != null) {
             realtimeNavigationHandoff = null
             nativeStartTestStatus = "기록 종료 후 내비 요청 취소"
@@ -2337,7 +2340,7 @@ internal class BridgeService : Service() {
     fun cancelVoiceNavigationRequest() {
         nativeStartProbe?.reroute = null
         clearVoiceNavigation()
-        if (nativeRouteWaiting || kakaoChoice != null) cancelNativeStartTest()
+        if (nativeRouteWaiting || kakaoChoice != null || phoneNavigationHandoff != null) cancelNativeStartTest()
         nativeRouteVoiceEpoch = null
         nativeRouteFailureNotice = null
         notifyUI()
