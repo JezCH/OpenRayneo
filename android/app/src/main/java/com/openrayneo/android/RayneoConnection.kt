@@ -47,6 +47,7 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var presenceScan: ScanCallback? = null
     private val presence = PresenceWatchLedger()
     private var automaticConnection = false
+    private var platformAutoConnectWaiting = false
     private var ready = false
     // One in-place recovery per unstable interval; a stable data link earns a new recovery.
     private var sppRecoveryUsed = false
@@ -278,7 +279,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         }
     }
 
-    fun connect(device: Device, bleOnly: Boolean = false, automatic: Boolean = false) {
+    fun connect(device: Device, bleOnly: Boolean = false, automatic: Boolean = false, platformAutoConnect: Boolean = false) {
+        check(!platformAutoConnect || (automatic && !bleOnly && device.classicAddress != null)) { "기존 자동 복구 대상만 시스템 연결 허용" }
         // Internal cleanup must not publish a second, false disconnect during a connection attempt.
         resetConnection("new-attempt")
         automaticConnection = automatic
@@ -298,14 +300,15 @@ internal class RayneoConnection(private val context: Context, private val listen
                 "기존 페어링이 없어 자동 연결하지 않음"
             }
         }
-        startBle(device)
+        startBle(device, platformAutoConnect)
     }
 
-    private fun startBle(device: Device) {
+    private fun startBle(device: Device, platformAutoConnect: Boolean) {
         main.removeCallbacks(timeout)
-        state("연결 중: BLE…", busy = true)
-        main.postDelayed(timeout, 25_000)
-        gatt = device.bluetooth.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE,
+        platformAutoConnectWaiting = platformAutoConnect
+        state(if (platformAutoConnect) "안경 시스템 자동 연결 대기 · 최대 60초" else "연결 중: BLE…", busy = true)
+        main.postDelayed(timeout, if (platformAutoConnect) 60_000L else 25_000L)
+        gatt = device.bluetooth.connectGatt(context, platformAutoConnect, callback, BluetoothDevice.TRANSPORT_LE,
             BluetoothDevice.PHY_LE_1M_MASK, main)
         check(gatt != null) { "GATT 연결을 만들 수 없음" }
     }
@@ -364,6 +367,11 @@ internal class RayneoConnection(private val context: Context, private val listen
                 return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) guarded {
+                if (platformAutoConnectWaiting) {
+                    platformAutoConnectWaiting = false
+                    main.removeCallbacks(timeout)
+                    main.postDelayed(timeout, 25_000L)
+                }
                 state("BLE 연결됨, 서비스 탐색 중…", busy = true)
                 check(connection.discoverServices()) { "서비스 탐색을 시작할 수 없음" }
             }
@@ -1033,6 +1041,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         sppReadyAt = 0L
         sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
         authenticationHandled = false
+        platformAutoConnectWaiting = false
         pairingStarted = false
         connectionPairValue = 1
         pendingCapability = null
