@@ -21,7 +21,7 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
-import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 @SuppressLint("MissingPermission") // Activity grants SCAN and CONNECT before invoking this controller.
 internal class RayneoConnection(private val context: Context, private val listener: Listener) {
@@ -39,7 +39,7 @@ internal class RayneoConnection(private val context: Context, private val listen
 
     private val adapter = context.getSystemService(BluetoothManager::class.java).adapter
     private val main = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = SppIoQueue()
     private var gatt: BluetoothGatt? = null
     @Volatile private var socket: BluetoothSocket? = null
     private var activeScan: ScanCallback? = null
@@ -101,6 +101,8 @@ internal class RayneoConnection(private val context: Context, private val listen
     private data class SppRxSnapshot(val bytes: Long = 0, val frames: Long = 0, val acks: Long = 0, val pending: Int = 0, val lastRead: Long = -1)
     private class SppRxEvidence(val session: Int, val attempt: Int) {
         @Volatile var snapshot = SppRxSnapshot()
+        val maxAckQueueMs = AtomicLong(0)
+        val ackBatches = AtomicLong(0)
     }
     private var sppRxEvidence: SppRxEvidence? = null
     val diagnosticScope: String get() = "g=$generation spp=$sppAttempt auth=$authenticationHandled ready=$ready"
@@ -110,7 +112,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         val spp = sppRxEvidence?.takeIf { it.session == generation && it.attempt == sppAttempt }?.snapshot
         if (spp != null) {
             val age = if (spp.lastRead < 0L) -1L else android.os.SystemClock.elapsedRealtime() - spp.lastRead
-            evidence("link-decoder", "event=snapshot source=SPP bytes=${spp.bytes} frames=${spp.frames} acks=${spp.acks} pending=${spp.pending} lastReadAgeMs=$age")
+            evidence("link-decoder", "event=snapshot source=SPP bytes=${spp.bytes} frames=${spp.frames} acks=${spp.acks} pending=${spp.pending} lastReadAgeMs=$age ackQueueMaxMs=${sppRxEvidence?.maxAckQueueMs?.get() ?: 0} ackBatches=${sppRxEvidence?.ackBatches?.get() ?: 0}")
         } else evidence("link-decoder", "event=snapshot source=SPP reader=absent")
     }
 
@@ -831,6 +833,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         sppConnectDeadline = deadline
         main.postDelayed(deadline, 20_000)
         io.execute {
+            // The connection may have been cancelled while this attempt was queued.
+            if (session != generation || socket !== pending) return@execute
             try {
                 adapter.cancelDiscovery()
                 pending.connect()
@@ -888,8 +892,16 @@ internal class RayneoConnection(private val context: Context, private val listen
                     // Match upstream transport semantics: reply on the same SPP stream
                     // to frames requesting receipts. ACK frames themselves never get ACKed.
                     val acks = ProtocolCodec.transportAcknowledgements(frames)
-                    if (acks.isNotEmpty()) io.execute {
+                    val ackQueuedAt = android.os.SystemClock.elapsedRealtime()
+                    if (acks.isNotEmpty()) io.execute(acknowledgement = true) {
                         if (session != generation || socket !== connection) return@execute
+                        val waitMs = (android.os.SystemClock.elapsedRealtime() - ackQueuedAt).coerceAtLeast(0)
+                        readerEvidence.ackBatches.incrementAndGet()
+                        val previousMax = readerEvidence.maxAckQueueMs.getAndUpdate { old -> maxOf(old, waitMs) }
+                        if (waitMs >= 1_000L && previousMax < 1_000L) main.post {
+                            if (session == generation && socket === connection)
+                                evidence("link-spp", "event=ack-queue-delay waitMs=$waitMs")
+                        }
                         try {
                             writeSppWithDeadline(connection, session, "ack-write-timeout") {
                                 acks.forEach { connection.outputStream.write(it) }
@@ -912,7 +924,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             } catch (error: Exception) {
                 val origin = if (eof) "read-eof" else "read-exception"
                 val age = if (lastRead < 0L) -1L else android.os.SystemClock.elapsedRealtime() - lastRead
-                val metrics = "error=${error.javaClass.simpleName} bytes=$readBytes frames=$parsedFrames acks=$ackFrames lastReadAgeMs=$age ${decoder.diagnosticState}"
+                val metrics = "error=${error.javaClass.simpleName} bytes=$readBytes frames=$parsedFrames acks=$ackFrames lastReadAgeMs=$age ackQueueMaxMs=${readerEvidence.maxAckQueueMs.get()} ackBatches=${readerEvidence.ackBatches.get()} ${decoder.diagnosticState}"
                 main.post { sppFailed(connection, session, "데이터 연결 종료: ${error.message}", origin, metrics) }
             }
         }, "rayneo-reader").start()
