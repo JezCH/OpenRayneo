@@ -242,8 +242,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val alternates = runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
                 .getOrDefault(emptyList<AiModelSelection.Profile>())
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
-                alternates = alternates) { result ->
+                alternates = alternates) { rawResult ->
                 main.post {
+                    // The repository/consent can change after the inference worker finishes
+                    // but before this posted callback delivers a reply to the phone or HUD.
+                    val result = rawResult.mapCatching { it.verifyMemory() }
                     val accepted = synchronized(lock) {
                         if (!current() || requests[id] !== request || request.state != "running") false
                         else if (!valid()) {
