@@ -64,10 +64,12 @@ internal class TeleprompterFollow(private val context: Context,
             return result
         }
     }
-    fun start(id: String, text: String, config: JSONObject, allowed: () -> Boolean) {
+    fun start(id: String, text: String, config: JSONObject, initialOffset: Int = 0, allowed: () -> Boolean) {
         validate(context, config, text)
         stop()
         val s = Session(id, TeleprompterSpeechMatcher(text), lines(text), JSONObject(config.toString()), allowed)
+        s.offset = initialOffset.coerceIn(0, s.matcher.totalBytes)
+        s.matcher.seek(s.offset)
         active = s
         resume()
     }
@@ -118,6 +120,7 @@ internal class TeleprompterFollow(private val context: Context,
         main.post {
             if (!current(s, epoch) || !s.allowed()) return@post
             val match = s.matcher.match(text, final) ?: return@post
+            if (match.byteOffset <= s.offset) return@post
             s.pending = match.byteOffset
             pump(s, epoch)
         }

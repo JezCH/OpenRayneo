@@ -19,7 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -35,22 +34,19 @@ internal fun GlassesSettingsScreen(model: AppModel) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         OpticalHeroPanel {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                OpticalCommandGlyph(OpticalCommand.TUNE, MaterialTheme.colorScheme.primary, Modifier.size(28.dp))
-                Text("안경 설정", style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.weight(1f).semantics { heading() })
-            }
             val connection = deviceConnectionStatus(model.state)
             OpticalStateLine(connection.label, statusTone(connection.phase))
-            Note(if (connected) snapshot.notice else "현재 안경 설정을 확인할 수 없습니다. 먼저 기기 탭에서 연결을 완료하세요.")
-            if (snapshot.loaded) Note("기기 보고값 · " + snapshot.readback.label)
-            if (snapshot.loaded && (!connected || snapshot.readback != DeviceReadback.VERIFIED))
-                Note("아래 값은 현재 기기 상태로 확인되지 않았습니다.")
-            ToolButton(onClick = { model.attempt { model.service().deviceSettings.refresh() } },
-                enabled = connected && !snapshot.busy, modifier = Modifier.fillMaxWidth()) {
-                Text(if (snapshot.busy) "기기 응답 대기 중…" else "안경 설정 다시 읽기")
+            if (connected) {
+                Note(snapshot.notice)
+                ToolButton(onClick = { model.attempt { model.service().deviceSettings.refresh() } },
+                    enabled = !snapshot.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (snapshot.busy) "기기 응답 대기 중…" else "안경 설정 다시 읽기")
+                }
+            } else {
+                Note("현재 안경 설정을 확인할 수 없습니다. 기기 탭에서 연결하세요.")
             }
+            if (snapshot.loaded && (!connected || snapshot.readback != DeviceReadback.VERIFIED))
+                OpticalStateLine("이전 보고값 · 현재 기기 상태 미확인", OpticalStatusTone.ACTION)
             if (snapshot.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         if (snapshot.loaded) {
@@ -214,8 +210,6 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                         enabled = editable && listOf(time, temperature, measurement).all { it in 1..2 }, modifier = Modifier.fillMaxWidth()) { Text("시간 및 단위 적용") }
                 }
             }
-            if (settings.optJSONObject("voiceAssistantConfig") == null || units == null) {
-            }
         }
     }
 }
@@ -233,20 +227,13 @@ private fun SettingsSection(title: String, content: @Composable ColumnScope.() -
 @Composable
 private fun SettingsValue(title: String, draft: String, reported: String) {
     Text(title, style = MaterialTheme.typography.titleSmall)
-    OpticalQuickPair(first = { field ->
-        Column(field, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("편집값", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(draft, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
-                color = if (draft != reported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-        }
-    }, second = { field ->
-        Column(field, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("기기 보고값", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(reported, style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    })
-    if (draft != reported) OpticalStateLine("변경사항 미적용", OpticalStatusTone.ACTION)
+    Text(draft, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+        color = if (draft != reported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+    if (draft != reported) {
+        Note("편집값 · 미적용 / 기기 보고값: $reported")
+    } else {
+        Note("기기 보고값")
+    }
 }
 
 @Composable
@@ -262,11 +249,10 @@ private fun SettingsToggle(title: String, value: Boolean, enabled: Boolean, repo
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text("편집값 · " + if (value) "켜짐" else "꺼짐",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (reported != null && value != reported) colors.primary else colors.onSurface)
-            if (reported != null) Note("기기 보고값 · " + (if (reported) "켜짐" else "꺼짐") +
-                if (value != reported) " · 편집값과 다름" else "")
+            if (reported == null) Note("기기 보고값 미확인")
+            else if (value != reported) {
+                Note("미적용 · 기기 보고값: " + if (reported) "켜짐" else "꺼짐")
+            }
         }
         Switch(value, onCheckedChange = null, enabled = enabled)
     }
@@ -294,7 +280,7 @@ private fun SettingsChoice(title: String, value: Int, choices: List<Pair<Int, St
                 }
             }
         }
-        Note("기기 보고값 · ${label(reported)}" + if (value != reported) " · 편집값과 다름" else "")
+        if (value != reported) Note("미적용 · 기기 보고값: ${label(reported)}")
     }
 }
 
