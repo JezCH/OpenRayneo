@@ -58,6 +58,24 @@ internal object MemoryReferenceSearch {
             row.segments.any { segment -> segment.id == hit.source.segmentId && segment.text == hit.source.text &&
                 segment.text.contains(hit.excerpt) } } }
 
+    /** Revalidate the exact bounded tool result before a subsequent model call or delivery.
+     * This uses the repository snapshot, never a new search or a wider reference scope. */
+    fun currentPayload(payload: JSONObject, records: List<ConversationRecord>): Boolean {
+        if (payload.opt("sourceType") != "transcript") return false
+        val items = payload.optJSONArray("items") ?: return false
+        if (items.length() > MemoryReferencePolicy.MAX_RESULTS) return false
+        return (0 until items.length()).all { index ->
+            val item = items.optJSONObject(index) ?: return@all false
+            val id = item.opt("recordId") as? String ?: return@all false
+            val revision = item.opt("recordRevision") as? Int ?: return@all false
+            val segmentId = item.opt("segmentId") as? String ?: return@all false
+            val excerpt = item.opt("text") as? String ?: return@all false
+            if (excerpt.isBlank() || excerpt.length > MemoryReferencePolicy.MAX_TEXT) return@all false
+            records.any { row -> row.id == id && row.revision == revision &&
+                row.segments.any { segment -> segment.id == segmentId && segment.text.contains(excerpt) } }
+        }
+    }
+
     /** Retain resolvable original IDs and distinguish a transcription from an established fact. */
     fun json(result: MemoryReferencePolicy.Result): JSONObject {
         val items = JSONArray()
