@@ -220,6 +220,95 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         }, "app-update")
     }
 }
+/** Bound the clipboard while retaining each comparison and evidence section. */
+internal fun compactDiagnosticEvidence(report: String, budget: Int = 150_000): String {
+    fun bytes(text: String) = text.toByteArray(Charsets.UTF_8).size
+    if (bytes(report) <= budget) return report
+    val blocks = mutableListOf<MutableList<String>>()
+    report.lineSequence().forEach { line ->
+        if (blocks.isEmpty() || line.startsWith("condition=") ||
+            line.startsWith("[Recent feature timeline") || line.startsWith("[Diagnostic window]") ||
+            line.startsWith("[NAVER walking") || line.startsWith("[AI request states") ||
+            line.startsWith("[Kakao independent") || line.startsWith("[TMAP independent")) {
+            blocks.add(mutableListOf())
+        }
+        blocks.last().add(line)
+    }
+    val total = blocks.sumOf { bytes(it.joinToString("\n")) }
+    val minimum = minOf(4_000, budget / (2 * blocks.size))
+    val remaining = (budget - (minimum + 150) * blocks.size - 200).coerceAtLeast(0)
+    return buildString {
+        appendLine("[Clipboard bound: some evidence rows omitted; local history not deleted]")
+        for (block in blocks) {
+            val full = block.joinToString("\n")
+            val allowance = minimum + (remaining.toLong() * bytes(full) / total.coerceAtLeast(1)).toInt()
+            if (bytes(full) <= allowance) { appendLine(full); continue }
+            val chosen = sortedSetOf<Int>()
+            var used = 0
+            fun keep(index: Int) {
+                if (index !in block.indices || index in chosen) return
+                val cost = bytes(block[index]) + 1
+                if (used + cost <= allowance) { chosen.add(index); used += cost }
+            }
+            block.indices.filter { i -> i == 0 || block[i].startsWith("[") ||
+                block[i].startsWith("feature=") || " | link-user-observation | " in block[i] }.forEach(::keep)
+            var left = 0
+            var right = block.lastIndex
+            while (left <= right) {
+                keep(left++)
+                if (left <= right) keep(right--)
+            }
+            chosen.forEach { appendLine(block[it]) }
+            appendLine("[Clipboard omitted ${block.size - chosen.size} lines in this section]")
+        }
+    }
+}
+
+/** Read-only current state plus existing privacy-minimized diagnostic history. */
+internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null): String = buildString {
+    val s = model.state
+    appendLine("OpenRayneo unified status v1")
+    appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
+    appendLine("capturedAt=${System.currentTimeMillis()} Android=${android.os.Build.VERSION.SDK_INT} serviceAvailable=${s.available}")
+    appendLine("Phone-side observations only; physical HUD results require user observation.")
+    val update = model.updateCheck
+    appendLine("[Current permissions and update]")
+    appendLine("bluetooth=${model.bluetoothAllowed} notificationAccess=${model.notificationAllowed} backgroundNotifications=${model.backgroundNotifications} shizuku=${ShizukuPlayback.status().name}")
+    appendLine("updateSupported=${AppUpdate.supported} checking=${update.checking} candidate=${update.candidate?.code ?: "none"} downloading=${update.downloading} bytes=${update.downloadProgress}/${update.downloadTotal} installStage=${AppUpdateInstall.stage} checkError=${update.error.isNotBlank()}")
+    val ai = when (AiModelSelection.selected(model.config)) {
+        AiModelSelection.LEGACY -> "legacy"
+        AiModelSelection.GPT -> "gpt"
+        AiModelSelection.CHATGPT_PLAN -> "chatgpt-plan"
+        AiModelSelection.RAYNEO -> "rayneo"
+        else -> "custom"
+    }
+    appendLine("aiProvider=$ai configured=${model.aiConfigured} ready=${model.aiReady} subscriptionBusy=${model.subscriptionBusy}")
+    appendLine("[Current feature status — all rows, independent of screen filter]")
+    rows(model, phoneInput).forEach { row ->
+        appendLine("${row.group}/${row.title}: phase=${row.status.phase.name} permitted=${row.permitted ?: "n/a"} attention=${row.attention()}")
+    }
+    if (s.available) {
+        val g = s.glasses
+        val init = s.deviceSettings.initialization
+        val firmware = init.firmwareVersion?.takeIf { it.matches(Regex("[0-9]{1,4}(\\.[0-9]{1,4}){1,4}")) }
+        appendLine("[Current device and session]")
+        appendLine("link=${g.link.phase} reconnectWaiting=${g.link.reconnectWaiting} disconnecting=${g.disconnecting} failurePresent=${g.link.lastFailure != null} readback=${s.deviceSettings.readback}")
+        appendLine("firmware=${firmware ?: "unknown"} battery=${s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 } ?: "unknown"} clockSent=${init.clockSent} recorder=${init.recorder}")
+        appendLine("hudOwnership=${g.ownership} pageMode=${g.session?.mode} pagePhase=${g.session?.phase} paused=${g.session?.nativePaused} writeMatches=${g.session?.let { it.writtenContent == it.content }} hudError=${g.error != null} nativeNavigation=${g.intent == DisplayIntent.NativeNavigation}")
+        appendLine("audio=${g.audio.phase} nativeWakeObserved=${s.nativeWakeObserved} captionActive=${s.captionActive} translationActive=${s.translationActive} offlineReady=${s.offlineReady} offlinePreparing=${s.offlinePreparing}")
+        val media = s.mediaCaption
+        appendLine("mediaPhase=${media.phase} backend=${media.options.backend} scope=${media.options.scope} language=${media.options.language} translate=${media.options.translateToKorean} model=${media.options.koreanModel} twoPass=${media.options.twoPass} samples=${media.samples} dropped=${media.dropped} firstPcmMs=${media.firstPcmMs} nonzero=${media.heardNonzero} finalCount=${s.mediaFinalCount}")
+        appendLine("navigationEnabled=${g.navigation.enabled} notificationsConnected=${s.notificationConnected} notificationPhase=${s.notificationReadPhase} sources=${s.navigationEntries.size} switchPending=${s.navigationSwitchPending} routeCanPrepare=${s.nativeRouteCanPrepare} nativeStartCanRun=${s.nativeStartTestCanRun} nativeStartPending=${s.nativeStartTestPending} presetHandoff=${s.nativePresetHandoffEnabled} presetPending=${s.nativePresetPending} presetCanSync=${s.nativePresetCanSync}")
+        appendLine("recording=${s.conversation.running} source=${s.conversation.source} mode=${s.conversation.mode} modelReady=${s.conversation.modelReady} recordError=${s.conversation.error != null} resumePending=${s.alwaysOnResumePending}")
+        appendLine("phoneAiRunning=${s.phoneRunning} voiceAiPending=${s.voiceAiPending} computerConnected=${s.computerConnected} approvals=${s.aiApprovalCount} activeTasks=${s.aiActiveToolCount} attentionTasks=${s.aiAttentionCount}")
+        appendLine("activeLinkTrial=${s.activeLinkTrial ?: "none"} rawLogCount=${s.logs.size} uiErrorPresent=${model.error != null}")
+    } else appendLine("Service unavailable: live device facts unknown; retained evidence follows.")
+    appendLine("[Recent diagnostic evidence / labelled comparisons]")
+    append(compactDiagnosticEvidence(model.diagnosticReport(false, false)))
+    appendLine()
+    appendLine("[Privacy] Raw logs, free-text errors, conversation/recording contents, route coordinates and credentials are not requested by this copy. Optional sensitive detail is available in advanced file export.")
+}
+
 internal fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
     Phase.ERROR -> OpticalStatusTone.ERROR
     Phase.BLOCKED -> OpticalStatusTone.ACTION
@@ -341,6 +430,7 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
             OpticalHeroPanel {
                 Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.semantics { heading() })
+                UnifiedDiagnosticCopyButton(model, phoneInput)
                 StatusFilterBank(data.size, active, attention, filter, ::selectFilter)
                 if (visible.isEmpty()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
