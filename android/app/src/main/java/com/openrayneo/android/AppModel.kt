@@ -182,8 +182,12 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         hostVisible = visible
         if (!visible) stopOfflineTracking()
         bridge?.setHostVisible(visible)
-        // A paused Activity may have missed many caption updates, including a
-        // connection change. Always read the current service snapshot on return.
+    }
+    // Android onPause does not imply invisibility (e.g. multi-window or a
+    // permission dialog). Keep the protocol's resumed flag independent.
+    private var uiVisible = false
+    fun setUiVisible(visible: Boolean) {
+        uiVisible = visible
         if (visible) refresh()
     }
     var state by mutableStateOf(CompanionState())
@@ -758,7 +762,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     // Service state remains authoritative while playback captions run. Avoid
     // rebuilding the entire phone UI snapshot for every hidden subtitle update.
     private val observer: () -> Unit = {
-        if (hostVisible || bridge?.mediaCaptionState?.busy != true) refresh()
+        if (uiVisible || bridge?.mediaCaptionState?.busy != true) refresh()
     }
     private val connection =
         object : ServiceConnection {
