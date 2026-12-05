@@ -13,6 +13,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     private val ordinaryContext: (String) -> OrdinaryContextPolicy.Turn<JSONObject>?,
     private val restored: (String, String, JSONObject) -> Unit, private val changed: () -> Unit,
     private val tool: SelectedToolExecutor,
+    profileCurrent: (JSONObject) -> Boolean = { false },
     private val finalAnswer: (String, String) -> Unit) {
     companion object { const val CHAT_TIMEOUT_MS = 180_000L }
     private val main = Handler(Looper.getMainLooper())
@@ -26,7 +27,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     var question = ""; private set
     var ephemeral = false; private set
     var memoryAttachmentTrace: MemoryAttachmentTrace? = null; private set
-    val harness = DshRelay(main, repository, restored, settings::read, tool) { message -> if (running) { status = message; changed() } }
+    val harness = DshRelay(main, repository, restored, settings::read, tool, profileCurrent = profileCurrent) { message -> if (running) { status = message; changed() } }
     fun submit(text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = true, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         check(!running) { "답변을 기다리거나 먼저 중지하세요" }

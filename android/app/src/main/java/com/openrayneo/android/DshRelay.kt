@@ -11,9 +11,14 @@ import java.util.UUID
 /** Encrypted Agent outbox. Offline queued work survives phone/service restarts. */
 internal class DshRelay(private val main: Handler, private val repository: ConversationRepository,
     private val restored: (String, String, JSONObject) -> Unit, private val selectedConfig: () -> JSONObject, private val selectedTool: SelectedToolExecutor,
-    private val receipts: () -> RelayTaskReceipts = { AgentRelayReceipts.current() }, private val progress: (String) -> Unit) {
-    private val directInference = DirectModelInference(referenceCurrent = { payload ->
-        MemoryReferenceSearch.currentPayload(payload, repository.referenceSnapshot())
+    private val receipts: () -> RelayTaskReceipts = { AgentRelayReceipts.current() },
+    private val profileCurrent: (JSONObject) -> Boolean = { false }, private val progress: (String) -> Unit) {
+    private val directInference = DirectModelInference(toolMemoryCurrent = { name, payload ->
+        when (name) {
+            "memory_reference" -> MemoryReferenceSearch.currentPayload(payload, repository.referenceSnapshot())
+            "about_you_read" -> profileCurrent(payload)
+            else -> false
+        }
     })
     private data class Request(val id: String, val text: String, val context: String,
         val complete: (Result<String>) -> Unit, val kind: String, val input: JSONObject?,
