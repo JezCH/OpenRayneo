@@ -80,6 +80,13 @@ internal class GlassesVoiceTransport(
      * Do not send an unsolicited stop or alter the physical connection. */
     fun declineUnownedWake() {
         if (source != null) return
+        releaseUnclaimedWake()
+    }
+    /** The same release for a wake this app refused while another audio source
+     * (captions, always-on) still uses the transport: only the wake claim goes,
+     * the other source's session is untouched. No wire bytes are sent. */
+    fun releaseUnclaimedWake() {
+        if (source == ConversationSource.NATIVE) return
         nativeWrites.invalidateSession()
         resetNavigationExit()
         nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null

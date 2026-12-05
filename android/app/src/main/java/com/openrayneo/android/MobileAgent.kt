@@ -93,6 +93,20 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
             requestId = null; running = false; status = "AI 요청을 시작하지 못했습니다"; changed(); throw error
         }
     }
+    /** A verified local command is an explicit phone turn, not a model answer or reusable memory.
+     * Do not acquire an assistant HUD permit: a native navigation session owns that display. */
+    fun completeLocal(questionText: String, result: String) {
+        check(!running) { "답변을 기다리거나 먼저 중지하세요" }
+        generation++
+        requestId = null
+        question = questionText
+        answer = result
+        ephemeral = false
+        memoryAttachmentTrace = null
+        status = "휴대폰 직접 실행 결과"
+        changed()
+        finalAnswer(questionText, result)
+    }
     fun cancel() { generation++; requestId?.let(harness::cancelRequest); requestId = null; running = false; status = "중지됨. 이미 실행된 작업은 유지됨"; changed() }
     fun resetChatHistory() { chatHistory.clear() }
     fun clear() { cancel(); resetChatHistory(); question = ""; answer = ""; memoryAttachmentTrace = null; changed() }

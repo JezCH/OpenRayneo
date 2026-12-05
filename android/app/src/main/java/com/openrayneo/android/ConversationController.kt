@@ -805,39 +805,37 @@ internal class ConversationController(private val context: Context, private val 
         val target = repository.records.firstOrNull { it.id == id } ?: return drainSummaries()
         fun selectedSegments(row: ConversationRecord) = if (kind == "day_end")
             row.segments.filter { day(row.timeOf(it)) == date } else row.segments
-        fun sourceVersion(row: ConversationRecord) =
-            selectedSegments(row).map { it.json().toString() } to row.transcriptIncomplete
         val sources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && selectedSegments(row).isNotEmpty() } else listOf(target)
         // A queued daily job can have become obsolete while another summary
         // was running. Do not spend another model call for an unchanged day.
         if (kind == "day_end" && (sources.none { it.id == id } || sources.any { it.processingPending } ||
             repository.records.any { row -> row.summaries.any { it.kind == "day_end" && it.day == date && !it.stale } })) return drainSummaries()
-        val input = if (kind == "day_end") target.copy(segments = sources.flatMap(::selectedSegments),
-            transcriptIncomplete = sources.any { it.transcriptIncomplete }) else target
-        if (input.segments.isEmpty()) return drainSummaries()
+        // A day is written from what its records already say about themselves, so the day's speech
+        // is not planned, measured and sent again ([DayDigest]).
+        if (kind == "day_end") return runDaySummary(sources, id, date)
+        if (target.segments.isEmpty()) return drainSummaries()
         // A recording that is still growing is summarized over the speech it has not covered yet;
-        // the whole-record rewrite below stays for a summary the user asked for and for a day.
-        if (kind == "rolling" || kind == "record_end") return runRunningSummary(input, kind, date)
-        val versions = sources.associate { it.id to sourceVersion(it) }
+        // the whole-record rewrite below stays for a summary the user asked for.
+        if (kind == "rolling" || kind == "record_end") return runRunningSummary(target, kind, date)
+        val version = target.changeSequence
         activeSummary = Triple(id, kind, date); publish(state.copy(summarizing = true))
         inference.execute {
             val result = runCatching {
                 // Recheck immediately before starting the external model call.
                 val currentConfig = settings.read()
                 if (!disposed && SummaryDispatchPolicy.allows(kind, currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
-                    summarizer.summarize(input, repository.people, currentConfig) else null
+                    summarizer.summarize(target, repository.people, currentConfig) else null
             }
             worker.post {
                 result.fold({ summarized ->
                     if (disposed || summarized == null) return@fold
-                    val currentSources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && selectedSegments(row).isNotEmpty() }
-                        else repository.records.filter { it.id == id }
-                    val valid = currentSources.associate { it.id to sourceVersion(it) } == versions &&
-                        (kind != "day_end" || currentSources.none { it.processingPending })
+                    // Any save of the record (new speech, a correction, a title) is a change; the
+                    // record's own change counter says so without serializing every utterance.
+                    val valid = repository.records.firstOrNull { it.id == id }?.changeSequence == version
                     if (valid) repository.records.firstOrNull { it.id == id }?.let { current ->
-                        val snapshot = RecordSummary(kind, summarized.summary, recordIds = sources.map { it.id }, day = date)
+                        val snapshot = RecordSummary(kind, summarized.summary, recordIds = listOf(id), day = date)
                         val snapshots = current.summaries.filterNot { kind == "day_end" && it.kind == kind && it.day == date } + snapshot
-                        val updated = if (kind == "day_end") current.copy(summaries = snapshots) else current.copy(summary = summarized.summary,
+                        val updated = current.copy(summary = summarized.summary,
                             memories = summarized.memories, summaryStale = false, summaries = snapshots,
                             // The user asked for this summary: it covers the record as it stands now.
                             summaryCoveredThrough = current.segments.maxOfOrNull { current.endTimeOf(it) } ?: 0L)
@@ -848,6 +846,49 @@ internal class ConversationController(private val context: Context, private val 
                         } catch (_: Exception) {
                             // A failed summary commit must not terminate the
                             // recording worker or trigger repeated model calls.
+                            summaryWritesBlocked = true
+                            publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요"))
+                        }
+                    }
+                }, { error -> publish(state.copy(error = "요약은 나중에 다시 시도할 수 있음: ${error.message}")) })
+                activeSummary = null; publish(state.copy(summarizing = false, records = repository.records, activeRecord = if (state.running) record else null)); drainSummaries()
+            }
+        }
+    }
+    /**
+     * A day's summary from the summaries its records already have ([DayDigest]).
+     *
+     * The day used to be planned and sent as one transcript of the whole day: every retry measured
+     * the whole day again and the parts already paid for were lost with the process, so an all-day
+     * recording was both expensive and unlikely to finish. What the model reads here is one summary
+     * per record; a record whose own summary stopped short is read from its own transcript. The
+     * day's constraints and identifiers are still quoted verbatim from the day's own speech.
+     */
+    private fun runDaySummary(sources: List<ConversationRecord>, id: String, date: String) {
+        // Any save of a source record is a change; the change counter says so without serializing
+        // every utterance of the day on each attempt.
+        val versions = sources.associate { it.id to it.changeSequence }
+        activeSummary = Triple(id, "day_end", date); publish(state.copy(summarizing = true))
+        inference.execute {
+            val result = runCatching {
+                val currentConfig = settings.read()
+                if (!disposed && SummaryDispatchPolicy.allows("day_end", currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
+                    summarizer.summarizeDay(sources, date, repository.people, currentConfig) else null
+            }
+            worker.post {
+                result.fold({ summary ->
+                    if (disposed || summary == null) return@fold
+                    fun onDay(row: ConversationRecord) = row.segments.any { day(row.timeOf(it)) == date }
+                    val current = repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && onDay(row) }
+                    val valid = current.associate { it.id to it.changeSequence } == versions && current.none { it.processingPending }
+                    if (valid) repository.records.firstOrNull { it.id == id }?.let { target ->
+                        val snapshot = RecordSummary("day_end", summary, recordIds = sources.map { it.id }, day = date)
+                        val updated = target.copy(summaries = target.summaries.filterNot { it.kind == "day_end" && it.day == date } + snapshot)
+                        try {
+                            val saved = repository.save(updated)
+                            if (record?.id == id) record = saved
+                            summaryWritesBlocked = false
+                        } catch (_: Exception) {
                             summaryWritesBlocked = true
                             publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요"))
                         }
