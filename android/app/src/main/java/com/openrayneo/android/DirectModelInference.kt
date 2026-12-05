@@ -19,7 +19,7 @@ internal typealias SelectedToolExecutor = (String, JSONObject, () -> Boolean, (R
 internal class DirectModelInference(
     /** The input one request may carry for the selected model; null when the endpoint is unmanaged. */
     private val inputBudget: (AiModelSelection.Profile, Int) -> Int? = SelectedModelTransport::inputBudget,
-    private val referenceCurrent: (JSONObject) -> Boolean = { false },
+    private val toolMemoryCurrent: (String, JSONObject) -> Boolean = { _, _ -> false },
 ) {
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
@@ -70,9 +70,9 @@ internal class DirectModelInference(
                 val toolReferences = java.util.concurrent.CopyOnWriteArrayList<OrdinaryContextPolicy.Prepared<Unit>>()
                 fun memoryCurrent() = (automatic == null || prepared?.isCurrent() == true) &&
                     toolReferences.all { it.isCurrent() }
-                fun trackMemoryReference(value: JSONObject) {
+                fun trackMemory(name: String, value: JSONObject) {
                     val snapshot = JSONObject(value.toString())
-                    val reference = OrdinaryContextPolicy.Prepared(Unit) { referenceCurrent(snapshot) }
+                    val reference = OrdinaryContextPolicy.Prepared(Unit) { toolMemoryCurrent(name, snapshot) }
                     toolReferences.add(reference)
                 }
                 check(data.toString().length <= 400_000 && text.length <= 60_000) { "AI 요청 문맥 길이 초과" }
@@ -129,7 +129,7 @@ internal class DirectModelInference(
                     MemoryConsentPolicy.allowAlternate(data.has("references"), data.has("automaticContext"))
                 val allowedAlternates = if (allowAlternate) alternates else emptyList()
                 if (tools) return@runCatching answered(runTask(id, profile, route, allowedAlternates, instruction, text, messages, plan, work, valid, toolExecutor,
-                    allowAlternate, ::memoryCurrent, ::trackMemoryReference, fitted.summary))
+                    allowAlternate, ::memoryCurrent, ::trackMemory, fitted.summary))
                 val routed = callWithRouting(profile, route, allowedAlternates, messages, work,
                     { !work.cancelled && valid() && memoryCurrent() }, allowFailover = allowAlternate)
                 answered(Answer(if (explicit) terminus(routed.answer.text, text, emptyList()) else routed.answer.text,
@@ -256,7 +256,7 @@ internal class DirectModelInference(
                         alternates: List<AiModelSelection.Profile>, instruction: String, question: String, messages: JSONArray,
                         initialPlan: ToolCatalogIndex.Plan, work: Work,
                         valid: () -> Boolean, executor: SelectedToolExecutor, allowAlternate: Boolean,
-                        memoryCurrent: () -> Boolean, trackMemoryReference: (JSONObject) -> Unit, contextLine: String): Answer {
+                        memoryCurrent: () -> Boolean, trackMemory: (String, JSONObject) -> Unit, contextLine: String): Answer {
         fun allowed() = !work.cancelled && valid()
         // Preserve the main memory-send boundary for every model call, including plan repair.
         fun sendAllowed() = allowed() && memoryCurrent()
@@ -310,6 +310,11 @@ internal class DirectModelInference(
                     continue
                 }
                 val tool = turn.call ?: return Answer(terminus(checkNotNull(turn.answer), question, evidence), modelAnswer.reportedModel, usedTools, route = routeWithPlan())
+                // A quota fallback may answer an ordinary question, but must never acquire
+                // private memory under the original selected recipient's authorization.
+                check(MemoryConsentPolicy.allowsToolRecipient(tool.name, turnProfile == profile)) {
+                    "개인 기억 조회는 선택한 모델에서만 가능합니다 · 선택 모델 한도 복구 후 다시 요청하세요"
+                }
                 check(round < SelectedModelToolTransport.MAX_ROUNDS) { "도구 호출 한도 도달 · 실제 실행 결과를 확인하세요" }
                 val args = JSONObject(tool.arguments.toString())
                 val callKey = tool.name + ":" + SelectedModelToolTransport.canonical(args)
@@ -344,8 +349,8 @@ internal class DirectModelInference(
                             .put("message", "조회 실패 · 같은 요청 반복 금지. 허용된 대안만 확인하거나 미확인 상태를 알려 주세요.")
                     } else outcome.getOrThrow()
                     usedTools = true
-                    if (tool.name == "memory_reference") {
-                        trackMemoryReference(value)
+                    if (MemoryConsentPolicy.privateRead(tool.name)) {
+                        trackMemory(tool.name, value)
                         OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
                     }
                     effectEvidence(tool.name, value)?.let { evidence.add(it) }
