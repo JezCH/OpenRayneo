@@ -48,11 +48,11 @@ internal fun OnboardingScreen(
     val titles = listOf("OpenRayneo 시작하기", "안경 연결", "음성 인식 준비", "AI 연결 설정", "준비 상태 확인")
     val subtitles =
         listOf(
-            "OpenRayneo에 오신 것을 환영합니다. 몇 단계로 설정을 마치거나 나중에 계속할 수 있습니다.",
-            "휴대폰으로 RayNeo iO에 직접 연결하면 내비게이션과 답변이 눈앞에 표시됩니다.",
-            "음성 모델은 설치 앱에 포함됩니다. 기록은 직접 시작할 때만 실행됩니다.",
-            "휴대폰은 로컬 Agent로 작업을 처리하고 독립적으로 기록·요약합니다. 컴퓨터가 온라인이면 작업을 다음에도 맡길 수 있습니다: Codex.",
-            "아래는 현재 준비 상태입니다. 완료하지 않은 항목은 언제든 설정에서 계속할 수 있습니다.",
+            "",
+            "",
+            "음성 모델 내장 · 직접 기록 시작",
+            "",
+            "",
         )
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -77,7 +77,7 @@ internal fun OnboardingScreen(
                 style = MaterialTheme.typography.labelLarge,
             )
             Text(titles[step], style = MaterialTheme.typography.headlineLarge)
-            Note(subtitles[step])
+            if (subtitles[step].isNotBlank()) Note(subtitles[step])
             when (step) {
                 0 -> {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -135,7 +135,7 @@ internal fun OnboardingScreen(
                     ) {
                         configure("computer")
                     }
-                    Note("로컬 Agent의 의미 전략과 모델은 DSH Go에서 설정합니다. 기록 요약 모델은 '음성 및 요약' 설정에서 따로 설정할 수 있습니다. 휴대폰 음성 입력은 앱 내장 음성 인식 모델을 사용합니다.")
+                    UiDetails("AI 연결 상세", "로컬 Agent의 의미 전략과 모델은 DSH Go에서 설정합니다. 기록 요약 모델은 '음성 및 요약' 설정에서 따로 설정할 수 있습니다. 휴대폰 음성 입력은 앱 내장 음성 인식 모델을 사용합니다.")
                 }
                 4 -> {
                     OpticalPanel {
@@ -162,7 +162,7 @@ internal fun OnboardingScreen(
                     }
                     ContentCard {
                         Text("안경 표시 확인", style = MaterialTheme.typography.titleMedium)
-                        Note("기기 진단의 테스트 알림을 안경에서 직접 확인하세요. AI 응답 진단은 AI 화면에서 별도로 실행합니다.")
+                        UiDetails("진단 방법", "기기 진단의 테스트 알림을 안경에서 직접 확인하세요. AI 응답 진단은 AI 화면에서 별도로 실행합니다.")
                         ToolOutlinedButton(onClick = { configure("diagnostics") }) { Text("안경 출력 테스트") }
                     }
                     if (!model.backgroundNotifications)

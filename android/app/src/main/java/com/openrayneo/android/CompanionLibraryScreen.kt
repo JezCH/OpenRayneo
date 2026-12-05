@@ -35,8 +35,7 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
             Note(state.notice)
         }
         SectionLabel("로컬 Agent 설정")
-        Note("DSH Go 연결 시 AI 대화와 힌트를 이용할 수 있습니다.")
-        Note("휴대폰이 안경의 블루투스 연결을 유지하고, 외부 Agent는 이 엔드포인트를 통해 기기 도구를 호출합니다. 기본값은 꺼짐이며, 켜면 토큰을 가진 로컬 프로그램이 기록을 읽고 안경 콘텐츠를 수정할 수 있습니다.")
+        Note("토큰을 가진 로컬 앱은 기록 조회·안경 콘텐츠 수정 가능")
         var port by remember(model.config.optString("localAgentPort")) { mutableStateOf(model.config.optString("localAgentPort", "8766")) }
         if (!state.enabled) {
             OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text("로컬 포트") },
@@ -57,11 +56,10 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
             TextButton(onClick = { confirmAgentToken = true }) { Text("토큰 재설정 (이전 토큰 무효화)") }
             UiDetails("DSH Go 연결 방법", "DSH Go: openrayneo-dsh 플러그인을 설치하고, 여기서 주소와 액세스 토큰을 복사한 뒤 DSH 채팅 화면에서 '안경 연결'을 누르고 클립보드 읽기를 허용해 자격 증명을 저장하세요. 포트를 바꿨다면 플러그인의 Service URL도 먼저 수정하세요. 두 앱 모두 백그라운드 실행 권한을 유지하세요.")
             UiDetails("USB 연결 방법", "컴퓨터에서 USB로 접근: adb forward tcp:8766 tcp:${state.port}. 이후 컴퓨터의 127.0.0.1:8766으로 요청하세요. 서비스는 휴대폰 로컬 주소에서만 수신하며 LAN에 직접 노출되지 않습니다.")
-            Note("로컬 Agent는 기록 조회, 안경 도구 호출, 작업 수령 및 답변 회신을 할 수 있습니다. 기록 동기화는 아래의 별도 엔드포인트를 사용합니다.")
         }
         HorizontalDivider()
         SectionLabel("휴대폰-컴퓨터 근거리 동기화")
-        Note("USB 포워딩 상태에서 컴퓨터가 기록, 전사, 인물, 요약을 보충하고 분석과 메모는 휴대폰으로 돌아옵니다. 원본 오디오는 필요할 때만 가져옵니다. 오프라인 동안 각 기기는 데이터와 동기화 대기 변경을 보관합니다.")
+        UiDetails("동기화 범위", "USB 포워딩 상태에서 컴퓨터가 기록, 전사, 인물, 요약을 보충하고 분석과 메모는 휴대폰으로 돌아옵니다. 원본 오디오는 필요할 때만 가져옵니다. 오프라인 동안 각 기기는 데이터와 동기화 대기 변경을 보관합니다.")
         if (model.state.available) {
             val sync = model.service().recordSync
             val syncState = model.state.recordSync
@@ -78,14 +76,14 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
                 }
                 val addresses = sync.addresses()
                 addresses.forEach { Note(it) }
-                if (addresses.isEmpty()) Note("현재 주소가 없습니다. USB 포워딩으로 연결할 수 있습니다.")
+                if (addresses.isEmpty()) Note("주소 없음 · USB 연결 가능")
                 ToolOutlinedButton(onClick = {
                     val address = addresses.firstOrNull() ?: "http://127.0.0.1:${syncState.port}"
                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("OpenRayneo 기록 동기화", "$address\nAuthorization: Bearer ${sync.tokenForUser()}"))
                     model.notice = "동기화 주소와 전용 토큰이 복사됨"
                 }) { Text("동기화 주소와 전용 토큰 복사") }
                 TextButton(onClick = { confirmSyncToken = true }) { Text("동기화 토큰 재설정") }
-                Note("Mac의 기록 동기화 설정에 주소와 토큰을 입력하세요. USB 연결 시 adb forward tcp:8767 tcp:${syncState.port} 실행 후 Mac에 입력: http://127.0.0.1:8767. 동기화는 앱을 다시 켜도 USB·로컬 전용으로만 복구되며, LAN은 이 화면에서 매번 직접 열어야 합니다.")
+                UiDetails("동기화 연결 방법", "Mac의 기록 동기화 설정에 주소와 토큰을 입력하세요. USB 연결 시 adb forward tcp:8767 tcp:${syncState.port} 실행 후 Mac에 입력: http://127.0.0.1:8767. 동기화는 앱을 다시 켜도 USB·로컬 전용으로만 복구되며, LAN은 이 화면에서 매번 직접 열어야 합니다.")
             }
         } else Note("기기 서비스가 준비되면 기록 동기화를 켤 수 있습니다.")
     }
@@ -279,7 +277,7 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
                 label = { Text("음성 따라 읽기 · 실험") }, modifier = Modifier.heightIn(min = 48.dp))
         }
         if (smartFollow) {
-            Note("내장 음성 인식 필요 · 원고와 음성은 외부 전송·녹음 저장하지 않음 · 다른 음성 작업 종료 필요")
+            Note("로컬 ASR 필요 · 외부 전송 및 음성 저장 없음")
             UiDetails("음성 따라 읽기 상세", "설치된 기기 내장 ASR을 선택해야 합니다. 원고와 음성은 외부 AI로 보내지 않으며 음성 기록을 저장하지 않습니다. 다른 화면과 녹음 기능을 먼저 종료하세요. 읽은 내용에 맞춰 원고 위치를 전송합니다. 실패 또는 오디오 중단 시 멈추며 일시정지 후 재개할 수 있습니다. 한국어 전사 정확도와 안경 줄바꿈은 실기기 확인이 필요합니다.")
         } else {
             Text("스크롤 속도 $speed / 10", style = MaterialTheme.typography.titleSmall)

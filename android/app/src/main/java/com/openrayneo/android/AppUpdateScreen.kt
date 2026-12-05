@@ -178,7 +178,7 @@ internal fun AppUpdateScreen(model: AppModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("v" + BuildConfig.VERSION_CODE, style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"))
             Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodyMedium)
-            Note("동일 패키지·서명·높은 버전만 설치합니다. 기존 설정과 기록을 지우지 않습니다.")
+            Note("동일 서명 · 기록 및 설정 유지")
         }
         if (job != null || AppUpdateInstall.stage != null || updates.downloading) {
             OpticalPanel {
@@ -199,7 +199,7 @@ internal fun AppUpdateScreen(model: AppModel) {
             }
         }
         SectionLabel("업데이트 확인")
-        Note("검증 채널의 공개 업데이트만 확인합니다.")
+        Note("검증 채널")
         TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JezCH/OpenRayneo/actions/workflows/android-apk.yml"))) }.onFailure { status = "빌드 목록을 열 수 없습니다" } }) { Text("별도 검증 빌드 목록 열기") }
         val automaticEnabled = !busy && AppUpdateInstall.sessionId == null
         val autoInteraction = remember { MutableInteractionSource() }
@@ -254,7 +254,7 @@ internal fun AppUpdateScreen(model: AppModel) {
             })
             val cached = AppUpdate.hasDownloaded(app, item)
             if (needsDisconnect() && canPrepare()) Note("업데이트를 누르면 안경 연결 및 자동 재연결을 중단하고 안전하게 작업을 종료한 뒤 설치합니다.")
-            else if (!idle()) Note("설치하려면 진행 중인 작업을 종료하세요.")
+            else if (!idle()) Note("작업 종료 후 설치 가능")
             ToolButton(onClick = {
                 if (!app.packageManager.canRequestPackageInstalls()) requestPermission()
                 else launchWork {

@@ -162,7 +162,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             OpticalPanel {
                 Text(if (liveRecording) "현재 기록 상세" else "새 기록 설정", style = MaterialTheme.typography.titleMedium)
                 if (!s.available) Note("서비스 상태를 확인하고 있습니다.")
-                if (!liveRecording) Note("일상과 회의를 기록합니다. 참여자 동의와 장소의 보안 규칙을 먼저 확인하세요.")
+                if (!liveRecording) Note("참여자 동의 및 장소 보안 규칙 확인")
                 if (model.state.alwaysOnResumePending) {
                     Note("안경 연결이 끊겼습니다. 이번에 허용한 종일 일상 기록은 이전 기록 저장이 끝나고 같은 안경에 자동 재연결되면 이탈 시간과 관계없이 다시 시작합니다. 직접 중지하거나 서비스가 종료되면 재개하지 않습니다.")
                 } else if (!state.running && !state.stopping) {
@@ -177,7 +177,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         Note("이 동의는 이번 일상 기록과 자동 재연결에만 적용됩니다. 원본 음성이 저장될 수 있으므로 참여자의 동의 및 장소의 보안 정책을 확인하세요. 앱 서비스 중지 또는 재부팅 후에는 자동으로 시작하지 않습니다.")
                     }
                     if (source == ConversationSource.NATIVE) {
-                        Note("기본 음성 깨우기는 안경의 실제 호출 이벤트로 시작합니다. 여기서 기록 시작 버튼을 누르는 방식은 지원하지 않습니다.")
+                        Note("안경 호출로 시작")
                         TextButton(onClick = { open("korean-wake") }) { Text("기본 호출 설정 및 진단") }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -289,7 +289,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         if (searchActive && searchAllDates) {
             item {
                 SectionLabel("전체 기간 검색 · ${matchingRecords.size}개 기록")
-                if (matchingRecords.isEmpty()) Note("일치하는 기록이 없습니다. 검색어 또는 인물 선택을 바꾸세요.")
+                if (matchingRecords.isEmpty()) Note("일치하는 기록 없음")
             }
             items(matchingRecords.sortedByDescending { it.createdAt }, key = { "search:${it.id}" }) { row ->
                 OpticalArchiveEntry(onClick = { selected = row.id }) {
@@ -483,7 +483,7 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                     }
                 }
             }
-            Note(if (record.source == ConversationSource.ALWAYS_ON) "종일 기록 타임라인과 요약. 원문을 탭하면 인물을 수정할 수 있습니다." else "${record.mode.title} · 원문을 탭하면 화자를, 기억을 탭하면 서술 대상을 수정할 수 있습니다.")
+            UiDetails("화자·기억 편집 방법", if (record.source == ConversationSource.ALWAYS_ON) "원문을 탭하면 인물을 수정할 수 있습니다." else "원문을 탭하면 화자를, 기억을 탭하면 서술 대상을 수정할 수 있습니다.")
             OpticalQuickPair(first = { control ->
                 ToolOutlinedButton(onClick = { scope.launch { list.scrollToItem(1) } }, modifier = control) { Text("요약 보기") }
             }, second = { control ->
@@ -493,14 +493,14 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
         }
         item(key = "record-summary") {
             if (record.summary.isBlank() && record.summaries.none { it.kind != "rolling" } && !record.summaryStale)
-                Note("저장된 요약이 없습니다. 기록 관리에서 요약 및 기억 정리를 실행할 수 있습니다.")
+                Note("요약 없음")
             if (record.summary.isNotBlank()) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionLabel(if (record.summaryStale) "이전 요약" else "AI 요약")
-                    if (record.summaryStale) Note("내용이 업데이트되었습니다. 요약을 다시 정리하세요.")
+                    if (record.summaryStale) Note("요약 갱신 필요")
                     Text(record.summary, style = opticalReadingStyle())
                 }
-            } else if (record.summaryStale) Note("내용이 업데이트되었습니다. 요약을 다시 정리하세요.")
+            } else if (record.summaryStale) Note("요약 갱신 필요")
             record.summaries.filter { it.kind != "rolling" }.forEach { summary ->
                 Text(if (summary.kind == "day_end") "${summary.day.ifBlank { "날짜 미기록" }} 일일 요약" else "기록 종료 요약", style = MaterialTheme.typography.titleSmall)
                 if (summary.stale) Note("출처가 수정되어 새로 고침 대기 · 아래는 이전 요약")

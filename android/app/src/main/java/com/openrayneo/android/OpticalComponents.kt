@@ -367,7 +367,7 @@ internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalC
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
     }
@@ -533,14 +533,14 @@ internal fun OpticalIdleWorkspace(title: String, detail: String, artwork: @Compo
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
-                        Note(detail)
+                        if (detail.isNotBlank()) Note(detail)
                     }
                     artwork(Modifier.size(80.dp))
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
-                    Note(detail)
+                    if (detail.isNotBlank()) Note(detail)
                 }
             }
         }
@@ -739,7 +739,7 @@ internal fun OpticalAiStatus(phase: OpticalAiPhase, detail: String, modifier: Mo
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.titleSmall,
                 color = if (phase == OpticalAiPhase.APPROVAL) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface)
-            if (detail.isNotBlank() && detail != label) Note(detail)
+            if (detail.isNotBlank() && detail != label) if (detail.isNotBlank()) Note(detail)
         }
     }
 }
