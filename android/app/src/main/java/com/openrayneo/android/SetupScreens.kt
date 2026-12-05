@@ -272,30 +272,30 @@ internal fun SettingsScreen(
             }
             SettingsRow(
                 "컴퓨터 Codex",
-                if (model.state.computerConnected) "연결됨" else "연결 매개변수 및 설정 가져오기",
+                if (model.state.computerConnected) "연결됨" else "연결 설정 필요",
                 Icons.Outlined.Computer,
             ) {
                 open("computer")
             }
-            SettingsRow("AI 연결 · DSH Go", model.state.agentServer.receiverStatus + " · 연결 및 동기화", Icons.Outlined.Hub) { open("agent-api") }
+            SettingsRow("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub) { open("agent-api") }
         }
         SectionLabel("음성·기억 설정")
         SettingsGroup {
-            SettingsRow("자동 기능 관리", "호출 · 힌트 · 기억 · 알림의 실제 상태와 허용 설정", Icons.Outlined.Tune) { open("feature-controls") }
+            SettingsRow("자동 기능 관리", "호출 · 힌트 · 기억 · 알림", Icons.Outlined.Tune) { open("feature-controls") }
             SettingsRow("음성·기억 설정", "내장 음성 모델 · 언어 · 기억 및 요약", Icons.Outlined.Mic) { open("voice-settings") }
-            SettingsRow("About You · 개인화 정보", "승인한 프로필·선호·관심사 관리", Icons.Outlined.People) { open("about-you") }
-            SettingsRow("한국어 호출어", "내 호출어 · 듣기 시작 및 중지", Icons.Outlined.Mic) { open("korean-wake") }
-            SettingsRow("목소리 및 인물", "본인 등록, 연락처 및 목소리 프로필", Icons.Outlined.People) { open("voice-profiles") }
+            SettingsRow("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People) { open("about-you") }
+            SettingsRow("한국어 호출어", "", Icons.Outlined.Mic) { open("korean-wake") }
+            SettingsRow("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People) { open("voice-profiles") }
         }
         SectionLabel("기록 및 데이터")
         SettingsGroup {
-            SettingsRow("기존 기록 가져오기", "다른 설치본에서 전사·요약·음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
+            SettingsRow("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
         }
         SectionLabel("안경 설정")
         SettingsGroup {
             SettingsRow("안경 설정", "밝기, 화면 위치 및 깨우기", Icons.Outlined.Settings) { open("device-settings") }
             SettingsRow("홈 화면 및 콘텐츠", "위젯, 할 일, 일정 및 날씨", Icons.Outlined.Dashboard) { open("content") }
-            SettingsRow("프롬프터 원고함", "로컬 원고, 안경 재생 및 제어", Icons.Outlined.Description) { open("teleprompter") }
+            SettingsRow("프롬프터 원고함", "", Icons.Outlined.Description) { open("teleprompter") }
 
             SettingsRow("기기 및 진단", "연결 로그, 테스트 알림 및 오디오 복구", Icons.Outlined.Tune) { open("diagnostics") }
         }
@@ -308,7 +308,7 @@ internal fun SettingsScreen(
             ) {
                 actions.appSettings()
             }
-            SettingsRow("휴대폰 알림", "앱별 안경 알림 전달 설정", Icons.Outlined.NotificationsNone) { open("phone-notifications") }
+            SettingsRow("휴대폰 알림", "앱별 전달", Icons.Outlined.NotificationsNone) { open("phone-notifications") }
             SettingsRow(
                 "알림 접근 권한",
                 if (model.notificationAllowed) "허용됨 · ${model.state.notificationReadStatus}"
@@ -318,7 +318,7 @@ internal fun SettingsScreen(
             )
             SettingsRow(
                 "백그라운드 상태 알림",
-                if (model.backgroundNotifications) "허용됨" else "선택 사항, 백그라운드 연결 상태 확인",
+                if (model.backgroundNotifications) "허용됨" else "선택 사항 · 미허용",
                 Icons.Outlined.NotificationsActive,
             ) {
                 if (model.backgroundNotifications) actions.appSettings()
@@ -343,10 +343,10 @@ internal fun SettingsScreen(
         }
         SectionLabel("앱 정보")
         SettingsGroup {
-            SettingsRow("사용 안내 다시 보기", "안경 연결, 내비게이션 데모 및 어시스턴트 설정", Icons.Outlined.Explore, replay)
+            SettingsRow("사용 안내 다시 보기", "", Icons.Outlined.Explore, replay)
         }
         Note(
-            "OpenRayneo ${BuildConfig.VERSION_NAME} · 빌드 ${BuildConfig.GIT_COMMIT} (${BuildConfig.VERSION_CODE})\n기록 오디오는 휴대폰에 암호화 저장되며 전사와 화자 분석이 끝난 뒤 전달됩니다. 휴대폰 음성 입력은 앱 내장 모델을 사용합니다.",
+            "OpenRayneo ${BuildConfig.VERSION_NAME} · 빌드 ${BuildConfig.GIT_COMMIT} (${BuildConfig.VERSION_CODE})",
             Modifier.padding(vertical = 12.dp),
         )
     }
@@ -387,7 +387,7 @@ private fun SettingsRow(title: String, summary: String, icon: ImageVector, click
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            Text(summary, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
     }

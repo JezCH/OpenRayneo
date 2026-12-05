@@ -354,7 +354,7 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
                 if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.captionStopEnabled) { Text(s.captionStopLabel) }
                 if(s.wakeActive || s.wakePending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("호출 중지") }
                 if(s.speechPlaying) ToolOutlinedButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 출력 중지") }
-                Note("켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
+                UiDetails("상태 표시 기준", "켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
             }
         }
         sections.forEach { (group, entries) ->
@@ -377,8 +377,8 @@ private fun StatusStripItem(title: String, value: String, color: Color, modifier
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(row.title, style = MaterialTheme.typography.titleSmall)
                             OpticalStateLine(row.status.label, statusTone(row.status.phase))
-                            Note(row.detail)
-                            row.permitted?.let { Text(if(it) "허용 설정 켜짐" else "허용 설정 꺼짐",
+                            if (row.detail.isNotBlank() && row.detail != row.status.label) Note(row.detail)
+                            row.permitted?.takeUnless { (it && row.status.label == "켜짐") || (!it && row.status.label == "꺼짐") }?.let { Text(if(it) "허용 설정 켜짐" else "허용 설정 꺼짐",
                                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
                         Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)

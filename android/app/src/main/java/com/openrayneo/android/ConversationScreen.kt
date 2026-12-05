@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
@@ -412,11 +413,12 @@ private fun MemoryRecordExcerpt(record: ConversationRecord, original: String? = 
     } else Note("표시할 원문 또는 최신 요약 없음")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record: ConversationRecord? = null, action: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth()
         .then(if (action != null) Modifier.heightIn(min = 48.dp).clickable(
-            role = Role.Button, onClickLabel = "화자 수정", onClick = action) else Modifier)) {
+            role = Role.Button, onClickLabel = "화자 수정 및 발화 상세", onClick = action) else Modifier)) {
         Column(Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)) {
             val name = people.firstOrNull { it.id == segment.personId }?.name ?: if (segment.speaker == "未知") "알 수 없는 화자" else "화자 ${KoreanLanguage.speakerLabel(segment.speaker)}"
@@ -424,26 +426,44 @@ private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record:
             val end = record?.endTimeOf(segment) ?: segment.timelineEndAt.takeIf { it > 0 }
             val clock = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
             val time = start?.let { clock.format(Date(it)) + (end?.let { until -> "–${clock.format(Date(until))}" } ?: "") } ?: formatOffset(segment.beginMS)
-            // Separate chronology, attribution and original text. Timestamp
-            // alignment never requires overriding the user's font family.
-            Text(time, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(name, style = MaterialTheme.typography.titleSmall)
+            // Reading surface: chronology, attribution, uncertainty and original speech.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(name, style = MaterialTheme.typography.titleSmall)
+                Text(time, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (action != null) Icon(Icons.Outlined.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            }
             if (segment.mixed) OpticalStateLine("겹침 또는 혼합", OpticalStatusTone.ACTION)
-            else if (!segment.stable) OpticalStateLine("잠정", OpticalStatusTone.WAITING)
-            Note((if (segment.timeBasis == "legacy-estimate") "과거 시각 추정" else "휴대폰 수신 시각") + if (segment.processingMode == "backfill") " · 과거 오디오 보충" else "")
+            if (!segment.stable) OpticalStateLine("잠정", OpticalStatusTone.WAITING)
+            if (segment.identityBasis == "channel1_default_self") Note("채널 기반 본인 추정")
+            else if (segment.identityBasis !in setOf("voiceprint", "manual", "mixed")) Note("화자 식별 대기")
+            if (segment.timeBasis == "legacy-estimate" || segment.processingMode == "backfill")
+                Note(listOfNotNull("시각 추정".takeIf { segment.timeBasis == "legacy-estimate" },
+                    "오디오 보충".takeIf { segment.processingMode == "backfill" }).joinToString(" · "))
             Text(segment.text, style = MaterialTheme.typography.bodyLarge)
-            Note("채널 ${segment.sourceChannel} · " + (when (segment.identityBasis) { "channel1_default_self" -> "채널 1 기본 본인"; "voiceprint" -> "음성 지문 일치"; "manual" -> "수동 수정"; "mixed" -> "혼합 식별"; else -> "신원 식별 대기" }))
-            if (segment.candidates.isNotEmpty()) {
-                Note("음성 지문 후보 · " + segment.candidates.joinToString(" · ") { match ->
-                    "${people.firstOrNull { it.id == match.personId }?.name ?: "삭제된 인물"} ${"%.2f".format(match.score)}"
-                })
-            } else segment.matchScore?.let { Note("목소리 유사도 ${"%.2f".format(it)}") }
-            if (segment.matchReason.isNotBlank()) Note(KoreanLanguage.matchReason(segment.matchReason))
+            if (action == null) UiDetails("발화 상세", speechEvidence(segment, people))
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
+
+/** Evidence stays available without repeating it under every utterance. */
+private fun speechEvidence(segment: SpeechSegment, people: List<VoicePerson>): String = buildList {
+    add((if (segment.timeBasis == "legacy-estimate") "과거 시각 추정" else "휴대폰 수신 시각") +
+        if (segment.processingMode == "backfill") " · 과거 오디오 보충" else "")
+    add("채널 ${segment.sourceChannel} · " + when (segment.identityBasis) {
+        "channel1_default_self" -> "채널 1 기본 본인"
+        "voiceprint" -> "음성 지문 일치"
+        "manual" -> "수동 수정"
+        "mixed" -> "혼합 식별"
+        else -> "신원 식별 대기"
+    })
+    if (segment.candidates.isNotEmpty()) add("음성 지문 후보 · " + segment.candidates.joinToString(" · ") { match ->
+        "${people.firstOrNull { it.id == match.personId }?.name ?: "삭제된 인물"} ${"%.2f".format(match.score)}"
+    }) else segment.matchScore?.let { add("목소리 유사도 ${"%.2f".format(it)}") }
+    if (segment.matchReason.isNotBlank()) add(KoreanLanguage.matchReason(segment.matchReason))
+}.joinToString("\n")
 
 @Composable
 private fun ConversationDetail(model: AppModel, record: ConversationRecord, actions: UiActions, topicState: TopicUiState,
@@ -547,16 +567,25 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
         }
         if (record.memories.isNotEmpty()) item { SectionLabel("출처가 있는 기억") }
         items(record.memories, key = { it.id }) { memory ->
-            OpticalArchiveEntry(onClick = { memoryEdit = memory }) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${memory.subject} · ${KoreanLanguage.memoryKind(memory.kind)}", style = MaterialTheme.typography.titleSmall)
-                    Text(memory.text, style = opticalReadingStyle())
-                    val sources = memory.sourceIds.mapNotNull { id -> record.segments.firstOrNull { it.id == id } }
-                    Note("연결된 원문 ${sources.size} / ${memory.sourceIds.size}개")
-                    if (sources.size < memory.sourceIds.size)
-                        OpticalStateLine("일부 원문은 현재 기록에 없습니다.", OpticalStatusTone.ACTION)
-                    sources.forEach { source -> Note("원문: ${source.text}") }
+            var sourcesExpanded by rememberSaveable(record.id, memory.id) { mutableStateOf(false) }
+            val sources = memory.sourceIds.mapNotNull { id -> record.segments.firstOrNull { it.id == id } }
+            Column {
+                OpticalArchiveEntry(onClick = { memoryEdit = memory }) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${memory.subject} · ${KoreanLanguage.memoryKind(memory.kind)}", style = MaterialTheme.typography.titleSmall)
+                        Text(memory.text, style = opticalReadingStyle())
+                        if (sources.size < memory.sourceIds.size)
+                            OpticalStateLine("일부 원문 누락 · ${sources.size}/${memory.sourceIds.size}", OpticalStatusTone.ACTION)
+                    }
                 }
+                if (sources.isNotEmpty()) {
+                    TextButton(onClick = { sourcesExpanded = !sourcesExpanded }) {
+                        Text(if (sourcesExpanded) "연결 원문 접기" else "연결 원문 ${sources.size}개")
+                    }
+                    if (sourcesExpanded) Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        sources.forEach { source -> Note("원문: ${source.text}") }
+                    }
+                } else Note("연결 원문 0/${memory.sourceIds.size}개")
             }
         }
         item {
@@ -609,7 +638,8 @@ private fun SpeakerBindingDialog(model: AppModel, record: ConversationRecord, se
     LaunchedEffect(picked) { if (picked != null) { name = picked.name; personId = null } }
     OpticalDecisionDialog(onDismissRequest = dismiss, title = { Text("화자 ${KoreanLanguage.speakerLabel(segment.speaker)}") }, text = {
         Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Note(segment.text)
+            Text(segment.text, style = MaterialTheme.typography.bodyLarge)
+            UiDetails("발화 상세 · 식별 근거", speechEvidence(segment, people))
             TextButton(onClick = { history = true }) { Text("과거 발화를 선택해 일괄 수정") }
             OpticalCheckRow(checked = all, enabled = segment.speaker != "未知", onCheckedChange = { all = it }) {
                 Text("이번 기록의 같은 화자에게 적용")
