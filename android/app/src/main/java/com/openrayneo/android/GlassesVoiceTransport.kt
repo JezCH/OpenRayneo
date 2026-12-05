@@ -35,35 +35,32 @@ internal class GlassesVoiceTransport(
     /** Wake whose final transcript was already sent; later partials would arrive out of order. */
     private var finalSent: String? = null
     private val navigationExit = NativeNavigationExitGate()
-    // Route exit owns a separate write generation: ending local capture must not
-    // invalidate a still-required peer exit. A new peer wake, link or cancellation does.
-    private val navigationExitWrites = DisplayWriteFence()
+    // The route gate, not the local capture write fence, owns the exit attempt.
     private var navigationExitAllowed: (() -> Boolean)? = null
     private var navigationExitDeadline = 0L
     private fun resetNavigationExit() {
-        navigationExitWrites.invalidateSession()
         navigationExit.reset(); navigationExitAllowed = null; navigationExitDeadline = 0L
     }
     fun cancelNavigationExit() {
         if (!navigationExit.owns(wakeId)) return
         diagnostic("navigation handoff: cancelled")
-        if (navigationExit.sent(wakeId)) {
-            // Already submitted bytes may reach the peer. Never synthesize an ACK or resend.
-            navigationExitWrites.invalidateSession()
+        if (navigationExit.ticket(wakeId)?.cancelBeforeWrite() == true) resetNavigationExit()
+        else {
+            // The worker already claimed the bytes. Never synthesize an ACK or resend.
             navigationExitAllowed = null
-        } else resetNavigationExit()
+        }
     }
     fun armNavigationExit(id: String, allowed: () -> Boolean): Boolean {
         if (!nativeActive || wakeId != id || !allowed()) return false
         if (navigationExit.owns(id)) return navigationExitAllowed != null
         resetNavigationExit()
-        navigationExit.arm(id)
+        val attempt = navigationExit.arm(id)
         navigationExitAllowed = allowed
         navigationExitDeadline = android.os.SystemClock.elapsedRealtime() + 12_000L
         diagnostic("navigation handoff: armed")
         // Optional answer delivery cannot own the route transition. The same
         // serial SPP writer orders the fallback behind earlier queued frames.
-        main.postDelayed({ exitForNavigation(id) }, 6_000L)
+        main.postDelayed({ if (navigationExit.current(attempt)) exitForNavigation(id) }, 6_000L)
         return true
     }
     private fun exitForNavigation(id: String) {
@@ -231,14 +228,15 @@ internal class GlassesVoiceTransport(
         if (navigationHandoff != null && !armNavigationExit(expectedWake, navigationHandoff)) return false
         // Preserve the normal reading window after answer writes; the independent
         // route fallback covers optional answer delivery that never completes.
-        val answerWrites = if (navigationHandoff != null) NativeNavigationAnswerWrites() else null
+        val exitAttempt = if (navigationHandoff != null) navigationExit.ticket(expectedWake) else null
+        val answerWrites = if (exitAttempt != null) NativeNavigationAnswerWrites() else null
         fun sendReply(type: Int, body: JSONObject) {
             send(0x0d, type, body) { success ->
                 if (answerWrites?.completed(type, success) == true &&
-                    nativeActive && wakeId == expectedWake && navigationExit.owns(expectedWake) &&
+                    nativeActive && wakeId == expectedWake && navigationExit.current(exitAttempt) &&
                     !navigationExit.sent(expectedWake)) {
                     diagnostic("navigation handoff: answer writes completed; exit fallback armed")
-                    main.postDelayed({ exitForNavigation(expectedWake) }, 4_000L)
+                    main.postDelayed({ if (navigationExit.current(exitAttempt)) exitForNavigation(expectedWake) }, 4_000L)
                 }
             }
         }
@@ -263,12 +261,13 @@ internal class GlassesVoiceTransport(
             else -> null
         }
         val routeExit = protocol == 0x0d && type == 7
-        val current = life?.current ?: if (routeExit) navigationExitWrites.ticket(content = false)
+        val exitAttempt = if (routeExit) checkNotNull(navigationExit.ticket(wakeId)) else null
+        val current = life?.current ?: if (exitAttempt != null) ({ navigationExit.current(exitAttempt) })
             else if (protocol == 0x0d && type in setOf(2, 4, 5, 9, 12, 32))
                 nativeWrites.ticket(content = !control) else { { true } }
         val exitDeadline = navigationExitDeadline
-        val beforeWrite = life?.beforeWrite ?: if (routeExit) {
-            { current() && android.os.SystemClock.elapsedRealtime() < exitDeadline }
+        val beforeWrite = life?.beforeWrite ?: if (exitAttempt != null) {
+            { exitAttempt.claimWrite(android.os.SystemClock.elapsedRealtime() < exitDeadline) }
         } else current
         val meta = "0x${protocol.toString(16)} type=$type rc=${body.optInt("rc", -1)}"
         if (control) { trace("음성 이벤트 송신 $meta"); diagnostic("tx $meta") }
@@ -280,6 +279,7 @@ internal class GlassesVoiceTransport(
             if (control) diagnostic("write $meta success=${result.isSuccess}")
             completed?.invoke(result.isSuccess)
             result.onFailure {
+                if (exitAttempt?.cancelBeforeWrite() == true) resetNavigationExit()
                 if (!routeExit || it !is RayneoConnection.WriteNotSubmitted)
                     failure("안경 음성 제어 전송 실패: ${it.message}")
             }
@@ -287,6 +287,7 @@ internal class GlassesVoiceTransport(
             if (!current()) return
             diagnostic("write $meta failed")
             completed?.invoke(false)
+            if (exitAttempt?.cancelBeforeWrite() == true) resetNavigationExit()
             failure("안경 음성 제어 전송 실패: ${error.message}")
         }
     }
