@@ -312,6 +312,16 @@ internal class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        model.setUiVisible(true)
+    }
+
+    override fun onStop() {
+        model.setUiVisible(false)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         visible = true

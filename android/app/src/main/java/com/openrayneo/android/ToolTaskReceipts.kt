@@ -44,15 +44,24 @@ internal class ToolTaskReceipts(
         val createdAt: Long,
         val updatedAt: Long,
         val delivery: TaskReceiptBook.Delivery = TaskReceiptBook.Delivery.PENDING,
-        val verification: TaskReceiptBook.Verification = TaskReceiptBook.Verification.NOT_CHECKED
+        val verification: TaskReceiptBook.Verification = TaskReceiptBook.Verification.NOT_CHECKED,
+        /** When this row leaves the receipt list ([TaskReceiptBook.RETENTION_MS] after it ended). */
+        val expiresAt: Long = 0L,
+        /** Fixed wording for [expiresAt], or empty when the row has no end to state. */
+        val retention: String = ""
     ) {
         val needsAttention: Boolean get() = verification == TaskReceiptBook.Verification.UNKNOWN ||
             verification == TaskReceiptBook.Verification.FAILED || delivery == TaskReceiptBook.Delivery.FAILED
 
-        /** Fixed guidance per screen word: never a copied server message. */
+        /**
+         * Fixed guidance per screen word: never a copied server message.
+         *
+         * The two words that tell the user to re-read the device are the ones no in-app action
+         * retires, so each of them also states when the row will be gone.
+         */
         val detail: String get() = when (screen) {
             TaskReceiptBook.Screen.OUTCOME_UNKNOWN ->
-                "이미 실행된 변경이 있을 수 있습니다 · 재조회하세요 · 자동으로 다시 실행하지 않습니다"
+                join("이미 실행된 변경이 있을 수 있습니다 · 재조회하세요 · 자동으로 다시 실행하지 않습니다", retention)
             TaskReceiptBook.Screen.CANCELED -> "실행하지 않았습니다"
             TaskReceiptBook.Screen.APPROVAL_REQUIRED -> "승인을 기다리고 있습니다"
             TaskReceiptBook.Screen.FAILED -> "실패했습니다 · 기기 상태를 다시 확인하세요"
@@ -60,10 +69,12 @@ internal class ToolTaskReceipts(
             // A call can succeed and still never reach the device (a refused notification).
             else -> when {
                 delivery == TaskReceiptBook.Delivery.FAILED -> "기기로 전송되지 않았습니다"
-                verification == TaskReceiptBook.Verification.UNKNOWN -> "효과가 확인되지 않았습니다 · 재조회하세요 · 자동으로 다시 실행하지 않습니다"
+                verification == TaskReceiptBook.Verification.UNKNOWN ->
+                    join("효과가 확인되지 않았습니다 · 재조회하세요 · 자동으로 다시 실행하지 않습니다", retention)
                 else -> ""
             }
         }
+        private fun join(line: String, extra: String) = if (extra.isBlank()) line else "$line · $extra"
 
         /** The state word the existing HTTP task API has always used, kept for its callers. */
         val state: String get() = when (screen) {
@@ -193,15 +204,21 @@ internal class ToolTaskReceipts(
     fun rows(limit: Int = 12): List<Row> =
         book.receipts().sortedByDescending { it.createdAt }.take(limit).map { row(it) }
 
-    private fun row(receipt: TaskReceiptBook.Receipt) = Row(
-        id = receipt.taskId,
-        name = receipt.contextId.substringAfter(':', receipt.contextId),
-        screen = book.screen(receipt),
-        createdAt = receipt.createdAt,
-        updatedAt = receipt.updatedAt,
-        delivery = receipt.delivery,
-        verification = receipt.verification
-    )
+    private fun row(receipt: TaskReceiptBook.Receipt): Row {
+        val now = clock()
+        val expiresAt = TaskReceiptBook.expiresAt(receipt)
+        return Row(
+            id = receipt.taskId,
+            name = receipt.contextId.substringAfter(':', receipt.contextId),
+            screen = book.screen(receipt),
+            createdAt = receipt.createdAt,
+            updatedAt = receipt.updatedAt,
+            delivery = receipt.delivery,
+            verification = receipt.verification,
+            expiresAt = expiresAt,
+            retention = TaskReceiptBook.retentionLine(expiresAt, now)
+        )
+    }
 
     companion object {
         private const val EXECUTOR = "phone-tools"

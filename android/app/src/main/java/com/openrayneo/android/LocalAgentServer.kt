@@ -318,11 +318,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 check(allowed()) { "업무 요청 취소" }
                 val cleanArgs = JSONObject(args.toString())
                 val authorized = cleanArgs.remove(SelectedToolApproval.INTERNAL_KEY) == true
-                // GPS is a built-in read, not an external-code approval. A proposal
-                // without current location intent is rejected before a task/card exists.
-                check(SelectedToolApproval.canSubmitSelected(name, authorized)) {
-                    "현재 요청에 위치 조회가 필요하다고 확인되지 않았습니다. 위치를 조회하지 않았습니다."
-                }
+                // Missing current-position intent is not an external-code review task.
+                if (!SelectedToolApproval.canSubmitSelected(name, authorized)) throw SelectedLocationIntentMissing()
                 taskId = submitTool(name, cleanArgs, allowed, completion,
                     ToolTaskReceipts.Channel.SELECTED_MODEL, explicitlyAuthorized = authorized).getString("id")
             } catch (error: Exception) { completion(Result.failure(error)) }

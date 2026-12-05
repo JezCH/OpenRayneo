@@ -183,6 +183,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         if (!visible) stopOfflineTracking()
         bridge?.setHostVisible(visible)
     }
+    // Android onPause does not imply invisibility (e.g. multi-window or a
+    // permission dialog). Keep the protocol's resumed flag independent.
+    private var uiVisible = false
+    fun setUiVisible(visible: Boolean) {
+        uiVisible = visible
+        if (visible) refresh()
+    }
     var state by mutableStateOf(CompanionState())
         private set
 
@@ -752,7 +759,11 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             main.post { result.fold({ notice = "회의 오디오를 선택한 위치로 내보냈습니다" }, { error = it.message ?: "내보내기 실패" }) }
         }
     }
-    private val observer: () -> Unit = { refresh() }
+    // Service state remains authoritative while playback captions run. Avoid
+    // rebuilding the entire phone UI snapshot for every hidden subtitle update.
+    private val observer: () -> Unit = {
+        if (uiVisible || bridge?.mediaCaptionState?.busy != true) refresh()
+    }
     private val connection =
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {

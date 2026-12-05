@@ -498,15 +498,11 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                 if (battery != null) {
                     LinearProgressIndicator(progress = { battery / 100f }, modifier = Modifier.fillMaxWidth())
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text("통신 및 기기 응답", style = MaterialTheme.typography.labelLarge)
-                Note(when {
-                    !s.available -> "서비스 상태 확인 대기"
-                    linked -> "BLE·SPP 연결 · " + s.deviceSettings.readback.label
-                    else -> s.glasses.link.detail
-                })
-                if (linked) Note("표시 세션: " + s.glasses.displayDescription)
+                // Keep the actual device readback boundary next to the battery;
+                // transport diagnostics are secondary to the connection action.
                 if (linked) Note("안경 표시·음성 수신 미확인")
+                else if (s.available && s.glasses.link.detail.isNotBlank() && s.glasses.link.detail != connection.label)
+                    Note(s.glasses.link.detail)
                 ToolButton(onClick = { if (managing) open("display-controls") else connect() },
                     modifier = Modifier.fillMaxWidth()) { Text(if (managing) "연결 관리" else "안경 연결") }
                 if (!linked || s.glasses.link.lastFailure != null) {
@@ -515,6 +511,8 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                     }
                 }
                 if (s.available) s.glasses.link.lastFailure?.let { Note("최근 연결 문제: $it") }
+                if (linked) UiDetails("통신 및 기기 응답",
+                    "BLE·SPP 연결 · " + s.deviceSettings.readback.label + "\n표시 세션: " + s.glasses.displayDescription)
                 if (managing) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     ConnectionReleaseControls(model)
@@ -530,10 +528,12 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
             ))
         }
         item {
-            ToolDestinationGroup("고급 및 문제 해결", listOf(
-                ToolDestination("연결 문제 해결", "테스트 알림 · 연결 로그", Icons.Outlined.Tune, capabilities = "테스트 알림 · 연결 로그") { open("diagnostics") },
-                ToolDestination("한글 표시 검사", "내장 폰트 · 글리프 확인", Icons.Outlined.Visibility) { open("korean-glyphs") },
-            ))
+            ToolDestinationGroup("고급 및 문제 해결", buildList {
+                // Recovery is already exposed above when disconnected or failed.
+                if (linked && s.glasses.link.lastFailure == null)
+                    add(ToolDestination("연결 문제 해결", "테스트 알림 · 연결 로그", Icons.Outlined.Tune, capabilities = "테스트 알림 · 연결 로그") { open("diagnostics") })
+                add(ToolDestination("한글 표시 검사", "내장 폰트 · 글리프 확인", Icons.Outlined.Visibility) { open("korean-glyphs") })
+            })
         }
         if (!managing) item { ContentCard {
             Text("다른 앱과 연결 전환", style = MaterialTheme.typography.titleMedium)

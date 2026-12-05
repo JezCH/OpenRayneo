@@ -18,6 +18,10 @@ package com.openrayneo.android
  * moves the execution axis as a call runs, and the Agent outbox records a task it handed over.
  * Both reconcile what a restart left behind; the book itself still knows nothing about tools,
  * arguments or people.
+ *
+ * A receipt is kept for [RETENTION_MS] whatever state it reached — a finished one from the moment
+ * it finished, an unfinished one from the moment it last moved — so the window is a promise about
+ * the receipt and not about its outcome. After it, the same request ID is a new request.
  */
 internal class TaskReceiptBook(
     private val store: DurableTextStore = DurableTextStore.None,
@@ -114,7 +118,8 @@ internal class TaskReceiptBook(
             if (approval != null && approval.expiresAt <= now)
                 return Admission.Rejected("approval-expired", "승인이 만료되었습니다 · 다시 승인을 받아야 합니다")
             // A full book must not become a wedge: finished work is forgotten first, oldest first.
-            // A live or unknown outcome is never dropped to make room.
+            // A live or unknown outcome is never dropped to make room — time, not room-making, is
+            // what retires one ([RETENTION_MS], see [prune]).
             // Eviction and admission must commit together. If the write fails, keep every
             // previously recorded request so a retry cannot become a second effect.
             val beforeEviction = if (receipts.size >= TaskReceiptCodec.MAX_RECEIPTS)
@@ -276,10 +281,21 @@ internal class TaskReceiptBook(
         droppable.take(excess).forEach { receipts.remove(it.taskId) }
     }
 
+    /**
+     * Drops every receipt older than the window the book promises to keep, whatever its state.
+     *
+     * A finished receipt is kept for [RETENTION_MS] after it finished. A receipt that never
+     * finished is kept for the same window after it last moved: a task that has not moved for the
+     * whole window is not live, so its unknown outcome stops being something the user could still
+     * act on — and holding it forever had two costs. An all-day run of lost claims left unresolved
+     * receipts that no room-making or pruning path could ever clear, so the counted cap filled with
+     * receipts nobody could resolve and [open] refused every new call for good; and the screen kept
+     * showing the same "대기·재확인" row with no action that would retire it. The window is
+     * therefore a promise about the receipt, not about its outcome: after it, the same request ID
+     * is a new request.
+     */
     private fun prune(now: Long) {
-        val stale = receipts.values.filter {
-            it.execution.terminal && (it.finishedAt ?: it.updatedAt) <= now - RETAIN_MS
-        }
+        val stale = receipts.values.filter { expiresAt(it) <= now }
         if (stale.isEmpty()) return
         val beforePrune = LinkedHashMap(receipts)
         stale.forEach { receipts.remove(it.taskId) }
@@ -319,8 +335,32 @@ internal class TaskReceiptBook(
     private fun validFingerprint(value: String) = value.length in 16..128 && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
 
     companion object {
-        private const val RETAIN_MS = 30L * 24 * 60 * 60 * 1_000
+        /** How long any receipt is kept: the interval the receipt list states on screen. */
+        const val RETENTION_MS = 30L * 24 * 60 * 60 * 1_000
+        private const val DAY_MS = 24L * 60 * 60 * 1_000
         private const val ID_CHARS = "._:@-"
+
+        /**
+         * When this receipt stops being kept: [RETENTION_MS] after it finished, or after the last
+         * change of one that never finished.
+         */
+        fun expiresAt(receipt: Receipt): Long = (receipt.finishedAt ?: receipt.updatedAt) + RETENTION_MS
+
+        /** Whole days left before [expiresAt], never negative; 0 means it goes on the next prune. */
+        fun daysLeft(expiresAt: Long, now: Long): Int =
+            if (expiresAt <= 0L) 0 else ((expiresAt - now + DAY_MS - 1) / DAY_MS).coerceAtLeast(0L).toInt()
+
+        /**
+         * What the receipt list says about when this row will be gone, or empty when there is no
+         * end to state. Fixed wording: it is the app's promise, not a server message.
+         */
+        fun retentionLine(expiresAt: Long, now: Long): String = when {
+            expiresAt <= 0L -> ""
+            else -> when (val days = daysLeft(expiresAt, now)) {
+                0 -> "오늘 기록에서 정리됩니다"
+                else -> "${days}일 뒤 기록에서 정리됩니다"
+            }
+        }
 
         /**
          * Opaque request fingerprint for [open]. The arguments themselves never reach a receipt;
