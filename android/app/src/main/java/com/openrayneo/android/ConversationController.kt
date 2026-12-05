@@ -577,7 +577,9 @@ internal class ConversationController(private val context: Context, private val 
         if (state.source == ConversationSource.ALWAYS_ON && !liveBackfill && !replaying && rounds.isNotEmpty()) return
         val input = pendingAgent.toList(); val token = generation; val source = state.source; val contextGeneration = agentContextGeneration
         val payload = modePolicy.input(source, input, repository.people, previous, previousReply).put("recordId", record?.id).put("recordRevision", record?.revision)
-        val voice = VoiceRequest(input.joinToString(" ") { it.text }, modePolicy.agentPrompt + "\n" + payload, source, input.lastOrNull()?.roundId,
+        val questionText = if (source == ConversationSource.NATIVE) NativeSpeechEndpoint.questionText(input, record?.id)
+            else input.joinToString(" ") { it.text }
+        val voice = VoiceRequest(questionText, modePolicy.agentPrompt + "\n" + payload, source, input.lastOrNull()?.roundId,
             true, record?.id, record?.revision ?: 1, input.any { it.processingMode == "backfill" },
             payload, input.maxOf { it.timelineEndAt.takeIf { time -> time > 0L } ?: it.receivedAt }, input.map { it.id })
         dispatching = true; val ids = input.map { it.id }.toSet(); pendingAgent.removeAll { it.id in ids }
@@ -587,7 +589,7 @@ internal class ConversationController(private val context: Context, private val 
                 if (token != generation || contextGeneration != agentContextGeneration) return@post
                 dispatching = false
                 if (accepted == true) {
-                    if (voice.retainInAgentContext) { previous = input.map { it.text }; publish(state.copy(status = "소스 채널별로 로컬 Agent에 전달함")) }
+                    if (voice.retainInAgentContext) { previous = if (source == ConversationSource.NATIVE) listOf(questionText) else input.map { it.text }; publish(state.copy(status = "소스 채널별로 로컬 Agent에 전달함")) }
                     drainAgent()
                 }
                 else if (accepted == false) { pendingAgent.addAll(0, input); worker.postDelayed({ drainAgent() }, 1_000) }
