@@ -28,7 +28,9 @@ internal object SelectedToolApproval {
         if (Regex("^" + target + "(?:를|을)?(?:" + action + ")?$").matches(text) ||
             Regex("^(?:please)?(?:get|show|check|find|tellme)(?:my|current)?(?:gpsfix|gpslocation|gpscoordinates|currentlocation|mylocation|mycoordinates)$").matches(text) ||
             text in setOf("whereami", "지금어디", "내가어디", "여기가어디", "여기어디", "내가있는곳") ||
-            Regex("^(?:지금어디|내가어디|여기가어디|여기어디)(?:야|인지|에있어|에있는지)?(?:" + action + ")?$").matches(text)) return true
+            Regex("^(?:whatis|whats|whereis)(?:mycurrentlocation|mycurrentposition|mylocation|myposition|mygpslocation|mygpscoordinates)$").matches(text) ||
+            Regex("^whereami(?:rightnow|currently|now)$").matches(text) ||
+            Regex("^(?:지금|현재)?(?:내가|나는|난|여기가|여기)?어디(?:야|인지|에있어|에있는지|에있는거야|에있니|있는지)?(?:" + action + ")?$").matches(text)) return true
         if (listOf("기준", "에서", "까지", "인근의", "근처의").any { text.contains(it) }) return false
         val generic = "(?:약국|편의점|병원|식당|음식점|카페|주유소|화장실|주차장|버스정류장|지하철역|은행|마트)"
         val find = "(?:을|를|이|가)?(?:찾아줘|찾아봐|찾아주세요|검색해줘|알려줘|보여줘|어디야|어디있어)?"
