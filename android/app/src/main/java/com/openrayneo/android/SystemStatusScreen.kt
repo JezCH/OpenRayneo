@@ -273,6 +273,9 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
     appendLine("Phone-side observations only; physical HUD results require user observation.")
     val update = model.updateCheck
     appendLine("[Current permissions and update]")
+    val app = model.getApplication<android.app.Application>()
+    fun permitted(permission: String) = app.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    appendLine("microphone=${permitted(android.Manifest.permission.RECORD_AUDIO)} preciseLocation=${permitted(android.Manifest.permission.ACCESS_FINE_LOCATION)} coarseLocation=${permitted(android.Manifest.permission.ACCESS_COARSE_LOCATION)} installPackages=${app.packageManager.canRequestPackageInstalls()}")
     appendLine("bluetooth=${model.bluetoothAllowed} notificationAccess=${model.notificationAllowed} backgroundNotifications=${model.backgroundNotifications} shizuku=${ShizukuPlayback.status().name}")
     appendLine("updateSupported=${AppUpdate.supported} checking=${update.checking} candidate=${update.candidate?.code ?: "none"} downloading=${update.downloading} bytes=${update.downloadProgress}/${update.downloadTotal} installStage=${AppUpdateInstall.stage} checkError=${update.error.isNotBlank()}")
     val ai = when (AiModelSelection.selected(model.config)) {
@@ -292,6 +295,8 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
         val init = s.deviceSettings.initialization
         val firmware = init.firmwareVersion?.takeIf { it.matches(Regex("[0-9]{1,4}(\\.[0-9]{1,4}){1,4}")) }
         appendLine("[Current device and session]")
+        val scope = runCatching { model.service().connection.diagnosticScope }.getOrNull()
+        appendLine("transportScope=${scope ?: "unavailable"}")
         appendLine("link=${g.link.phase} reconnectWaiting=${g.link.reconnectWaiting} disconnecting=${g.disconnecting} failurePresent=${g.link.lastFailure != null} readback=${s.deviceSettings.readback}")
         appendLine("firmware=${firmware ?: "unknown"} battery=${s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 } ?: "unknown"} clockSent=${init.clockSent} recorder=${init.recorder}")
         appendLine("hudOwnership=${g.ownership} pageMode=${g.session?.mode} pagePhase=${g.session?.phase} paused=${g.session?.nativePaused} writeMatches=${g.session?.let { it.writtenContent == it.content }} hudError=${g.error != null} nativeNavigation=${g.intent == DisplayIntent.NativeNavigation}")
@@ -299,6 +304,9 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
         val media = s.mediaCaption
         appendLine("mediaPhase=${media.phase} backend=${media.options.backend} scope=${media.options.scope} language=${media.options.language} translate=${media.options.translateToKorean} model=${media.options.koreanModel} twoPass=${media.options.twoPass} samples=${media.samples} dropped=${media.dropped} firstPcmMs=${media.firstPcmMs} nonzero=${media.heardNonzero} finalCount=${s.mediaFinalCount}")
         appendLine("navigationEnabled=${g.navigation.enabled} notificationsConnected=${s.notificationConnected} notificationPhase=${s.notificationReadPhase} sources=${s.navigationEntries.size} switchPending=${s.navigationSwitchPending} routeCanPrepare=${s.nativeRouteCanPrepare} nativeStartCanRun=${s.nativeStartTestCanRun} nativeStartPending=${s.nativeStartTestPending} presetHandoff=${s.nativePresetHandoffEnabled} presetPending=${s.nativePresetPending} presetCanSync=${s.nativePresetCanSync}")
+        s.navigationEvidence.forEach { e ->
+            appendLine("navigationSource=${if (e.packageName == NavigationFeed.PACKAGE) "naver" else "other"} observed=${e.observed} recognized=${e.recognized} unrecognized=${e.unrecognized} walkSteps=${e.walkSteps} nowBarSteps=${e.nowBarSteps} nowBarProgress=${e.nowBarProgress}")
+        }
         appendLine("recording=${s.conversation.running} source=${s.conversation.source} mode=${s.conversation.mode} modelReady=${s.conversation.modelReady} recordError=${s.conversation.error != null} resumePending=${s.alwaysOnResumePending}")
         appendLine("phoneAiRunning=${s.phoneRunning} voiceAiPending=${s.voiceAiPending} computerConnected=${s.computerConnected} approvals=${s.aiApprovalCount} activeTasks=${s.aiActiveToolCount} attentionTasks=${s.aiAttentionCount}")
         appendLine("activeLinkTrial=${s.activeLinkTrial ?: "none"} rawLogCount=${s.logs.size} uiErrorPresent=${model.error != null}")

@@ -297,7 +297,7 @@ internal fun SettingsScreen(
             SettingsRow("홈 화면 및 콘텐츠", "위젯, 할 일, 일정 및 날씨", Icons.Outlined.Dashboard) { open("content") }
             SettingsRow("프롬프터 원고함", "", Icons.Outlined.Description) { open("teleprompter") }
 
-            SettingsRow("기기 및 진단", "연결 로그, 테스트 알림 및 오디오 복구", Icons.Outlined.Tune) { open("diagnostics") }
+            SettingsRow("기기 및 진단", "통합 복사, 연결 문제 해결 및 복구", Icons.Outlined.Tune) { open("diagnostics") }
         }
         SectionLabel("휴대폰 권한")
         SettingsGroup {
@@ -504,8 +504,7 @@ internal fun ConfigurationScreen(model: AppModel, mobile: Boolean, importConfig:
 }
 
 @Composable
-internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
-    val context = LocalContext.current
+internal fun DiagnosticsScreen(model: AppModel, actions: UiActions, phoneInput: String? = null) {
     val s = model.state
     var bleOnly by rememberSaveable { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
@@ -522,7 +521,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
     ) {
         OpticalPanel {
             Text("문제 진단", style = MaterialTheme.typography.titleMedium)
-            UnifiedDiagnosticCopyButton(model)
+            UnifiedDiagnosticCopyButton(model, phoneInput)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("현재 연결 상태", style = MaterialTheme.typography.titleMedium)
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.titleMedium)
