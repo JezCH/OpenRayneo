@@ -22,6 +22,8 @@ internal class NativeLiveNavigation(
         val naverWalkNotificationKey: String? get() = null
         /** Latest real observation for this route; null if not available. */
         fun observation(): Observation?
+        /** A fresh, explicit loss status, never an expired route snapshot. */
+        fun weakLocationStatus(now: Long): NativePhoneGuidance.Snapshot? = null
         /** Terminal source failure after real observations, not a guess from missing GPS. */
         val failureReason: String? get() = null
         fun close()
@@ -35,7 +37,18 @@ internal class NativeLiveNavigation(
             now >= mapObservedAtMs && now - mapObservedAtMs < NativePhoneGuidance.VALID_FOR_MS
     }
     class Write(val packet: ByteArray, val observedAtMs: Long,
-                val raster: NativeRasterTransfer.Write? = null)
+                val raster: NativeRasterTransfer.Write? = null, val weakLocation: Boolean = false) {
+        @Volatile var retiredForLocation = false
+    }
+    companion object {
+        // Phone-side recovery policy, not a firmware TTL. Bound the wait and
+        // retain the accepted route, never its expired directions or pixels.
+        const val LOCATION_RECOVERY_MS = 60_000L
+        const val WEAK_STATUS_INTERVAL_MS = 2_000L
+    }
+    @Volatile var locationRecoveryPending = false
+        private set
+    private var lastWeakStatusAt = -1L
     private var lastGuidance = -1L
     private var lastMapAt = -1L
     private var lastView = -1L
@@ -57,6 +70,16 @@ internal class NativeLiveNavigation(
         if (lastFreshAt < 0) lastFreshAt = now
         val observation = route.observation()?.takeIf { it.guidance.freshAt(now) }
         if (observation != null) lastFreshAt = maxOf(lastFreshAt, observation.guidance.observedAtMs)
+        // Only a route already registered by real guidance may send a status
+        // packet. The producer independently distinguishes missing GPS from
+        // a route match or render that is still being computed.
+        val weak = if (observation == null && guidanceWriteCompleted) route.weakLocationStatus(now) else null
+        if (weak != null) locationRecoveryPending = true
+        else if (locationRecoveryPending && observation != null && observation.guidance.observedAtMs > lastGuidance) {
+            locationRecoveryPending = false
+            lastWeakStatusAt = -1L
+            preferRaster = false // restore fresh guidance before refreshing the map
+        }
         if (inFlight != null) {
             if (now >= deadline) failure = "순정 내비 전송 시간 초과"
             return null
@@ -64,7 +87,11 @@ internal class NativeLiveNavigation(
         // Preserve a confirmed source termination instead of misreporting it
         // as missing updates. Do not start a replacement while a write is pending.
         route.failureReason?.let { failure = it; return null }
-        if (now - lastFreshAt >= 10_000L) { failure = "실시간 경로 갱신 중단"; return null }
+        val missingLimit = if (locationRecoveryPending) LOCATION_RECOVERY_MS else 10_000L
+        if (now - lastFreshAt >= missingLimit) {
+            failure = if (locationRecoveryPending) "GPS 위치 복구 시간 초과" else "실시간 경로 갱신 중단"
+            return null
+        }
         if (session.rasterState == NativeRasterTransfer.State.FAILED) {
             failure = "순정 지도 전송 거부 또는 시간 초과"
             return null
@@ -85,6 +112,20 @@ internal class NativeLiveNavigation(
             }
             // The previous partial frame is retired, not replayed. Guidance
             // can continue and a fresh PNG uses the next frame sequence.
+        }
+        if (locationRecoveryPending) {
+            // Do not send a prior route observation, old map pixels, fake
+            // distances or an arrival while waiting for a newly matched fix.
+            if (weak != null && weak.observedAtMs > lastGuidance &&
+                (lastWeakStatusAt < 0 || now - lastWeakStatusAt >= WEAK_STATUS_INTERVAL_MS)) {
+                val packet = session.guidanceFrame(sequence, route.generation, route.token, weak, now)
+                lastGuidance = weak.observedAtMs
+                lastWeakStatusAt = now
+                return Write(packet, weak.observedAtMs, weakLocation = true).also {
+                    inFlight = it; deadline = now + 5_000L
+                }
+            }
+            return null
         }
         if (observation == null) return null
         val guidance = observation.guidance
@@ -125,20 +166,32 @@ internal class NativeLiveNavigation(
     }
     /** Check immediately before the actual SPP socket submission. Never
      * refresh a queued packet's TTL or send a previous route after close. */
-    fun canWrite(write: Write, now: Long): Boolean =
-        !closed && failure == null && inFlight === write && write.observedAtMs >= 0L &&
-            now >= write.observedAtMs && now - write.observedAtMs < NativePhoneGuidance.VALID_FOR_MS
+    fun canWrite(write: Write, now: Long): Boolean {
+        if (closed || failure != null || inFlight !== write || write.observedAtMs < 0L) return false
+        // An already in-flight socket write cannot be recalled, but an unsent
+        // queued guidance/map fragment must not cross a location-loss boundary.
+        if (write.raster?.statusQuery != true && write.weakLocation != locationRecoveryPending) {
+            write.retiredForLocation = true
+            return false
+        }
+        return now >= write.observedAtMs && now - write.observedAtMs < NativePhoneGuidance.VALID_FOR_MS
+    }
 
     fun written(write: Write, success: Boolean, now: Long, notSubmitted: Boolean = false) {
         if (closed || inFlight !== write) return
         inFlight = null
-        if (!success && notSubmitted && write.raster != null &&
-            now - write.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS &&
-            session.discardUnsentRasterFragment(write.raster)) return
+        if (!success && notSubmitted && (write.retiredForLocation ||
+            now - write.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS)) {
+            if (write.raster == null) {
+                arrivalSent = false // no arrival was actually submitted
+                return
+            }
+            if (session.discardUnsentRasterFragment(write.raster)) return
+        }
         write.raster?.let { session.rasterWritten(it, success, now) }
         // A raster view/PNG write is display traffic, not the route registration a guidance
         // frame performs; only the latter counts as guidance evidence (A07).
-        if (success && write.raster == null) guidanceWriteCompleted = true
+        if (success && write.raster == null && !write.weakLocation) guidanceWriteCompleted = true
         if (!success) failure = "순정 내비 전송 실패"
     }
     val arrived get() = arrivalSent && inFlight == null && failure == null
