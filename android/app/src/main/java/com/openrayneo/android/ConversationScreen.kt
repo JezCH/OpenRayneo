@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
@@ -431,6 +432,7 @@ private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record:
                 Text(name, style = MaterialTheme.typography.titleSmall)
                 Text(time, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (action != null) Icon(Icons.Outlined.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
             }
             if (segment.mixed) OpticalStateLine("겹침 또는 혼합", OpticalStatusTone.ACTION)
             if (!segment.stable) OpticalStateLine("잠정", OpticalStatusTone.WAITING)

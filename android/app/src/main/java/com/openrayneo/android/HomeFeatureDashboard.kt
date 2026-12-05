@@ -42,8 +42,8 @@ private fun FeatureStateRow(title: String, status: FeatureStatusPolicy.Status, a
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (checked != null && change != null) {
             OpticalSwitchRow(checked = checked, enabled = enabled, onCheckedChange = change) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                // The switch semantics already express the permission value.
+                Text("$title 허용", style = MaterialTheme.typography.titleSmall)
+                // A switch is permission, not proof that a session is running.
             }
         } else {
             Text(title, style = MaterialTheme.typography.titleSmall,

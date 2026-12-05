@@ -926,7 +926,7 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
         }
         if (verificationExpanded || model.kakaoProviderCheckBusy) {
             Note("도보 요청 1회 · API 쿼터 소모")
-                UiDetails("검증 범위", "안경이나 GPS 없이 카카오 공식 예제 좌표로 실제 도보 API 1회 호출 및 PNG 생성을 확인합니다. API 쿼터가 소모됩니다.")
+            UiDetails("검증 범위", "안경이나 GPS 없이 카카오 공식 예제 좌표로 실제 도보 API 1회 호출 및 PNG 생성을 확인합니다. API 쿼터가 소모됩니다.")
             ToolOutlinedButton(onClick = model::checkKakaoProvider,
                 enabled = unchanged && saved?.configured == true && !model.kakaoProviderCheckBusy && !s.nativeStartTestPending,
                 modifier = Modifier.fillMaxWidth()) { Text("카카오 API 독립 검증") }
@@ -1018,7 +1018,7 @@ private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
         }
         if (verificationExpanded || model.tmapProviderCheckBusy) {
             Note("장소 검색·도보 요청 각 1회 · API 쿼터 소모")
-                UiDetails("검증 범위", "안경이나 GPS 없이 공개 장소 검색 1회, 공식 예제 도보 경로 1회 및 PNG 생성을 각각 확인합니다. API 쿼터가 소모됩니다.")
+            UiDetails("검증 범위", "안경이나 GPS 없이 공개 장소 검색 1회, 공식 예제 도보 경로 1회 및 PNG 생성을 각각 확인합니다. API 쿼터가 소모됩니다.")
             ToolOutlinedButton(onClick = model::checkTmapProvider,
                 enabled = unchanged && saved?.key?.let(TmapWalkingRoute::validKey) == true && !model.tmapProviderCheckBusy && !s.nativeStartTestPending,
                 modifier = Modifier.fillMaxWidth()) { Text("TMAP API 독립 검증") }
