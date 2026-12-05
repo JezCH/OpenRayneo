@@ -82,6 +82,10 @@ internal class ConversationController(private val context: Context, private val 
     // Worker-owned. Retry the final metadata snapshot once, not each queued segment.
     private var metadataFailed = false
     @Volatile private var initializedGeneration = -1
+    // Main-thread opening ticket: record initialization is asynchronous, while
+    // another genuine wake may arrive before capture has been started.
+    private var nativeOpeningGeneration = -1
+    private var nativeOpeningWake: String? = null
     @Volatile private var replaying = false
     @Volatile private var liveBackfill = false
     @Volatile private var samples = 0L // Frames per channel, never interleaved short count.
@@ -241,6 +245,8 @@ internal class ConversationController(private val context: Context, private val 
         }
         transcriptOnly = only; transcriptInterrupted = false
         val token = ++generation
+        nativeOpeningGeneration = if (source == ConversationSource.NATIVE) token else -1
+        nativeOpeningWake = if (source == ConversationSource.NATIVE) wakeId else null
         gating = source == ConversationSource.ALWAYS_ON && cfg.optString("glassesVoiceGate", "true") != "false"
         writer.post { gate.reset() }
         publish(state.copy(activeRecord = null, running = true, stopping = false, reprocessing = false, liveTranscriptOnly = only, mode = mode, source = source, segments = emptyList(), error = null,
@@ -264,9 +270,26 @@ internal class ConversationController(private val context: Context, private val 
             if (!persisted) return@post
             main.post { if (!disposed && token == generation && state.running && !closing) {
                 if (only && deferredProcessing) fail(resourcePauseReason?.let { "기기 보호로 전사 시작 불가: $it" } ?: "기기 내장 전사를 시작할 수 없습니다", token)
-                else try { capture(source, true) } catch (error: Exception) { fail(error.message ?: "음성 수신 시작 실패", token) }
+                else try {
+                    if (source == ConversationSource.NATIVE) {
+                        val latestWake = nativeOpeningWake
+                        nativeOpeningGeneration = -1; nativeOpeningWake = null
+                        // Initialization is now complete. Queue the normal round
+                        // barrier before enabling the decoder/transport, so its
+                        // first PCM cannot overtake the latest wake's round ID.
+                        if (latestWake != wakeId) nextRound(latestWake)
+                    }
+                    capture(source, true)
+                } catch (error: Exception) { fail(error.message ?: "음성 수신 시작 실패", token) }
             } }
         }
+    }
+    /** Main-thread only, before the initial physical capture callback. */
+    fun retargetOpeningNativeWake(wake: String): Boolean {
+        if (disposed || closing || !state.running || state.source != ConversationSource.NATIVE ||
+            nativeOpeningGeneration != generation) return false
+        nativeOpeningWake = wake
+        return true
     }
     private fun prepareChannels(channels: Int, recovering: Boolean = false) {
         enrollmentChannel = if (config.optInt("audioChannel", 1) == 2 && channels == 2) 2 else 1

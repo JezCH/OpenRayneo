@@ -3131,6 +3131,13 @@ internal class BridgeService : Service() {
                 refuseWake(wake, "realtime-hint")
                 nativeWakeStatus = "안경 호출 감지 · 실시간 힌트와 동시 사용 불가"; notifyUI(); return
             }
+            // running is published before the record setup and capture callback.
+            // A second wake during that opening must not start the decoder early
+            // (accept() drops pre-initialization PCM) or restart it twice.
+            if (voiceTransport.source == null && wake != null && conversations.retargetOpeningNativeWake(wake)) {
+                deferWake(NativeWakeOwnership.DEFAULT_DEFER_LIMIT_MS, wake, "capture-opening")
+                nativeWakeStatus = "음성 기록 준비 중 · 최신 안경 호출로 시작"; notifyUI(); return
+            }
             // The running capture continues under the newest wake generation only.
             if (!wakeOwnership.capture(wake, now)) { nativeWakeStatus = "안경 호출 세대가 바뀌어 이어가지 않음"; notifyUI(); return }
             conversations.nextRound(wake); agent.harness.cancel("route"); agent.harness.cancelPassiveHints(); voiceAudio.stop(); voiceAudio.start(1); voiceTransport.start(ConversationSource.NATIVE)
