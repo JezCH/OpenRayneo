@@ -63,20 +63,26 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
       LazyColumn(state = listState, modifier = Modifier.weight(1f),
           contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { OpticalPanel {
-            Text("현재 호출 상태", style = MaterialTheme.typography.titleMedium)
-            Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
-            Note(when {
+            val connection = deviceConnectionStatus(s)
+            val wakeLabel = when {
                 !s.available -> "서비스 상태 미확인"
                 s.wakeActive -> "독립 한국어 호출 대기 중"
                 s.wakePending -> "독립 호출 질문 응답 대기 중"
                 s.alwaysOnResumePending -> "기록 자동 재개 대기"
                 s.nativeWakeAvailable -> "안경 기본 호출 처리 중"
-                s.conversation.running && continuous -> "기록 중 · 호출 감지 상태는 아래에서 확인"
+                s.conversation.running && continuous -> "기록 중 · 호출 감지"
                 else -> "호출 대기 세션 없음"
+            }
+            OpticalStateLine(wakeLabel, when {
+                !s.available -> OpticalStatusTone.NEUTRAL
+                s.wakeActive || s.wakePending || s.alwaysOnResumePending -> OpticalStatusTone.WAITING
+                s.nativeWakeAvailable || (continuous && capturing) -> OpticalStatusTone.ACTIVE
+                else -> OpticalStatusTone.NEUTRAL
             })
-            Note("기본 호출 이벤트: " + if (s.available && linked && s.nativeWakeObserved) "현재 연결에서 수신 확인" else "미확인")
-            if (continuous && capturing) Note("최근 기록 중 호출: " + s.ambientWakeStatus)
-            if (!linked) Note("안경 연결이 필요합니다.")
+            Text(options.label, style = MaterialTheme.typography.titleLarge)
+            if (!linked || connection.phase == SystemStatusPolicy.Phase.ERROR)
+                Note(connection.label)
+            if (continuous && capturing) Note(s.ambientWakeStatus)
             if (!speechReady) ToolOutlinedButton(onClick = voiceSettings, modifier = Modifier.fillMaxWidth()) { Text("음성 인식 설정") }
             if (dirty) ToolOutlinedButton(onClick = {
                 showOptions = true
@@ -87,9 +93,9 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
         } }
         item { ContentCard {
             Text("안경 기본 호출", style = MaterialTheme.typography.titleMedium)
-            Note(if (model.config.optBoolean("nativeAutoAnswer")) "자동 응답 허용 · 호출 미확인"
-                else "앱 자동 응답 꺼짐")
-            Note("최근 기본 호출: " + s.nativeWakeStatus)
+            Note(if (!model.config.optBoolean("nativeAutoAnswer")) "앱 자동 응답 꺼짐"
+                else if (s.available && linked && s.nativeWakeObserved) "자동 응답 허용 · 이벤트 수신 확인"
+                else "자동 응답 허용 · 이벤트 미확인")
             ToolOutlinedButton(onClick = deviceSettings, modifier = Modifier.fillMaxWidth()) { Text("안경 마이크·기본 호출 설정") }
             if (!model.config.optBoolean("nativeAutoAnswer")) ToolOutlinedButton(onClick = { confirmNative = true },
                 enabled = model.recommendedEditable, modifier = Modifier.fillMaxWidth()) { Text("앱 기본 호출 자동 응답 켜기") }
@@ -105,10 +111,9 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
             }
             if (showOneShot || s.wakeActive || s.wakePending) {
             Note(if (s.wakeActive) "호출 대기 중" else if (s.wakePending) "질문 응답 대기 중" else s.wakeResult)
-            Note("한국어 호출 · 한 명령 처리 후 종료")
             if (s.wakeActive) Note(s.captionStatus)
-            Note("현재 호출어: " + options.label + " · " + options.listenSeconds + "초 대기 / 후속 질문 " + options.followupSeconds + "초")
-            Note("예: " + options.phrases.first() + ", 지금 몇 시야")
+            Note("${options.listenSeconds}초 대기 · 후속 질문 ${options.followupSeconds}초")
+            UiDetails("1회 호출 사용법", "한 명령 처리 후 종료. 예: " + options.phrases.first() + ", 지금 몇 시야")
 
             if (!s.wakeActive && !s.wakePending) {
                 TextButton(onClick = { showKeyword = !showKeyword }) {
