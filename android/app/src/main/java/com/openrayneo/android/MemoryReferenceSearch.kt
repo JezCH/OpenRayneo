@@ -41,6 +41,7 @@ internal object MemoryReferenceSearch {
                     segment.text, segment.personId, segment.stable, segment.mixed, segment.identityBasis, segment.timeBasis, row.transcriptIncomplete)
             } }
         val scope = MemoryTimeScope.resolve(query, System.currentTimeMillis())
+        require(scope != null || !MemoryTimeScope.hasLeadingDate(query)) { "날짜 범위를 확인할 수 없습니다. 한 날짜 또는 한 주·달과 검색어를 지정하세요" }
         return AutomaticMemoryPolicy.related(scope?.query ?: query, MemoryReferencePolicy.MAX_RESULTS,
             if (scope == null) sources else sources.filter { scope.contains(it.start, it.end) })
     }
