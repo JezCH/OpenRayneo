@@ -21,7 +21,7 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
-import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 @SuppressLint("MissingPermission") // Activity grants SCAN and CONNECT before invoking this controller.
 internal class RayneoConnection(private val context: Context, private val listener: Listener) {
@@ -39,13 +39,15 @@ internal class RayneoConnection(private val context: Context, private val listen
 
     private val adapter = context.getSystemService(BluetoothManager::class.java).adapter
     private val main = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = SppIoQueue()
     private var gatt: BluetoothGatt? = null
     @Volatile private var socket: BluetoothSocket? = null
     private var activeScan: ScanCallback? = null
     private var scanTimeout: Runnable? = null
     private var presenceScan: ScanCallback? = null
+    private val presence = PresenceWatchLedger()
     private var automaticConnection = false
+    private var platformAutoConnectWaiting = false
     private var ready = false
     // One in-place recovery per unstable interval; a stable data link earns a new recovery.
     private var sppRecoveryUsed = false
@@ -99,6 +101,8 @@ internal class RayneoConnection(private val context: Context, private val listen
     private data class SppRxSnapshot(val bytes: Long = 0, val frames: Long = 0, val acks: Long = 0, val pending: Int = 0, val lastRead: Long = -1)
     private class SppRxEvidence(val session: Int, val attempt: Int) {
         @Volatile var snapshot = SppRxSnapshot()
+        val maxAckQueueMs = AtomicLong(0)
+        val ackBatches = AtomicLong(0)
     }
     private var sppRxEvidence: SppRxEvidence? = null
     val diagnosticScope: String get() = "g=$generation spp=$sppAttempt auth=$authenticationHandled ready=$ready"
@@ -108,7 +112,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         val spp = sppRxEvidence?.takeIf { it.session == generation && it.attempt == sppAttempt }?.snapshot
         if (spp != null) {
             val age = if (spp.lastRead < 0L) -1L else android.os.SystemClock.elapsedRealtime() - spp.lastRead
-            evidence("link-decoder", "event=snapshot source=SPP bytes=${spp.bytes} frames=${spp.frames} acks=${spp.acks} pending=${spp.pending} lastReadAgeMs=$age")
+            evidence("link-decoder", "event=snapshot source=SPP bytes=${spp.bytes} frames=${spp.frames} acks=${spp.acks} pending=${spp.pending} lastReadAgeMs=$age ackQueueMaxMs=${sppRxEvidence?.maxAckQueueMs?.get() ?: 0} ackBatches=${sppRxEvidence?.ackBatches?.get() ?: 0}")
         } else evidence("link-decoder", "event=snapshot source=SPP reader=absent")
     }
 
@@ -176,11 +180,21 @@ internal class RayneoConnection(private val context: Context, private val listen
     /** A filtered, low-power presence watch for a previously authenticated device.
      * No connection attempt, bonding, scan timeout or public scan-state events while absent.
      * The service must remain running; a stopped scan cannot deliver a valid match.
+     *
+     *  The owner decides how long one registration is trusted ([PresenceWatchLedger]);
+     * [newStreak] `false` re-registers the same wait after a bounded window ended with no
+     * decision, so a scan whose callbacks stopped silently is replaced instead of waited on
+     * forever. Every attempt is counted, and nothing about a peer (address, advertisement
+     * payload, name) leaves this class.
      */
-    fun watchPresence(device: Device, found: (Device) -> Unit, failed: (String) -> Unit) {
+    fun watchPresence(device: Device, found: (Device) -> Unit, failed: (String) -> Unit, newStreak: Boolean = true) {
         check(adapter.isEnabled) { "블루투스 꺼짐" }
-        check(gatt == null && socket == null) { "기존 연결 정리 대기" }
+        if (gatt != null || socket != null) {
+            evidence("link-presence", "event=watch-blocked reason=previous-link watch=${presence.watch}")
+            throw IllegalStateException("기존 연결 정리 대기")
+        }
         stopScan()
+        if (newStreak) presence.begin()?.let { evidence("link-presence", "event=abandoned ${it.summary}") }
         val scanner = checkNotNull(adapter.bluetoothLeScanner)
         val classic = checkNotNull(device.classicAddress)
         val addressBytes = classic.split(':').map { it.toInt(16).toByte() }.toByteArray()
@@ -190,26 +204,26 @@ internal class RayneoConnection(private val context: Context, private val listen
             ScanFilter.Builder().setManufacturerData(0x5716, byteArrayOf(6) + addressBytes).build()
         )
         val callback = object : ScanCallback() {
-            // One observation per reason per watch, not one log per advertisement.
-            private val observed = mutableSetOf<String>()
-            private fun note(reason: String) {
-                if (observed.add(reason)) evidence("link-presence", "event=$reason")
-            }
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 main.post {
                     if (presenceScan !== this || activeScan !== this) return@post
-                    note("filtered-advertisement")
-                    if (!result.isConnectable) { note("not-connectable"); return@post }
+                    presence.advertisement(result.isConnectable)
+                    if (!result.isConnectable) return@post
                     val data = result.scanRecord?.getManufacturerSpecificData(0x5716)
                     val advertised = data?.takeIf { it.size >= 7 && it[0] == 6.toByte() }?.copyOfRange(1, 7)?.let(::addressString)
-                    if (advertised != null && !advertised.equals(classic, true)) { note("advertised-identity-mismatch"); return@post }
+                    if (advertised != null && !advertised.equals(classic, true)) {
+                        presence.reject(PresenceWatchLedger.Reject.IDENTITY_MISMATCH); return@post
+                    }
                     if (!result.device.address.equals(device.bluetooth.address, true) && !classic.equals(advertised, true)) {
-                        note("identity-unconfirmed"); return@post
+                        presence.reject(PresenceWatchLedger.Reject.IDENTITY_UNCONFIRMED); return@post
                     }
                     // Automatic recovery must never recreate a removed system bond.
                     val bonded = runCatching { adapter.getRemoteDevice(classic).bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
-                    if (!bonded) { note("bond-not-confirmed"); stopScan(); failed("기존 페어링을 확인해야 합니다"); return@post }
-                    note("matched-connectable-bonded")
+                    if (!bonded) {
+                        presence.reject(PresenceWatchLedger.Reject.BOND_NOT_CONFIRMED)
+                        stopScan(); failed("기존 페어링을 확인해야 합니다"); return@post
+                    }
+                    presence.match()
                     stopScan()
                     found(Device(device.name, result.device, classic))
                 }
@@ -217,7 +231,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             override fun onScanFailed(errorCode: Int) {
                 main.post {
                     if (presenceScan !== this) return@post
-                    evidence("link-presence", "event=scan-failed code=$errorCode")
+                    presence.scanFailed(errorCode)
                     stopScan(); failed("자동 감지 일시 중단: $errorCode")
                 }
             }
@@ -226,12 +240,20 @@ internal class RayneoConnection(private val context: Context, private val listen
         try {
             scanner.startScan(filters, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
                 .setReportDelay(0L).build(), callback)
-            evidence("link-presence", "event=scan-registered")
+            presence.arm(true)
+            // One registration per window; re-arming the same wait is counted but not logged,
+            // so a long absence leaves a bounded number of rows (see PresenceWatchLedger).
+            if (newStreak) evidence("link-presence", "event=watch-armed watch=${presence.watch} windows=${presence.windows} filters=${filters.size} mode=low-power")
         } catch (error: Exception) {
-            evidence("link-presence", "event=scan-registration-failed error=" + error.javaClass.simpleName)
+            presence.arm(false)
+            evidence("link-presence", "event=watch-arm-failed watch=${presence.watch} windows=${presence.windows}")
             stopScan(); throw error
         }
     }
+
+    /** Closes the bounded window that is open now. `null` means this streak never armed, so
+     * there is nothing to report; the caller keeps its previous reported outcome. */
+    fun closePresenceWindow(): PresenceWatchLedger.Window? = presence.close()
     fun stopPresenceWatch() { if (presenceScan != null) stopScan() }
 
     // A stopped scan can still have callbacks queued on Android's main thread.
@@ -259,7 +281,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         }
     }
 
-    fun connect(device: Device, bleOnly: Boolean = false, automatic: Boolean = false) {
+    fun connect(device: Device, bleOnly: Boolean = false, automatic: Boolean = false, platformAutoConnect: Boolean = false) {
+        check(!platformAutoConnect || (automatic && !bleOnly && device.classicAddress != null)) { "기존 자동 복구 대상만 시스템 연결 허용" }
         // Internal cleanup must not publish a second, false disconnect during a connection attempt.
         resetConnection("new-attempt")
         automaticConnection = automatic
@@ -279,14 +302,15 @@ internal class RayneoConnection(private val context: Context, private val listen
                 "기존 페어링이 없어 자동 연결하지 않음"
             }
         }
-        startBle(device)
+        startBle(device, platformAutoConnect)
     }
 
-    private fun startBle(device: Device) {
+    private fun startBle(device: Device, platformAutoConnect: Boolean) {
         main.removeCallbacks(timeout)
-        state("연결 중: BLE…", busy = true)
-        main.postDelayed(timeout, 25_000)
-        gatt = device.bluetooth.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE,
+        platformAutoConnectWaiting = platformAutoConnect
+        state(if (platformAutoConnect) "안경 시스템 자동 연결 대기 · 최대 60초" else "연결 중: BLE…", busy = true)
+        main.postDelayed(timeout, if (platformAutoConnect) 60_000L else 25_000L)
+        gatt = device.bluetooth.connectGatt(context, platformAutoConnect, callback, BluetoothDevice.TRANSPORT_LE,
             BluetoothDevice.PHY_LE_1M_MASK, main)
         check(gatt != null) { "GATT 연결을 만들 수 없음" }
     }
@@ -345,6 +369,11 @@ internal class RayneoConnection(private val context: Context, private val listen
                 return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) guarded {
+                if (platformAutoConnectWaiting) {
+                    platformAutoConnectWaiting = false
+                    main.removeCallbacks(timeout)
+                    main.postDelayed(timeout, 25_000L)
+                }
                 state("BLE 연결됨, 서비스 탐색 중…", busy = true)
                 check(connection.discoverServices()) { "서비스 탐색을 시작할 수 없음" }
             }
@@ -467,7 +496,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                             // Before authenticated SPP readiness (or while repairing
                             // it), preserve the BLE path. Never replay an ambiguous ACK.
                             if (authenticationHandled && ready && !bleOnly && socket != null) {
-                                sendFrame(ack) { result ->
+                                sendFrameInternal(ack, { true }, acknowledgement = true) { result ->
                                     result.onFailure { log("자동 확인 응답 SPP 전송 실패: ${it.javaClass.simpleName}") }
                                 }
                             } else {
@@ -804,6 +833,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         sppConnectDeadline = deadline
         main.postDelayed(deadline, 20_000)
         io.execute {
+            // The connection may have been cancelled while this attempt was queued.
+            if (session != generation || socket !== pending) return@execute
             try {
                 adapter.cancelDiscovery()
                 pending.connect()
@@ -861,8 +892,10 @@ internal class RayneoConnection(private val context: Context, private val listen
                     // Match upstream transport semantics: reply on the same SPP stream
                     // to frames requesting receipts. ACK frames themselves never get ACKed.
                     val acks = ProtocolCodec.transportAcknowledgements(frames)
-                    if (acks.isNotEmpty()) io.execute {
+                    val ackQueuedAt = android.os.SystemClock.elapsedRealtime()
+                    if (acks.isNotEmpty()) io.execute(acknowledgement = true) {
                         if (session != generation || socket !== connection) return@execute
+                        recordAckQueueDelay(readerEvidence, connection, session, ackQueuedAt)
                         try {
                             writeSppWithDeadline(connection, session, "ack-write-timeout") {
                                 acks.forEach { connection.outputStream.write(it) }
@@ -885,7 +918,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             } catch (error: Exception) {
                 val origin = if (eof) "read-eof" else "read-exception"
                 val age = if (lastRead < 0L) -1L else android.os.SystemClock.elapsedRealtime() - lastRead
-                val metrics = "error=${error.javaClass.simpleName} bytes=$readBytes frames=$parsedFrames acks=$ackFrames lastReadAgeMs=$age ${decoder.diagnosticState}"
+                val metrics = "error=${error.javaClass.simpleName} bytes=$readBytes frames=$parsedFrames acks=$ackFrames lastReadAgeMs=$age ackQueueMaxMs=${readerEvidence.maxAckQueueMs.get()} ackBatches=${readerEvidence.ackBatches.get()} ${decoder.diagnosticState}"
                 main.post { sppFailed(connection, session, "데이터 연결 종료: ${error.message}", origin, metrics) }
             }
         }, "rayneo-reader").start()
@@ -957,22 +990,48 @@ internal class RayneoConnection(private val context: Context, private val listen
         )
     }
 
+    internal class WriteNotSubmitted : IllegalStateException("SPP 요청이 만료되거나 권한이 변경되어 전송하지 않음")
+
     fun sendFrame(frame: ByteArray, completion: (Result<Unit>) -> Unit) =
         sendFrame(frame, { true }, completion)
 
-    fun sendFrame(frame: ByteArray, beforeWrite: () -> Boolean, completion: (Result<Unit>) -> Unit) {
+    private fun recordAckQueueDelay(readerEvidence: SppRxEvidence, connection: BluetoothSocket,
+                                    session: Int, queuedAt: Long) {
+        val waitMs = (android.os.SystemClock.elapsedRealtime() - queuedAt).coerceAtLeast(0)
+        readerEvidence.ackBatches.incrementAndGet()
+        val previousMax = readerEvidence.maxAckQueueMs.getAndUpdate { old -> maxOf(old, waitMs) }
+        if (waitMs >= 1_000L && previousMax < 1_000L) main.post {
+            if (session == generation && socket === connection)
+                evidence("link-spp", "event=ack-queue-delay waitMs=$waitMs")
+        }
+    }
+
+    fun sendFrame(frame: ByteArray, beforeWrite: () -> Boolean, completion: (Result<Unit>) -> Unit) =
+        sendFrameInternal(frame, beforeWrite, acknowledgement = false, completion = completion)
+
+    // ACKs routed from BLE by the verified SDK selection rule share the same
+    // priority lane as ACKs generated by the SPP reader.
+    private fun sendFrameInternal(frame: ByteArray, beforeWrite: () -> Boolean,
+                                  acknowledgement: Boolean, completion: (Result<Unit>) -> Unit) {
         check(ready && !bleOnly) { "이 기능은 완전한 RFCOMM 연결이 필요합니다. BLE-only 모드를 끄세요" }
         val session = generation
         val connection = checkNotNull(socket)
-        io.execute {
+        val readerEvidence = sppRxEvidence
+        val queuedAt = android.os.SystemClock.elapsedRealtime()
+        io.execute(acknowledgement = acknowledgement) {
             // Cancellation is not an I/O failure: it must not trigger SPP recovery.
-            if (session != generation || socket !== connection ||
-                !runCatching { beforeWrite() }.getOrDefault(false)) {
-                main.post { completion(Result.failure(IllegalStateException("SPP 요청이 만료되거나 연결·권한이 변경되어 전송하지 않음"))) }
+            if (session != generation || socket !== connection) {
+                main.post { completion(Result.failure(IllegalStateException("SPP 연결이 변경되어 전송하지 않음"))) }
                 return@execute
             }
+            if (!runCatching { beforeWrite() }.getOrDefault(false)) {
+                main.post { completion(Result.failure(WriteNotSubmitted())) }
+                return@execute
+            }
+            if (acknowledgement && readerEvidence != null)
+                recordAckQueueDelay(readerEvidence, connection, session, queuedAt)
             try {
-                writeSppWithDeadline(connection, session, "business-write-timeout") {
+                writeSppWithDeadline(connection, session, if (acknowledgement) "ack-write-timeout" else "business-write-timeout") {
                     connection.outputStream.write(frame)
                     connection.outputStream.flush()
                 }
@@ -981,7 +1040,8 @@ internal class RayneoConnection(private val context: Context, private val listen
                 main.post {
                     // Invalidate the dead socket before completing the old write;
                     // its callback must not see a healthy link or abort a new one.
-                    sppFailed(connection, session, "데이터 전송 실패: ${error.message}", "business-write", "error=${error.javaClass.simpleName}")
+                    sppFailed(connection, session, "데이터 전송 실패: ${error.message}",
+                        if (acknowledgement) "ack-write" else "business-write", "error=${error.javaClass.simpleName}")
                     completion(Result.failure(error))
                 }
             }
@@ -1014,6 +1074,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         sppReadyAt = 0L
         sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
         authenticationHandled = false
+        platformAutoConnectWaiting = false
         pairingStarted = false
         connectionPairValue = 1
         pendingCapability = null

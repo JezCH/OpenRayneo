@@ -10,7 +10,9 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 internal data class VoiceRequest(val text: String, val context: String, val source: ConversationSource,
@@ -49,9 +51,19 @@ internal class ConversationController(private val context: Context, private val 
     private val worker = Handler(thread.looper)
     private val writerThread = HandlerThread("conversation-audio-store").apply { start() }
     private val writer = Handler(writerThread.looper)
+    // A written summary part is a whole-record commit (serialized, encrypted, written to its file).
+    // On [worker] that work stood between a capture start or the next sentence and the thread that
+    // serves them; a summary of an all-day record pays it once a minute.
+    private val storeThread = HandlerThread("conversation-record-store").apply { start() }
+    private val store = Handler(storeThread.looper)
     private val inference = Executors.newSingleThreadExecutor()
     private val queuedSamples = AtomicInteger()
-    val repository = ConversationRepository(context)
+    private companion object {
+        val controllerOrder = RecordControllerOrder()
+    }
+    val repository = ConversationRepository.shared(context)
+    private val ownership = controllerOrder.acquire()
+    private var startupReady = false // Worker-owned; recovery cannot overtake an earlier controller.
     val recordings = MeetingAudioStore(context)
     val modePolicy = VoiceModePolicy(context)
     @Volatile var state = ConversationState(people = repository.people, records = repository.records,
@@ -59,6 +71,8 @@ internal class ConversationController(private val context: Context, private val 
     @Volatile private var generation = 0
     val activityGeneration get() = generation
     @Volatile private var closing = false
+    @Volatile private var disposed = false
+    private var teardownDone = false // Worker-owned; terminal save precedes teardown.
     @Volatile private var deferredProcessing = false
     @Volatile private var savingAudio = false
     @Volatile private var transcriptOnly = false
@@ -68,6 +82,10 @@ internal class ConversationController(private val context: Context, private val 
     // Worker-owned. Retry the final metadata snapshot once, not each queued segment.
     private var metadataFailed = false
     @Volatile private var initializedGeneration = -1
+    // Main-thread opening ticket: record initialization is asynchronous, while
+    // another genuine wake may arrive before capture has been started.
+    private var nativeOpeningGeneration = -1
+    private var nativeOpeningWake: String? = null
     @Volatile private var replaying = false
     @Volatile private var liveBackfill = false
     @Volatile private var samples = 0L // Frames per channel, never interleaved short count.
@@ -92,6 +110,9 @@ internal class ConversationController(private val context: Context, private val 
     private val pendingAgent = mutableListOf<SpeechSegment>()
     // A sentence final is not necessarily a native assistant turn final. Keep
     // a bounded quiet window for adjacent finals and changing partials.
+    // An expired wake must never become a later command just because
+    // speaker attribution or an ASR callback eventually arrives.
+    private var rejectedNativeWake: String? = null
     private var nativeBatchWake: String? = null
     private var nativeBatchStart = 0L
     private var nativeBatchChange = 0L
@@ -125,7 +146,26 @@ internal class ConversationController(private val context: Context, private val 
     private var enrollmentTarget: VoicePerson? = null
     private val manualSpeakers = mutableMapOf<String, String>()
     private var activeSummary: Triple<String, String, String>? = null
+    // A failed disk commit must not cause automatic paid model calls every
+    // maintenance tick. A successful explicit summary retry can resume them.
+    @Volatile private var summaryWritesBlocked = false // Also read after a commit on the store thread.
     private val summaryJobs = ArrayDeque<Triple<String, String, String>>()
+    // Worker-owned. Why the last attempt at a day's summary did not finish, so the maintenance tick
+    // can ask again only when asking could go differently ([SummaryRetryLedger]).
+    private val dayRetry = SummaryRetryLedger()
+    // The same question for a finished record's own summary: one of these is asked for again by the
+    // maintenance tick, in the order the records were finished ([RecordSummaryResume]).
+    private val recordRetry = SummaryRetryLedger(SummaryRetryLedger.Scope.RECORD)
+    // Records whose remaining tail this session undertook and has not written yet: the record-end
+    // pass ran and stopped short, or the record stopped while its audio was still being read. Only
+    // these (and records a pass already wrote part of) are summarized again automatically; the
+    // archive's older records are not swept on the first tick after an update.
+    private val owedTails = LinkedHashSet<String>()
+    // Worker-owned. Which days the always-on archive speaks on, kept per record until that record
+    // changes: the maintenance tick used to format the day of every utterance of every record and
+    // rescan them for each candidate day (a year of recordings: about thirteen seconds every fifteen
+    // seconds, on the thread a capture start waits behind) ([AlwaysOnDayIndex]).
+    private val dayIndex = AlwaysOnDayIndex { day(it) }
     private fun engine(channel: Int): SpeakerEngine = engines.getOrPut(channel) {
         SpeakerEngine(context, { repository.people.filter { it.mergedInto == null } },
             { settings.read().optDouble("speakerThreshold", 0.7).toFloat() }, { begin, end -> classified(channel, begin, end) })
@@ -134,6 +174,7 @@ internal class ConversationController(private val context: Context, private val 
     private fun lanes() = 1..(record?.audioChannels ?: 1)
     private val maintenance = object : Runnable {
         override fun run() {
+            if (disposed) return
             if (state.running && !closing) {
                 val constraint = if (savingAudio || replaying || transcriptOnly)
                     resourceConstraint(liveTranscriptOnly = transcriptOnly && !replaying) else null
@@ -151,17 +192,23 @@ internal class ConversationController(private val context: Context, private val 
                 if (constraint == null && deferredProcessing && !liveBackfill && savingAudio && captureChannels > 0 && queuedSamples.get() == 0 && System.currentTimeMillis() >= nextBackfillAt && SpeechRounds.ready(context, settings.read())) resumeLive()
                 drainAgent()
             } else if (!closing && state.modelReady) resumePending()
-            scheduleDaySummaries(false); worker.postDelayed(this, 15_000)
+            scheduleRecordSummaries()
+            if (!disposed) { scheduleDaySummaries(false); worker.postDelayed(this, 15_000) }
         }
     }
-    init { worker.post {
+    init { ownership.whenReady { worker.post {
+        if (disposed) return@post
         try {
             engine(1)
-            repository.records.filter { it.transcriptOnly && it.endedAt == null }.forEach { interrupted ->
-                repository.save(interrupted.copy(endedAt = interrupted.segments.maxOfOrNull { interrupted.endTimeOf(it) } ?: interrupted.createdAt,
-                    audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = true))
-            }
             var recoveryFailures = 0
+            repository.records.filter { it.transcriptOnly && it.endedAt == null }.forEach { interrupted ->
+                // A metadata recovery failure is not a speaker model load failure.
+                // Continue opening other records and keep the interrupted snapshot.
+                try {
+                    repository.save(interrupted.copy(endedAt = interrupted.segments.maxOfOrNull { interrupted.endTimeOf(it) } ?: interrupted.createdAt,
+                        audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = true))
+                } catch (_: Exception) { recoveryFailures++ }
+            }
             repository.records.filter { it.audioPending && !it.transcriptOnly }.forEach { interrupted ->
                 // One unreadable recording is not an ASR model failure. Leave its
                 // audioPending flag and ciphertext intact; never mark it recovered.
@@ -177,11 +224,13 @@ internal class ConversationController(private val context: Context, private val 
                     recoveryFailures++
                 }
             }
-            publish(state.copy(modelReady = true, records = repository.records,
+            publish(state.copy(modelReady = true, records = repository.records, people = repository.people,
                 error = if (recoveryFailures > 0) "녹음 $recoveryFailures 건 복구 보류 · 원본 파일을 유지했습니다" else null)); worker.post(maintenance)
         } catch (error: Exception) { publish(state.copy(error = "음성 모델 로드 실패: ${error.message}")) }
-    } }
+        finally { startupReady = true }
+    } } }
     @Synchronized fun start(mode: ConversationMode, source: ConversationSource, target: VoicePerson? = null, wakeId: String? = null) {
+        check(!disposed) { "기록 서비스가 종료되었습니다" }
         check(!state.running && !closing) { "먼저 현재 기록을 중지하세요" }; check(state.modelReady) { state.error ?: "음성 모델이 아직 준비되지 않음" }
         val cfg = settings.read()
         val only = AudioRetentionPolicy.transcriptOnly(cfg.optString("audioRetention"), mode == ConversationMode.ENROLL)
@@ -196,6 +245,8 @@ internal class ConversationController(private val context: Context, private val 
         }
         transcriptOnly = only; transcriptInterrupted = false
         val token = ++generation
+        nativeOpeningGeneration = if (source == ConversationSource.NATIVE) token else -1
+        nativeOpeningWake = if (source == ConversationSource.NATIVE) wakeId else null
         gating = source == ConversationSource.ALWAYS_ON && cfg.optString("glassesVoiceGate", "true") != "false"
         writer.post { gate.reset() }
         publish(state.copy(activeRecord = null, running = true, stopping = false, reprocessing = false, liveTranscriptOnly = only, mode = mode, source = source, segments = emptyList(), error = null,
@@ -203,7 +254,7 @@ internal class ConversationController(private val context: Context, private val 
             enrollmentSeconds = 0f, enrollmentReady = false, enrollmentCanConfirm = false, enrollmentTotalSeconds = 0f, decodedSeconds = 0.0))
         worker.post {
             stopWriterReady = false; rawWriteFailed = false; metadataFailed = false
-            config = cfg; samples = 0; captureChannels = 0; roundBaseMS = 0; roundId = wakeId
+            config = cfg; samples = 0; captureChannels = 0; roundBaseMS = 0; roundId = wakeId; rejectedNativeWake = null
             selfGate = selfGateFor(source, mode, cfg)
             liveBackfill = false; replaying = false; replayFailed = false; tail?.close(); tail = null; cancelASR()
             resourcePauseReason = if (mode == ConversationMode.ENROLL) null else resourceConstraint(liveTranscriptOnly = only)
@@ -217,11 +268,28 @@ internal class ConversationController(private val context: Context, private val 
             val persisted = persistActiveRecord()
             initializedGeneration = token
             if (!persisted) return@post
-            main.post { if (token == generation && state.running && !closing) {
+            main.post { if (!disposed && token == generation && state.running && !closing) {
                 if (only && deferredProcessing) fail(resourcePauseReason?.let { "기기 보호로 전사 시작 불가: $it" } ?: "기기 내장 전사를 시작할 수 없습니다", token)
-                else try { capture(source, true) } catch (error: Exception) { fail(error.message ?: "음성 수신 시작 실패", token) }
+                else try {
+                    if (source == ConversationSource.NATIVE) {
+                        val latestWake = nativeOpeningWake
+                        nativeOpeningGeneration = -1; nativeOpeningWake = null
+                        // Initialization is now complete. Queue the normal round
+                        // barrier before enabling the decoder/transport, so its
+                        // first PCM cannot overtake the latest wake's round ID.
+                        if (latestWake != wakeId) nextRound(latestWake)
+                    }
+                    capture(source, true)
+                } catch (error: Exception) { fail(error.message ?: "음성 수신 시작 실패", token) }
             } }
         }
+    }
+    /** Main-thread only, before the initial physical capture callback. */
+    fun retargetOpeningNativeWake(wake: String): Boolean {
+        if (disposed || closing || !state.running || state.source != ConversationSource.NATIVE ||
+            nativeOpeningGeneration != generation) return false
+        nativeOpeningWake = wake
+        return true
     }
     private fun prepareChannels(channels: Int, recovering: Boolean = false) {
         enrollmentChannel = if (config.optInt("audioChannel", 1) == 2 && channels == 2) 2 else 1
@@ -356,7 +424,7 @@ internal class ConversationController(private val context: Context, private val 
                     if (nativeBatchWake == wake) nativeBatchChange = nativePartialAt
                     drainAgent()
                 }
-                partial?.invoke(text, wake)
+                if (!disposed) partial?.invoke(text, wake)
             }
         } }, if (state.source != ConversationSource.NATIVE || wake == null) null else { speaking -> worker.post {
             if (token == generation && epoch == asrEpoch && state.running && wake == roundId &&
@@ -388,6 +456,7 @@ internal class ConversationController(private val context: Context, private val 
             if (liveBackfill) return@post
             engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
             if (state.source == ConversationSource.NATIVE) {
+                if (wakeId != rejectedNativeWake) rejectedNativeWake = null
                 resetNativeRecognition()
                 pendingAgent.removeAll { it.roundId != wakeId }
             }
@@ -416,7 +485,13 @@ internal class ConversationController(private val context: Context, private val 
             val channel = sentence.sourceChannel
             sentence.endMS * 16 <= if (fixedSelf(channel)) inputThrough[channel] ?: 0 else engine(channel).analyzedThroughMS * 16
         }.sortedWith(compareBy({ it.beginMS }, { it.sourceChannel }))
-        pendingSentences.removeAll(ready.toSet())
+        if (ready.isEmpty()) { drainAgent(); return }
+        // All these sentences are already ready in this worker turn. Commit
+        // one snapshot, without adding a debounce or delaying a single final.
+        val old = record ?: return
+        val knownIds = old.segments.mapTo(HashSet()) { it.id }
+        val added = mutableListOf<SpeechSegment>()
+        val cursors = old.processingCursors.toMutableMap()
         ready.forEach { sentence ->
             val channel = sentence.sourceChannel; val channelSelf = fixedSelf(channel)
             val self = if (channelSelf) repository.ensureSelf() else null
@@ -439,16 +514,25 @@ internal class ConversationController(private val context: Context, private val 
                 else groups += attributed
             }
             groups.forEach { segment ->
-                val old = record!!
-                if (old.segments.none { it.id == segment.id }) {
-                    record = old.copy(segments = (old.segments + segment).sortedWith(compareBy({ it.beginMS }, { it.sourceChannel })), summaryStale = true,
-                        processingPending = replaying || old.processingPending,
-                        processingCursors = old.processingCursors + (channel.toString() to maxOf(old.completedFrames(channel), segment.endMS * 16)))
-                    if (saveRecord()) {
-                        val token = generation; val source = state.source
-                        if (!replaying) main.post { if (token == generation && state.running && !rawWriteFailed) transcript(segment, source) }
-                        if (source != ConversationSource.NATIVE || segment.roundId == roundId) pendingAgent += segment
-                    }
+                if (knownIds.add(segment.id)) {
+                    added += segment
+                    val key = channel.toString()
+                    cursors[key] = maxOf(cursors[key] ?: old.completedFrames(channel), segment.endMS * 16)
+                }
+            }
+        }
+        pendingSentences.removeAll(ready.toSet())
+        if (added.isNotEmpty()) {
+            record = old.copy(segments = (old.segments + added).sortedWith(compareBy({ it.beginMS }, { it.sourceChannel })), summaryStale = true,
+                processingPending = replaying || old.processingPending, processingCursors = cursors)
+            // A batch is visible to the UI and Agent only after its single
+            // encrypted metadata commit succeeds. Failed saves keep the
+            // existing final-attempt recovery path.
+            if (saveRecord()) {
+                val token = generation; val source = state.source
+                added.forEach { segment ->
+                    if (!replaying) main.post { if (!disposed && token == generation && state.running && !rawWriteFailed) transcript(segment, source) }
+                    if (source != ConversationSource.NATIVE || segment.roundId == roundId) pendingAgent += segment
                 }
             }
         }
@@ -459,7 +543,8 @@ internal class ConversationController(private val context: Context, private val 
         if (old.mode == ConversationMode.ENROLL) return true
         if (metadataFailed && !finalAttempt) return false
         return try {
-            record = repository.save(old)
+            // Speech only: a summary part written since this copy was taken belongs to the archive.
+            record = repository.saveSpeech(old)
             true
         } catch (_: Exception) {
             metadataFailed = true
@@ -473,12 +558,13 @@ internal class ConversationController(private val context: Context, private val 
         return true
     }
     private fun drainAgent() {
-        if (dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed) return
+        if (disposed || dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed) return
         if (state.source == ConversationSource.NATIVE) {
             // Never combine old wake segments with a new command or include backfill.
             pendingAgent.removeAll { it.roundId != roundId || it.processingMode == "backfill" }
             val wake = roundId
             if (wake == null || pendingAgent.isEmpty() || closing) { resetNativeBatch(); return }
+            if (wake == rejectedNativeWake) { pendingAgent.clear(); resetNativeBatch(); return }
             val now = android.os.SystemClock.elapsedRealtime()
             if (nativeBatchWake != wake) {
                 resetNativeBatch(); nativeBatchWake = wake; nativeBatchStart = now; nativeBatchChange = now
@@ -489,8 +575,10 @@ internal class ConversationController(private val context: Context, private val 
             // truncated command if recognition stalls or exceeds the limit.
             val decision = NativeSpeechEndpoint.decide(now, nativeBatchStart, nativeBatchChange,
                 nativePartialPending, nativePartialAt, nativeSpeechChannels.isNotEmpty(),
-                nativeSpeechChangedAt, nativeFinalHoldUntil)
+                nativeSpeechChangedAt, nativeFinalHoldUntil,
+                attributionPending = pendingSentences.any { it.roundId == wake })
             if (decision.expired) {
+                rejectedNativeWake = wake
                 pendingAgent.clear(); resetNativeRecognition()
                 pauseLive("음성 질문의 마지막 문장 인식이 완료되지 않았습니다. 다시 질문해 주세요")
                 return
@@ -512,17 +600,19 @@ internal class ConversationController(private val context: Context, private val 
         if (state.source == ConversationSource.ALWAYS_ON && !liveBackfill && !replaying && rounds.isNotEmpty()) return
         val input = pendingAgent.toList(); val token = generation; val source = state.source; val contextGeneration = agentContextGeneration
         val payload = modePolicy.input(source, input, repository.people, previous, previousReply).put("recordId", record?.id).put("recordRevision", record?.revision)
-        val voice = VoiceRequest(input.joinToString(" ") { it.text }, modePolicy.agentPrompt + "\n" + payload, source, input.lastOrNull()?.roundId,
+        val questionText = if (source == ConversationSource.NATIVE) NativeSpeechEndpoint.questionText(input, record?.id)
+            else input.joinToString(" ") { it.text }
+        val voice = VoiceRequest(questionText, modePolicy.agentPrompt + "\n" + payload, source, input.lastOrNull()?.roundId,
             true, record?.id, record?.revision ?: 1, input.any { it.processingMode == "backfill" },
             payload, input.maxOf { it.timelineEndAt.takeIf { time -> time > 0L } ?: it.receivedAt }, input.map { it.id })
         dispatching = true; val ids = input.map { it.id }.toSet(); pendingAgent.removeAll { it.id in ids }
         main.post {
-            val accepted = if (token == generation && contextGeneration == agentContextGeneration) request(voice) else null
+            val accepted = if (!disposed && token == generation && contextGeneration == agentContextGeneration) request(voice) else null
             worker.post {
                 if (token != generation || contextGeneration != agentContextGeneration) return@post
                 dispatching = false
                 if (accepted == true) {
-                    if (voice.retainInAgentContext) { previous = input.map { it.text }; publish(state.copy(status = "소스 채널별로 로컬 Agent에 전달함")) }
+                    if (voice.retainInAgentContext) { previous = if (source == ConversationSource.NATIVE) listOf(questionText) else input.map { it.text }; publish(state.copy(status = "소스 채널별로 로컬 Agent에 전달함")) }
                     drainAgent()
                 }
                 else if (accepted == false) { pendingAgent.addAll(0, input); worker.postDelayed({ drainAgent() }, 1_000) }
@@ -590,7 +680,12 @@ internal class ConversationController(private val context: Context, private val 
         // This cleanup is queued before the writer barrier and before any later
         // live capture callback. Even a newer background replay must not cause
         // the old live capture to remain open. Use its captured source.
-        if (!state.reprocessing) main.post { capture(source, false) }
+        if (!state.reprocessing) main.post {
+            // Service destruction already closes the physical audio owner.
+            if (!disposed) runCatching { capture(source, false) }.onFailure {
+                if (token == generation && state.running) report("음성 수신 종료 실패 · 기록 저장은 계속합니다")
+            }
+        }
         // The worker initialization task was enqueued before stop acquired this
         // monitor. For an immediate stop, defer the writer barrier until that task
         // has initialized this generation instead of reading the previous record.
@@ -643,14 +738,16 @@ internal class ConversationController(private val context: Context, private val 
             if (finished?.transcriptIncomplete == true) "완료된 전사만 저장했습니다. 누락 구간은 원본 음성이 없어 복구할 수 없습니다"
             else "완료된 전사를 저장했습니다. 원본 음성은 보존하지 않았습니다"
         } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다" else message
-        if (persisted && !rawWriteFailed && !metadataFailed && pendingAgent.isNotEmpty()) {
+        // Native questions require live wake authorization through drainAgent,
+        // never the record-stop fallback (which bypasses the endpoint gate).
+        if (!disposed && persisted && !rawWriteFailed && !metadataFailed && state.source != ConversationSource.NATIVE && pendingAgent.isNotEmpty()) {
             val input = pendingAgent.toList(); val source = state.source
             val payload = modePolicy.input(source, input, repository.people, previous, previousReply).put("recordId", finished?.id).put("recordRevision", finished?.revision)
             val voice = VoiceRequest(input.joinToString(" ") { it.text }, modePolicy.agentPrompt + "\n" + payload, source, input.lastOrNull()?.roundId,
                 true, finished?.id, finished?.revision ?: 1, input.any { it.processingMode == "backfill" },
                 payload, input.maxOf { it.timelineEndAt.takeIf { time -> time > 0L } ?: it.receivedAt }, input.map { it.id })
             val contextGeneration = agentContextGeneration
-            main.post { if (contextGeneration == agentContextGeneration) request(voice) }
+            main.post { if (!disposed && contextGeneration == agentContextGeneration) request(voice) }
         }
         stopWriterReady = false
         replaying = false; pendingSentences.clear(); pendingAgent.clear(); resetNativeRecognition(); dispatching = false; engines.values.forEach { it.reset() }; manualSpeakers.clear()
@@ -658,10 +755,29 @@ internal class ConversationController(private val context: Context, private val 
             else repository.records.firstOrNull { it.id == finished?.id }?.segments.orEmpty()
         publish(state.copy(running = false, stopping = false, reprocessing = false, liveTranscriptOnly = false, segments = savedSegments, activeRecord = null, records = repository.records, status = finalMessage))
         closing = false
-        if (persisted && !rawWriteFailed && !metadataFailed && finished != null && finished.mode != ConversationMode.ENROLL && !finished.audioPending && !finished.processingPending && finished.segments.isNotEmpty()) { enqueueSummary(finished.id, "record_end"); scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON) }
-        val continuation = stopAfter; stopAfter = null; main.post { if (continuation != null) continuation() else stopped() }
+        if (disposed) { stopAfter = null; teardownAfterStop(); return }
+        if (persisted && !rawWriteFailed && !metadataFailed && finished != null && finished.mode != ConversationMode.ENROLL && finished.segments.isNotEmpty()) {
+            // The record's own summary is written now, or — when its audio is still being read —
+            // owed here so the maintenance tick writes it once the transcript catches up. Before
+            // this, a record stopped with audio still pending was never summarized at all.
+            if (!finished.audioPending && !finished.processingPending) enqueueSummary(finished.id, "record_end")
+            else {
+                owedTails += finished.id
+                while (owedTails.size > SummaryRetryLedger.MAX_RECORDS) owedTails.remove(owedTails.first())
+            }
+            scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON)
+        }
+        val continuation = stopAfter; stopAfter = null; main.post {
+            if (!disposed) { if (continuation != null) continuation() else stopped() }
+        }
     }
-    fun saveEnrollment(name: String, self: Boolean, contactUri: String? = null, confirmAllSamples: Boolean = false) { worker.post {
+    private fun postRecordEdit(action: () -> Unit) {
+        worker.post {
+            if (!disposed && startupReady) action()
+            else if (!disposed) report("이전 기록 마무리 후 다시 시도하세요")
+        }
+    }
+    fun saveEnrollment(name: String, self: Boolean, contactUri: String? = null, confirmAllSamples: Boolean = false) { postRecordEdit {
         check(state.running && state.mode == ConversationMode.ENROLL && !closing)
         engine(enrollmentChannel).flush(); val assessment = engine(enrollmentChannel).enrollment()
         check(assessment.ready || confirmAllSamples && assessment.confirmationVectors.isNotEmpty()) { assessment.message }
@@ -669,33 +785,33 @@ internal class ConversationController(private val context: Context, private val 
             contactUri = contactUri, samples = if (assessment.ready) assessment.vectors else assessment.confirmationVectors, unnamed = false)
         repository.savePerson(person); publish(state.copy(people = repository.people, status = "${person.name}의 목소리가 이 기기에 저장됨")); stop()
     } }
-    fun bind(recordId: String, speakerLabel: String, person: VoicePerson, rememberVoice: Boolean) { worker.post {
+    fun bind(recordId: String, speakerLabel: String, person: VoicePerson, rememberVoice: Boolean) { postRecordEdit {
         val old = record?.takeIf { it.id == recordId } ?: repository.records.first { it.id == recordId }
         repository.bindSpeakerVoice(old, speakerLabel, person, rememberVoice)
         val revised = old.copy(speakerPeople = old.speakerPeople + (speakerLabel to person.id))
-        repository.save(revised)
+        repository.saveSpeech(revised)
         if (record?.id == recordId) { record = revised; manualSpeakers[speakerLabel] = person.id }
         applyCorrection(mapOf(recordId to old.segments.filter { it.speaker == speakerLabel }.map { it.id }.toSet()), person.id)
     } }
-    fun correctSpeaker(recordId: String, ids: Set<String>, personId: String?, person: VoicePerson? = null) { worker.post {
+    fun correctSpeaker(recordId: String, ids: Set<String>, personId: String?, person: VoicePerson? = null) { postRecordEdit {
         person?.let(repository::savePerson); applyCorrection(mapOf(recordId to ids), personId)
     } }
-    fun correctSpeakers(selection: Map<String, Set<String>>, personId: String?) { worker.post { applyCorrection(selection, personId) } }
+    fun correctSpeakers(selection: Map<String, Set<String>>, personId: String?) { postRecordEdit { applyCorrection(selection, personId) } }
     private fun applyCorrection(selection: Map<String, Set<String>>, personId: String?) {
         selection.forEach { (id, ids) -> repository.correctSpeaker(id, ids, personId) }
         record?.let { active -> record = repository.records.firstOrNull { it.id == active.id } ?: active }
         publish(state.copy(records = repository.records, people = repository.people, segments = record?.segments ?: state.segments, activeRecord = if (state.running) record else null))
     }
-    fun renamePerson(id: String, name: String) { worker.post {
+    fun renamePerson(id: String, name: String) { postRecordEdit {
         repository.savePerson(repository.people.first { it.id == id }.copy(name = name, unnamed = false))
         publish(state.copy(people = repository.people))
     } }
-    fun mergePeople(sourceIds: Set<String>, targetId: String, recordIds: Set<String>) { worker.post {
+    fun mergePeople(sourceIds: Set<String>, targetId: String, recordIds: Set<String>) { postRecordEdit {
         repository.mergePeople(sourceIds, targetId, recordIds)
         record?.let { active -> record = repository.records.firstOrNull { it.id == active.id } ?: active }
         publish(state.copy(records = repository.records, people = repository.people))
     } }
-    fun splitPerson(personId: String, newName: String, selection: Map<String, Set<String>>) { worker.post {
+    fun splitPerson(personId: String, newName: String, selection: Map<String, Set<String>>) { postRecordEdit {
         val person = repository.people.first { it.id == personId }
         // A split must learn only the selected historical voice samples.
         val vectors = selection.flatMap { (id, ids) ->
@@ -709,80 +825,316 @@ internal class ConversationController(private val context: Context, private val 
         val created = VoicePerson(name = newName, model = person.model, samples = vectors.takeLast(20))
         repository.savePerson(created); applyCorrection(selection, created.id)
     } }
-    fun correctMemory(recordId: String, memoryId: String, subject: String, text: String) { worker.post {
+    fun correctMemory(recordId: String, memoryId: String, subject: String, text: String) { postRecordEdit {
         repository.correctMemory(recordId, memoryId, subject, text); publish(state.copy(records = repository.records))
     } }
-    fun removeVoice(id: String) { worker.post { repository.removeVoice(id); publish(state.copy(people = repository.people)) } }
+    fun removeVoice(id: String) { postRecordEdit { repository.removeVoice(id); publish(state.copy(people = repository.people)) } }
     private fun day(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString()
     private fun summaryConfigured(config: JSONObject) = AiModelSelection.endpoint(config) != null
-    fun summarize(recordId: String) { worker.post { enqueueSummary(recordId, "manual") } }
+    fun summarize(recordId: String) { postRecordEdit { enqueueSummary(recordId, "manual") } }
     private fun scheduleDaySummaries(includeToday: Boolean) {
         val cfg = settings.read()
         if (!SummaryDispatchPolicy.allows("day_end", cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg)) return
+        val model = modelIdentity(cfg)
         val today = LocalDate.now().toString()
-        val days = repository.records.filter { it.source == ConversationSource.ALWAYS_ON && !it.processingPending }
-            .flatMap { row -> row.segments.map { day(row.timeOf(it)) } }.distinct().filter { includeToday || it < today }
+        dayIndex.trim(repository.records.map { it.id })
+        val days = dayIndex.days(repository.records.filter { it.source == ConversationSource.ALWAYS_ON && !it.processingPending })
+            .filter { includeToday || it < today }
         days.forEach { date ->
-            val sources = repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && row.segments.any { day(row.timeOf(it)) == date } }
-            if (sources.any { it.processingPending }) return@forEach
+            // A day that already has a current day summary is answered before its records are
+            // looked up: the archive's summarized days are the common case, and this check reads no
+            // record's speech at all.
             if (repository.records.any { row -> row.summaries.any { it.kind == "day_end" && it.day == date && !it.stale } }) return@forEach
+            val sources = repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && dayIndex.covers(row, date) }
+            if (sources.any { it.processingPending }) return@forEach
+            // A day whose last attempt already showed that another one cannot finish — a spent free
+            // window, a record summary larger than one request, an unusable model — is not asked for
+            // again on this tick. Nothing else changes for it: the attempt used to flicker
+            // "요약 중" and block model switching and update install every fifteen seconds.
+            if (!dayRetry.eligible(date, dayFingerprint(sources, model))) return@forEach
             sources.maxByOrNull { it.createdAt }?.let { enqueueSummary(it.id, "day_end", date) }
         }
     }
+    /** What a day's summary would be written from: the day's records as they stand and the model. */
+    private fun dayFingerprint(sources: List<ConversationRecord>, model: String) =
+        SummaryRetryLedger.fingerprint(sources.map { it.id to it.changeSequence }, model)
+    /**
+     * A finished record whose own summary stops short of its speech is finished here.
+     *
+     * The live pass stops when the record stops and the record-end pass runs once, so a pass a free
+     * window ended in the middle left the record's remaining tail — and the memories it would have
+     * produced — unwritten for good ([RecordSummaryResume]). The newest record is finished first,
+     * because that is the one the user just made; one pass runs at a time through `drainSummaries`.
+     * A record this ledger already showed impossible or spent is not asked for again until what it
+     * would be written from changes.
+     */
+    private fun scheduleRecordSummaries() {
+        val cfg = settings.read()
+        if (!SummaryDispatchPolicy.allows("record_end", cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg)) return
+        val model = modelIdentity(cfg)
+        // Newest first, but a record this ledger already found impossible or spent does not block
+        // the older ones behind it.
+        val next = repository.records
+            .filter { row -> RecordSummaryResume.unfinished(row, row.id in owedTails || recordRetry.entry(row.id) != null) }
+            .filter { row -> recordRetry.eligible(row.id, RecordSummaryResume.fingerprint(row, model)) }
+            .maxByOrNull { it.endedAt ?: it.createdAt } ?: return
+        enqueueSummary(next.id, "record_end")
+    }
+    /**
+     * Remembers why a record's own summary stopped, so the tick does not ask four times a minute for
+     * something that cannot change, and puts the same closed sentence under the record's stale note.
+     */
+    private fun reportRecordFailure(id: String, error: Throwable) {
+        val entry = noteRecordPause(id, SummaryRetryLedger.reasonOf(error)) ?: return
+        val prefix = if (entry.spent) "요약을 끝내지 못했습니다" else "요약은 나중에 다시 시도할 수 있음"
+        publish(state.copy(error = "$prefix: ${error.message} · ${entry.describe(System.currentTimeMillis())}"))
+    }
+    /** Remembers a pass that stopped without finishing this record, for the tick and for its note. */
+    private fun noteRecordPause(id: String, reason: SummaryRetryLedger.Reason): SummaryRetryLedger.Entry? {
+        val row = repository.records.firstOrNull { it.id == id } ?: return null
+        val entry = recordRetry.record(id, reason, RecordSummaryResume.fingerprint(row, modelIdentity(settings.read())))
+        publish(state.copy(recordSummaryNotes = recordRetry.notes()))
+        return entry
+    }
+    /** A record's own summary now covers its speech, so it owes nothing and says nothing. */
+    private fun forgetRecordRetry(id: String) {
+        owedTails.remove(id)
+        if (recordRetry.entry(id) != null) {
+            recordRetry.clear(id)
+            publish(state.copy(recordSummaryNotes = recordRetry.notes()))
+        }
+    }
+    /** The selected endpoint as one value: a different provider or model is a different question. */
+    private fun modelIdentity(cfg: JSONObject): String =
+        AiModelSelection.endpoint(cfg)?.let { "${it.id}/${it.model}" }.orEmpty()
     private fun enqueueSummary(id: String, kind: String, date: String = "") {
         val cfg = settings.read()
-        if (!SummaryDispatchPolicy.allows(kind, cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg) ||
+        if (disposed || (summaryWritesBlocked && kind != "manual") ||
+            !SummaryDispatchPolicy.allows(kind, cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg) ||
             activeSummary == Triple(id, kind, date) || summaryJobs.any { it.first == id && it.second == kind && it.third == date }) return
         summaryJobs += Triple(id, kind, date); drainSummaries()
     }
     private fun drainSummaries() {
-        if (state.summarizing || summaryJobs.isEmpty()) return
+        if (disposed || state.summarizing || summaryJobs.isEmpty()) return
         val cfg = settings.read()
         // Preferences can change while summaries wait behind an active request.
-        summaryJobs.removeAll { !SummaryDispatchPolicy.allows(it.second, cfg.optString("memoryAutoSummary")) }
+        summaryJobs.removeAll { (summaryWritesBlocked && it.second != "manual") ||
+            !SummaryDispatchPolicy.allows(it.second, cfg.optString("memoryAutoSummary")) }
         if (summaryJobs.isEmpty()) return
         val (id, kind, date) = summaryJobs.removeFirst()
         val target = repository.records.firstOrNull { it.id == id } ?: return drainSummaries()
-        val sources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && row.segments.any { day(row.timeOf(it)) == date } } else listOf(target)
-        val input = if (kind == "day_end") target.copy(segments = sources.flatMap { row -> row.segments.filter { day(row.timeOf(it)) == date } },
-            transcriptIncomplete = sources.any { it.transcriptIncomplete }) else target
-        if (input.segments.isEmpty()) return drainSummaries()
-        val versions = sources.associate { it.id to it.segments.map { segment -> segment.json().toString() } }
+        val sources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && dayIndex.covers(row, date) } else listOf(target)
+        // A queued daily job can have become obsolete while another summary
+        // was running. Do not spend another model call for an unchanged day.
+        if (kind == "day_end" && (sources.none { it.id == id } || sources.any { it.processingPending } ||
+            repository.records.any { row -> row.summaries.any { it.kind == "day_end" && it.day == date && !it.stale } })) return drainSummaries()
+        // A day is written from what its records already say about themselves, so the day's speech
+        // is not planned, measured and sent again ([DayDigest]).
+        if (kind == "day_end") return runDaySummary(sources, id, date)
+        if (target.segments.isEmpty()) return drainSummaries()
+        // A recording that is still growing is summarized over the speech it has not covered yet;
+        // the whole-record rewrite below stays for a summary the user asked for.
+        if (kind == "rolling" || kind == "record_end") return runRunningSummary(target, kind, date)
+        val version = target.changeSequence
         activeSummary = Triple(id, kind, date); publish(state.copy(summarizing = true))
         inference.execute {
             val result = runCatching {
                 // Recheck immediately before starting the external model call.
                 val currentConfig = settings.read()
-                if (SummaryDispatchPolicy.allows(kind, currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
-                    summarizer.summarize(input, repository.people, currentConfig) else null
+                if (!disposed && SummaryDispatchPolicy.allows(kind, currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
+                    summarizer.summarize(target, repository.people, currentConfig) else null
             }
             worker.post {
                 result.fold({ summarized ->
-                    if (summarized == null) return@fold
-                    val currentSources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && row.segments.any { day(row.timeOf(it)) == date } }
-                        else repository.records.filter { it.id == id }
-                    val valid = currentSources.map { it.id }.toSet() == versions.keys && versions.all { (recordId, segments) ->
-                        repository.records.firstOrNull { it.id == recordId }?.segments?.map { it.json().toString() } == segments }
+                    if (disposed || summarized == null) return@fold
+                    // Any save of the record (new speech, a correction, a title) is a change; the
+                    // record's own change counter says so without serializing every utterance.
+                    val valid = repository.records.firstOrNull { it.id == id }?.changeSequence == version
                     if (valid) repository.records.firstOrNull { it.id == id }?.let { current ->
-                        val snapshot = RecordSummary(kind, summarized.summary, recordIds = sources.map { it.id }, day = date)
+                        val snapshot = RecordSummary(kind, summarized.summary, recordIds = listOf(id), day = date)
                         val snapshots = current.summaries.filterNot { kind == "day_end" && it.kind == kind && it.day == date } + snapshot
-                        val updated = if (kind == "day_end") current.copy(summaries = snapshots) else current.copy(summary = summarized.summary,
-                            memories = summarized.memories, summaryStale = false, summaries = snapshots)
-                        val saved = repository.save(updated)
-                        if (record?.id == id) record = saved
+                        val updated = current.copy(summary = summarized.summary,
+                            memories = summarized.memories, summaryStale = false, summaries = snapshots,
+                            // The user asked for this summary: it covers the record as it stands now.
+                            summaryCoveredThrough = current.segments.maxOfOrNull { current.endTimeOf(it) } ?: 0L)
+                        try {
+                            val saved = repository.save(updated)
+                            if (record?.id == id) record = saved
+                            summaryWritesBlocked = false
+                            // The user asked for this record's summary, and it now covers the record.
+                            forgetRecordRetry(id)
+                        } catch (_: Exception) {
+                            // A failed summary commit must not terminate the
+                            // recording worker or trigger repeated model calls.
+                            summaryWritesBlocked = true
+                            publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요"))
+                        }
                     }
                 }, { error -> publish(state.copy(error = "요약은 나중에 다시 시도할 수 있음: ${error.message}")) })
                 activeSummary = null; publish(state.copy(summarizing = false, records = repository.records, activeRecord = if (state.running) record else null)); drainSummaries()
             }
         }
     }
+    /**
+     * A day's summary from the summaries its records already have ([DayDigest]).
+     *
+     * The day used to be planned and sent as one transcript of the whole day: every retry measured
+     * the whole day again and the parts already paid for were lost with the process, so an all-day
+     * recording was both expensive and unlikely to finish. What the model reads here is one summary
+     * per record; a record whose own summary stopped short is read from its own transcript. The
+     * day's constraints and identifiers are still quoted verbatim from the day's own speech.
+     */
+    private fun runDaySummary(sources: List<ConversationRecord>, id: String, date: String) {
+        // Any save of a source record is a change; the change counter says so without serializing
+        // every utterance of the day on each attempt.
+        val versions = sources.associate { it.id to it.changeSequence }
+        val fingerprint = dayFingerprint(sources, modelIdentity(settings.read()))
+        activeSummary = Triple(id, "day_end", date); publish(state.copy(summarizing = true))
+        inference.execute {
+            val result = runCatching {
+                val currentConfig = settings.read()
+                if (!disposed && SummaryDispatchPolicy.allows("day_end", currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
+                    summarizer.summarizeDay(sources, date, repository.people, currentConfig) else null
+            }
+            worker.post {
+                result.fold({ summary ->
+                    if (disposed || summary == null) return@fold
+                    fun onDay(row: ConversationRecord) = row.segments.any { day(row.timeOf(it)) == date }
+                    val current = repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && onDay(row) }
+                    val valid = current.associate { it.id to it.changeSequence } == versions && current.none { it.processingPending }
+                    if (valid) repository.records.firstOrNull { it.id == id }?.let { target ->
+                        val snapshot = RecordSummary("day_end", summary, recordIds = sources.map { it.id }, day = date)
+                        val updated = target.copy(summaries = target.summaries.filterNot { it.kind == "day_end" && it.day == date } + snapshot)
+                        try {
+                            val saved = repository.save(updated)
+                            if (record?.id == id) record = saved
+                            summaryWritesBlocked = false; dayRetry.clear(date)
+                        } catch (_: Exception) {
+                            summaryWritesBlocked = true
+                            publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요"))
+                        }
+                    }
+                }, { error -> reportDayFailure(date, fingerprint, error) })
+                activeSummary = null; publish(state.copy(summarizing = false, records = repository.records, activeRecord = if (state.running) record else null)); drainSummaries()
+            }
+        }
+    }
+    /**
+     * Tells the user once why a day's summary did not finish, and remembers when asking again could.
+     * The day already carries the same records and the same model next tick, so without this the
+     * maintenance tick would ask again four times a minute for as long as the reason stands.
+     */
+    private fun reportDayFailure(date: String, fingerprint: String, error: Throwable) {
+        val entry = dayRetry.record(date, SummaryRetryLedger.reasonOf(error), fingerprint)
+        val now = System.currentTimeMillis()
+        val prefix = if (entry.spent) "요약을 끝내지 못했습니다" else "요약은 나중에 다시 시도할 수 있음"
+        publish(state.copy(error = "$prefix: ${error.message} · ${entry.describe(now)}"))
+    }
+    /**
+     * A live or record-end summary reads only the speech this record has not covered yet
+     * ([SummaryCoverage]). Every minute of speech is read once instead of the whole record being
+     * re-sent every minute, a minute without new speech makes no request at all, and each written
+     * part is saved before the next one is sent, so a free limit ends the pass without losing what
+     * was already paid for.
+     */
+    private fun runRunningSummary(input: ConversationRecord, kind: String, date: String) {
+        // Nothing new was said since the last pass: no request, and no "정리 중" flicker every minute.
+        if (SummaryCoverage.tail(input).empty) { forgetRecordRetry(input.id); return drainSummaries() }
+        activeSummary = Triple(input.id, kind, date)
+        publish(state.copy(summarizing = true, summaryProgress = SummaryProgress(kind)))
+        val id = input.id
+        inference.execute {
+            var message: String? = null
+            var stop: SummaryPacing.Reason? = null
+            var done = false
+            var failure: Exception? = null
+            try {
+                val currentConfig = settings.read()
+                val outcome = if (!disposed && SummaryDispatchPolicy.allows(kind, currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
+                    summarizer.coverTail(input, repository.people, currentConfig) { part -> applyRunningPart(kind, id, part) }
+                else null
+                message = outcome?.message
+                stop = outcome?.stop
+                // Nothing left to read: the record's own summary now covers its speech.
+                done = outcome == null || outcome.done
+            } catch (error: Exception) {
+                failure = error
+            }
+            // The ledger and the state are the worker's, not this thread's: the tick that reads them
+            // runs there, and a record's verdict must not be written beside it from here.
+            worker.post {
+                // The user is told once per pass, not once per minute of a spent free tier.
+                message?.let { line -> publish(state.copy(error = line)) }
+                val stopped = stop
+                val error = failure
+                when {
+                    error != null -> reportRecordFailure(id, error)
+                    done -> forgetRecordRetry(id)
+                    // A free window ended the pass after some parts landed: remember when asking
+                    // again could go otherwise, and say so on the record's own line.
+                    stopped != null -> reportRecordFailure(id, SummaryPacingStop(stopped, message.orEmpty()))
+                    // A part was dropped because the words it was written from changed under it. The
+                    // next pass reads the record as it now stands, so this waits like a transient
+                    // failure but is not a failure the user needs a line about.
+                    else -> noteRecordPause(id, SummaryRetryLedger.Reason.TRANSIENT)
+                }
+                activeSummary = null
+                publish(state.copy(summarizing = false, summaryProgress = null, records = repository.records,
+                    activeRecord = if (state.running) record else null))
+                drainSummaries()
+            }
+        }
+    }
+
+    /**
+     * Saves one written part of a running summary and reports whether it landed.
+     *
+     * The pass is waiting for this answer before it asks for the next part, and the write itself —
+     * the whole record serialized, sealed and written to its file — runs on the archive's own thread
+     * so that neither a capture start nor the next recognized sentence waits behind it. What is left
+     * for [worker] is the record's value and the screen, which it learns about afterwards.
+     */
+    private fun applyRunningPart(kind: String, id: String, part: ConversationSummarizer.RunningPart): Boolean {
+        val latch = CountDownLatch(1)
+        var landed = false
+        // A store thread that is already gone cannot take the part; the pass then stops here.
+        if (!store.post {
+            try {
+                // Applied to the record as the archive holds it now: speech captured while the model
+                // was answering is kept, and a part written from words that changed is dropped.
+                val saved = repository.commit(id) { current ->
+                    SummaryPartCommit.apply(current, kind,
+                        SummaryPartCommit.Part(part.text, part.memories, part.coveredThrough, part.segmentIds, part.fingerprint))
+                }
+                landed = saved != null
+                if (saved != null) {
+                    summaryWritesBlocked = false
+                    worker.post { if (!disposed) partLanded(saved.id, kind, part) }
+                }
+            } catch (_: Exception) {
+                summaryWritesBlocked = true
+                worker.post { if (!disposed) publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요")) }
+            } finally { latch.countDown() }
+        }) return false
+        return latch.await(20, TimeUnit.SECONDS) && landed
+    }
+
+    /** Worker thread: the record's value and the screen, after a part landed on the store thread. */
+    private fun partLanded(id: String, kind: String, part: ConversationSummarizer.RunningPart) {
+        // A record whose own commit is being retried keeps the copy holding its unsaved speech.
+        if (record?.id == id && !metadataFailed) record = repository.records.firstOrNull { it.id == id } ?: record
+        // One line per part, so a pass waiting on a free minute window is visibly moving.
+        publish(state.copy(records = repository.records, activeRecord = if (state.running) record else null,
+            summaryProgress = SummaryProgress(kind, part.part, part.total)))
+    }
+
     fun refreshRecords() { worker.post {
         record?.let { active -> record = repository.records.firstOrNull { it.id == active.id } ?: active }
         publish(state.copy(records = repository.records, people = repository.people, activeRecord = if (state.running) record else null))
     } }
     fun configurationChanged() { worker.post { nextBackfillAt = 0; if (!state.running) resumePending() } }
     private fun resumePending() {
-        if (state.running || closing || resourceConstraint() != null || System.currentTimeMillis() < nextBackfillAt || !SpeechRounds.ready(context, settings.read())) return
+        if (disposed || !state.modelReady || state.running || closing || resourceConstraint() != null || System.currentTimeMillis() < nextBackfillAt || !SpeechRounds.ready(context, settings.read())) return
         repository.records.filter { !it.transcriptOnly && it.processingPending && !it.audioPending && it.audioSamples > 0 }.minByOrNull { it.createdAt }?.let { retranscribe(it.id) }
     }
     /** Fresh per session or replay: only realtime two-channel records assume channel 1 is the wearer. */
@@ -793,6 +1145,7 @@ internal class ConversationController(private val context: Context, private val 
                 (cfg.optString("selfVoiceHoldMs").toIntOrNull() ?: 300) / 20)
         }
     @Synchronized fun retranscribe(recordId: String) {
+        check(!disposed) { "기록 서비스가 종료되었습니다" }
         check(!state.running && !closing && state.modelReady) { "먼저 현재 기록을 중지하세요" }
         val old = repository.records.first { it.id == recordId }; require(!old.transcriptOnly && !old.audioPending && old.audioSamples > 0)
         val cfg = settings.read(); require(SpeechRounds.ready(context, cfg)) { SpeechRounds.missing(cfg) }
@@ -825,17 +1178,35 @@ internal class ConversationController(private val context: Context, private val 
         if (transcriptOnly) transcriptInterrupted = true
         publish(state.copy(error = message)); stop()
     }
-    private fun publish(next: ConversationState) { state = next; main.post(changed) }
+    private fun publish(next: ConversationState) {
+        state = next
+        if (!disposed) main.post { if (!disposed) changed() }
+    }
     @Synchronized fun close() {
+        if (disposed) return
+        disposed = true
         worker.removeCallbacks(maintenance)
         if (state.running && !closing) stop()
-        val teardown: () -> Unit = { writer.post { worker.post {
-            generation++; cancelASR(); tail?.close(); engines.values.forEach { it.close() }; engines.clear(); summarizer.close(); inference.shutdownNow()
+        // Running/stopping records own the writer barrier and ASR completion
+        // (or the existing bounded drain timeout). Only that terminal path
+        // may release the engines. An idle controller can release immediately.
+        worker.post { if (!state.running && !closing) teardownAfterStop() }
+    }
+    private fun teardownAfterStop() {
+        if (teardownDone) return
+        teardownDone = true
+        generation++
+        try {
+            cancelASR(); tail?.close(); tail = null
+            engines.values.forEach { it.close() }; engines.clear()
+            summarizer.close(); inference.shutdownNow()
+        } finally {
+            worker.removeCallbacksAndMessages(null)
+            // A part already being written finishes; nothing new is queued for the archive.
+            storeThread.quitSafely()
             writerThread.quitSafely(); thread.quitSafely()
-        } }; Unit }
-        // Match the deferred stop ordering even if initialization finishes between
-        // close() and its queued stop barrier.
-        worker.post { teardown() }
+            ownership.release()
+        }
     }
 }
 

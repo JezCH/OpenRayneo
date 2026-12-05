@@ -18,7 +18,10 @@ internal data class TeleprompterState(val documents: List<JSONObject> = emptyLis
 internal class TeleprompterLibrary(private val context: Context, private val requests: GlassesRequests, private val changed: () -> Unit,
     private val followAllowed: () -> Boolean = { true }) {
     private val folder = File(context.filesDir, "scripts").apply { mkdirs() }
-    @Volatile var state = TeleprompterState(documents = folder.listFiles().orEmpty().filter { it.extension == "json" }.map { JSONObject(it.readText()) }); private set
+    private fun sorted(documents: List<JSONObject>) = TeleprompterDocumentOrder.sort(documents) {
+        TeleprompterDocumentOrder.Key(it.getString("did"), it.optBoolean("pinned"), it.optLong("updated", 0))
+    }
+    @Volatile var state = TeleprompterState(documents = sorted(folder.listFiles().orEmpty().filter { it.extension == "json" }.map { JSONObject(it.readText()) })); private set
     private val messages = LinkedBlockingQueue<Pair<Int, JSONObject>>(64)
     private val transfer = LinkedBlockingQueue<WireFields.Value>(64)
     @Volatile private var task: String? = null
@@ -27,18 +30,53 @@ internal class TeleprompterLibrary(private val context: Context, private val req
     @Volatile private var disconnected = false
     private var sequence = 0x5300
     @Volatile private var followGeneration = 0L
+    private data class PlaybackSource(val id: String, val text: String)
+    @Volatile private var playbackSource: PlaybackSource? = null
     private val follow = TeleprompterFollow(context, { id, page, highlight, allowed, complete ->
         requests.withPermission(allowed) {
             requests.perform({ send(8, JSONObject().put("action", 1).put("did", id).put("pageOffset", page).put("highLightOffset", highlight)) }, complete)
         }
     }, { notice, offset, total -> state = state.copy(followStatus = notice, followOffset = offset, followTotal = total); changed() })
-    fun save(title: String, text: String, id: String = UUID.randomUUID().toString()): String {
+    companion object {
+        fun playbackPreferences(document: JSONObject?): TeleprompterPlaybackPreferences {
+            val stored = document?.optJSONObject("playback")
+            return TeleprompterPlaybackPreferences.fromStored(stored?.opt("speed"), stored?.opt("smartFollow"))
+        }
+        fun resumePosition(document: JSONObject?): TeleprompterReadingPosition? {
+            val text = document?.optString("text") ?: return null
+            val position = document.optJSONObject("smartFollowPosition") ?: return null
+            return TeleprompterReadingPosition.validated(text, position.opt("pageOffset"), position.opt("highLightOffset"))
+                ?.takeIf { it.resumable(text) }
+        }
+    }
+    fun save(title: String, text: String, id: String = UUID.randomUUID().toString(),
+             playback: TeleprompterPlaybackPreferences? = null): String {
         require(title.isNotBlank() && text.isNotBlank()); require(id.matches(Regex("[A-Za-z0-9-]{1,80}")))
-        val document = JSONObject().put("did", id).put("title", title).put("text", text).put("updated", System.currentTimeMillis())
+        val existing = state.documents.firstOrNull { it.getString("did") == id }
+        val document = (existing?.let { JSONObject(it.toString()) } ?: JSONObject().put("pinned", false))
+            .put("did", id).put("title", title).put("text", text).put("updated", System.currentTimeMillis())
+        // A different manuscript body invalidates all previous byte positions.
+        if (existing?.optString("text") != text) document.remove("smartFollowPosition")
+        if (playback != null) document.put("playback", JSONObject().put("speed", playback.speed).put("smartFollow", playback.smartFollow))
+        saveDocument(document)
+        return id
+    }
+    /** Same local metadata mutation as the macOS library. No standalone device sync is implied. */
+    fun togglePin(id: String) {
+        check(!state.busy && state.active == null) { "현재 프롬프터 재생 또는 전송을 먼저 종료하세요" }
+        val existing = checkNotNull(state.documents.firstOrNull { it.getString("did") == id }) { "원고가 없습니다" }
+        val document = JSONObject(existing.toString()).put("pinned", !existing.optBoolean("pinned"))
+            .put("updated", System.currentTimeMillis())
+        saveDocument(document)
+    }
+    private fun saveDocument(document: JSONObject) {
+        val id = document.getString("did")
+        require(id.matches(Regex("[A-Za-z0-9-]{1,80}")))
         val file = android.util.AtomicFile(File(folder, "$id.json")); val out = file.startWrite()
         try { out.write(document.toString().toByteArray(Charsets.UTF_8)); file.finishWrite(out) }
         catch (error: Exception) { file.failWrite(out); throw error }
-        state = state.copy(documents = listOf(document) + state.documents.filter { it.getString("did") != id }); changed(); return id
+        state = state.copy(documents = sorted(listOf(document) + state.documents.filter { it.getString("did") != id }))
+        changed()
     }
     /** Identify activity from our reserved document, not every 0x14 frame.
      * Call before observe() can change active/paused on a peer event. */
@@ -83,7 +121,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                 when (message.type) {
                     4 -> { state = state.copy(paused = true); follow.pause(if (body.optBoolean("isCompleted")) state.followTotal else if (body.has("offset")) body.optInt("offset", state.followOffset) else null) }
                     5 -> { state = state.copy(paused = false); if (!state.busy) follow.resume() }
-                    6 -> { follow.stop(); state = state.copy(active = null, paused = false, smartFollow = false, followStatus = "", notice = "안경이 프롬프터를 종료함") }
+                    6 -> { playbackSource = null; follow.stop(); state = state.copy(active = null, paused = false, smartFollow = false, followStatus = "", notice = "안경이 프롬프터를 종료함") }
                 }
                 changed()
                 // The existing macOS controller acknowledges device-initiated pause/resume/stop with action=2.
@@ -97,42 +135,52 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             }
         }
     }
-    fun start(id: String, speed: Int, completion: (Result<JSONObject>) -> Unit, followConfig: JSONObject? = null) {
+    fun start(id: String, speed: Int, completion: (Result<JSONObject>) -> Unit, followConfig: JSONObject? = null,
+              resumeSaved: Boolean = false) {
         check(!state.busy && !state.smartFollow) { "현재 프롬프터를 먼저 종료하세요" }
-        val text = state.documents.first { it.getString("did") == id }.getString("text")
+        val document = state.documents.first { it.getString("did") == id }
+        val text = document.getString("text")
+        val position = if (resumeSaved) {
+            check(followConfig != null) { "저장 위치 이어 읽기는 음성 따라 읽기에서만 지원합니다" }
+            checkNotNull(resumePosition(document)) { "현재 원고의 확인된 읽기 위치가 없습니다" }
+        } else TeleprompterReadingPosition.beginning
         if (followConfig != null) {
             check(state.active == null && followAllowed()) { "다른 표시 및 음성 기능을 먼저 종료하세요" }
             TeleprompterFollow.validate(context, followConfig, text)
         }
         val token = ++followGeneration
+        playbackSource = null
         state = state.copy(smartFollow = followConfig != null, followStatus = "", followOffset = 0, followTotal = 0)
         startingDocument = id
-        operation({ play(id, speed, followConfig != null) }) { result ->
+        operation({ play(id, speed, followConfig != null, text, position) }) { result ->
             if (token == followGeneration) startingDocument = null
             if (token != followGeneration) { completion(Result.failure(IllegalStateException("프롬프터 연결이 변경됨"))); return@operation }
             if (followConfig != null && result.isSuccess && state.active == id && state.smartFollow) {
-                val started = runCatching { follow.start(id, text, followConfig) { token == followGeneration && !disconnected && state.active == id && state.smartFollow && !state.paused && !state.busy && followAllowed() } }
+                playbackSource = PlaybackSource(id, text)
+                val started = runCatching { follow.start(id, text, followConfig, position.highlight) { token == followGeneration && !disconnected && state.active == id && state.smartFollow && !state.paused && !state.busy && followAllowed() } }
                 started.onFailure { state = state.copy(followStatus = it.message ?: "따라 읽기 시작 실패"); changed() }
             } else if (result.isFailure && state.active == null) { state = state.copy(smartFollow = false); changed() }
             completion(result)
         }
     }
     fun startText(title: String, text: String, speed: Int, completion: (Result<JSONObject>) -> Unit) = start(save(title, text), speed, completion)
-    private fun play(id: String, speed: Int, smart: Boolean): JSONObject {
+    private fun play(id: String, speed: Int, smart: Boolean, expectedText: String, position: TeleprompterReadingPosition): JSONObject {
         require(speed in 1..10)
         val document = state.documents.first { it.getString("did") == id }
-        val text = document.getString("text"); val content = text.toByteArray(Charsets.UTF_8)
+        val text = document.getString("text")
+        check(text == expectedText) { "원고가 변경되었습니다. 다시 선택하세요" }
+        val content = text.toByteArray(Charsets.UTF_8)
         if (state.active != null) controlBlocking("stop")
         messages.clear(); transfer.clear(); disconnected = false
         val scroll = if (smart) 1 else 2
         val settings = JSONObject().put("countdown", 3).put("scroll", scroll).put("speed", speed).put("gear", 1)
             .put("depth", 1).put("size", 18).put("width", 492).put("leading", 4)
-        val item = JSONObject().put("did", id).put("pin", false).put("title", document.getString("title")).put("offset", 0)
-            .put("scroll", scroll).put("total", content.size).put("timestamp", System.currentTimeMillis() / 1000)
+        val item = JSONObject().put("did", id).put("pin", document.optBoolean("pinned")).put("title", document.getString("title")).put("offset", 0)
+            .put("scroll", scroll).put("total", content.size).put("timestamp", document.optLong("updated", System.currentTimeMillis()) / 1000)
             .put("preview", text.take(80)).put("timezone", ZonedDateTime.now().offset.totalSeconds)
         send(1, JSONObject().put("action", 2).put("type", 3).put("total", state.documents.size)
             .put("chunkinfo", JSONObject().put("chunkid", 1).put("total_items", 1).put("islast", true)).put("items", JSONArray().put(item)))
-        send(2, JSONObject(settings.toString()).put("action", 1).put("did", id).put("total", content.size).put("pageOffset", 0).put("highLightOffset", 0))
+        send(2, JSONObject(settings.toString()).put("action", 1).put("did", id).put("total", content.size).put("pageOffset", position.page).put("highLightOffset", position.highlight))
         state = state.copy(active = id, paused = true)
         val taskId = "task_2_${System.currentTimeMillis()}"; task = taskId
         try {
@@ -159,7 +207,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             var checksum = 0x811c9dc5u
             for (byte in content) checksum = (checksum xor (byte.toUInt() and 255u)) * 0x01000193u
             send(3, JSONObject(settings.toString()).put("action", 1).put("did", id).put("total", content.size)
-                .put("pageOffset", 0).put("highLightOffset", 0).put("code", 1).put("checksum", checksum.toString(16).padStart(8, '0')))
+                .put("pageOffset", position.page).put("highLightOffset", position.highlight).put("code", 1).put("checksum", checksum.toString(16).padStart(8, '0')))
             accepted(3, id)
             state = state.copy(active = id, paused = false)
             return JSONObject().put("did", id).put("accepted", true).put("message", "안경이 프롬프터 재생을 확인함")
@@ -178,18 +226,44 @@ internal class TeleprompterLibrary(private val context: Context, private val req
     fun control(action: String, completion: (Result<JSONObject>) -> Unit) {
         check(!state.busy) { "프롬프터 전송이 끝날 때까지 기다리세요" }
         val smart = state.smartFollow; val token = followGeneration
+        val source = playbackSource
         if (smart && action in setOf("pause", "stop")) follow.pause()
         operation({ controlBlocking(action) }) { result ->
             if (smart && token == followGeneration) {
                 if (result.getOrNull()?.optBoolean("readBack") == true) {
                     when (action) {
-                        "stop" -> { follow.stop(); state = state.copy(smartFollow = false, followStatus = ""); changed() }
+                        "stop" -> { playbackSource = null; follow.stop(); state = state.copy(smartFollow = false, followStatus = ""); changed() }
                         "resume" -> follow.resume()
+                        "pause" -> {
+                            // Only store an actual, correlated pause readback for the same source body.
+                            val stored = runCatching { storePausedPosition(source, result.getOrThrow().optJSONObject("deviceState")) }
+                            val position = stored.getOrNull()
+                            if (position != null) follow.pause(position.highlight)
+                            state = state.copy(notice = when {
+                                stored.isFailure -> "일시정지 확인 · 읽기 위치 저장 실패"
+                                position == null -> "일시정지 확인 · 위치 미확인, 이전 저장 위치 유지"
+                                else -> "일시정지 확인 · 읽기 위치 저장됨 (실제 렌즈 미확인)"
+                            })
+                            changed()
+                        }
                     }
                 } else follow.suspend("제어 재조회 실패: 따라 읽기 중지. 상태를 확인하세요")
             }
             completion(result)
         }
+    }
+    private fun storePausedPosition(source: PlaybackSource?, actual: JSONObject?): TeleprompterReadingPosition? {
+        if (source == null || playbackSource !== source || disconnected || state.active != source.id || !state.paused ||
+            actual == null || actual.optString("did") != source.id || actual.optInt("state") != 2) return null
+        val document = state.documents.firstOrNull { it.getString("did") == source.id } ?: return null
+        if (document.getString("text") != source.text) return null
+        if (actual.has("total") && actual.opt("total") != source.text.toByteArray(Charsets.UTF_8).size) return null
+        val position = TeleprompterReadingPosition.validated(source.text, actual.opt("pageOffset"), actual.opt("highLightOffset"))
+            ?: return null
+        val updated = JSONObject(document.toString()).put("smartFollowPosition",
+            JSONObject().put("pageOffset", position.page).put("highLightOffset", position.highlight))
+        saveDocument(updated)
+        return position
     }
     fun suspendFollow(reason: String) { if (state.smartFollow) follow.suspend(reason) }
     private fun controlBlocking(action: String): JSONObject {
@@ -210,7 +284,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         check(!state.busy) { "프롬프터 전송이 끝날 때까지 기다리세요" }; state = state.copy(busy = true, notice = "안경과 원고 동기화 중…"); changed()
         requests.perform(work) { result -> state = state.copy(busy = false, notice = result.fold({ it.optString("message").ifBlank { "기기에서 확인됨" } }, { it.message ?: "프롬프터 실패" })); changed(); completion(result) }
     }
-    fun disconnected() { followGeneration++; follow.stop(); disconnected = true; startingDocument = null; task = null; transfer.offer(WireFields.Value(6)); messages.offer(0 to JSONObject())
+    fun disconnected() { followGeneration++; playbackSource = null; follow.stop(); disconnected = true; startingDocument = null; task = null; transfer.offer(WireFields.Value(6)); messages.offer(0 to JSONObject())
         state = state.copy(active = null, paused = false, smartFollow = false, followStatus = "", notice = "안경 연결이 끊겼습니다. 원고는 휴대폰에 저장되어 있습니다"); changed() }
-    fun close() { followGeneration++; startingDocument = null; follow.close() }
+    fun close() { followGeneration++; playbackSource = null; startingDocument = null; follow.close() }
 }

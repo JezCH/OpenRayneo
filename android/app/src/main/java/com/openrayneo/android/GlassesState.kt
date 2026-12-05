@@ -56,6 +56,10 @@ internal data class GlassesState(
     val blockedRevision: Long? = null,
     val error: String? = null,
     val disconnecting: Boolean = false,
+    // A matched terminal native hint close, not generic external page ownership.
+    val nativeHintEnded: Boolean = false,
+    // A local 0x20 close timed out; distinct from a generic external page.
+    val nativeNavigationClosePending: Boolean = false,
 ) {
     val displayDescription: String get() = when {
         disconnecting -> "안경 세션 닫는 중"
@@ -88,7 +92,7 @@ internal sealed interface PageSignal {
     data object Settling : PageSignal
     data class Written(val content: PageContent) : PageSignal
     data class Failed(val message: String) : PageSignal
-    data class Ended(val message: String) : PageSignal
+    data class Ended(val message: String, val nativeHintClosed: Boolean = false) : PageSignal
     data class Closed(val error: String? = null) : PageSignal
 }
 internal sealed interface GlassesEvent {
@@ -98,8 +102,11 @@ internal sealed interface GlassesEvent {
     data class SelectNavigation(val state: NavigationState) : GlassesEvent
     data class ResumeNavigation(val key: String) : GlassesEvent
     data object StopNavigation : GlassesEvent
+    data object ReselectAfterNativeHint : GlassesEvent
     data object ReserveNativeNavigation : GlassesEvent
     data object ReleaseNativeNavigation : GlassesEvent
+    data object NativeNavigationCloseUnconfirmed : GlassesEvent
+    data object ReselectAfterNativeNavigation : GlassesEvent
     data object PauseDisplay : GlassesEvent
     data object OpenStandby : GlassesEvent
     data object StartTranslation : GlassesEvent

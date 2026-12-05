@@ -15,8 +15,14 @@ import android.content.pm.PackageManager
 import android.os.Handler
 
 /** A previously authenticated pair gets one bounded direct reconnect after losing a live link,
- * then waits silently for a connectable advertisement. No periodic direct attempts while absent.
+ * then waits for a connectable advertisement. Two silent/failed scan windows permit
+ * one bounded Android autoConnect probe, never parallel with the scan or a direct attempt.
  * Explicit disconnect, scan or service stop cancels the in-memory recovery permission.
+ *
+ * The wait itself is bounded: one filtered scan registration is trusted for [watchWindowMs],
+ * then replaced with a new registration and the window's observation is reported once. Android
+ * can stop delivering scan callbacks without calling onScanFailed, so an unchanging
+ * "자동 재연결 대기" must not mean "the scan is dead and nobody noticed".
  */
 @SuppressLint("MissingPermission")
 internal class ConnectionSupervisor(
@@ -40,10 +46,22 @@ internal class ConnectionSupervisor(
     private var closed = false
     private var watchScheduled = false
     private var watching = false
+    /** Registration window policy: how long one presence scan is trusted before it is
+     * replaced. Replacing costs one startScan and no connection attempt. */
+    private val watchWindowMs = 60_000L
+    private var watchDeadline: Runnable? = null
+    private var lastPresenceOutcome: String? = null
     private var connectedAt = 0L
+    private val scanFallback = RecoveryScanFallback()
     // Armed only by loss of a previously FULL link, not an initial restore,
     // absent-device scan, or subsequent connection failure. Consumed once.
     private var fastReconnectPending = false
+    // One additional direct attempt per unstable recovery streak, backed by
+    // a selected peer's actual ACL_CONNECTED broadcast, not scan silence.
+    private var aclWakePending = false
+    private var aclWakeUsed = false
+    private var lastAutomaticAttemptAt = 0L
+    private val aclWakeMinGapMs = 10_000L
     private val remembered = AppSettings(context, "last_authenticated_glasses")
     private var restoreAttempted = false
     private val history = ConnectionHealth(context)
@@ -65,13 +83,20 @@ internal class ConnectionSupervisor(
                     if (removed && bondRemoved()) stopForRemovedBond()
                 }
                 if (action in setOf(BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED)) {
-                    runCatching { intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)?.let { transport.observeAcl(it, action) } }
+                    runCatching {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)?.let {
+                            transport.observeAcl(it, action)
+                            if (action == BluetoothDevice.ACTION_ACL_CONNECTED) onSelectedAclConnected(it)
+                        }
+                    }
                 }
                 return
             }
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
                 BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
                     fastReconnectPending = false
+                    aclWakePending = false
+                    clearWatchDeadline()
                     main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
                     // Android may turn the adapter off without delivering the final GATT/socket callback.
                     // Invalidate both transports here; onState retains a previously authenticated target.
@@ -138,6 +163,9 @@ internal class ConnectionSupervisor(
     }
     fun cancelRetries() {
         target = null; waiting = false; automatic = false; failures = 0; fastReconnectPending = false
+        scanFallback.reset()
+        aclWakePending = false; aclWakeUsed = false; lastAutomaticAttemptAt = 0L
+        clearWatchDeadline()
         main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
     }
     fun disconnect() { cancelRetries(); transport.disconnect() }
@@ -149,9 +177,70 @@ internal class ConnectionSupervisor(
     }
     fun recoveryPermissions(): Boolean = context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
         context.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
-    private fun adapterEnabled(): Boolean = recoveryPermissions() && runCatching { context.getSystemService(BluetoothManager::class.java).adapter?.isEnabled == true }.getOrDefault(false)
+    private fun adapterEnabled(): Boolean = recoveryPermissions() && adapterOn()
+    private fun adapterOn(): Boolean = runCatching { context.getSystemService(BluetoothManager::class.java).adapter?.isEnabled == true }.getOrDefault(false)
+    /** ACL only indicates reachability of a selected device, not app
+     * ownership or RNLink authentication. No attempt during an active
+     * connection, after explicit cancel, without a bond, or on another peer. */
+    private fun onSelectedAclConnected(device: BluetoothDevice) {
+        val expected = target ?: return
+        if (closed || !waiting || automatic || bleOnly ||
+            state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting ||
+            fastReconnectPending || aclWakePending || aclWakeUsed || !adapterEnabled()) return
+        if (!device.address.equals(expected.classicAddress, true) &&
+            !device.address.equals(expected.bluetooth.address, true)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastAutomaticAttemptAt > 0L && now - lastAutomaticAttemptAt < aclWakeMinGapMs) return
+        if (!confirmedBond(expected)) return
+        aclWakeUsed = true
+        aclWakePending = true
+        // Stop the old scan and its callback generation before scheduling the
+        // existing single recovery owner. A shortened window is not silence.
+        if (watching) reportPresenceWindow("acl-wake")
+        transport.stopPresenceWatch()
+        linkEvidenceEvent("link-lifecycle", "event=selected-acl-wake-reconnect transportAndOwnerUnknown=true")
+        scheduleWatch(1_000L)
+    }
+    private fun confirmedBond(expected: RayneoConnection.Device): Boolean = runCatching {
+        context.getSystemService(BluetoothManager::class.java).adapter
+            .getRemoteDevice(checkNotNull(expected.classicAddress)).bondState == BluetoothDevice.BOND_BONDED
+    }.getOrDefault(false)
+    private fun beginAutomaticAttempt() {
+        lastAutomaticAttemptAt = android.os.SystemClock.elapsedRealtime()
+    }
+    private fun noteLiveLinkLoss() {
+        val stableFor = android.os.SystemClock.elapsedRealtime() - connectedAt
+        scanFallback.lost(stableFor)
+        if (stableFor >= 120_000L) aclWakeUsed = false
+    }
+    private fun clearWatchDeadline() {
+        watchDeadline?.let(main::removeCallbacks)
+        watchDeadline = null
+    }
+    /** One evidence row per distinct outcome of a bounded window, so a report shows whether
+     * the scan was registered at all, which code the OS gave, and what the advertisements
+     * were rejected for. Repeats stay quiet except for a liveness pulse. */
+    private fun reportPresenceWindow(event: String): PresenceWatchLedger.Window? {
+        val window = transport.closePresenceWindow() ?: return null
+        if (PresenceWatchLedger.reportable(window, lastPresenceOutcome)) {
+            lastPresenceOutcome = window.outcome
+            linkEvidenceEvent("link-presence", "event=$event ${window.summary}" +
+                " permission=${if (recoveryPermissions()) "ok" else "missing"} adapter=${if (adapterOn()) "on" else "off"}")
+        }
+        return window
+    }
+    private fun onWatchWindowElapsed() {
+        watchDeadline = null
+        if (closed || !watching || automatic || !waiting || target == null) return
+        scanFallback.observe(reportPresenceWindow("window"))
+        // Replace the registration instead of trusting one that stopped delivering.
+        transport.stopPresenceWatch()
+        watching = false
+        startWatch(rearm = true)
+    }
     private fun scheduleWatch(delay: Long, reason: String? = state.lastFailure) {
         if (closed || target?.classicAddress == null) return
+        clearWatchDeadline()
         waiting = true; automatic = false
         val detail = if (adapterEnabled()) "안경 미연결 · 자동 재연결 대기" else "안경 미연결 · 블루투스 또는 근처 기기 권한 확인"
         publish(LinkState(LinkPhase.DISCONNECTED, detail, reason, reconnectWaiting = true))
@@ -178,48 +267,77 @@ internal class ConnectionSupervisor(
     }
     private fun retryWatch(reason: String) {
         if (closed || target == null) return
-        if (bondRemoved()) { stopForRemovedBond(); return }
+        clearWatchDeadline()
+        val failedWindow = reportPresenceWindow("failed")
+        if (watching) scanFallback.observe(failedWindow)
         watching = false
+        if (bondRemoved()) { stopForRemovedBond(); return }
         history.event("자동 복구 실패", reason)
         report(reason)
         failures = (failures + 1).coerceAtMost(cooldowns.lastIndex)
-        scheduleWatch(if (fastReconnectPending) 1_000L else cooldowns[failures], reason)
+        scheduleWatch(if (fastReconnectPending || aclWakePending) 1_000L else cooldowns[failures], reason)
     }
-    private fun startWatch() {
+    private fun startWatch(rearm: Boolean = false) {
         val expected = target ?: return
         if (closed || !waiting || automatic || !adapterEnabled()) return
+        clearWatchDeadline()
         if (bondRemoved()) { stopForRemovedBond(); return }
-        if (fastReconnectPending) {
-            fastReconnectPending = false
-            val bonded = runCatching {
-                val adapter = context.getSystemService(BluetoothManager::class.java).adapter
-                adapter.getRemoteDevice(checkNotNull(expected.classicAddress)).bondState == BluetoothDevice.BOND_BONDED
-            }.getOrDefault(false)
-            if (bonded) {
+        if (fastReconnectPending || aclWakePending) {
+            val reason = if (aclWakePending) "selected-acl-connected" else "live-link-loss"
+            fastReconnectPending = false; aclWakePending = false
+            if (confirmedBond(expected)) {
                 transport.stopPresenceWatch()
                 watching = false; waiting = false; automatic = true
-                linkEvidenceEvent("link-lifecycle", "event=bounded-direct-reconnect after=live-link-loss")
+                beginAutomaticAttempt()
+                linkEvidenceEvent("link-lifecycle", "event=bounded-direct-reconnect after=$reason")
                 runCatching { transport.connect(expected, automatic = true) }
                     .onFailure { transport.abortConnection(it.message ?: "직접 재연결 실패") }
                 return
             }
         }
+        // Only a remembered authenticated, still-bonded target reaches this point.
+        // Android's passive GATT connect is an alternative to app scan callbacks,
+        // not a second connection owner. Never retry it endlessly while absent.
+        if (scanFallback.eligible) {
+            if (confirmedBond(expected) && scanFallback.claim()) {
+                transport.stopPresenceWatch()
+                watching = false; waiting = false; automatic = true
+                beginAutomaticAttempt()
+                linkEvidenceEvent("link-lifecycle", "event=bounded-platform-autoconnect after=scan-unobserved")
+                runCatching { transport.connect(expected, automatic = true, platformAutoConnect = true) }
+                    .onFailure { transport.abortConnection(it.message ?: "시스템 자동 연결 실패") }
+                return
+            }
+        }
+        if (!rearm) lastPresenceOutcome = null // a new streak starts its own comparison
         watching = true
-        linkEvidenceEvent("link-lifecycle", "event=presence-watch-start")
+        // One start row per wait, not per window: a re-arm is counted in the window row.
+        if (!rearm) linkEvidenceEvent("link-lifecycle", "event=presence-watch-start")
         runCatching {
             transport.watchPresence(expected, { device ->
                 if (!closed && waiting && target === expected && !automatic) {
+                    clearWatchDeadline()
+                    reportPresenceWindow("match")
                     watching = false; waiting = false; automatic = true
                     target = device // Preserve the latest observed BLE address for future recovery.
+                    beginAutomaticAttempt()
                     runCatching { transport.connect(device, automatic = true) }
                         .onFailure { transport.abortConnection(it.message ?: "자동 연결 실패") }
                 }
-            }, ::retryWatch)
+            }, ::retryWatch, newStreak = !rearm)
         }.onFailure { retryWatch(it.message ?: "자동 감지 실패") }
+        // Only a registration that actually returned gets a deadline; a throw went to
+        // retryWatch and already scheduled the next bounded wait.
+        if (watching) {
+            val deadline = Runnable { onWatchWindowElapsed() }
+            watchDeadline = deadline
+            main.postDelayed(deadline, watchWindowMs)
+        }
     }
     fun permissionsChanged() {
         if (closed || !waiting || automatic || target == null) return
         if (!adapterEnabled()) {
+            clearWatchDeadline()
             main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
         } else if (!watchScheduled && !watching) scheduleWatch(1_000)
     }
@@ -227,9 +345,10 @@ internal class ConnectionSupervisor(
     override fun onState(text: String, ready: Boolean, busy: Boolean) {
         val wasReady = state.phase == LinkPhase.FULL
         if (ready) {
+            scanFallback.connected()
             val recovered = automatic
-            waiting = false; automatic = false; failures = 0; fastReconnectPending = false; main.removeCallbacks(retry)
-            watchScheduled = false; watching = false
+            waiting = false; automatic = false; failures = 0; fastReconnectPending = false; aclWakePending = false; main.removeCallbacks(retry)
+            watchScheduled = false; watching = false; clearWatchDeadline()
             if (!bleOnly && !wasReady) {
                 connectedAt = android.os.SystemClock.elapsedRealtime()
                 history.event(if (recovered) "자동 재연결 성공" else "연결 성공", active = true)
@@ -243,6 +362,7 @@ internal class ConnectionSupervisor(
         // authenticated BLE. Treat this as a real data-link loss for session
         // cleanup and capture policy, with normal fallback on failure.
         if (busy && wasReady && target?.classicAddress != null) {
+            noteLiveLinkLoss()
             history.event("연결 끊김", text, ((android.os.SystemClock.elapsedRealtime() - connectedAt).coerceAtLeast(0L) / 1000), active = false)
             automatic = true; failures = 0; fastReconnectPending = adapterEnabled()
             publish(LinkState(LinkPhase.CONNECTING, text, text, reconnectWaiting = true))
@@ -250,6 +370,7 @@ internal class ConnectionSupervisor(
         }
         if (!busy && target?.classicAddress != null && (wasReady || automatic)) {
             if (wasReady) {
+                noteLiveLinkLoss()
                 history.event("연결 끊김", text, ((android.os.SystemClock.elapsedRealtime() - connectedAt).coerceAtLeast(0L) / 1000), active = false)
                 failures = 0; fastReconnectPending = adapterEnabled(); scheduleWatch(1_000, text)
             }

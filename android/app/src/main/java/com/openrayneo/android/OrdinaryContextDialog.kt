@@ -56,7 +56,6 @@ private fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Un
                 Text(if (fields.isEmpty() && ids.isEmpty()) "자동 첨부 끄기" else "개인화 ${fields.size}개 · 기록 주제 ${ids.size}개", style = MaterialTheme.typography.titleSmall)
                 if (fields.isNotEmpty() || ids.isNotEmpty())
                     Note(if (glasses) "휴대폰과 안경의 명시적 일반 질문" else "휴대폰의 일반 질문만")
-                Note("아래 선택은 저장 후 적용됩니다. 수동 첨부와 별개입니다.")
             }
             Note("한 번 허용한 항목만 다음 일반 질문에서 연결된 AI에 자동 첨부합니다. 기존 수동 첨부와는 별개이며 기본은 꺼짐입니다.")
             Text("개인화 정보", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })

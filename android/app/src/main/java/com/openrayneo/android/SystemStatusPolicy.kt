@@ -23,7 +23,7 @@ internal object SystemStatusPolicy {
         resume -> Status(Phase.WAITING, "기록 재연결 대기")
         !running -> Status(Phase.OFF, "기록 꺼짐")
         pcm == "FAILED" -> Status(Phase.ERROR, "음성 수신 오류")
-        pcm == "STALLED" -> Status(Phase.BLOCKED, "음성 수신 중단")
+        pcm == "STALLED" -> Status(Phase.WAITING, "오디오 패킷 수신 · PCM 출력 지연")
         pcm != "RECEIVING" -> Status(Phase.WAITING, "음성 수신 대기")
         enrollment -> Status(Phase.ACTIVE, "목소리 등록 중")
         transcriptOnly -> Status(Phase.ACTIVE, "전사 기록 중")

@@ -30,12 +30,58 @@ internal object MemoryReferencePolicy {
 
     /** Preserve raw text and UTF-16 boundaries for any local ranking strategy. */
     fun excerpt(source: Source, index: Int, score: Int): Hit {
+        return excerptFrom(source, (index.coerceIn(0, source.text.length) - 32).coerceAtLeast(0), score)
+    }
+
+    private fun excerptFrom(source: Source, offset: Int, score: Int): Hit {
         val raw = source.text
-        val start = (index.coerceIn(0, raw.length) - 32).coerceAtLeast(0)
+        val start = offset.coerceIn(0, raw.length)
             .let { if (it > 0 && it < raw.length && raw[it].isLowSurrogate()) it - 1 else it }
-        val end = (start + MAX_TEXT).coerceAtMost(raw.length)
+        val end = (start.toLong() + MAX_TEXT).coerceAtMost(raw.length.toLong()).toInt()
             .let { if (it > start && raw[it - 1].isHighSurrogate()) it - 1 else it }
         return Hit(source, raw.substring(start, end), start > 0 || end < raw.length, score)
+    }
+
+    private fun matchScore(text: String, query: String, tokens: List<String>): Int = when {
+        query.isEmpty() -> 0
+        text.contains(query) -> 2
+        tokens.size > 1 && tokens.all { text.contains(it) } -> 1
+        else -> -1
+    }
+
+    /** Search raw quote windows and validate the normalized text of the quote itself.
+     * A source-wide match is not evidence that all requested words occur in its returned quote. */
+    private fun evidenceExcerpt(source: Source, query: String, tokens: List<String>, fullScore: Int): Hit? {
+        if (query.isEmpty() || source.text.length <= MAX_TEXT) return excerpt(source, 0, fullScore)
+        val raw = source.text
+        var best: Hit? = null
+        fun consider(start: Int): Boolean {
+            val quote = excerptFrom(source, start, 0)
+            val score = matchScore(normalize(quote.excerpt), query, tokens)
+            if (score >= 0 && (best == null || score > best!!.score)) best = quote.copy(score = score)
+            return (best?.score ?: -1) == fullScore
+        }
+        // A later occurrence may put all requested words together. Anchor at every literal
+        // occurrence, with and without preceding context; never use normalized offsets as raw ones.
+        for (term in (listOf(query) + tokens).distinct()) {
+            var from = 0
+            while (from < raw.length) {
+                val index = raw.indexOf(term, from, ignoreCase = true)
+                if (index < 0) break
+                if (consider((index - 32).coerceAtLeast(0)) || consider(index)) return best
+                from = index + 1
+            }
+        }
+        // NFC composition and case folding can prevent literal raw matches. Use overlapping
+        // bounded windows as a fallback, including the final full window.
+        var start = 0
+        val last = raw.length - MAX_TEXT
+        while (start < last) {
+            if (consider(start)) return best
+            start = (start.toLong() + 32L).coerceAtMost(last.toLong()).toInt()
+        }
+        consider(last)
+        return best
     }
 
     fun search(scope: Scope, sources: Sequence<Source>): Result {
@@ -43,26 +89,24 @@ internal object MemoryReferencePolicy {
         val tokens = query.split(Regex("\\s+")).filter { it.isNotBlank() }.distinct()
         val best = PriorityQueue<Hit>(scope.limit, order.reversed())
         var count = 0L
+        var omittedEvidence = false
         for (source in sources) {
             if (source.recordId.isBlank() || source.segmentId.isBlank() || source.text.isBlank()) continue
             if (scope.recordIds != null && source.recordId !in scope.recordIds) continue
             if (scope.from != null && (source.start < scope.from || source.end > scope.to!! || source.end <= source.start)) continue
             if (scope.personId != null && (source.personId != scope.personId || !source.stable || source.mixed || source.identityBasis in setOf("unknown", "mixed", "channel1_default_self"))) continue
-            val text = normalize(source.text)
-            val score = when {
-                query.isEmpty() -> 0
-                text.contains(query) -> 2
-                tokens.size > 1 && tokens.all { text.contains(it) } -> 1
-                else -> continue
+            val score = matchScore(normalize(source.text), query, tokens)
+            if (score < 0) continue
+            val hit = evidenceExcerpt(source, query, tokens, score)
+            if (hit == null) {
+                omittedEvidence = true
+                continue
             }
-            // Keep an original-text excerpt, not normalized or generated wording.
-            val index = if (query.isEmpty()) 0 else source.text.indexOf(scope.query.trim(), ignoreCase = true).takeIf { it >= 0 }
-                ?: tokens.firstNotNullOfOrNull { token -> source.text.indexOf(token, ignoreCase = true).takeIf { it >= 0 } } ?: 0
-            val hit = excerpt(source, index, score)
+            if (hit.score < score) omittedEvidence = true
             count++
             if (best.size < scope.limit) best.add(hit)
             else if (order.compare(hit, best.peek()) < 0) { best.poll(); best.add(hit) }
         }
-        return Result(best.toList().sortedWith(order), count > scope.limit)
+        return Result(best.toList().sortedWith(order), omittedEvidence || count > scope.limit)
     }
 }

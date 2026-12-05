@@ -42,6 +42,104 @@ internal class SourceAgreement {
     fun reset() { committed.clear(); pending = emptyList(); last = null }
 }
 
+/** Bounded language context based only on authoritative SenseVoice observations.
+ * PCM sample positions are captured when inference is requested, not when it returns. */
+internal class KoreanPreviewLanguage {
+    private var observedAt = -1L
+    private var korean = false
+
+    fun observe(language: String?, at: Long) {
+        if (at < 0 || at < observedAt) return
+        observedAt = at
+        korean = language == "ko"
+    }
+
+    fun canCarry(now: Long): Boolean = korean && observedAt >= 0 &&
+        now - observedAt in 0..32000L
+
+    companion object {
+        const val EARLY_CHECK = 10240 // 640 ms of buffered audio
+        const val RECHECK = 64000 // 4 s
+        const val GRACE = 16000 // maximum extra 1 s
+        fun recheckAt(carried: Boolean) = if (carried) EARLY_CHECK else RECHECK
+        fun validFor(carried: Boolean, checking: Boolean) =
+            recheckAt(carried) + if (carried || checking) GRACE else 0
+    }
+}
+
+/** Only replay a prior tail across a contiguous VAD split, never splice speech
+ * from a different sentence across a silence gap or replay samples already
+ * present in a pre-rolled segment. Both positions use the VAD PCM sample axis. */
+internal class MediaCaptionBoundary(private val maxSamples: Int = 8000) {
+    private var end = -1L
+    private var tail = FloatArray(0)
+
+    fun prefixFor(start: Long): FloatArray =
+        if (start >= 0 && start == end) tail else FloatArray(0)
+
+    fun remember(start: Long, samples: FloatArray, emitted: String) {
+        if (start < 0 || samples.isEmpty() || emitted.isBlank()) {
+            end = -1L
+            tail = FloatArray(0)
+            return
+        }
+        end = start + samples.size
+        tail = samples.copyOfRange((samples.size - maxSamples).coerceAtLeast(0), samples.size)
+    }
+
+    // Text alone cannot prove that an entire newly recognized utterance consists
+    // of replayed words. Preserve that real hypothesis instead of erasing it.
+    fun removeReplay(previous: String, current: String): String =
+        CaptionText.stripRepeatedPrefix(previous, current).ifBlank { current }
+}
+
+/** Conservative Korean partial rewriting, inspired by Google arXiv:2312.09463.
+ * Caller must provide a same-segment, whole-prefix acoustic result, not a tail
+ * window or final from another utterance. Ambiguous alignment returns raw fast text.
+ * Character spans retain original fast suffix, including spaces and punctuation. */
+internal object KoreanPartialRewrite {
+    private const val MAX_CHARS = 160
+    private fun normalized(s: String): String = s.filter { it.isLetterOrDigit() }.lowercase()
+
+    fun merge(fast: String, precise: String): String {
+        val correction = precise.trim()
+        val x = normalized(correction)
+        val y = normalized(fast)
+        if (x.length !in 4..MAX_CHARS || y.length !in 4..MAX_CHARS) return fast
+        // The independent recognizer may still be behind. Require a distinctive
+        // right-hand anchor and a unique minimum edit-distance prefix.
+        var previous = IntArray(y.length + 1) { it }
+        var current = IntArray(y.length + 1)
+        for (i in x.indices) {
+            current[0] = i + 1
+            for (j in y.indices) {
+                current[j + 1] = minOf(previous[j + 1] + 1, current[j] + 1,
+                    previous[j] + if (x[i] == y[j]) 0 else 1)
+            }
+            val swap = previous; previous = current; current = swap
+        }
+        val cost = previous.minOrNull() ?: return fast
+        if (cost > minOf(8, x.length / 4)) return fast
+        val ends = previous.indices.filter { previous[it] == cost }
+        if (ends.size != 1) return fast
+        val cut = ends.single()
+        if (cut < 3 || y.substring(cut - 3, cut) != x.takeLast(3)) return fast
+        // No guessed character count: map normalized prefix back to raw span.
+        // Reject exotic case-fold expansion rather than cut at the wrong offset.
+        var count = 0
+        var end = 0
+        while (end < fast.length && count < cut) {
+            if (fast[end].isLetterOrDigit()) count++
+            end++
+        }
+        if (count != cut || normalized(fast.substring(0, end)).length != cut) return fast
+        var suffix = fast.substring(end)
+        if (suffix.isNotEmpty() && correction.last() == suffix.first() && !suffix.first().isLetterOrDigit())
+            suffix = suffix.substring(1)
+        return correction + suffix
+    }
+}
+
 internal class CaptionInterimGate {
     private var last: Pair<String, String>? = null
     private var repeated = false
@@ -156,7 +254,8 @@ internal class TargetDraft {
  * - 같은 가설이 여러 디코드 단계 동안 그대로면 디코더가 멈춘 것으로 보고, 문장이 끝났을 때 닫는다.
  * - 종결 어미가 없으면 힌트 뒤 1.5배까지 기다리고, 그래도 안 끝나면 상한에서 자른다.
  */
-internal class CaptionEndpoint(private val silence: AdaptiveSilence = AdaptiveSilence(low = 0.6f, high = 1.3f)) {
+internal class CaptionEndpoint(private val silence: AdaptiveSilence = AdaptiveSilence(low = 0.6f, high = 1.3f),
+                               private val maxSegmentSeconds: Float = 18f) {
     enum class Reason { ENDPOINT, SENTENCE, STABILITY, LIMIT }
 
     private var segmentAt = 0L
@@ -191,7 +290,7 @@ internal class CaptionEndpoint(private val silence: AdaptiveSilence = AdaptiveSi
         if (finished && quiet >= silence.delay()) return if (endpoint) Reason.ENDPOINT else Reason.SENTENCE
         if (finished && stable >= STABLE_DECODES) return Reason.STABILITY
         if (endpoint && quiet >= silence.delay() * FORCE_FACTOR) return Reason.LIMIT
-        if ((atSamples - segmentAt) / SAMPLE_RATE >= MAX_SEGMENT) return Reason.LIMIT
+        if ((atSamples - segmentAt) / SAMPLE_RATE >= maxSegmentSeconds) return Reason.LIMIT
         return null
     }
 
@@ -200,6 +299,5 @@ internal class CaptionEndpoint(private val silence: AdaptiveSilence = AdaptiveSi
         const val MIN_LEARNED_PAUSE = 0.3f
         const val STABLE_DECODES = 6
         const val FORCE_FACTOR = 1.5f
-        const val MAX_SEGMENT = 18f
     }
 }

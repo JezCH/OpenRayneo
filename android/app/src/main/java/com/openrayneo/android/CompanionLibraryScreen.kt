@@ -35,8 +35,7 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
             Note(state.notice)
         }
         SectionLabel("로컬 Agent 설정")
-        Note("어시스턴트 채팅과 음성 입력은 모두 로컬 Agent가 처리합니다. DSH Go 플러그인이 답변, 짧은 힌트, 작업 전략을 담당하고, 도구 승인과 휴대폰 조작은 DSH Go에서 처리하며, 최종 답변은 OpenRayneo와 안경으로 돌아옵니다.")
-        Note("휴대폰이 안경의 블루투스 연결을 유지하고, 외부 Agent는 이 엔드포인트를 통해 기기 도구를 호출합니다. 기본값은 꺼짐이며, 켜면 토큰을 가진 로컬 프로그램이 기록을 읽고 안경 콘텐츠를 수정할 수 있습니다.")
+        Note("토큰을 가진 로컬 앱은 기록 조회·안경 콘텐츠 수정 가능")
         var port by remember(model.config.optString("localAgentPort")) { mutableStateOf(model.config.optString("localAgentPort", "8766")) }
         if (!state.enabled) {
             OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text("로컬 포트") },
@@ -44,7 +43,7 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
             TextButton(onClick = { model.saveConfig(mapOf("localAgentPort" to port)) }, enabled = port.toIntOrNull() in 1024..65535) { Text("포트 저장") }
         }
         if (!model.bluetoothAllowed) {
-            Note("백그라운드 기기 서비스에는 Android 근처 기기 권한이 필요합니다. 이 버튼은 권한만 요청하며 안경을 스캔하거나 연결하지 않습니다.")
+            Note("근처 기기 권한이 필요합니다. 권한 허용만 진행합니다.")
             ToolButton(onClick = requestBluetoothPermission) { Text("근처 기기 권한 허용") }
         } else ToolButton(onClick = { model.attempt { model.service().enableAgentServer(!state.enabled) } }) { Text(if (state.enabled) "Agent 엔드포인트 끄기" else "로컬 Agent 엔드포인트 켜기") }
         if (state.enabled) {
@@ -55,13 +54,12 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
                 model.notice = "주소와 토큰이 복사됨"
             } }) { Text("주소와 액세스 토큰 복사") }
             TextButton(onClick = { confirmAgentToken = true }) { Text("토큰 재설정 (이전 토큰 무효화)") }
-            Note("DSH Go: openrayneo-dsh 플러그인을 설치하고, 여기서 주소와 액세스 토큰을 복사한 뒤 DSH 채팅 화면에서 '안경 연결'을 누르고 클립보드 읽기를 허용해 자격 증명을 저장하세요. 포트를 바꿨다면 플러그인의 Service URL도 먼저 수정하세요. 두 앱 모두 백그라운드 실행 권한을 유지하세요.")
-            Note("컴퓨터에서 USB로 접근: adb forward tcp:8766 tcp:${state.port}. 이후 컴퓨터의 127.0.0.1:8766으로 요청하세요. 서비스는 휴대폰 로컬 주소에서만 수신하며 LAN에 직접 노출되지 않습니다.")
-            Note("로컬 Agent는 기록 조회, 안경 도구 호출, 작업 수령 및 답변 회신을 할 수 있습니다. 기록 동기화는 아래의 별도 엔드포인트를 사용합니다.")
+            UiDetails("DSH Go 연결 방법", "DSH Go: openrayneo-dsh 플러그인을 설치하고, 여기서 주소와 액세스 토큰을 복사한 뒤 DSH 채팅 화면에서 '안경 연결'을 누르고 클립보드 읽기를 허용해 자격 증명을 저장하세요. 포트를 바꿨다면 플러그인의 Service URL도 먼저 수정하세요. 두 앱 모두 백그라운드 실행 권한을 유지하세요.")
+            UiDetails("USB 연결 방법", "컴퓨터에서 USB로 접근: adb forward tcp:8766 tcp:${state.port}. 이후 컴퓨터의 127.0.0.1:8766으로 요청하세요. 서비스는 휴대폰 로컬 주소에서만 수신하며 LAN에 직접 노출되지 않습니다.")
         }
         HorizontalDivider()
         SectionLabel("휴대폰-컴퓨터 근거리 동기화")
-        Note("USB 포워딩 상태에서 컴퓨터가 기록, 전사, 인물, 요약을 보충하고 분석과 메모는 휴대폰으로 돌아옵니다. 원본 오디오는 필요할 때만 가져옵니다. 오프라인 동안 각 기기는 데이터와 동기화 대기 변경을 보관합니다.")
+        UiDetails("동기화 범위", "USB 포워딩 상태에서 컴퓨터가 기록, 전사, 인물, 요약을 보충하고 분석과 메모는 휴대폰으로 돌아옵니다. 원본 오디오는 필요할 때만 가져옵니다. 오프라인 동안 각 기기는 데이터와 동기화 대기 변경을 보관합니다.")
         if (model.state.available) {
             val sync = model.service().recordSync
             val syncState = model.state.recordSync
@@ -78,14 +76,14 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
                 }
                 val addresses = sync.addresses()
                 addresses.forEach { Note(it) }
-                if (addresses.isEmpty()) Note("현재 주소가 없습니다. USB 포워딩으로 연결할 수 있습니다.")
+                if (addresses.isEmpty()) Note("주소 없음 · USB 연결 가능")
                 ToolOutlinedButton(onClick = {
                     val address = addresses.firstOrNull() ?: "http://127.0.0.1:${syncState.port}"
                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("OpenRayneo 기록 동기화", "$address\nAuthorization: Bearer ${sync.tokenForUser()}"))
                     model.notice = "동기화 주소와 전용 토큰이 복사됨"
                 }) { Text("동기화 주소와 전용 토큰 복사") }
                 TextButton(onClick = { confirmSyncToken = true }) { Text("동기화 토큰 재설정") }
-                Note("Mac의 기록 동기화 설정에 주소와 토큰을 입력하세요. USB 연결 시 adb forward tcp:8767 tcp:${syncState.port} 실행 후 Mac에 입력: http://127.0.0.1:8767. 동기화는 앱을 다시 켜도 USB·로컬 전용으로만 복구되며, LAN은 이 화면에서 매번 직접 열어야 합니다.")
+                UiDetails("동기화 연결 방법", "Mac의 기록 동기화 설정에 주소와 토큰을 입력하세요. USB 연결 시 adb forward tcp:8767 tcp:${syncState.port} 실행 후 Mac에 입력: http://127.0.0.1:8767. 동기화는 앱을 다시 켜도 USB·로컬 전용으로만 복구되며, LAN은 이 화면에서 매번 직접 열어야 합니다.")
             }
         } else Note("기기 서비스가 준비되면 기록 동기화를 켤 수 있습니다.")
     }
@@ -127,11 +125,12 @@ internal class TeleprompterDraft {
         private set
     var title by mutableStateOf("")
     var text by mutableStateOf("")
+    var playback by mutableStateOf(TeleprompterPlaybackPreferences())
     private var newId: String? = null
 
     fun documentId(): String = selected ?: newId ?: java.util.UUID.randomUUID().toString().also { newId = it }
-    fun reset(id: String? = null, name: String = "", body: String = "") {
-        selected = id; newId = null; title = name; text = body
+    fun reset(id: String? = null, name: String = "", body: String = "", preferences: TeleprompterPlaybackPreferences = TeleprompterPlaybackPreferences()) {
+        selected = id; newId = null; title = name; text = body; playback = preferences
     }
     fun saved(id: String) { selected = id; newId = null }
     fun currentId(): String? = selected ?: newId
@@ -149,18 +148,24 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         state.documents.firstOrNull { it.optString("did") == id }?.optString("title")?.takeIf { it.isNotBlank() }
     }
     val dirty = if (saved == null) title.isNotBlank() || text.isNotBlank()
-        else title.trim() != saved.optString("title") || text != saved.optString("text")
+        else title.trim() != saved.optString("title") || text != saved.optString("text") ||
+            draft.playback != TeleprompterLibrary.playbackPreferences(saved)
     var replacement by remember { mutableStateOf<Triple<String?, String, String>?>(null) }
-    var speed by rememberSaveable { mutableIntStateOf(2) }
-    var smartFollow by rememberSaveable { mutableStateOf(false) }
+    val speed = draft.playback.speed
+    val smartFollow = draft.playback.smartFollow
+    val savedPosition = remember(saved, text, smartFollow) {
+        if (smartFollow && saved?.optString("text") == text) TeleprompterLibrary.resumePosition(saved) else null
+    }
     var search by rememberSaveable { mutableStateOf("") }
     val linked = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
-    val documents = state.documents.filter { it.getString("title").contains(search, ignoreCase = true) }
+    val query = search.trim()
+    val documents = state.documents.filter { it.getString("title").contains(query, ignoreCase = true) ||
+        it.getString("text").contains(query, ignoreCase = true) }
     var workspace by rememberSaveable { mutableStateOf(if (dirty) "edit" else if (saved != null) "play" else "library") }
     var fullPreview by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
     fun openDocument(id: String?, name: String, body: String) {
-        draft.reset(id, name, body)
+        draft.reset(id, name, body, TeleprompterLibrary.playbackPreferences(state.documents.firstOrNull { it.optString("did") == id }))
         fullPreview = false
         workspace = if (id == null) "edit" else "play"
     }
@@ -204,7 +209,7 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
                 when { state.busy -> "제어 응답 대기"; state.paused -> "일시정지 상태"; else -> "재생 세션 진행 중" },
                 when { state.busy -> OpticalStatusTone.WAITING; state.paused -> OpticalStatusTone.NEUTRAL; else -> OpticalStatusTone.ACTIVE },
             )
-            Note("안경의 실제 표시 상태는 별도로 확인하세요.")
+            Note("안경 표시 미확인")
             if (selected != state.active || dirty) Note("현재 편집하거나 선택한 원고와 재생 세션은 별개입니다.")
         }
         if (state.smartFollow) {
@@ -225,14 +230,18 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         SectionLabel("저장된 원고")
         if (dirty) OpticalPanel {
             Text("미저장 원고", style = MaterialTheme.typography.titleMedium)
-            Note("화면 이동이나 화면 회전 후에도 편집 내용은 유지됩니다. 앱 종료 후에는 복구되지 않으니 원고를 저장하세요.")
+            Note("앱을 종료하기 전에 원고를 저장하세요.")
             ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = Modifier.fillMaxWidth()) { Text("편집 중인 원고로 이동") }
         }
         ToolOutlinedButton(onClick = { choose() }, modifier = Modifier.fillMaxWidth()) { Text("새 원고 작성") }
-        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), label = { Text("원고 제목 검색") }, singleLine = true)
+        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), label = { Text("제목·본문 검색") }, singleLine = true)
         Note("${documents.size}개 원고 · 휴대폰에 저장")
+        UiDetails("원고 고정 안내", "고정한 원고는 원고함 위에 표시합니다. 최근 원고는 수정 시각순입니다. 고정 상태는 휴대폰에 저장하고 해당 원고 재생 전송 시 안경에 전달합니다.")
         if (documents.isEmpty()) Note(if (search.isBlank()) "저장된 원고가 없습니다. 새 원고를 작성하세요." else "일치하는 원고가 없습니다.")
-        documents.forEach { document ->
+        documents.forEachIndexed { index, document ->
+            val pinned = document.optBoolean("pinned")
+            if (index == 0 || pinned != documents[index - 1].optBoolean("pinned"))
+                SectionLabel(if (pinned) "고정 원고" else "최근 원고")
             val id = document.getString("did")
             val name = document.getString("title")
             val body = document.getString("text")
@@ -252,7 +261,7 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         Note(if (dirty) "저장하지 않은 편집 내용 · 앱 종료 전 저장하세요." else if (saved != null) "저장된 원고와 일치합니다." else "원고는 휴대폰에 저장됩니다.")
         OutlinedTextField(title, { draft.title = it }, Modifier.fillMaxWidth(), label = { Text("원고 제목") }, singleLine = true)
         OutlinedTextField(text, { draft.text = it }, Modifier.fillMaxWidth(), label = { Text("본문") }, minLines = 6, maxLines = 16)
-        ToolButton(onClick = { model.attempt { draft.saved(model.service().teleprompter.save(title.trim(), text, draft.documentId())); model.notice = "원고가 휴대폰에 저장됨" } },
+        ToolButton(onClick = { model.attempt { draft.saved(model.service().teleprompter.save(title.trim(), text, draft.documentId(), draft.playback)); model.notice = "원고가 휴대폰에 저장됨" } },
             enabled = scriptReady && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("원고 저장") }
         ToolOutlinedButton(onClick = { workspace = "play" }, enabled = scriptReady, modifier = Modifier.fillMaxWidth()) { Text("재생 방식 선택") }
         }
@@ -268,33 +277,61 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(if (fullPreview) "원고 미리보기 접기" else "전체 원고 미리보기")
             }
-            Note("휴대폰 미리보기 · 실제 안경 글꼴과 줄바꿈은 다를 수 있습니다.")
-            ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = Modifier.fillMaxWidth()) { Text("원고 수정") }
+            Note("미리보기 · 실제 안경과 다를 수 있음")
+            OpticalQuickPair(first = { modifier ->
+                ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = modifier) { Text("원고 수정") }
+            }, second = { modifier ->
+                ToolOutlinedButton(onClick = {
+                    model.attempt { model.service().teleprompter.togglePin(checkNotNull(saved).getString("did")) }
+                }, enabled = saved != null && model.state.available && !state.busy && state.active == null,
+                    modifier = modifier) { Text(if (saved?.optBoolean("pinned") == true) "고정 해제" else "원고 고정") }
+            })
         }
         SectionLabel("재생 방식")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!smartFollow, { smartFollow = false }, enabled = !state.busy && state.active == null,
+            FilterChip(!smartFollow, { draft.playback = draft.playback.copy(smartFollow = false) }, enabled = !state.busy && state.active == null,
                 label = { Text("고정 속도") }, modifier = Modifier.heightIn(min = 48.dp))
-            FilterChip(smartFollow, { smartFollow = true }, enabled = !state.busy && state.active == null,
+            FilterChip(smartFollow, { draft.playback = draft.playback.copy(smartFollow = true) }, enabled = !state.busy && state.active == null,
                 label = { Text("음성 따라 읽기 · 실험") }, modifier = Modifier.heightIn(min = 48.dp))
         }
         if (smartFollow) {
-            Note("설치된 기기 내장 ASR을 선택해야 합니다. 원고와 음성은 외부 AI로 보내지 않으며 음성 기록을 저장하지 않습니다. 다른 화면과 녹음 기능을 먼저 종료하세요. 읽은 내용에 맞춰 원고 위치를 전송합니다. 실패 또는 오디오 중단 시 멈추며 일시정지 후 재개할 수 있습니다. 한국어 전사 정확도와 안경 줄바꿈은 실기기 확인이 필요합니다.")
+            Note("로컬 ASR 필요 · 외부 전송 및 음성 저장 없음")
+            UiDetails("음성 따라 읽기 상세", "설치된 기기 내장 ASR을 선택해야 합니다. 원고와 음성은 외부 AI로 보내지 않으며 음성 기록을 저장하지 않습니다. 다른 화면과 녹음 기능을 먼저 종료하세요. 읽은 내용에 맞춰 원고 위치를 전송합니다. 실패 또는 오디오 중단 시 멈추며 일시정지 후 재개할 수 있습니다. 한국어 전사 정확도와 안경 줄바꿈은 실기기 확인이 필요합니다.")
         } else {
             Text("스크롤 속도 $speed / 10", style = MaterialTheme.typography.titleSmall)
-            Slider(speed.toFloat(), { speed = it.toInt() }, valueRange = 1f..10f, steps = 8)
+            Slider(speed.toFloat(), { draft.playback = draft.playback.copy(speed = it.toInt()) }, valueRange = 1f..10f, steps = 8, enabled = !state.busy && state.active == null)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Note("느리게")
                 Note("빠르게")
             }
         }
-        if (state.active != null) Note("새 재생 요청은 현재 재생을 종료하고 선택한 원고를 전송합니다.")
+        ToolOutlinedButton(onClick = {
+            model.attempt {
+                draft.saved(model.service().teleprompter.save(title.trim(), text, draft.documentId(), draft.playback))
+                model.notice = "원고와 재생 설정을 휴대폰에 저장했습니다"
+            }
+        }, enabled = scriptReady && dirty && model.state.available && !state.busy && state.active == null,
+            modifier = Modifier.fillMaxWidth()) { Text("원고·재생 설정 저장") }
+        if (state.active != null) Note("현재 재생을 종료한 뒤 다른 원고를 시작하세요.")
         Note("전송 시 현재 표시와 음성 수신을 중지한 뒤 안경으로 전송합니다. 원고는 공식 클라우드를 사용하지 않습니다.")
-        ToolButton(onClick = { model.attempt { model.service().startTeleprompter(title.trim(), text, speed, draft.documentId(), smartFollow) { result ->
-            result.onFailure { model.notice = it.message ?: "프롬프터 시작 실패" }
-        } } },
-            enabled = title.isNotBlank() && text.isNotBlank() && !state.busy && !state.smartFollow && (!smartFollow || state.active == null) && linked, modifier = Modifier.fillMaxWidth()) { Text(if (smartFollow) "저장 후 음성 따라 읽기" else "저장 후 안경에서 재생") }
-        if (!linked) Note("안경 통신 연결 후 재생할 수 있습니다. 원고 저장은 별개입니다.")
+        val canPlay = scriptReady && !state.busy && !state.smartFollow && state.active == null && linked
+        fun playFrom(resumeSaved: Boolean) {
+            model.attempt {
+                model.service().startTeleprompter(title.trim(), text, speed, draft.documentId(), smartFollow, resumeSaved) { result ->
+                    result.onFailure { model.notice = it.message ?: "프롬프터 시작 실패" }
+                }
+            }
+        }
+        ToolButton(onClick = { playFrom(false) }, enabled = canPlay, modifier = Modifier.fillMaxWidth()) {
+            Text(if (smartFollow && savedPosition != null) "처음부터 음성 따라 읽기" else if (smartFollow) "저장 후 음성 따라 읽기" else "저장 후 안경에서 재생")
+        }
+        if (savedPosition != null) {
+            ToolOutlinedButton(onClick = { playFrom(true) }, enabled = canPlay, modifier = Modifier.fillMaxWidth()) {
+                Text("마지막 확인 위치에서 이어 읽기")
+            }
+            UiDetails("읽기 위치 안내", "휴대폰에서 일시정지한 뒤 안경이 응답한 위치만 저장합니다. 원고 본문을 변경하면 이전 위치는 무효화됩니다. 연결이 끊어지거나 종료된 순간의 정확한 위치는 보장하지 않습니다.")
+        }
+        if (!linked) Note("재생하려면 안경을 연결하세요.")
         }
       }
       if (state.active != null) {

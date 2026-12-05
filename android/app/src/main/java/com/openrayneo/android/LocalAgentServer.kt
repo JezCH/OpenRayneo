@@ -318,6 +318,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 check(allowed()) { "업무 요청 취소" }
                 val cleanArgs = JSONObject(args.toString())
                 val authorized = cleanArgs.remove(SelectedToolApproval.INTERNAL_KEY) == true
+                // Missing current-position intent is not an external-code review task.
+                if (!SelectedToolApproval.canSubmitSelected(name, authorized)) throw SelectedLocationIntentMissing()
                 taskId = submitTool(name, cleanArgs, allowed, completion,
                     ToolTaskReceipts.Channel.SELECTED_MODEL, explicitlyAuthorized = authorized).getString("id")
             } catch (error: Exception) { completion(Result.failure(error)) }

@@ -43,13 +43,60 @@ internal object SelectedModelTransport : LlmPort {
     fun routeOf(profile: AiModelSelection.Profile): FreeModelAdmission.Route = admission.routeOf(profile)
 
     /** Free-budget state before a call ([ModelRouter] judges candidates with it), null if unmanaged. */
-    fun quota(provider: String): FreeModelAdmission.Quota? = runCatching { admission.quota(provider) }.getOrNull()
+    fun quota(provider: String, model: String): FreeModelAdmission.Quota? =
+        runCatching { admission.quota(provider, model) }.getOrNull()
 
     /**
      * What the router measures a request against before choosing a provider: the same conservative
      * estimate the admission will reserve, computed from the messages the call will send.
      */
     fun estimate(messages: JSONArray): Int = admission.estimateTokens(messages.toString())
+
+    /** The same conservative estimate for any text the request path measures before sending it. */
+    fun estimateText(text: String): Int = admission.estimateTokens(text)
+
+    /**
+     * The largest input the selected model accepts in one request, or null when the endpoint is
+     * outside the free policy. The caller fits the turn to it before the request is built.
+     */
+    fun inputBudget(profile: AiModelSelection.Profile, answerTokens: Int): Int? =
+        runCatching { admission.inputBudget(admission.routeOf(profile), answerTokens) }.getOrNull()
+
+    /**
+     * How long this model's free bucket needs before it can admit one more request of
+     * [inputTokens] plus [answerTokens]: 0 for now, a wait in milliseconds, or [Long.MAX_VALUE].
+     * Only a call that is already going to be sent asks this; nothing is charged by asking.
+     */
+    fun bucketWait(profile: AiModelSelection.Profile, inputTokens: Int, answerTokens: Int): Long {
+        if (profile.id == AiModelSelection.CHATGPT_PLAN) return 0
+        return runCatching {
+            admission.waitFor(admission.route(profile.id, profile.url, profile.model), inputTokens, answerTokens)
+        }.getOrDefault(0L)
+    }
+
+    /**
+     * What the admission charges for this exact turn, or null when this endpoint is outside the
+     * free policy. The body is built by the same code the send uses, so a turn fitted to this
+     * number cannot still be refused on size by a few wrapper tokens the fit did not see.
+     */
+    fun payloadTokens(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int): Int? {
+        if (profile.id == AiModelSelection.CHATGPT_PLAN) return null
+        val route = admission.route(profile.id, profile.url, profile.model)
+        if (route.kind != FreeModelAdmission.Kind.FREE) return null
+        return admission.estimateTokens(body(profile, messages, answerTokens, route).toString())
+    }
+
+    /** The JSON body one call sends, before admission charges it. */
+    private fun body(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int,
+                     route: FreeModelAdmission.Route): JSONObject {
+        val body = JSONObject().put("model", profile.model).put("stream", false).put("messages", messages)
+        val answerBudget = route.answerBudget(answerTokens)
+        // Only a parameter the registry has verified for this provider is written, and with the
+        // exact amount that is reserved. An unverified provider gets a body identical to before.
+        if (route.kind == FreeModelAdmission.Kind.FREE && route.outputCapParam != null && answerBudget > 0)
+            body.put(route.outputCapParam, answerBudget)
+        return body
+    }
 
     override fun request(profile: AiModelSelection.Profile, messages: JSONArray): Request =
         request(profile, messages, DEFAULT_ANSWER_TOKENS)
@@ -68,16 +115,8 @@ internal object SelectedModelTransport : LlmPort {
                 .header("Accept", "text/event-stream")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         }
-        val body = JSONObject().put("model", profile.model).put("stream", false).put("messages", messages)
-        // 0-won admission: a free provider's published request/token budget is reserved before
-        // the request leaves the phone, and a blocked supply chain is refused here. Every other
-        // endpoint returns Unmanaged and keeps the previous behaviour exactly.
         val route = admission.route(profile.id, profile.url, profile.model)
-        val answerBudget = route.answerBudget(answerTokens)
-        // Only a parameter the registry has verified for this provider is written, and with the
-        // exact amount that is reserved. An unverified provider gets a body identical to before.
-        if (route.kind == FreeModelAdmission.Kind.FREE && route.outputCapParam != null && answerBudget > 0)
-            body.put(route.outputCapParam, answerBudget)
+        val body = body(profile, messages, answerTokens, route)
         val reservation = when (val outcome = admission.admit(route, body.toString(), answerTokens)) {
             is FreeModelAdmission.Outcome.Refused ->
                 throw ModelCallRefusal(ModelCallRefusal.of(outcome.code), outcome.code, outcome.message)
@@ -87,6 +126,9 @@ internal object SelectedModelTransport : LlmPort {
         val builder = Request.Builder().url(MobileModelEndpoint.resolve(profile.url, profile.key))
             .apply { if (profile.key.isNotBlank()) header("Authorization", "Bearer ${profile.key}") }
         if (reservation != null) builder.tag(FreeModelAdmission.Reservation::class.java, reservation)
+        // The failure path needs the same bucket the reservation was charged to; a host-only
+        // lookup would charge a sibling model's refusal to the whole provider again.
+        if (route.kind == FreeModelAdmission.Kind.FREE) builder.tag(FreeModelAdmission.Route::class.java, route)
         return builder.post(body.toString().toRequestBody("application/json".toMediaType())).build()
     }
 
@@ -95,10 +137,16 @@ internal object SelectedModelTransport : LlmPort {
             check(response.isSuccessful) { "ChatGPT 구독 응답 실패 (HTTP ${response.code})" }
             return readSubscription(checkNotNull(response.body).source())
         }
-        val route = admission.routeForHost(response.request.url.host)
+        val route = response.request.tag(FreeModelAdmission.Route::class.java)
+            ?: admission.routeForHost(response.request.url.host)
         if (!response.isSuccessful) {
+            // The error body is read only for the metric it names (per-minute vs per-day). It is
+            // never stored, logged or shown, and only its first few kilobytes are looked at.
+            val detail = runCatching {
+                response.peekBody(ProviderFailureSignals.MAX_BODY_SCAN.toLong()).string()
+            }.getOrNull()
             val reason = admission.noteFailure(route, response.code,
-                runCatching { response.header("Retry-After")?.trim()?.toLong() }.getOrNull())
+                runCatching { response.header("Retry-After")?.trim()?.toLong() }.getOrNull(), detail)
             // Keep the fixed prefix DshRelay maps to a diagnostic category, and add only the
             // operational next step - never a provider body, URL, key or conversation text.
             throw ModelCallRefusal(TransportFailure.ofHttp(response.code) ?: TransportFailure.SERVER,
@@ -129,8 +177,10 @@ internal object SelectedModelTransport : LlmPort {
         "선택 모델 응답 실패 (HTTP $status)" + when (reason) {
             "too-large" -> " · 무료 모델이 요청 크기를 거절했습니다. 문맥을 줄여 다시 시도하세요"
             "cooling-down" -> " · 무료 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요"
+            "unavailable" -> " · 무료 제공자가 일시적으로 응답하지 않습니다. 잠시 후 다시 시도하세요"
             "payment" -> " · 무료 제공자가 결제를 요구합니다. 호출하지 않습니다"
             "auth" -> " · 무료 모델 인증을 확인하세요"
+            "retired" -> " · 무료 제공자가 이 모델을 더 이상 제공하지 않습니다"
             else -> ""
         }
 

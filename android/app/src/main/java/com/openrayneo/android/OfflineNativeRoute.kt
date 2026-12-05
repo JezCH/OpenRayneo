@@ -19,6 +19,8 @@ internal class OfflineNativeRoute(
     internal val requiresProviderSelection: Boolean = false,
     private val diagnostic: (String) -> Unit = {},
     override val requestedDestination: String? = null,
+    private val recoverySettingsCurrent: (() -> Boolean)? = null,
+    private val minimumFixAt: Long = 0L,
     private val changed: () -> Unit
 ) : NativeLiveNavigation.Route {
     internal class Wire(val travelMode: Int, val guidingState: Int, val unitSystem: Int,
@@ -115,20 +117,44 @@ internal class OfflineNativeRoute(
     var remainingAutomaticReroutes = if (requiresProviderSelection) 1 else 0
         internal set
     val requestedEnd get() = course.requestedEnd
+
+    /** Only a calculated provider route with its original settings contract can
+     * be retained after link loss. No GPS listener, rendered pixels, old route
+     * token or socket write is retained. Recovered routes get no new ticket. */
+    internal class RecoveryPlan(val course: OfflineWalkingRoute.Route, val wire: Wire,
+        val destination: String, val displayDestination: String, val rerouteBudget: Int,
+        val settingsCurrent: () -> Boolean)
+    fun recoveryPlan(now: Long): RecoveryPlan? {
+        val destination = requestedDestination ?: return null
+        val settings = recoverySettingsCurrent ?: return null
+        if (!requiresProviderSelection || closed || terminal || failureReason != null ||
+            current?.guidance?.arrival == true || !course.usableAt(now) || !settings()) return null
+        return RecoveryPlan(course, wire, destination, parameters.destination, remainingAutomaticReroutes, settings)
+    }
     // Expiry, rendering and other source failures are not measured deviation.
     var confirmedDeviation = false
         private set
     private val terminalTracker = OfflineRouteProgress.TerminalTracker()
+    var recoveryArrivalPending = false
+        private set
     override var failureReason: String? = null
         private set
     override val generation = 1L
     override val token = UUID.randomUUID().toString()
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    // Initialized and used only on the route worker, not the service main loop.
+    private val renderWorker = Executors.newSingleThreadExecutor()
+    // Each stateful engine is confined to its own worker. Rendering cannot
+    // delay the next measured guidance update or route terminal decision.
     private val matcher by lazy(LazyThreadSafetyMode.NONE) { OfflineRouteProgress.Matcher(course) }
     private val background = runCatching { OfflineBasemap.selected(context, course.provider) }.getOrNull()
     private val renderer by lazy(LazyThreadSafetyMode.NONE) { NativeCourseRaster.Renderer(course.course, background) }
+    private class RenderTicket(val epoch: Long, val fix: OfflineRouteProgress.Fix)
+    private class Rendered(val observedAtMs: Long, val mini: ByteArray, val overview: ByteArray)
+    private var renderEpoch = 0L
+    private var renderBusy = false
+    private var pendingRender: RenderTicket? = null
+    private var rendered: Rendered? = null
     private var watch: AutoCloseable? = null
     private var closed = false
     private var busy = false
@@ -137,23 +163,28 @@ internal class OfflineNativeRoute(
     private var progressAnchor: OfflineRouteProgress.Anchor? = null
     private var revision = 0L
     private var lastSeenAt = -1L
+    private var locationInvalid = true
     private var terminal = false
     init {
         try {
             diagnostic("gps-watch-start")
-            watch = OfflineRouteLocation.watch(context) { fix ->
+            watch = OfflineRouteLocation.watch(context, diagnostic) { fix ->
                 if (!closed && !terminal) {
                     if (fix == null || !fix.accuracyMeters.isFinite() || fix.accuracyMeters !in 0.0..25.0) {
                         diagnostic("gps-fix-invalid-or-inaccurate")
+                        locationInvalid = true
                         ++revision
                         terminalTracker.reset()
+                        recoveryArrivalPending = false
                         progressAnchor = null
                         latest = null
                         current = null
+                        invalidateRender()
                         changed()
-                    } else if (fix.observedAtMs > lastSeenAt) {
+                    } else if (fix.observedAtMs >= minimumFixAt && fix.observedAtMs > lastSeenAt) {
                         diagnostic("gps-fix-valid")
                         lastSeenAt = fix.observedAtMs
+                        locationInvalid = false
                         latest = fix
                         process()
                     }
@@ -162,6 +193,7 @@ internal class OfflineNativeRoute(
         } catch (error: Exception) {
             background?.close()
             worker.shutdownNow()
+            renderWorker.shutdownNow()
             throw error
         }
     }
@@ -178,20 +210,7 @@ internal class OfflineNativeRoute(
                 diagnostic(if (assessment.progress != null) "gps-route-matched" else if (assessment.confidentlyOffRoute) "gps-off-route-candidate" else "gps-route-match-unavailable")
                 val guidance = assessment.progress?.let { snapshot(it, wire, fix.speedMpsX100) }
                 if (assessment.progress != null && guidance == null) diagnostic("guidance-encoding-rejected")
-                // A renderer exception must not erase a real route match,
-                // reset its continuity anchor or interrupt terminal evidence.
-                // Nonterminal output still requires both real PNGs; no fake map.
-                val observation = guidance?.let {
-                    runCatching {
-                        val mini = renderer.render(NativeRasterFrame.View.MINI, fix.point, fix.travelBearingDegrees)
-                        val full = renderer.render(NativeRasterFrame.View.OVERVIEW, fix.point)
-                        diagnostic("raster-ready miniBytes=${mini.size} overviewBytes=${full.size}")
-                        NativeLiveNavigation.Observation(it, mini, full)
-                    }.onFailure {
-                        diagnostic("raster-render-failure=" + it.javaClass.simpleName)
-                    }.getOrNull()
-                }
-                assessment to observation
+                assessment to guidance
             }.onFailure { diagnostic("route-observation-failure=" + it.javaClass.simpleName) }.getOrNull()
             main.post {
                 busy = false
@@ -203,6 +222,9 @@ internal class OfflineNativeRoute(
                         now-fix.observedAtMs < NativePhoneGuidance.VALID_FOR_MS) progressAnchor = assessment.anchor
                     else if (assessment.confidentlyOffRoute) progressAnchor = null
                     val decision = terminalTracker.observe(assessment, fix.observedAtMs, now)
+                    // A fresh but not yet confirmed arrival candidate must not
+                    // start a new navigation session after link recovery.
+                    recoveryArrivalPending = decision == null && assessment.arrivalCandidate
                     current = when (decision) {
                         OfflineRouteProgress.Terminal.ARRIVED -> {
                             diagnostic("arrival-confirmed")
@@ -219,7 +241,15 @@ internal class OfflineNativeRoute(
                             failureReason = "실제 경로 이탈 확인 · 안내 종료, 새 경로 요청 필요"
                             null
                         }
-                        null -> result?.second?.takeIf { it.guidance.freshAt(now) }
+                        null -> result?.second?.takeIf { it.freshAt(now) }
+                            ?.let { NativeLiveNavigation.Observation(it, null, null) }
+                    }
+                    val guidance = current?.guidance
+                    if (guidance == null || guidance.arrival) {
+                        invalidateRender()
+                    } else {
+                        // Only the most recent accepted fix waits for rendering.
+                        pendingRender = RenderTicket(renderEpoch, fix)
                     }
                     if (terminal) {
                         latest = null
@@ -229,20 +259,81 @@ internal class OfflineNativeRoute(
                     changed()
                 }
                 process()
+                processRender()
             }
         }
     }
+
+    private fun invalidateRender() {
+        ++renderEpoch
+        pendingRender = null
+        rendered = null
+    }
+
+    private fun processRender() {
+        if (closed || terminal || renderBusy) return
+        val ticket = pendingRender ?: return
+        pendingRender = null
+        val fix = ticket.fix
+        val now = SystemClock.elapsedRealtime()
+        if (ticket.epoch != renderEpoch || now < fix.observedAtMs ||
+            now - fix.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS) return
+        renderBusy = true
+        renderWorker.execute {
+            val result = runCatching {
+                val mini = renderer.render(NativeRasterFrame.View.MINI, fix.point, fix.travelBearingDegrees)
+                val full = renderer.render(NativeRasterFrame.View.OVERVIEW, fix.point)
+                diagnostic("raster-ready miniBytes=${mini.size} overviewBytes=${full.size}")
+                Rendered(fix.observedAtMs, mini, full)
+            }.onFailure {
+                diagnostic("raster-render-failure=" + it.javaClass.simpleName)
+            }.getOrNull()
+            main.post {
+                renderBusy = false
+                if (closed || terminal) return@post
+                val guidance = current?.guidance
+                val received = SystemClock.elapsedRealtime()
+                if (ticket.epoch == renderEpoch && result != null && guidance != null &&
+                    !guidance.arrival && guidance.freshAt(received) &&
+                    result.observedAtMs <= guidance.observedAtMs &&
+                    received >= result.observedAtMs &&
+                    received - result.observedAtMs < NativePhoneGuidance.VALID_FOR_MS &&
+                    result.observedAtMs > (rendered?.observedAtMs ?: -1L)) {
+                    rendered = result
+                    changed()
+                }
+                processRender()
+            }
+        }
+    }
+
+    override fun weakLocationStatus(now: Long): NativePhoneGuidance.Snapshot? {
+        if (closed || terminal || failureReason != null || !course.usableAt(now)) return null
+        // Distinguish no usable GPS from a fresh fix whose route match/render
+        // is still pending. A renderer failure is not weak GPS.
+        if (!locationInvalid && lastSeenAt >= 0 && now >= lastSeenAt &&
+            now - lastSeenAt < NativePhoneGuidance.VALID_FOR_MS) return null
+        return NativePhoneGuidance.locationUnavailable(now)
+    }
+
     override fun observation(): NativeLiveNavigation.Observation? {
         val now = SystemClock.elapsedRealtime()
         if (!course.usableAt(now)) {
             current = null
+            invalidateRender()
             if (failureReason == null) {
                 failureReason = "실제 경로 사용시간 만료 · 새 경로 요청 필요"
                 diagnostic("route-source-expired")
             }
             return null
         }
-        return current?.takeIf { !closed && it.guidance.freshAt(now) }
+        val observation = current?.takeIf { !closed && it.guidance.freshAt(now) } ?: return null
+        val image = rendered?.takeIf {
+            it.observedAtMs <= observation.guidance.observedAtMs &&
+                now >= it.observedAtMs && now - it.observedAtMs < NativePhoneGuidance.VALID_FOR_MS
+        } ?: return observation
+        return NativeLiveNavigation.Observation(observation.guidance, image.mini, image.overview,
+            image.observedAtMs)
     }
     override fun close() {
         if (closed) return
@@ -250,10 +341,12 @@ internal class OfflineNativeRoute(
         ++revision
         latest = null
         current = null
+        invalidateRender()
         progressAnchor = null
         runCatching { watch?.close() }
         watch = null
         background?.close()
         worker.shutdownNow()
+        renderWorker.shutdownNow()
     }
 }

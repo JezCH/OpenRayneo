@@ -424,7 +424,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 item(key = "assistant-work-queue") {
                     OpticalPanel {
                         Text("AI 작업", style = MaterialTheme.typography.titleMedium)
-                        Note("대화와 별개로 AI·PC 승인, 기기 도구 및 외부 Agent 요청 기록을 확인합니다. 승인과 취소는 표시된 요청에만 적용됩니다.")
+                        Note("승인·취소는 선택한 요청에만 적용됩니다.")
                         if (pendingTotal > 0) Note("확인 대기: AI ${s.agentReviews.size}건 · PC ${s.approvals.size}건")
                         if (activeTools > 0 || unresolvedTools > 0) Note("도구 실행 ${activeTools}건 · 대기·재확인 ${unresolvedTools}건")
                     }
@@ -452,7 +452,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 item {
                     OpticalPanel {
                         Text("기존 PC 작업 이력", style = MaterialTheme.typography.titleMedium)
-                        Note("현재 선택한 AI에서는 새 PC 실행을 지원하지 않습니다. 이전 답변과 남은 승인 요청은 여기서 확인할 수 있습니다.")
+                        Note("새 PC 작업 미지원 · 이력·승인 확인 가능")
                         TextButton(onClick = { configure("model") }) { Text("AI 모델 관리") }
                     }
                 }
@@ -466,8 +466,6 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                         if (!compactSetup) {
                             if (statusDetail.isNotBlank()) Note(statusDetail)
-                            Note(if (mobile) "모델을 연결하기 전에도 질문을 작성할 수 있습니다."
-                                else "Codex 연결 후 PC 작업을 보낼 수 있습니다.")
                         }
                     }
                 }
@@ -476,7 +474,6 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     OpticalPanel {
                         Text("AI 연결 대기 중", style = MaterialTheme.typography.titleMedium)
                         Note(model.aiStatus)
-                        Note(if (model.aiLegacy) "연결 기능은 켜져 있지만 외부 AI가 아직 요청을 수신하지 않습니다. 질문 초안은 유지됩니다." else "선택한 AI 연결 설정을 확인하세요. 질문 초안은 유지됩니다.")
                         ToolButton(onClick = { configure("model") }) { Text("AI 연결 확인") }
                     }
                 }
@@ -484,7 +481,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 item {
                     ContentCard {
                         Text("컴퓨터 Codex 연결", style = MaterialTheme.typography.titleLarge)
-                        Note("컴퓨터 연결 프로그램이 실행 중인지 확인하세요. USB 모드는 데이터 케이블과 포트 포워딩이 필요합니다.")
+                        UiDetails("컴퓨터 연결 도움말", "컴퓨터 연결 프로그램이 실행 중인지 확인하세요. USB 모드는 데이터 케이블과 포트 포워딩이 필요합니다.")
                         ToolButton(
                             onClick = { model.attempt { model.service().connectCodex() } },
                             enabled = s.available,
@@ -498,7 +495,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 item {
                     OpticalIdleWorkspace(
                         title = if (mobile) "무엇을 도와드릴까요?" else "새 PC 작업",
-                        detail = if (mobile) "질문을 입력하거나 기억을 첨부해 대화를 시작하세요." else "작업을 입력하면 컴퓨터의 Codex가 처리합니다.",
+                        detail = "",
                     ) { art ->
                         if (mobile) OpticalSignature(art)
                         else Box(art, contentAlignment = Alignment.Center) {
@@ -511,8 +508,6 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 item(key = "assistant-setup-detail") {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (statusDetail.isNotBlank()) Note(statusDetail)
-                        Note(if (mobile) "모델을 연결하기 전에도 질문을 작성할 수 있습니다."
-                            else "Codex 연결 후 PC 작업을 보낼 수 있습니다.")
                     }
                 }
             }
@@ -596,7 +591,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             (s.glasses.intent as? DisplayIntent.Answer)?.returnTo ==
                                 ReturnTarget.NAVIGATION
                         )
-                            Note("답변 표시 약 12초 후 내비게이션으로 돌아갑니다. 지금 답변을 종료할 수도 있습니다.")
+                            Note("약 12초 후 길 안내로 돌아갑니다.")
                         TextButton(
                             onClick = { model.attempt { model.service().dismissAnswer() } }
                         ) {
@@ -617,7 +612,7 @@ private fun MemoryAttachmentPanel(trace: MemoryAttachmentTrace, state: Companion
     OpticalPanel {
         Text("이번 질문에 첨부한 자료", style = MaterialTheme.typography.titleMedium)
         Note(trace.targetLabel + " · 전사 ${trace.sources.size}개 · 개인화 ${trace.profileCount}개")
-        Note("요청에 포함하도록 구성한 자료입니다. 실제 전달 또는 AI가 인용한 근거임을 증명하지 않습니다. 이 첨부 정보는 현재 질문에만 표시됩니다.")
+        Note("첨부 예정 자료 · 실제 전송 및 인용 여부는 미확인")
         trace.sources.forEachIndexed { index, source ->
             if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             val record = state.conversation.records.firstOrNull { it.id == source.recordId }
@@ -787,7 +782,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
     item(key = "agent-receipts") {
         ContentCard {
             Text("작업 기록", style = MaterialTheme.typography.titleMedium)
-            Note("기존 작업 기록을 조회합니다. 요청 접수·도구 응답과 실제 기기 상태를 구별하며, 결과 미확인 작업을 자동 재실행하지 않습니다.")
+            Note("결과 미확인 작업은 자동 재실행하지 않습니다.")
             if (active.isNotEmpty()) {
                 Text("실행 중 ${active.size}건", fontWeight = FontWeight.Medium)
                 Note("남은 실행 취소는 이미 실행된 변경을 되돌리지 않습니다.")

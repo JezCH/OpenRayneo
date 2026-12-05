@@ -75,7 +75,8 @@ internal class RelayOutboxArchive(
      */
     fun load(keyFitsNothing: () -> Boolean): Loaded = when (val first = readOutcome()) {
         is ReadOutcome.Ok -> Loaded(first.items, RelayOutboxRecovery(keptAside()))
-        ReadOutcome.Absent -> Loaded(JSONArray(), RelayOutboxRecovery(keptAside()))
+        ReadOutcome.Absent -> Loaded(JSONArray(), RelayOutboxRecovery(keptAside(), keyUnavailable = keyFitsNothing()))
+        ReadOutcome.KeyUnavailable -> Loaded(JSONArray(), RelayOutboxRecovery(keptAside(), keyUnavailable = true))
         // Listed a moment ago and now gone, or storage refused the read: leave it for the next open.
         is ReadOutcome.Retry -> Loaded(JSONArray(), RelayOutboxRecovery(keptAside(), unreadable = true))
         is ReadOutcome.Damaged -> {
@@ -108,7 +109,8 @@ internal class RelayOutboxArchive(
             else -> value.optJSONArray("items")?.let { ReadOutcome.Ok(it) }
                 ?: ReadOutcome.Damaged
         }
-    } catch (error: IOException) { ReadOutcome.Retry }
+    } catch (_: ArchiveKeyUnavailableException) { ReadOutcome.KeyUnavailable }
+    catch (error: IOException) { ReadOutcome.Retry }
     catch (error: Exception) { ReadOutcome.Damaged }
 
     private fun exists() = file().exists() || backup().exists()
@@ -148,6 +150,7 @@ internal class RelayOutboxArchive(
     private sealed interface ReadOutcome {
         class Ok(val items: JSONArray) : ReadOutcome
         object Damaged : ReadOutcome
+        object KeyUnavailable : ReadOutcome
         object Retry : ReadOutcome
         object Absent : ReadOutcome
     }

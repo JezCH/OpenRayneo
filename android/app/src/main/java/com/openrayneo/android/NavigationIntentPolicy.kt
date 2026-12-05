@@ -109,7 +109,8 @@ internal object NavigationIntentPolicy {
     private val VAGUE = setOf(
         "여기", "거기", "저기", "어디", "길", "지도", "목적지", "이전목적지", "경로", "장소",
         "도보", "도보로", "걸어서", "걸어", "차", "차로", "운전", "대중교통", "버스", "지하철",
-        "택시", "자전거", "내비", "네비", "내비게이션", "안내", "가는길", "갈길", "길안내"
+        "택시", "자전거", "내비", "네비", "내비게이션", "안내", "가는길", "갈길", "길안내",
+        "그래", "응", "그럼", "그러면", "안경"
     )
 
     /** Words that make the captured span a sentence fragment rather than a place name. */
@@ -147,10 +148,15 @@ internal object NavigationIntentPolicy {
     private val START_PATTERNS = listOf(
         Regex("^(.{1,120}?)(?:까지|으로|로|에(?!서))(?:가는|갈)길(?:찾아줘|찾아봐|알려줘|알려|찾아|안내해줘)$"),
         Regex("^(.{1,120}?)${PARTICLE}?(?:데려다|데려|데리고가)(?:줘|주세요|주|가줘|가)$"),
+        Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?길을안내(?:해줘|해주세요|해봐|해보세요|해)$"),
+        // v2061: Korean speech can put the walking modifier after 길을.
+        Regex("^(.{1,120}?)(?:까지|으로|로|에(?!서))길을${WALK_MODE}안내(?:해줘|해주세요|해봐|해보세요|해)$"),
         Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?(?:안내)$PLAIN_ASK$"),
         Regex("^(.{1,120}?)${WALK_MODE}(?:안내)$PLAIN_ASK$"),
         // Preserve the observed #272 command shape without broadly accepting a bare "봐".
         Regex("^(.{1,120}?)(?:까지|으로|로)(?:기를안내|길안내)봐$"),
+        // v2049 field command: an explicit walking destination followed by a compound navigation action.
+        Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?(?:길안내|경로안내)(?:내비게이션|네비게이션|내비|네비)(?:를)?(?:활성화해줘|활성화해주세요|실행해줘|실행해주세요|시작해줘|켜줘)$"),
         Regex("^(.{1,120}?)${PARTICLE}?${WALK_MODE}?$HEAD(?:를)?$ASK$")
     )
 
@@ -194,15 +200,31 @@ internal object NavigationIntentPolicy {
         return Folded(builder.toString(), text, origin.toIntArray())
     }
 
+    private val FOLLOWUPS = setOf("그래안내해", "그래안내해줘", "그래길안내해", "그래길안내해줘",
+        "응안내해", "응안내해줘", "응길안내해", "응길안내해줘",
+        "그럼안내해", "그럼안내해줘", "그럼길안내해", "그럼길안내해줘",
+        "그러면안내해", "그러면안내해줘", "그러면길안내해", "그러면길안내해줘")
+    fun isFollowup(raw: String): Boolean = compact(normalize(raw)) in FOLLOWUPS
+
     fun parse(raw: String): Intent {
-        val text = normalize(raw)
+        // ASR may omit every space. A standalone confirmation is never a place.
+        if (isFollowup(raw)) return Intent(fits = false)
+        val addressed = normalize(raw).replaceFirst(Regex("^(?:그래|그럼|그러면)\\s+"), "")
+        // Observed phone command: "어 도보로 <place>으로 길안내해줘".
+        // Strip only a bounded leading walking directive, never a destination fragment.
+        val leadingWalk = Regex("^(?:(?:어|응|네)\\s+)?(?:도보로|걸어서)\\s+")
+        val walkingPrefix = leadingWalk.containsMatchIn(addressed)
+        val text = addressed.replaceFirst(leadingWalk, "")
+            .replaceFirst(Regex("^안경(?:에서|으로)?\\s+"), "")
+            // The recorded ASR suffix contains NFKC jamo U+1165. Repair only the command suffix.
+            .replace(Regex("(?<=안내)해보ᅥ$"), "해봐")
         if (text.isEmpty()) return Intent(fits = false)
         val folded = fold(text)
         val foldedText = folded.value
         val heads = HEADS.map { head -> head to foldedText.indexOf(head) }
             .filter { it.second >= 0 }.sortedBy { it.second }.map { it.first }
         val mode = when {
-            WALK_WORDS.any { foldedText.contains(it) } -> Mode.WALK
+            walkingPrefix || WALK_WORDS.any { foldedText.contains(it) } -> Mode.WALK
             CAR_WORDS.any { foldedText.contains(it) } -> Mode.CAR
             PUBLIC_WORDS.any { foldedText.contains(it) } -> Mode.PUBLIC
             else -> Mode.UNSPECIFIED
@@ -252,7 +274,7 @@ internal object NavigationIntentPolicy {
      */
     fun commandForms(): List<String> {
         val heads = listOf(
-            "길안내", "길안네", "길안해", "길알려", "기를안내", "길가르쳐",
+            "길안내", "길을안내", "길안네", "길안해", "길알려", "기를안내", "길가르쳐",
             "길찾기", "길찾아", "경로안내", "경로찾기", "경로찾아"
         )
         val forms = LinkedHashSet<String>()
@@ -263,6 +285,7 @@ internal object NavigationIntentPolicy {
         }
         forms.addAll(listOf(
             "도보안내", "도보로안내", "걸어서안내",
+            "길을도보로안내", "길을도보안내", "길을걸어서안내", "길을걸어안내",
             "데려다줘", "데려다주", "데려줘", "데려가줘", "데리고가줘",
             "가는길", "갈길", "가는길찾아", "가는길알려", "가는길안내"
         ))
@@ -275,9 +298,38 @@ internal object NavigationIntentPolicy {
      * "사용법 안내해줘" is not navigation, and the group fallback would inline twelve schemas.
      */
     fun recallCues(): List<String> = listOf(
-        "길안내", "길 안내", "길안네", "길안해", "길알려", "길찾", "길 찾",
+        "길안내", "길 안내", "길을안내", "길을 안내", "길안네", "길안해", "길알려", "길찾", "길 찾",
         "경로안내", "경로 안내", "경로찾", "경로 찾",
         "내비", "네비", "데려다", "데려주", "도보안내", "도보 안내",
-        "걸어서안내", "걸어서 안내", "가는길", "가는 길", "갈길"
+        "걸어서안내", "걸어서 안내", "가는길", "가는 길", "갈길",
+        "길을도보로안내", "길을 도보로 안내", "길을도보안내", "길을 도보 안내",
+        "길을걸어서안내", "길을 걸어서 안내", "길을걸어안내", "길을 걸어 안내"
     )
+}
+
+// Explicit, foreground phone turns share the native voice parser. Never make
+// question-only, memory-attached or external-Agent turns executable.
+internal object PhoneNavigationTurn {
+    sealed interface Command {
+        data class Start(val request: NaverVoiceCommand.Request) : Command
+        data object Status : Command
+        data object Followup : Command
+    }
+
+    fun parse(question: String, allowTools: Boolean, retainHistory: Boolean,
+              hasReferences: Boolean, selectedModel: Boolean, hasNavigationContext: Boolean = false): Command? {
+        if (!allowTools || !retainHistory || hasReferences || !selectedModel) return null
+        val compact = NavigationIntentPolicy.compact(NavigationIntentPolicy.normalize(question))
+        // Bare confirmations can only read an already accepted request; they never start a route.
+        if (NavigationIntentPolicy.isFollowup(question) || (hasNavigationContext && compact in setOf(
+                "어그래", "그래", "응", "네", "다시길안내해줘"))) return Command.Followup
+        if (hasNavigationContext && compact in setOf("요청처리중인현황을설명해줘", "어디부분에서중단된건지확인해봐",
+                "지금어디까지진행됐어", "처리현황알려줘")) return Command.Status
+        NativeDirectNavigationPolicy.explicitRequest(question)?.let { return Command.Start(it) }
+        if (compact in setOf("네비연결점검해봐", "내비연결점검해봐", "네비연결점검해줘", "내비연결점검해줘") ||
+            NaverVoiceCommand.control(question) == NaverVoiceCommand.Control.STATUS ||
+            NativeStatusQuestion.parseExplicit(question) == NativeStatusQuestion.Kind.NAVIGATION)
+            return Command.Status
+        return null
+    }
 }

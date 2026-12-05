@@ -76,7 +76,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 Note("안경·휴대폰 질문, AI 힌트, 기록 요약, 온라인 번역 및 후속 조치 분석에 같은 선택을 적용합니다. 내장 음성 인식·오프라인 번역은 그대로 유지합니다. 선택한 무료 모델이 한도에 걸리면 저장한 다른 무료 모델로 이어서 시도하며, 유료 모델로는 대체하지 않습니다.")
                 Note("직접 연결 모델은 명시적 대화의 앱 도구를 지원합니다. 쓰기·민감 정보 조회는 기존 승인 절차를 따릅니다. PC Codex는 기존 연결 방식에서만 사용할 수 있습니다.")
             }
-            if (!model.aiSwitchAllowed) Note("진행 중인 기록·번역·AI 작업을 마치면 모델을 변경할 수 있습니다.")
+            if (!model.aiSwitchAllowed) Note("진행 중인 작업을 마친 뒤 모델을 변경하세요.")
         }
         SectionLabel("연결 방식")
         ModelCategorySelector(category = category, onCategory = { category = it })
@@ -154,13 +154,13 @@ internal fun ModelSelectionScreen(model: AppModel) {
         ContentCard {
             Text("기존 연결 방식", style = MaterialTheme.typography.titleMedium)
             if (selected == AiModelSelection.LEGACY) StatusPill("현재 선택한 연결 방식")
-            Note("기존 DSH Go·요약 설정 호환 모드입니다. 통합 모델 선택이 아니며 기존 사용자의 설정 보존을 위한 옵션입니다.")
+            Note("기존 DSH Go 및 요약 설정 사용")
             ToolOutlinedButton(onClick = { legacy = true }, enabled = model.aiSwitchAllowed && selected != AiModelSelection.LEGACY) { Text(if (selected == AiModelSelection.LEGACY) "선택됨" else "기존 방식 선택") }
         }
         ContentCard {
             Text("RayNeo AI", style = MaterialTheme.typography.titleMedium)
             StatusPill("선택 불가 · 독립 연결 검증 필요")
-            Note("제조사 순정 AI · 공식 서비스 인증 및 독립 앱 연결 검증 필요. 준비 전에는 선택할 수 없으며 다른 모델로 대체하지 않습니다.")
+            Note("RayNeo AI · 현재 연결할 수 없음 · 자동 대체 없음")
         }
         }
     }

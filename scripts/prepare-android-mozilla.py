@@ -14,6 +14,8 @@ import urllib.request
 import urllib.error
 import time
 import fcntl
+import os
+import tempfile
 
 SOURCE_URL = "https://github.com/Ngoroth/offline-translator-android/releases/download/v0.2.0/mozilla-native-8eada038-r2.sources.tar.gz"
 SOURCE_SHA256 = "befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710"
@@ -53,6 +55,52 @@ def source_archive(cache):
         raise RuntimeError("Cached Mozilla source archive integrity mismatch")
     return target
 
+def restore_compiled_library(cache_dir, abi, recipe, dest, inventory):
+    """Only reuse complete, matching files from the trusted main CI cache."""
+    binary = cache_dir / (abi + ".so")
+    metadata = cache_dir / (abi + ".json")
+    try:
+        if cache_dir.is_symlink() or binary.is_symlink() or metadata.is_symlink():
+            raise ValueError("symlink in native cache")
+        if not binary.is_file() or not metadata.is_file():
+            return False
+        record = json.loads(metadata.read_text())
+        expected = {"recipe": recipe, "size": binary.stat().st_size, "sha256": sha256(binary)}
+        if record != expected or expected["size"] <= 0:
+            raise ValueError("native cache recipe or digest mismatch")
+        # Repeat the same ELF/ABI check used for a freshly built library.
+        inventory(binary.read_bytes(), abi)
+        shutil.copyfile(binary, dest)
+        if sha256(dest) != expected["sha256"]:
+            raise ValueError("native cache copy mismatch")
+        print(f"Mozilla native cache HIT: {abi}", flush=True)
+        return True
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, AssertionError) as error:
+        dest.unlink(missing_ok=True)
+        print(f"Mozilla native cache rejected: {abi}: {type(error).__name__}; rebuilding", flush=True)
+        return False
+
+
+def save_compiled_library(cache_dir, abi, recipe, dest):
+    # Cache failures are optimization failures, not build failures.
+    # Publish metadata last so an interrupted write cannot become a valid hit.
+    try:
+        if cache_dir.is_symlink():
+            raise ValueError("symlink in native cache root")
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache_dir) as temp:
+            binary = Path(temp) / "library.so"
+            metadata = Path(temp) / "library.json"
+            shutil.copyfile(dest, binary)
+            metadata.write_text(json.dumps({
+                "recipe": recipe, "size": binary.stat().st_size, "sha256": sha256(binary)
+            }, sort_keys=True))
+            binary.replace(cache_dir / (abi + ".so"))
+            metadata.replace(cache_dir / (abi + ".json"))
+    except (OSError, ValueError) as error:
+        print(f"Mozilla native cache write skipped: {type(error).__name__}", flush=True)
+
+
 def prepare(cache, output, abis):
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise RuntimeError("Mozilla native build uses the upstream pinned Linux x86_64 toolchain; use Ubuntu/WSL")
@@ -74,7 +122,8 @@ def prepare(cache, output, abis):
         spec = importlib.util.spec_from_file_location("pinned_mozilla_prepare", buildroot / "tools/android/prepare-mozilla-native.py")
         helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(helper)
-        manifest = json.loads((buildroot / "tools/android/mozilla-native-tools.json").read_text())
+        manifest_path = buildroot / "tools/android/mozilla-native-tools.json"
+        manifest = json.loads(manifest_path.read_text())
         if manifest["mozilla_commit"] != "8eada038fd45bbf6fa58a412b22f80c79887fabc":
             raise RuntimeError("Mozilla source revision mismatch")
         # The extracted pinned helper fetches CMake/Ninja from GitHub release URLs.
@@ -138,9 +187,26 @@ def prepare(cache, output, abis):
             dest = stage / f"assets/mozilla/prefixes/{code}.txt"
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / f"inference/3rd_party/ssplit-cpp/nonbreaking_prefixes/nonbreaking_prefix.{code}", dest)
+        compiled = cache / "compiled-v1"
+        cache_enabled = os.environ.get("OPENRAYNEO_CI_NATIVE_CACHE") == "1"
         for abi in abis:
             if abi not in manifest["settings"]["abis"]:
                 raise RuntimeError("Mozilla native engine supports only arm64-v8a and x86_64")
+            dest = stage / f"jni/{abi}/libmozilla_jni.so"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            # Source digest covers the pinned upstream recipe, patches, tool manifests
+            # and sources; our script digest covers all local flags and behavior.
+            recipe = {
+                "source": SOURCE_SHA256,
+                "script": sha256(Path(__file__)),
+                "tools": sha256(manifest_path),
+                "host": platform.system() + "/" + platform.machine(),
+                "abi": abi,
+            }
+            if cache_enabled and restore_compiled_library(compiled, abi, recipe, dest, helper.elf_inventory):
+                continue
+            if cache_enabled:
+                print(f"Mozilla native cache MISS: {abi}; building pinned source", flush=True)
             build = cache / f"build-{abi}-{SOURCE_SHA256[:16]}"
             command = [str(cmake), "-S", str(buildroot / "engine-mozilla/src/main/cpp"), "-B", str(build), "-G", "Ninja",
                        f"-DCMAKE_MAKE_PROGRAM={ninja}", "-DCMAKE_BUILD_TYPE=Release", f"-DMOZILLA_SOURCE={source}",
@@ -148,11 +214,11 @@ def prepare(cache, output, abis):
                        f"-DANDROID_ABI={abi}", "-DANDROID_PLATFORM=android-28", "-DANDROID_STL=c++_static"]
             subprocess.run(command, check=True)
             subprocess.run([str(cmake), "--build", str(build), "--target", "mozilla_jni", "-j", "2"], check=True)
-            dest = stage / f"jni/{abi}/libmozilla_jni.so"
-            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(build / "jni/libmozilla_jni.so", dest)
             subprocess.run([str(ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"), "--strip-unneeded", str(dest)], check=True)
             helper.elf_inventory(dest.read_bytes(), abi)
+            if cache_enabled:
+                save_compiled_library(compiled, abi, recipe, dest)
         if output.exists():
             shutil.rmtree(output)
         stage.replace(output)

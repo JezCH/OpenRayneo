@@ -17,6 +17,8 @@ import org.json.JSONObject
  *  - `RETIRED` and `DEPRECATED` are refused before any network call,
  *  - a routing candidate needs `sourceUrl` and `verifiedAt`; a document-only entry stays
  *    `UNVERIFIED` and cannot be routed to,
+ *  - a free budget is described per quota scope: which models spend one pool (`quotaScope`),
+ *    each listed model's own limits, and where its day resets (`reset`),
  *  - a `BLOCKED` supply chain (Chinese vendor/host) is never routable,
  *  - the sheet is data: no code branches on a model name.
  *
@@ -62,7 +64,11 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
         val limits: Limits?,
         val caps: Caps,
         val verifiedAt: String?,
-        val sourceUrl: String?
+        val sourceUrl: String?,
+        /** Several listed models that spend one pool instead of a bucket each. */
+        val quotaGroup: String? = null,
+        /** Where this model's own free day begins; null keeps the provider's declaration. */
+        val dayWindow: DayWindow? = null
     ) {
         /** Free and usable right now: the only kind that may be sent a request. */
         val routable: Boolean
@@ -92,17 +98,33 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
         val id: String,
         val hosts: List<String>,
         val supplyChain: SupplyChain,
-        /** `any` or `suffix:free` — which of the provider's own models count as free here. */
+        /** `any`, `suffix:free` or `listed` — which of the provider's own models count as free here. */
         val freeModelRule: String,
         val note: String,
         val limits: Limits,
         val models: List<Model>,
-        val outputCap: OutputCap? = null
+        val outputCap: OutputCap? = null,
+        /**
+         * `model` (the default) gives each listed model its own free bucket; `provider` says the
+         * provider charges every model to one pool (OpenRouter's `:free` models share 50 RPD).
+         * Never guessed: a provider that shares a pool without saying so here is over-counted per
+         * model, and one that does not share but is declared shared would be under-counted.
+         */
+        val quotaScope: String = "model",
+        /** Where this provider's free day begins, for models that do not state their own. */
+        val dayWindow: DayWindow = DayWindow.Rolling24h
     ) {
         val routable: Boolean get() = supplyChain == SupplyChain.VERIFIED
+        /**
+         * Whether [model] is a free model of this provider. `any` alone is not proof that every
+         * id the provider makes up is free (it once admitted a paid Gemini model), so `listed`
+         * only accepts a model row the sheet verified, and a listed provider's other ids are
+         * refused rather than run at a guessed price.
+         */
         fun accepts(model: String): Boolean = when (freeModelRule) {
             "any" -> true
             "suffix:free" -> model.lowercase().endsWith(":free")
+            "listed" -> model(model)?.let { it.tier == "free" && it.routable } == true
             else -> false
         }
         fun model(idOrAlias: String): Model? {
@@ -176,19 +198,29 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
             if (!provider.routable) continue
             val row = FreeModelAdmission.Provider(
                 provider.id,
-                FreeModelAdmission.Limit(
-                    provider.limits.requestsPerMinute,
-                    provider.limits.tokensPerMinute,
-                    provider.limits.requestsPerDay,
-                    provider.limits.tokensPerDay),
+                admissionLimit(provider.limits),
                 provider.note,
                 provider::accepts,
                 provider.outputCap?.maxAnswerTokens ?: 0,
-                provider.outputCap?.param)
+                provider.outputCap?.param,
+                sharedScope = provider.quotaScope == "provider",
+                dayWindow = provider.dayWindow,
+                models = provider.models.filter { it.tier == "free" }.map { model ->
+                    FreeModelAdmission.ModelQuota(
+                        model.id,
+                        model.aliases,
+                        admissionLimit(provider.limits.overlaid(model.limits)),
+                        model.dayWindow ?: provider.dayWindow,
+                        model.quotaGroup)
+                })
             for (host in provider.hosts) out[host] = row
         }
         return out
     }
+
+    private fun admissionLimit(limits: Limits) = FreeModelAdmission.Limit(
+        limits.requestsPerMinute, limits.tokensPerMinute,
+        limits.requestsPerDay, limits.tokensPerDay)
 
     override fun provider(idOrHost: String): Provider? {
         val key = idOrHost.trim().lowercase()
@@ -222,7 +254,7 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
     }
 
     companion object {
-        const val SCHEMA = 2
+        const val SCHEMA = 3
         /** The routing plan is additive data; a newer plan version is refused, not guessed at. */
         const val ROUTING_SCHEMA = 1
 
@@ -233,15 +265,16 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
          */
         const val BUNDLED_JSON = """
 {
-  "schema": 2,
-  "updatedAt": "2026-12-02",
+  "schema": 3,
+  "updatedAt": "2026-12-04",
   "providers": [
     {
       "id": "groq",
       "hosts": ["api.groq.com"],
       "supplyChain": "verified",
       "freeModelRule": "any",
-      "note": "Groq 공개 한도 기준 30 RPM·8,000 TPM·1,000 RPD·200,000 TPD · 계정별 실제 한도 우선",
+      "quotaScope": "model",
+      "note": "Groq 공식 표 기준 모델별 30 RPM·8,000 TPM·1,000 RPD·200,000 TPD · 응답 헤더와 계정 실제 한도 우선",
       "limits": {"rpm": 30, "tpm": 8000, "rpd": 1000, "tpd": 200000},
       "outputCap": {"param": "max_completion_tokens", "maxAnswerTokens": 2048,
                     "sourceUrl": "https://console.groq.com/docs/api-reference", "verifiedAt": "2026-12-02"},
@@ -264,17 +297,45 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
       "id": "gemini",
       "hosts": ["generativelanguage.googleapis.com"],
       "supplyChain": "verified",
-      "freeModelRule": "any",
-      "note": "Gemini 무료 API 보수 예산 · 모델별 실제 RPM/RPD는 계정에서 확인 필요",
+      "freeModelRule": "listed",
+      "quotaScope": "model",
+      "reset": "calendar-day:America/Los_Angeles",
+      "note": "Gemini 무료 등급은 프로젝트·모델별 할당량이고 태평양 자정에 초기화 · 모델별 한도는 2026-12-02 AI Studio 프로젝트 화면 관측 · TPD 250,000은 공식 근거 없는 보수 상한 · 무료 등급 아닌 모델은 실행하지 않음",
       "limits": {"rpm": 5, "tpm": 60000, "rpd": 100, "tpd": 250000},
-      "models": []
+      "models": [
+        {"id": "gemini-3.5-flash-lite", "aliases": [], "tier": "free", "status": "ACTIVE",
+         "limits": {"rpm": 15, "tpm": 250000, "rpd": 500},
+         "sourceUrl": "https://ai.google.dev/gemini-api/docs/rate-limits", "verifiedAt": "2026-12-02"},
+        {"id": "gemini-3.1-flash-lite", "aliases": [], "tier": "free", "status": "ACTIVE",
+         "limits": {"rpm": 15, "tpm": 250000, "rpd": 500},
+         "sourceUrl": "https://ai.google.dev/gemini-api/docs/rate-limits", "verifiedAt": "2026-12-02"},
+        {"id": "gemini-4-hydrogen", "aliases": [], "tier": "free", "status": "ACTIVE",
+         "limits": {"rpm": 5, "tpm": 250000, "rpd": 20},
+         "sourceUrl": "https://ai.google.dev/gemini-api/docs/rate-limits", "verifiedAt": "2026-12-02"},
+        {"id": "gemini-3.8-flash", "aliases": [], "tier": "free", "status": "ACTIVE",
+         "limits": {"rpm": 5, "tpm": 250000, "rpd": 20},
+         "sourceUrl": "https://ai.google.dev/gemini-api/docs/rate-limits", "verifiedAt": "2026-12-02"},
+        {"id": "gemini-3.6-flash", "aliases": [], "tier": "free", "status": "ACTIVE",
+         "limits": {"rpm": 5, "tpm": 250000, "rpd": 20},
+         "sourceUrl": "https://ai.google.dev/gemini-api/docs/rate-limits", "verifiedAt": "2026-12-02"},
+        {"id": "gemini-3-flash", "aliases": [], "tier": "free", "status": "ACTIVE",
+         "limits": {"rpm": 5, "tpm": 250000, "rpd": 20},
+         "sourceUrl": "https://ai.google.dev/gemini-api/docs/rate-limits", "verifiedAt": "2026-12-02"},
+        {"id": "gemini-2.5-flash", "aliases": [], "tier": "free", "status": "ACTIVE",
+         "limits": {"rpm": 5, "tpm": 250000, "rpd": 20},
+         "sourceUrl": "https://ai.google.dev/gemini-api/docs/rate-limits", "verifiedAt": "2026-12-02"},
+        {"id": "gemini-2.5-flash-lite", "aliases": [], "tier": "free", "status": "ACTIVE",
+         "limits": {"rpm": 10, "tpm": 250000, "rpd": 20},
+         "sourceUrl": "https://ai.google.dev/gemini-api/docs/rate-limits", "verifiedAt": "2026-12-02"}
+      ]
     },
     {
       "id": "openrouter",
       "hosts": ["openrouter.ai"],
       "supplyChain": "verified",
       "freeModelRule": "suffix:free",
-      "note": "OpenRouter 무료 모델 20 RPM·50 RPD(무충전) · :free 비중국계 모델만 허용",
+      "quotaScope": "provider",
+      "note": "OpenRouter 무료 모델 20 RPM·50 RPD(무충전)를 모든 :free 모델이 함께 사용 · :free 비중국계 모델만 허용",
       "limits": {"rpm": 20, "tpm": 0, "rpd": 50, "tpd": 0},
       "models": []
     }
@@ -370,7 +431,11 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
                     "공급자 호스트 형식 오류: $id"
                 }
                 val rule = row.getString("freeModelRule")
-                require(rule == "any" || rule.startsWith("suffix:")) { "무료 모델 규칙 오류: $rule" }
+                require(rule == "any" || rule == "listed" || rule.startsWith("suffix:")) {
+                    "무료 모델 규칙 오류: $rule"
+                }
+                val scope = row.optString("quotaScope", "model").trim()
+                require(scope == "model" || scope == "provider") { "할당량 범위 값 오류: $scope" }
                 val models = row.optJSONArray("models") ?: JSONArray()
                 Provider(
                     id,
@@ -400,9 +465,14 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
                             model.optJSONObject("limits")?.let { limits(it) },
                             caps(model.optJSONObject("caps")),
                             verifiedAt,
-                            sourceUrl)
+                            sourceUrl,
+                            quotaGroup(model.optString("quotaGroup")),
+                            model.optString("reset").takeIf { it.isNotBlank() }?.let { DayWindow.parse(it) })
                     },
-                    outputCap(row.optJSONObject("outputCap")))
+                    outputCap(row.optJSONObject("outputCap")),
+                    scope,
+                    row.optString("reset").takeIf { it.isNotBlank() }?.let { DayWindow.parse(it) }
+                        ?: DayWindow.Rolling24h)
             }
             require(providerRows.map { it.id }.toSet().size == providerRows.size) { "공급자 id 중복" }
 
@@ -547,5 +617,13 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
             row.optBoolean("json", false),
             row.optBoolean("korean", false),
             row.optBoolean("zdr", false))
+
+        /** A pool id, or nothing: an empty or malformed group must not silently become one pool. */
+        private fun quotaGroup(raw: String): String? {
+            val value = raw.trim()
+            if (value.isEmpty()) return null
+            require(value.matches(Regex("[a-z0-9][a-z0-9-]{0,31}"))) { "할당량 그룹 id 형식 오류: $value" }
+            return value
+        }
     }
 }

@@ -24,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
@@ -79,7 +78,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     var translatedLanguage by rememberSaveable { mutableStateOf("auto") }
     var koreanModel by rememberSaveable { mutableStateOf(KoreanMediaModel.DEFAULT.name) }
     var twoPass by rememberSaveable { mutableStateOf(false) }
-    var enhancePlayback by rememberSaveable { mutableStateOf(true) }
+    // Playback is already digital PCM; start new screens on the direct path. The user can
+    // enable denoising for music/noisy content without changing the microphone pipeline.
+    var enhancePlayback by rememberSaveable { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
     var pending by remember { mutableStateOf<RealtimeCaptionRequest?>(null) }
@@ -97,7 +98,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         if (!translated) RealtimeCaptionRequest.AmbientOriginal
         else if (output == "korean") RealtimeCaptionRequest.AmbientKorean
         else RealtimeCaptionRequest.AmbientTranslation(local = engine == "external", bundled = engine == "bundled")
-    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, sourceLanguage, translated && sourceLanguage != "ko", MediaCaptionBackend.valueOf(backend), if (sourceLanguage == "ko") KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT, translated && sourceLanguage == "auto" && twoPass, enhancePlayback))
+    } else RealtimeCaptionRequest.Media(MediaCaptionOptions(MediaCaptionScope.ALL_MEDIA, sourceLanguage, translated && sourceLanguage != "ko", MediaCaptionBackend.valueOf(backend), if (sourceLanguage == "ko" || (sourceLanguage == "auto" && !(translated && twoPass))) KoreanMediaModel.valueOf(koreanModel) else KoreanMediaModel.DEFAULT, translated && sourceLanguage == "auto" && twoPass, enhancePlayback))
     fun preparation(item: RealtimeCaptionRequest): String? = when (item) {
         RealtimeCaptionRequest.AmbientOriginal -> null
         RealtimeCaptionRequest.AmbientKorean -> MediaTranslationRoute.AUTO
@@ -112,7 +113,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     // Observe completion at the screen level so the start button is revalidated even when
     // the download progress is rendered in a separate LazyColumn item.
     val twoPassDownloading = (request as? RealtimeCaptionRequest.Media)?.options?.twoPass == true && LocalModels.nemotron.downloading
-    val englishDownloading = !ambient && translated && sourceLanguage == "en" && LocalModels.nemotron.downloading
+    val englishDownloading = !ambient && sourceLanguage == "en" && LocalModels.nemotron.downloading
     val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading || englishDownloading
     val prep = preparation(request)
     val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") &&
@@ -166,16 +167,10 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     }
     // The draft selection is not a live session. Present it only while idle.
     // An active session always uses observed service state, not these controls.
-    val selectedOutput = when (output) {
-        "original" -> "원문 자막"
-        "translated" -> "한영 양방향 통역"
-        else -> "한국어 자막 · 자동 번역"
-    }
     Column(Modifier.fillMaxSize().imePadding()) {
     LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "caption-session") { OpticalHeroPanel {
-            Text("실시간 자막", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (active) {
                 Text(if (capture.busy) "휴대폰 재생음 자막" else s.realtimeCaptionLabel, style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.semantics { heading() })
@@ -187,45 +182,42 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     SystemStatusPolicy.Phase.BLOCKED -> OpticalStatusTone.ACTION
                     else -> OpticalStatusTone.NEUTRAL
                 })
-                Note(deviceConnectionStatus(s).label)
-                if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
+                if (!linked) {
+                    Note(deviceConnectionStatus(s).label)
+                    ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
+                }
                 val native = s.glasses.session?.nativeSubtitle
                 if (capture.busy) Note("휴대폰 앱에서 시작 · 내부 재생음 전용")
                 else if (native?.phoneOriginated == false) {
-                    Note("안경에서 시작한 순정 자막 · 안경 마이크만 사용")
-                    Note(if (native.captions) "원문 자막 모드입니다. 자동 한국어 번역·재생음은 이 세션에서 시작되지 않습니다." else "한영 통역 요청 · 내부 재생음은 수집하지 않습니다.")
+                    Note("안경 자막 · 안경 마이크")
+                    Note(if (native.captions) "원문 자막 · 자동 번역·재생음 없음" else "한영 통역 · 재생음 없음")
                 } else Note("휴대폰 앱에서 시작 · 안경 마이크 전용")
                 Note(if (capture.busy) capture.detail else if (s.captionActive) s.captionStatus else s.translationStatus)
                 Note(s.glasses.displayDescription + " · 실제 안경 표시 별도 확인")
                 if (!capture.busy) Note("음성 수신: " + s.glasses.audio.detail)
-                Note("입력이나 출력 방식을 바꾸려면 이 세션을 먼저 종료하세요.")
             } else {
-                Text(if (ambient) "주변 대화" else "휴대폰 재생음", style = MaterialTheme.typography.headlineSmall,
+                Text("음성 입력", style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.semantics { heading() })
-                OpticalQuickPair(
-                    first = { modifier -> CaptionSignal(
-                        title = "선택 입력",
-                        value = if (ambient) "안경 마이크" else "유튜브·게임·영상·음악",
-                        glyph = if (ambient) OpticalCommand.AMBIENT else OpticalCommand.VIDEO,
-                        modifier = modifier,
-                    ) },
-                    second = { modifier -> CaptionSignal(
-                        title = "선택 출력",
-                        value = selectedOutput,
-                        glyph = if (output == "translated") OpticalCommand.INTERPRET else OpticalCommand.CAPTION,
-                        modifier = modifier,
-                    ) },
-                )
-                Note(deviceConnectionStatus(s).label)
-                if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
+                Column(Modifier.selectableGroup()) {
+                    listOf("ambient" to "주변 대화 · 안경 마이크", "media" to "휴대폰 재생음 · 영상·게임·음악").forEach { (key, label) ->
+                        CaptionRadioRow(label, inputKey == key, editable) {
+                            input = key; if (key != "ambient" && output == "translated") output = "korean"
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("자막 출력", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() })
+                Column(Modifier.selectableGroup()) {
+                    (listOf("korean" to "한국어 자막 · 자동 번역", "original" to "원문 자막") + if (ambient) listOf("translated" to "한영 양방향 번역") else emptyList()).forEach { (key, label) ->
+                        CaptionRadioRow(label, output == key, editable) { output = key }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 if (capture.phase == MediaCapturePhase.ERROR) Text("최근 미디어 종료: " + capture.detail,
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 problem?.let { Text("시작 조건: " + it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium) }
-                ToolButton(onClick = { if (request is RealtimeCaptionRequest.Media) prepareAndBegin(request) else confirm = request },
-                    enabled = editable && linked && problem == null, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (mt.preparing) "자막 준비 중…" else startLabel)
-                }
-                Note("휴대폰에서 직접 시작 · 안경 메뉴를 별도로 누를 필요가 없습니다.")
+                if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
                 if (!ambient) {
                     SectionLabel("재생음 수집 방식")
                     Column(Modifier.selectableGroup()) {
@@ -234,8 +226,10 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                             CaptionRadioRow(label, backend == mode.name, editable) { backend = mode.name }
                         }
                     }
-                    if (backend == MediaCaptionBackend.PROJECTION.name)
-                        Note("Android 화면 공유 승인이 필요하지만 영상은 수집하지 않습니다. 공유 자체가 제한되는 환경에서는 이 방식이 작동하지 않을 수 있습니다.")
+                    if (backend == MediaCaptionBackend.PROJECTION.name) {
+                        Note("화면 공유 승인 필요 · 영상 미수집")
+                        UiDetails("재생음 수집 제한", "화면 공유가 제한되는 환경에서는 작동하지 않을 수 있습니다.")
+                    }
                 }
                 if (!ambient && !audioGranted) ToolOutlinedButton(onClick = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                     enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("오디오 권한 허용") }
@@ -246,7 +240,11 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         modifier = Modifier.fillMaxWidth()) { Text("Shizuku 권한 별도 허용") }
                     if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku 미준비 · 위에서 Android 시스템 승인 방식을 선택하거나 Shizuku를 시작하세요. 자동 전환하지 않습니다.")
                 }
-                Note("주변 대화와 휴대폰 재생음은 현재 동시에 수집하지 않습니다.")
+                Note("주변 대화·재생음 동시 수집 미지원")
+                ToolButton(onClick = { if (request is RealtimeCaptionRequest.Media) prepareAndBegin(request) else confirm = request },
+                    enabled = editable && linked && problem == null, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (mt.preparing) "자막 준비 중…" else startLabel)
+                }
             }
         } }
         if (active) item(key = "caption-active-preview") {
@@ -263,7 +261,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         " · " + labels.first { it.first == capture.options.language }.second +
                         if (MediaTranslationRoute.required(capture.options.language, capture.options.translateToKorean)) " → 한국어" else " 원문")
                     if (capture.options.koreanModel != KoreanMediaModel.DEFAULT) Note("선택 모델: " + capture.options.koreanModel.label)
-                    if (capture.options.twoPass) Note("고속 2단계 인식 · Nemotron 중간 + SenseVoice 최종")
+                    if (capture.options.twoPass) Note("2단계 인식")
                     Note(if (capture.options.enhancePlayback) "재생음 전처리: 배경음 감소" else "재생음 전처리: 원본 PCM")
                     if (s.captionNeedsAudioCheck) {
                         OpticalStateLine("오디오 확인 필요", OpticalStatusTone.ACTION)
@@ -285,27 +283,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     if (details) {
                         Note("PCM ${capture.samples / 16000}초 · ASR 미수용 ${capture.dropped}샘플 · 첫 PCM ${capture.firstPcmMs ?: "대기"} ms")
                         Note("ASR 입력 수락 ${(capture.samples - capture.dropped).coerceAtLeast(0) / 16000}초 · " + s.mediaAsrStatus)
-                        Note(mt.detail + " · 생략 ${mt.skipped}문장 · 번역 지연 ${mt.lastMs ?: "대기"} ms")
+                        Note(mt.detail + " · 생략 ${mt.skipped}문장")
+                        Note("최근 확정 번역 · 대기 ${mt.lastQueueMs ?: "대기"} ms · 연산 ${mt.lastMs ?: "대기"} ms · 합계 ${mt.lastTotalMs ?: "대기"} ms (HUD 표시 시간 제외)")
                     }
-        } }
-        if (!active) item(key = "caption-mode") { OpticalPanel {
-            Text("음성 입력", style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.semantics { heading() })
-            Column(Modifier.selectableGroup()) {
-                listOf("ambient" to "주변 대화 · 안경 마이크", "media" to "휴대폰 재생음 · 영상·게임·음악").forEach { (key, label) ->
-                    CaptionRadioRow(label, inputKey == key, editable) {
-                        input = key; if (key != "ambient" && output == "translated") output = "korean"
-                    }
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("자막 출력", style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.semantics { heading() })
-            Column(Modifier.selectableGroup()) {
-                (listOf("korean" to "한국어 자막 · 자동 번역", "original" to "원문 자막") + if (ambient) listOf("translated" to "한영 양방향 번역") else emptyList()).forEach { (key, label) ->
-                    CaptionRadioRow(label, output == key, editable) { output = key }
-                }
-            }
         } }
         if (!active) item(key = "caption-configuration") {
           Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -316,7 +296,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 Note("오디오 권한: " + if (audioGranted) "허용됨" else "미허용")
                 Note("오디오 권한 허용만으로 자막은 시작되지 않습니다.")
                 CaptionCheckboxRow("배경음 감소", enhancePlayback, editable) { enhancePlayback = it }
-                Note("강연·뉴스처럼 깨끗한 재생음은 끄면 원본 PCM을 바로 인식합니다. 음악·효과음이 큰 영상은 켜서 비교하세요.")
+                Note("강연·뉴스는 원본 PCM으로 시작합니다. 음악·효과음이 큰 영상에서 배경음 감소를 켜 비교하세요.")
                 if (backend == MediaCaptionBackend.SHIZUKU.name) Note("별도 승인된 shell 서비스로 허용된 재생음만 복제합니다. 실패 시 화면 공유로 자동 전환하지 않습니다.")
             }
             if (!ambient) {
@@ -325,7 +305,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     labels.forEach { (code, label) -> FilterChip(sourceLanguage == code, { if (translated) translatedLanguage = code else language = code }, label = { Text(label) }, enabled = editable) }
                 }
                 Note(if (!translated) "언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다." else if (sourceLanguage == "auto") "혼합 언어를 자동 감지합니다." else "선택한 원문 언어의 인식과 한국어 번역 경로만 사용합니다. 다른 언어가 섞이면 자동 감지로 변경하세요.")
-                if (translated && sourceLanguage == "en") {
+                if (sourceLanguage == "en") {
                     val english = LocalModels.nemotron
                     Note(if (english.installed(context)) "영어 Nemotron 스트리밍 사용" else "영어 SenseVoice 사용 · Nemotron을 받으면 스트리밍 인식 사용")
                     if (!english.installed(context) || english.downloading) ToolOutlinedButton(onClick = { english.download(context.applicationContext) }, enabled = editable && !english.downloading) {
@@ -333,11 +313,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     }
                     english.message?.let { Note(it) }
                 }
-                if (sourceLanguage == "ko") {
-                    SectionLabel("한국어 스트리밍 모델 비교")
+                if (sourceLanguage == "ko" || (sourceLanguage == "auto" && !(translated && twoPass))) {
+                    SectionLabel(if (sourceLanguage == "auto") "자동 감지 · 한국어 빠른 표시" else "한국어 스트리밍 모델 비교")
                     Column(Modifier.selectableGroup()) {
                         KoreanMediaModel.entries.forEach { candidate ->
-                            CaptionRadioRow(candidate.label, koreanModel == candidate.name, editable) { koreanModel = candidate.name }
+                            val label = if (sourceLanguage == "auto" && candidate == KoreanMediaModel.DEFAULT) "자동 선택 · 설치된 72M → 174M → 기존 모델" else candidate.label
+                            CaptionRadioRow(label, koreanModel == candidate.name, editable) { koreanModel = candidate.name }
                         }
                     }
                     selectedTrial?.let { local ->
@@ -349,11 +330,15 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         }
                         local.message?.let { Note(it) }
                     }
-                    Note("선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 한국어로 고정한 경우 번역 연산 없이 출력합니다.")
+                    UiDetails("모델 처리 방식", if (sourceLanguage == "auto") "한국어로 판별된 구간에만 선택한 스트리밍 모델을 사용합니다. SenseVoice 자동 언어 감지와 최종 보정은 유지합니다. 모델 자동 다운로드는 하지 않습니다." else "선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 한국어로 고정한 경우 번역 연산 없이 출력합니다.")
                 }
             }
             if ((ambient && output == "korean") || (!ambient && translated)) {
                 if (ambient || sourceLanguage == "auto") Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
+                if (!ambient && sourceLanguage == "auto" && !twoPass) {
+                    Note(if (LocalModels.koreanPreviewModels(KoreanMediaModel.valueOf(koreanModel)).any { it.installed(context) }) "한국어 빠른 표시 모델 준비됨" else "기존 자동 인식 사용 · 빠른 표시 모델 미설치")
+                    UiDetails("자동 인식 상세", "한국어 감지 후 스트리밍 중간 자막을 표시하고 SenseVoice로 수정합니다. 최근 한국어 판별을 짧게 재사용하며 언어 변경을 재확인합니다.")
+                }
                 if (!ambient && sourceLanguage == "auto") {
                     CaptionCheckboxRow("고속 2단계 인식 (실험)", twoPass, editable) { twoPass = it }
                     if (twoPass) {
@@ -363,7 +348,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                             Text(if (local.downloading) "모델 받는 중 ${(local.progress * 100).toInt()}%" else "Nemotron 모델 받기 (${local.size})")
                         }
                         local.message?.let { Note(it) }
-                        Note("언어 확인 뒤 Nemotron 스트리밍 중간 결과를 표시하고 SenseVoice가 전체 문장을 다시 인식합니다. 추가 모델 메모리와 연산으로 느려질 수도 있습니다. 자동 언어/최종 정확도 비교 전 기본값은 끔.")
+                        UiDetails("2단계 인식 상세", "한국어 전용 빠른 표시 대신 Nemotron 다국어 중간 인식을 선택합니다. SenseVoice 최종 보정은 유지합니다. 추가 모델 연산으로 느려질 수도 있습니다.")
                     }
                 }
 
@@ -451,28 +436,6 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             confirmButton = { TextButton(onClick = { confirm = null; prepareAndBegin(item) },
                 enabled = !active && linked && problem == null && item == request) { Text("동의하고 시작") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("취소") } })
-    }
-}
-
-/** Draft signal path only; no signal or output is asserted to be live. */
-@Composable
-private fun CaptionSignal(title: String, value: String, glyph: OpticalCommand, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
-    Row(modifier.clip(OpticalControlShape).background(colors.surfaceContainerHigh)
-        .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OpticalCommandGlyph(glyph, colors.primary, Modifier.size(24.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                androidx.compose.ui.text.buildAnnotatedString {
-                    withStyle(androidx.compose.ui.text.SpanStyle(color = colors.onSurfaceVariant,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Normal)) { append("$title: ") }
-                    append(value)
-                },
-                style = MaterialTheme.typography.titleSmall,
-            )
-        }
     }
 }
 

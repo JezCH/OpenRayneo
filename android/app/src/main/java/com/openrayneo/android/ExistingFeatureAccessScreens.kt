@@ -66,7 +66,7 @@ internal fun LocalClockScreen(model: AppModel) {
     val duration = minutes.toLongOrNull()?.takeIf { it in 0..1440 }?.let { m ->
         seconds.toLongOrNull()?.takeIf { it in 0..59 }?.let { sec -> (m * 60 + sec) * 1000 }
     }?.takeIf { it in 1000..LocalClockPolicy.MAX_TIMER_MS }
-    var readout by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var readout by remember { mutableStateOf<LocalClockPolicy.Readout?>(null) }
     var timerResult by remember { mutableStateOf("") }
     var watchResult by remember { mutableStateOf("") }
     LaunchedEffect(connected) {
@@ -80,7 +80,8 @@ internal fun LocalClockScreen(model: AppModel) {
         model.attempt {
             val result = model.service().controlLocalClock(LocalClockPolicy.Command(kind, ms))
             when (kind) {
-                LocalClockPolicy.Kind.TIMER_START, LocalClockPolicy.Kind.TIMER_CANCEL, LocalClockPolicy.Kind.TIMER_READ -> timerResult = result
+                LocalClockPolicy.Kind.TIMER_START, LocalClockPolicy.Kind.TIMER_CANCEL, LocalClockPolicy.Kind.TIMER_READ,
+                LocalClockPolicy.Kind.TIMER_PAUSE, LocalClockPolicy.Kind.TIMER_RESUME -> timerResult = result
                 LocalClockPolicy.Kind.WATCH_START, LocalClockPolicy.Kind.WATCH_STOP, LocalClockPolicy.Kind.WATCH_RESET, LocalClockPolicy.Kind.WATCH_READ -> watchResult = result
             }
             readout = model.service().clockReadout()
@@ -90,8 +91,7 @@ internal fun LocalClockScreen(model: AppModel) {
         .imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalStateLine(deviceConnectionStatus(s).label, if (connected) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
-        if (!connected) Note("안경을 완전히 연결하면 시작할 수 있습니다. 시간은 미리 설정할 수 있습니다.")
-        Note("휴대폰에서 실행되며 AI 요청이나 녹음은 없습니다.")
+        if (!connected) Note("안경 연결 후 시작할 수 있습니다.")
         OpticalHeroPanel {
             ClockInstrumentHeading("타이머", OpticalCommand.CLOCK)
             // Draft duration is deliberately not presented as a countdown.
@@ -111,7 +111,7 @@ internal fun LocalClockScreen(model: AppModel) {
             }
             if (duration != null) Note("설정할 시간: ${minutesValue}분 ${secondsValue}초")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            ClockReadout(readout?.first)
+            ClockReadout(readout?.timer)
             SectionLabel("시간 설정")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(1, 3, 5, 10, 25).forEach { preset ->
@@ -139,18 +139,30 @@ internal fun LocalClockScreen(model: AppModel) {
                     keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }))
             })
             if (duration == null) Note("분 0~1440, 초 0~59 · 총 1초~24시간으로 입력하세요.")
+            val phase = readout?.timerPhase
+            val action = when (phase) {
+                LocalClockPolicy.TimerPhase.RUNNING -> LocalClockPolicy.Kind.TIMER_PAUSE
+                LocalClockPolicy.TimerPhase.PAUSED -> LocalClockPolicy.Kind.TIMER_RESUME
+                else -> LocalClockPolicy.Kind.TIMER_START
+            }
             OpticalQuickPair(first = { modifier ->
-                ToolButton(onClick = { command(LocalClockPolicy.Kind.TIMER_START, duration) },
-                    enabled = connected && duration != null, modifier = modifier) { Text("타이머 시작") }
+                ToolButton(onClick = { command(action, if (action == LocalClockPolicy.Kind.TIMER_START) duration else null) },
+                    enabled = connected && phase != null && (action != LocalClockPolicy.Kind.TIMER_START || duration != null),
+                    modifier = modifier) { Text(when (action) {
+                        LocalClockPolicy.Kind.TIMER_PAUSE -> "일시정지"
+                        LocalClockPolicy.Kind.TIMER_RESUME -> "재개"
+                        else -> "타이머 시작"
+                    }) }
             }, second = { modifier ->
                 ToolOutlinedButton(onClick = { command(LocalClockPolicy.Kind.TIMER_CANCEL) },
-                    enabled = connected, modifier = modifier) { Text("타이머 취소") }
+                    enabled = connected && (phase == LocalClockPolicy.TimerPhase.RUNNING || phase == LocalClockPolicy.TimerPhase.PAUSED),
+                    modifier = modifier) { Text("타이머 취소") }
             })
-            if (timerResult.isNotBlank()) Note(timerResult)
+            if (timerResult.isNotBlank() && phase != LocalClockPolicy.TimerPhase.COMPLETED) Note(timerResult)
         }
         OpticalPanel {
             ClockInstrumentHeading("스톱워치", OpticalCommand.CLOCK)
-            ClockReadout(readout?.second)
+            ClockReadout(readout?.stopwatch)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             OpticalQuickPair(first = { modifier ->
                 ToolButton(onClick = { command(LocalClockPolicy.Kind.WATCH_START) },

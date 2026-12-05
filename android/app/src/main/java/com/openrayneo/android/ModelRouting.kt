@@ -123,7 +123,8 @@ internal data class ProviderPlan(
 internal interface RouterPort {
     fun plan(): ProviderPlan
     fun route(profile: AiModelSelection.Profile): FreeModelAdmission.Route
-    fun quota(providerId: String): FreeModelAdmission.Quota?
+    /** The bucket one model spends; a provider's models do not share a budget by default. */
+    fun quota(providerId: String, modelId: String): FreeModelAdmission.Quota?
 }
 
 internal object ModelRouter {
@@ -192,8 +193,8 @@ internal object ModelRouter {
         override fun plan(): ProviderPlan = CapabilityRegistry.bundled.routing
         override fun route(profile: AiModelSelection.Profile): FreeModelAdmission.Route =
             SelectedModelTransport.routeOf(profile)
-        override fun quota(providerId: String): FreeModelAdmission.Quota? =
-            SelectedModelTransport.quota(providerId)
+        override fun quota(providerId: String, modelId: String): FreeModelAdmission.Quota? =
+            SelectedModelTransport.quota(providerId, modelId)
     }
 
     /**
@@ -247,7 +248,8 @@ internal object ModelRouter {
         val skipped = mutableListOf<Excluded>()
         while (index < decision.candidates.size) {
             val candidate = decision.candidates[index]
-            val reason = budgetExclusion(port.quota(candidate.providerId), decision.estimateTokens)
+            val reason = budgetExclusion(port.quota(candidate.providerId, candidate.modelId),
+                decision.estimateTokens)
             if (reason == null) {
                 val moved = decision.copy(ordinal = index, reason = Reason.QUOTA_FAILOVER,
                     chosen = candidate, excluded = decision.excluded + skipped, at = now)
@@ -318,7 +320,7 @@ internal object ModelRouter {
             if (resolved.any { (_, route) -> route?.kind == FreeModelAdmission.Kind.BLOCKED && route.supplyChainBlocked })
                 Exclusion.CHINESE_BLOCKED else Exclusion.NOT_FREE,
             "계획의 공급자와 일치하는 무료 연결 없음")
-        budgetExclusion(port.quota(entry.providerId), estimateTokens)?.let { reason ->
+        budgetExclusion(port.quota(entry.providerId, entry.modelId), estimateTokens)?.let { reason ->
             return skip(reason)
         }
         if (candidates.none { it.profile.id == match.id }) {

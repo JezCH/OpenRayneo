@@ -27,6 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -48,11 +50,11 @@ internal fun OnboardingScreen(
     val titles = listOf("OpenRayneo 시작하기", "안경 연결", "음성 인식 준비", "AI 연결 설정", "준비 상태 확인")
     val subtitles =
         listOf(
-            "OpenRayneo에 오신 것을 환영합니다. 몇 단계로 설정을 마치거나 나중에 계속할 수 있습니다.",
-            "휴대폰으로 RayNeo iO에 직접 연결하면 내비게이션과 답변이 눈앞에 표시됩니다.",
-            "음성 모델은 설치 앱에 포함됩니다. 기록은 직접 시작할 때만 실행됩니다.",
-            "휴대폰은 로컬 Agent로 작업을 처리하고 독립적으로 기록·요약합니다. 컴퓨터가 온라인이면 작업을 다음에도 맡길 수 있습니다: Codex.",
-            "아래는 현재 준비 상태입니다. 완료하지 않은 항목은 언제든 설정에서 계속할 수 있습니다.",
+            "",
+            "",
+            "음성 모델 내장 · 직접 기록 시작",
+            "",
+            "",
         )
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -77,7 +79,7 @@ internal fun OnboardingScreen(
                 style = MaterialTheme.typography.labelLarge,
             )
             Text(titles[step], style = MaterialTheme.typography.headlineLarge)
-            Note(subtitles[step])
+            if (subtitles[step].isNotBlank()) Note(subtitles[step])
             when (step) {
                 0 -> {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -112,7 +114,7 @@ internal fun OnboardingScreen(
                 2 -> {
                     OpticalPanel {
                         Text(if (model.state.conversation.modelReady) "음성 인식 준비됨" else "음성 인식 설정 필요", style = MaterialTheme.typography.titleMedium)
-                        Note("한국어·다국어 음성 모델이 내장되어 별도 다운로드가 필요하지 않습니다. 처음 사용할 때 앱이 준비합니다.")
+                        Note("음성 모델 내장 · 추가 다운로드 불필요")
                         if (!model.state.conversation.modelReady)
                             ToolOutlinedButton(onClick = { configure("voice-asr") }, modifier = Modifier.fillMaxWidth()) { Text("음성 상태 확인") }
                         Note("원본 음성 보존 및 AI 전송 범위는 음성·기억 설정에서 확인할 수 있습니다.")
@@ -135,7 +137,7 @@ internal fun OnboardingScreen(
                     ) {
                         configure("computer")
                     }
-                    Note("로컬 Agent의 의미 전략과 모델은 DSH Go에서 설정합니다. 기록 요약 모델은 '음성 및 요약' 설정에서 따로 설정할 수 있습니다. 휴대폰 음성 입력은 앱 내장 음성 인식 모델을 사용합니다.")
+                    UiDetails("AI 연결 상세", "로컬 Agent의 의미 전략과 모델은 DSH Go에서 설정합니다. 기록 요약 모델은 '음성 및 요약' 설정에서 따로 설정할 수 있습니다. 휴대폰 음성 입력은 앱 내장 음성 인식 모델을 사용합니다.")
                 }
                 4 -> {
                     OpticalPanel {
@@ -162,7 +164,7 @@ internal fun OnboardingScreen(
                     }
                     ContentCard {
                         Text("안경 표시 확인", style = MaterialTheme.typography.titleMedium)
-                        Note("기기 진단의 테스트 알림을 안경에서 직접 확인하세요. AI 응답 진단은 AI 화면에서 별도로 실행합니다.")
+                        UiDetails("진단 방법", "기기 진단의 테스트 알림을 안경에서 직접 확인하세요. AI 응답 진단은 AI 화면에서 별도로 실행합니다.")
                         ToolOutlinedButton(onClick = { configure("diagnostics") }) { Text("안경 출력 테스트") }
                     }
                     if (!model.backgroundNotifications)
@@ -173,7 +175,6 @@ internal fun OnboardingScreen(
                                 Text("상태 알림 허용")
                             }
                         }
-                    Note("'설정 → 사용 안내 다시 보기'에서 언제든 여기로 돌아올 수 있습니다.")
                 }
             }
         }
@@ -273,32 +274,32 @@ internal fun SettingsScreen(
             }
             SettingsRow(
                 "컴퓨터 Codex",
-                if (model.state.computerConnected) "연결됨" else "연결 매개변수 및 설정 가져오기",
+                if (model.state.computerConnected) "연결됨" else "연결 설정 필요",
                 Icons.Outlined.Computer,
             ) {
                 open("computer")
             }
-            SettingsRow("AI 연결 · DSH Go", model.state.agentServer.receiverStatus + " · 연결 및 동기화", Icons.Outlined.Hub) { open("agent-api") }
+            SettingsRow("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub) { open("agent-api") }
         }
-        SectionLabel("음성·기억 설정")
+        SectionLabel("음성 및 기억")
         SettingsGroup {
-            SettingsRow("자동 기능 관리", "호출 · 힌트 · 기억 · 알림의 실제 상태와 허용 설정", Icons.Outlined.Tune) { open("feature-controls") }
+            SettingsRow("자동 기능 관리", "호출 · 힌트 · 기억 · 알림", Icons.Outlined.Tune) { open("feature-controls") }
             SettingsRow("음성·기억 설정", "내장 음성 모델 · 언어 · 기억 및 요약", Icons.Outlined.Mic) { open("voice-settings") }
-            SettingsRow("About You · 개인화 정보", "승인한 프로필·선호·관심사 관리", Icons.Outlined.People) { open("about-you") }
-            SettingsRow("한국어 호출어", "내 호출어 · 듣기 시작 및 중지", Icons.Outlined.Mic) { open("korean-wake") }
-            SettingsRow("목소리 및 인물", "본인 등록, 연락처 및 목소리 프로필", Icons.Outlined.People) { open("voice-profiles") }
+            SettingsRow("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People) { open("about-you") }
+            SettingsRow("한국어 호출어", "", Icons.Outlined.Mic) { open("korean-wake") }
+            SettingsRow("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People) { open("voice-profiles") }
         }
         SectionLabel("기록 및 데이터")
         SettingsGroup {
-            SettingsRow("기존 기록 가져오기", "다른 설치본에서 전사·요약·음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
+            SettingsRow("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
         }
-        SectionLabel("안경 설정")
+        SectionLabel("안경")
         SettingsGroup {
             SettingsRow("안경 설정", "밝기, 화면 위치 및 깨우기", Icons.Outlined.Settings) { open("device-settings") }
             SettingsRow("홈 화면 및 콘텐츠", "위젯, 할 일, 일정 및 날씨", Icons.Outlined.Dashboard) { open("content") }
-            SettingsRow("프롬프터 원고함", "로컬 원고, 안경 재생 및 제어", Icons.Outlined.Description) { open("teleprompter") }
+            SettingsRow("프롬프터 원고함", "", Icons.Outlined.Description) { open("teleprompter") }
 
-            SettingsRow("기기 및 진단", "연결 로그, 테스트 알림 및 오디오 복구", Icons.Outlined.Tune) { open("diagnostics") }
+            SettingsRow("기기 및 진단", "통합 복사, 연결 문제 해결 및 복구", Icons.Outlined.Tune) { open("diagnostics") }
         }
         SectionLabel("휴대폰 권한")
         SettingsGroup {
@@ -309,7 +310,7 @@ internal fun SettingsScreen(
             ) {
                 actions.appSettings()
             }
-            SettingsRow("휴대폰 알림", "앱별 안경 알림 전달 설정", Icons.Outlined.NotificationsNone) { open("phone-notifications") }
+            SettingsRow("휴대폰 알림", "앱별 전달", Icons.Outlined.NotificationsNone) { open("phone-notifications") }
             SettingsRow(
                 "알림 접근 권한",
                 if (model.notificationAllowed) "허용됨 · ${model.state.notificationReadStatus}"
@@ -319,7 +320,7 @@ internal fun SettingsScreen(
             )
             SettingsRow(
                 "백그라운드 상태 알림",
-                if (model.backgroundNotifications) "허용됨" else "선택 사항, 백그라운드 연결 상태 확인",
+                if (model.backgroundNotifications) "허용됨" else "선택 사항 · 미허용",
                 Icons.Outlined.NotificationsActive,
             ) {
                 if (model.backgroundNotifications) actions.appSettings()
@@ -344,10 +345,10 @@ internal fun SettingsScreen(
         }
         SectionLabel("앱 정보")
         SettingsGroup {
-            SettingsRow("사용 안내 다시 보기", "안경 연결, 내비게이션 데모 및 어시스턴트 설정", Icons.Outlined.Explore, replay)
+            SettingsRow("사용 안내 다시 보기", "", Icons.Outlined.Explore, replay)
         }
         Note(
-            "OpenRayneo ${BuildConfig.VERSION_NAME} · 빌드 ${BuildConfig.GIT_COMMIT} (${BuildConfig.VERSION_CODE})\n기록 오디오는 휴대폰에 암호화 저장되며 전사와 화자 분석이 끝난 뒤 전달됩니다. 휴대폰 음성 입력은 앱 내장 모델을 사용합니다.",
+            "OpenRayneo ${BuildConfig.VERSION_NAME} · 빌드 ${BuildConfig.GIT_COMMIT} (${BuildConfig.VERSION_CODE})",
             Modifier.padding(vertical = 12.dp),
         )
     }
@@ -371,28 +372,32 @@ private fun SettingsRow(title: String, summary: String, icon: ImageVector, click
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
+    val compact = LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f
+    val horizontalInset = if (compact) 8.dp else 12.dp
+    val iconWidth = if (compact) 24.dp else 32.dp
+    val rowGap = if (compact) 8.dp else 12.dp
     val frame = if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier
-    // One aligned reading plane; the whole row remains an action.
+    // Keep the reading plane wide at large font scales; the row itself is the action.
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(OpticalControlShape)
             .background(if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
             .then(frame)
             .clickable(interactionSource = interaction, indication = androidx.compose.foundation.LocalIndication.current,
                 role = Role.Button, onClick = click)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = horizontalInset, vertical = 10.dp),
+        verticalAlignment = if (compact) Alignment.Top else Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(rowGap),
     ) {
-        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(iconWidth), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = colors.primary, modifier = Modifier.size(23.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            Text(summary, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
-        Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        if (!compact) Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
     }
-    HorizontalDivider(Modifier.padding(start = 56.dp, end = 12.dp), color = colors.outlineVariant)
+    HorizontalDivider(Modifier.padding(start = horizontalInset + iconWidth + rowGap, end = horizontalInset), color = colors.outlineVariant)
 }
 
 @Composable
@@ -505,8 +510,7 @@ internal fun ConfigurationScreen(model: AppModel, mobile: Boolean, importConfig:
 }
 
 @Composable
-internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
-    val context = LocalContext.current
+internal fun DiagnosticsScreen(model: AppModel, actions: UiActions, phoneInput: String? = null) {
     val s = model.state
     var bleOnly by rememberSaveable { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
@@ -522,6 +526,9 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         OpticalPanel {
+            Text("문제 진단", style = MaterialTheme.typography.titleMedium)
+            UnifiedDiagnosticCopyButton(model, phoneInput)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("현재 연결 상태", style = MaterialTheme.typography.titleMedium)
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.titleMedium)
             Note(if (s.available) "통신: " + s.glasses.link.detail else "서비스 상태 미확인")
@@ -549,7 +556,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                 s.glasses.link.phase == LinkPhase.BLE_ONLY -> Note("일부 통신만 연결되었습니다. 연결을 반환하고 일반 안경 연결로 다시 시도하세요.")
                 ready -> Note("통신이 연결되었습니다. 표시나 음성 문제가 있으면 아래 기능 확인에서 시험하세요.")
                 else -> {
-                    Note("안경을 깨운 뒤 가까이에 두고 검색하세요. 다른 앱이 안경을 사용 중이면 연결 상태를 먼저 확인하세요.")
+                    Note("안경을 깨워 가까이 두세요. 다른 앱의 연결을 확인하세요.")
                     ToolButton(onClick = actions.scan, modifier = Modifier.fillMaxWidth()) { Text("안경 다시 찾기") }
                     s.devices.forEach { device ->
                         ToolOutlinedButton(onClick = { model.connect(device, false) },
@@ -562,7 +569,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
             OfficialAppConnectionControls()
         }
         ToolOutlinedButton(onClick = { showExport = !showExport }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (showExport) "진단 보고서 접기" else "진단 보고서 만들기 · 복사/저장")
+            Text(if (showExport) "고급 내보내기 접기" else "고급 내보내기 및 진단 이력 관리")
         }
         // Keep export drafts, launcher and confirmation composed across disclosure.
         DiagnosticExportPanel(model, visible = showExport)
@@ -637,12 +644,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                     }) { Text(label) }
                 }
             }
-            if (showTrials || activeTrial != null) TextButton(onClick = {
-                context.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("연결 진단", if (s.available)
-                        model.service().linkDiagnosticReport() else model.diagnosticReport(false, false)))
-                model.notice = "연결 진단 복사됨"
-            }) { Text("A/B/C/D 연결 진단 전체 복사") }
+            Note("비교 시험 결과는 상단 통합 복사에 자동 포함됩니다.")
         }
         ContentCard {
             Text("통신 세부 정보", style = MaterialTheme.typography.titleMedium)
@@ -681,30 +683,34 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            SectionLabel("연결 로그")
-            TextButton(
-                onClick = {
-                    context
-                        .getSystemService(ClipboardManager::class.java)
-                        .setPrimaryClip(
-                            ClipData.newPlainText("OpenRayneo", s.logs.joinToString("\n"))
-                        )
-                    model.notice = "로그가 복사됨"
-                }
-            ) {
-                Text("로그 복사")
-            }
-        }
+        SectionLabel("연결 로그 · 고급 확인")
         TextButton(onClick = { showLogs = !showLogs }) {
             Text(if (showLogs) "연결 로그 접기" else "연결 로그 보기 · ${s.logs.size}개")
         }
         if (showLogs) OpticalPanel { Note(s.logs.joinToString("\n").ifBlank { "연결 로그 없음" }) }
     }
+}
+
+@Composable
+internal fun UnifiedDiagnosticCopyButton(model: AppModel, phoneInput: String? = null) {
+    val context = LocalContext.current
+    ToolButton(onClick = {
+        model.attempt {
+            val report = unifiedDiagnosticReport(model, phoneInput)
+            check(report.toByteArray(Charsets.UTF_8).size <= 180_000) { "통합 보고서 크기 제한 초과" }
+            val clip = ClipData.newPlainText("OpenRayneo unified status", report)
+            clip.description.extras = android.os.PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+            model.notice = "통합 상태 복사 완료 · ChatGPT에 붙여넣으세요"
+        }
+    }, modifier = Modifier.fillMaxWidth()) {
+        Icon(Icons.Outlined.ContentCopy, contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Text("통합 복사")
+    }
+    Note("현재 상태·최근 진단·연결 비교 결과를 한 번에 복사합니다. 대화 원문과 민감한 로그는 제외합니다.")
 }
 
 // User explicitly previews the exact export. No automatic transfer, storage
@@ -728,8 +734,8 @@ private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
         }
     }
     if (visible) ContentCard {
-        Text("전체 기능 진단 내보내기", style = MaterialTheme.typography.titleMedium)
-        Note("문제를 재현한 뒤 보고서를 만들면 연결·순정 내비·라이프로그·실시간 자막·실시간 답변의 단계와 최근 최대 400개 진단 이력이 포함됩니다. 기본 보고서는 음성 원문, 위치, 인증 정보 없이 생성됩니다.")
+        Text("고급 진단 파일 내보내기", style = MaterialTheme.typography.titleMedium)
+        Note("일반 문제 전달에는 상단 통합 복사만 사용하세요. 추가 원문이나 전체 이력이 필요한 경우에만 파일을 저장합니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(includeDetails, { includeDetails = it })
             Text("현재 오류 메시지와 기존 앱 로그 포함")
@@ -738,7 +744,7 @@ private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
             Checkbox(includeAi, { includeAi = it })
             Text("기존 AI 지시·답변 원문 포함")
         }
-        Note("선택 항목에는 개인 정보가 있을 수 있으므로 미리보기를 확인한 뒤 직접 저장하거나 복사하세요. 기존 로그의 오류 내용에 민감 정보가 남아 있을 수 있습니다. 기록하지 않도록 설정한 질문과 원본 녹음은 새로 저장하지 않습니다.")
+        Note("선택 항목에는 개인 정보가 있을 수 있으므로 미리보기를 확인한 뒤 직접 저장하세요. 기존 로그의 오류 내용에 민감 정보가 남아 있을 수 있습니다. 기록하지 않도록 설정한 질문과 원본 녹음은 새로 저장하지 않습니다.")
         ToolButton(onClick = {
             model.attempt { preview = model.diagnosticReport(includeDetails, includeAi) }
         }) { Text("진단 보고서 미리보기") }
@@ -762,17 +768,7 @@ private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
                 pendingFile = report
                 launcher.launch("OpenRayneo-diagnostics-${System.currentTimeMillis()}.txt")
             }) { Text("파일 저장") } },
-            dismissButton = {
-                Row {
-                    val clipboardSafe = remember(report) { report.toByteArray(Charsets.UTF_8).size <= 180_000 }
-                    TextButton(enabled = clipboardSafe, onClick = {
-                        model.attempt {
-                            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("OpenRayneo diagnostics", report))
-                            model.notice = "진단 보고서 복사됨"; preview = null
-                        }
-                    }) { Text(if (clipboardSafe) "복사" else "파일 저장 필요") }
-                    TextButton(onClick = { preview = null }) { Text("닫기") }
-                }
-            })
+            dismissButton = { TextButton(onClick = { preview = null }) { Text("닫기") } }
+        )
     }
 }

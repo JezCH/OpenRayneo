@@ -51,6 +51,8 @@
 - Mac 原子落盘记录、人物、派生、outbox 和新 cursor 后才更新内存进度；写失败保留旧状态重取。
 - Mac 保留完整对象中的未知 JSON 字段，重复页按 id/revision 合并，不新增重复记录。
 - 空页/列表缺项不表示删除。当前协议无通用跨端删除墓碑或远端清库指令。
+- 手机记录与 Agent outbox 共用的加密 key 只在无现有密文的初次写入时生成；读旧文件只查询现有 key。明确的 key 不可用不按文件损坏隔离，不覆盖本次未读出的原件；已有恢复副本、`.enc.bak` / `.enc.new` 也阻止自动补建 key。错误 key 不可由新 key 修复，需原 key 与原文件对应。
+- 同一手机应用进程中的 Service 重建共享一个记录库和 change sequence；前一个记录控制器完成 terminal save / teardown 后，新控制器才开始恢复与记录编辑，不在主线程等待。Agent outbox 每个新 relay 从持久快照重开，旧 relay 不再有写权限。不同进程仍按持久恢复合同处理；进程内记录库的 key/recovery verdict 在进程重启后重新读取。
 
 ## 3. 源对象与时间
 

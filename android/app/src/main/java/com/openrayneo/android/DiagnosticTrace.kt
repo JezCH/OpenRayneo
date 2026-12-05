@@ -79,9 +79,12 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
                 else -> 1
             }
         }
-        private val STRUCTURAL = setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase",
-            "native-gate", "hint-result", "voice-delivery", "route-provider", "navigation-result")
-        private val PROGRESS = setOf("caption-latency", "media-asr-timing")
+        // A reconnect presence window is a link boundary, not a repeating snapshot: its
+        // accept/reject counts are the only evidence that separates "no advertisement"
+        // from "scan never registered", so the window bound must not delete it first.
+        private val STRUCTURAL = setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase", "link-presence",
+            "native-gate", "hint-result", "voice-delivery", "route-provider", "navigation-result", "navigation-handoff")
+        private val PROGRESS = setOf("caption-latency", "media-asr-timing", "caption-session")
     }
 }
 
@@ -227,7 +230,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
             category.startsWith("native-menu-") || category.startsWith("wire-") ||
             category in setOf("service", "firmware", "connection", "host-capability", "display-wire",
                 "voice-wire", "request-wire", "native-gate", "audio", "caption", "caption-latency", "voice-delivery", "hint-result", "display",
-                "navigation-reply", "navigation-schema", "navigation-wire", "navigation", "navigation-setup")
+                "navigation-reply", "navigation-schema", "navigation-wire", "navigation", "navigation-setup", "navigation-handoff")
     }
 }
 

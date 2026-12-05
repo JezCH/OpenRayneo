@@ -40,7 +40,9 @@ internal object MemoryReferenceSearch {
                 MemoryReferencePolicy.Source(row.id, row.revision, segment.id, row.timeOf(segment), row.endTimeOf(segment),
                     segment.text, segment.personId, segment.stable, segment.mixed, segment.identityBasis, segment.timeBasis, row.transcriptIncomplete)
             } }
-        return AutomaticMemoryPolicy.related(query, MemoryReferencePolicy.MAX_RESULTS, sources)
+        val scope = MemoryTimeScope.resolve(query, System.currentTimeMillis())
+        return AutomaticMemoryPolicy.related(scope?.query ?: query, MemoryReferencePolicy.MAX_RESULTS,
+            if (scope == null) sources else sources.filter { scope.contains(it.start, it.end) })
     }
     fun automatic(question: String, options: AutomaticMemoryPolicy.Options, now: Long, records: List<ConversationRecord>): MemoryReferencePolicy.Result {
         val sources = records.asSequence().filter { it.endedAt != null && !it.processingPending && !it.audioPending && it.mode != ConversationMode.ENROLL }
@@ -76,6 +78,6 @@ internal object MemoryReferenceSearch {
             items.put(row)
         }
         return JSONObject().put("items", items).put("more", more).put("sourceType", "transcript")
-            .put("notice", "원문 전사 검색 결과입니다. 발화가 사실임을 보장하지 않으며 화자와 시각은 추정일 수 있습니다. more=true이면 검색 범위를 좁히세요.")
+            .put("notice", "원문 전사 검색 결과입니다. 발화가 사실임을 보장하지 않으며 화자와 시각은 추정일 수 있습니다. 발화 시각은 사실의 효력 발생일이 아닙니다. 정정·변경이 근거에 명시된 경우에만 기존 내용을 대체하고 충돌이 해소되지 않으면 양쪽 날짜와 근거를 밝히세요. more=true이면 검색 범위를 좁히세요.")
     }
 }

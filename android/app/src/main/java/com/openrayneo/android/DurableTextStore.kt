@@ -72,7 +72,13 @@ internal object FreeBudgetLedgerCodec {
     const val MAX_CHARGES = 4_096
     const val MAX_PROVIDERS = 64
     private const val MAX_TOKENS = 100_000_000
-    private const val MAX_PROVIDER_LENGTH = 64
+    /**
+     * A key is now a quota scope (`provider`, `provider/model` or `provider#group`), so it carries
+     * a model id too. Widening the limit keeps a payload written by an earlier build readable.
+     */
+    private const val MAX_PROVIDER_LENGTH = 196
+    /** The fixed states a model can be closed on. Only these three may be written. */
+    private val INELIGIBLE = setOf("auth", "payment", "retired")
 
     /** One reserved or settled request inside a provider's sliding day window. */
     data class Record(val at: Long, val tokens: Int, val requests: Int)
@@ -106,7 +112,7 @@ internal object FreeBudgetLedgerCodec {
         }
         for ((provider, code) in state.ineligible) {
             require(validProvider(provider))
-            require(code == "auth" || code == "payment")
+            require(code in INELIGIBLE)
             append("ineligible=").append(provider).append(',').append(code).append('\n')
         }
         for ((provider, count) in state.usageUnknown) {
@@ -167,7 +173,7 @@ internal object FreeBudgetLedgerCodec {
                 "ineligible" -> {
                     val parts = value.split(',')
                     require(parts.size == 2) { "ineligible 항목이 손상되었습니다" }
-                    require(parts[1] == "auth" || parts[1] == "payment")
+                    require(parts[1] in INELIGIBLE)
                     ineligible[providerOf(parts[0])] = parts[1]
                 }
                 "unknown" -> {

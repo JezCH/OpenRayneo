@@ -213,7 +213,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 if (!todoEditor && !draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
                     Text("편집 중인 할 일로 이동")
                 }
-                if (state.todos.isEmpty()) Note("표시할 할 일이 없습니다. 연결 후 콘텐츠를 읽거나 새 할 일을 추가하세요.")
+                if (state.todos.isEmpty()) Note("할 일 없음")
                 val completedCount = state.todos.count { it.optInt("status") == 1 && it.optString("syncState") != "outcome_unknown" }
                 if (completedCount > 0) FilterChip(showCompleted, { showCompleted = !showCompleted }, label = { Text("완료 항목 ${completedCount}개 포함") })
                 val visibleTodos = state.todos.filter { showCompleted || it.optInt("status") != 1 || it.optString("syncState") == "outcome_unknown" }
@@ -246,7 +246,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                             Modifier.fillMaxWidth().bringIntoViewRequester(editor).onFocusChanged {
                                 if (it.isFocused) focusedField = 1 else if (focusedField == 1) focusedField = 0
                             }, label = { Text("할 일 제목") }, enabled = inputsEnabled, singleLine = true)
-                        if (!draft.unresolved) Note("편집값은 앱 실행 중 유지됩니다. 저장 후 기기 재조회 결과를 확인하세요.")
+                        if (!draft.unresolved) Note("저장 후 기기 확인 필요")
                 ToolButton(onClick = { model.attempt { submitDraft() } }, enabled = editReady && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
                     Text(if (draft.unresolved) "같은 요청 확인 재시도" else if (editId == null) "안경에 추가" else "할 일 저장")
                 }
@@ -260,7 +260,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 if (!scheduleEditor && !draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
                     Text("편집 중인 일정으로 이동")
                 }
-                if (state.schedules.isEmpty()) Note("표시할 일정이 없습니다. 연결 후 콘텐츠를 읽거나 새 일정을 추가하세요.")
+                if (state.schedules.isEmpty()) Note("일정 없음")
                 state.schedules.forEach { row ->
                     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(row.optString("title"), style = MaterialTheme.typography.titleMedium)
@@ -294,7 +294,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                     Modifier.fillMaxWidth().bringIntoViewRequester(endField).onFocusChanged {
                         if (it.isFocused) focusedField = 3 else if (focusedField == 3) focusedField = 0
                     }, label = { Text("종료: yyyy-MM-dd HH:mm") }, singleLine = true, enabled = inputsEnabled, isError = end.isNotBlank() && (scheduleEnd == null || scheduleStart != null && !validSchedule))
-                if (!draft.unresolved) Note("편집값은 앱 실행 중 유지됩니다. 저장 후 기기 재조회 결과를 확인하세요.")
+                if (!draft.unresolved) Note("저장 후 기기 확인 필요")
                 if (start.isNotBlank() || end.isNotBlank()) {
                     if (scheduleStart == null || scheduleEnd == null) Note("날짜와 시간을 yyyy-MM-dd HH:mm 형식으로 정확히 입력하세요.")
                     else if (!validSchedule) Note("종료 시간은 시작 시간보다 뒤여야 합니다.")
@@ -311,14 +311,14 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 OpticalPanel {
                     Note(state.weatherStatus)
                     if (!connected) Note("안경 연결 후 동기화할 수 있습니다.")
-                    else if (state.busy) Note("기기 콘텐츠 작업이 진행 중입니다.")
+                    else if (state.busy) Note("동기화 중")
                     val home = state.homeWeather
                     if (home == null) Note("홈 날씨 데이터 없음")
                     else {
                         SectionLabel("홈 날씨 · 최근 보존 데이터")
                         WeatherReading(home.location, home.temp, home.description, home.fetchedAt)
                     }
-                    Note("저장된 데이터와 안경의 실제 화면 표시는 별개입니다.")
+                    Note("안경 표시 미확인")
                     ToolButton(onClick = { model.attempt { val service = model.service()
                         service.enableLocationWhileVisible()
                         service.content.syncWeather()
@@ -327,7 +327,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 }
                 SectionLabel("상세 날씨 카드")
                 val detail = state.weather
-                if (detail == null) Note("아직 보존된 상세 날씨 카드가 없습니다.")
+                if (detail == null) Note("저장된 상세 날씨 없음")
                 else OpticalPanel {
                     WeatherReading(detail.location, detail.temp, detail.description, detail.fetchedAt, detail.tempRange)
                     if (detail.hourly.isNotEmpty()) {
@@ -349,7 +349,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                     onCheckedChange = { model.attempt { model.service().content.setAutomaticWeather(it) } }) {
                     Text("연결 시 및 30분마다 자동 갱신")
                 }
-                Note("Open-Meteo 제공. 홈과 상세 날씨는 휴대폰 현재 위치 기준입니다. 기존 등록 카드 ID를 사용하며 위치 권한이 필요합니다.")
+                Note("현재 위치 기준 · Open-Meteo · 위치 권한 필요")
             }
         }
     }
@@ -396,7 +396,7 @@ private fun DashboardLayoutEditor(model: AppModel) {
             TextButton(onClick = { widgets = widgets + id }, enabled = widgets.size < 5) { Text("추가: ${names[id]}") }
         }
     }
-    Note("날씨는 휴대폰 현재 위치로 채웁니다. 세계 시계는 휴대폰의 현재 시간대를 사용합니다. 기존 주식·메일 위젯은 유지되며 데이터 소스는 원래 설정을 따릅니다.")
+    UiDetails("위젯 데이터 상세", "날씨는 휴대폰 현재 위치로 채웁니다. 세계 시계는 휴대폰의 현재 시간대를 사용합니다. 기존 주식·메일 위젯은 유지되며 데이터 소스는 원래 설정을 따릅니다.")
     ToolButton(onClick = { model.attempt {
         val content = model.service().content
         val addedWeather = 1 in widgets && 1 !in config.optJSONArray("widgets").ints()

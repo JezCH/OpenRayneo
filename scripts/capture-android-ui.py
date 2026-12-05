@@ -231,18 +231,26 @@ def check_caption_workspace(root, size, scale, out, case):
         _, root = tree()
         _, root = seek_label(root, "바로 사용", size, direction=-1, steps=24)
         for title, expected_input, expected_output, start in (
-            ("영상 자막", "선택 입력: 유튜브·게임·영상·음악", "선택 출력: 한국어 자막", "재생음 한국어 자막 시작"),
-            ("한영 통역", "선택 입력: 안경 마이크", "선택 출력: 한영 양방향 통역", "한영 양방향 통역 시작"),
-            ("주변 대화 자막", "선택 입력: 안경 마이크", "선택 출력: 한국어 자막", "주변 대화 한국어 자막 시작"),
+            ("영상 자막", "휴대폰 재생음 · 영상·게임·음악", "한국어 자막 · 자동 번역", "재생음 한국어 자막 시작"),
+            ("한영 통역", "주변 대화 · 안경 마이크", "한영 양방향 번역", "한영 양방향 통역 시작"),
+            ("주변 대화 자막", "주변 대화 · 안경 마이크", "한국어 자막 · 자동 번역", "주변 대화 한국어 자막 시작"),
         ):
             node, root = seek_exact_action(root, title, size, steps=24)
             tap_node(node)
             raw, root = tree()
-            if scale == 1.0:
-                assert matching_nodes(root, expected_input), "selected input not visible on entry: " + title
-                assert matching_nodes(root, expected_output), "selected output not visible on entry: " + title
-            _, root = seek_label(root, expected_input, size, steps=24)
-            _, root = seek_label(root, expected_output, size, steps=24)
+            for expected in (expected_input, expected_output):
+                _, root = seek_label(root, expected, size, steps=24)
+                parents = {child: parent for parent in root.iter() for child in parent}
+                selected = False
+                for candidate in matching_nodes(root, expected):
+                    current = candidate
+                    while current is not None and current.get("package") == PACKAGE:
+                        if current.get("checked") == "true" or current.get("selected") == "true":
+                            selected = True
+                            break
+                        current = parents.get(current)
+                assert selected, "caption radio selection not confirmed: " + expected
+
             _, root = seek_label(root, start, size, steps=24)
             parents = {child: parent for parent in root.iter() for child in parent}
             disabled = False
@@ -449,13 +457,18 @@ def check_recovery(root, size, out, case):
         _, root = seek_label(root, "다음 조치", size)
         save_check(out, case + "-recovery", raw)
         assert not matching_nodes(root, "시험 A 시작"), "developer trial expanded by default"
-        node, _ = seek_label(root, "진단 보고서 만들기", size)
+        copy, root = seek_exact_action(root, "통합 복사", size, steps=12)
+        assert copy is not None, "unified copy unavailable"
+        tap_node(copy)
+        _, root = tree()
+        assert not matching_nodes(root, "로그 복사"), "legacy log copy still exposed"
+        node, _ = seek_label(root, "고급 내보내기 및 진단 이력 관리", size)
         tap_node(node)
         _, root = tree()
         _, root = seek_label(root, "진단 보고서 미리보기", size)
         raw, _ = tree()
         save_check(out, case + "-recovery-export", raw)
-        node, _ = seek_label(root, "진단 보고서 접기", size, direction=-1)
+        node, _ = seek_label(root, "고급 내보내기 접기", size, direction=-1)
         tap_node(node)
         _, root = tree()
         assert not matching_nodes(root, "진단 보고서 미리보기"), "report options did not collapse"
@@ -465,7 +478,8 @@ def check_recovery(root, size, out, case):
         _, root = seek_label(root, "시험 A 시작", size)
         raw, _ = tree()
         save_check(out, case + "-recovery-trial", raw)
-        return {"normal_recovery": True, "report_disclosure": True, "trial_disclosure": True}
+        assert not matching_nodes(root, "A/B/C/D 연결 진단 전체 복사"), "legacy trial copy still exposed"
+        return {"normal_recovery": True, "unified_copy_action": True, "report_disclosure": True, "trial_disclosure": True}
     finally:
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
@@ -503,11 +517,11 @@ def check_optical_device(root, size, out, case):
     try:
         _, root = tree()
         _, root = seek_label(root, "현재 안경 설정을 확인할 수 없습니다.", size, steps=24)
-        _, root = seek_label(root, "안경 설정 다시 읽기", size, steps=24)
-        assert_disabled_action(root, "안경 설정 다시 읽기", size)
+        assert not matching_nodes(root, "안경 설정 다시 읽기"), "disconnected read action still visible"
+        assert visible_exact_action(root, "안경 설정 다시 읽기", size) is None, "disconnected read action reachable"
         assert not matching_nodes(root, "밝기 적용"), "unreported device adjustment exposed"
         save_check(out, case + "-optical-device-disconnected", tree()[0])
-        return {"disconnected_read_disabled": True, "no_unreported_brightness_control_visible": True}
+        return {"disconnected_read_hidden": True, "no_unreported_brightness_control_visible": True}
     finally:
         back_to_root(out, case, "optical-device")
 
@@ -570,6 +584,8 @@ def check_optical_system(root, size, out, case):
     try:
         _, root = tree()
         _, root = seek_label(root, "현재 시스템 상태", size, steps=24)
+        copy, root = seek_exact_action(root, "통합 복사", size, steps=12)
+        assert copy is not None, "status unified copy unavailable"
         save_check(out, case + "-optical-status-initial", tree()[0])
         for label, suffix, direction in (("전체", "all", -1), ("작동 중", "active", 1),
                                          ("확인 필요", "attention", 1), ("전체", "restored", -1)):

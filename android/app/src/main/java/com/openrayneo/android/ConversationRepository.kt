@@ -17,6 +17,13 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Encrypted authoritative phone records; every available voice is retained while capture is enabled. */
 internal class ConversationRepository(context: Context) {
+    companion object {
+        private var processRepository: ConversationRepository? = null
+        // AtomicFile is not a lock. Keep one authoritative metadata snapshot
+        // and monitor even when the old Service is finishing asynchronously.
+        @Synchronized fun shared(context: Context): ConversationRepository =
+            processRepository ?: ConversationRepository(context.applicationContext).also { processRepository = it }
+    }
     private val folder = File(context.filesDir, "conversations").apply { mkdirs() }
     private val alias = "openrayneo.conversations"
     // A11: each file is settled on its own, so one damaged file cannot keep the service from starting.
@@ -26,9 +33,9 @@ internal class ConversationRepository(context: Context) {
     private var outboxLoad: RelayOutboxArchive.Loaded? = null
     /** Files set aside or awaiting a retry; the phone shows this instead of failing to open records. */
     val recovery = loaded.recovery
-    var people = loaded.people ?: emptyList()
+    @Volatile var people = loaded.people ?: emptyList()
         private set
-    var records: List<ConversationRecord> = loaded.records.sortedByDescending { it.createdAt }
+    @Volatile var records: List<ConversationRecord> = loaded.records.sortedByDescending { it.createdAt }
         private set
 
     private var sequence = (records.map { it.changeSequence } + people.map { it.changeSequence }).maxOrNull() ?: 0L
@@ -37,13 +44,16 @@ internal class ConversationRepository(context: Context) {
         people.filter { it.changeSequence == 0L }.forEach { savePerson(it) }
         records.filter { it.changeSequence == 0L }.forEach { save(it) }
     }
-    private fun writePeople() = write("people", JSONObject().put("people", JSONArray(people.map { it.json() })))
     @Synchronized fun savePerson(person: VoicePerson) {
         val old = people.firstOrNull { it.id == person.id }
-        val updated = person.copy(revision = (old?.revision ?: 0) + 1, changeSequence = ++sequence)
-        people = people.filter { it.id != person.id }.map { if (person.self && it.self) it.copy(self = false,
-            revision = it.revision + 1, changeSequence = ++sequence) else it } + updated
-        writePeople()
+        var nextSequence = sequence
+        val updated = person.copy(revision = (old?.revision ?: 0) + 1, changeSequence = ++nextSequence)
+        val nextPeople = people.filter { it.id != person.id }.map { if (person.self && it.self) it.copy(self = false,
+            revision = it.revision + 1, changeSequence = ++nextSequence) else it } + updated
+        write("people", JSONObject().put("people", JSONArray(nextPeople.map { it.json() })))
+        // Failed encryption or storage must not publish an uncommitted identity.
+        sequence = nextSequence
+        people = nextPeople
     }
     @Synchronized fun removeVoice(personId: String) { people.firstOrNull { it.id == personId }?.let { savePerson(it.copy(samples = emptyList())) } }
     @Synchronized fun ensureSelf(): VoicePerson = people.firstOrNull { it.self && it.mergedInto == null } ?: VoicePerson(name = "나", self = true).let {
@@ -67,25 +77,42 @@ internal class ConversationRepository(context: Context) {
         }
         return people.first { it.id == target.id }
     }
-    private fun sourceJSON(record: ConversationRecord) = record.json().apply {
-        listOf("revision", "changeSequence", "derived").forEach(::remove)
-    }.toString()
+    /**
+     * Commits the speech of [record] as it now stands, keeping the results written from that speech
+     * as the archive holds them ([RecordCommit.keepingStoredResults]).
+     *
+     * A record is stored as one value and is committed from more than one place: the capture commits
+     * its speech as sentences arrive, while a running summary writes its summary, its memories and
+     * how far it has covered from its own thread. The copy the capture holds was taken before those
+     * parts landed, so storing it whole would put the older summary back.
+     */
+    @Synchronized fun saveSpeech(record: ConversationRecord): ConversationRecord {
+        val stored = records.firstOrNull { it.id == record.id }
+        return save(if (stored == null) record else RecordCommit.keepingStoredResults(stored, record))
+    }
+    /**
+     * Stores a change to the record as the archive holds it now, under the lock that stores it.
+     *
+     * Reading a record and then storing the copy is only sound while one thread does both. A summary
+     * part is written from a record read a minute earlier while the capture keeps adding speech to
+     * that same record, so [change] is given the current record and returns what to store, or null
+     * when the change no longer applies. Nothing the caller did not name is taken from its copy.
+     */
+    @Synchronized fun commit(recordId: String, change: (ConversationRecord) -> ConversationRecord?): ConversationRecord? {
+        val current = records.firstOrNull { it.id == recordId } ?: return null
+        return change(current)?.let { save(it) }
+    }
+    /** The commit's meaning is settled by [RecordCommit]; this only stores it and settles other records. */
     @Synchronized fun save(record: ConversationRecord): ConversationRecord {
         require(record.mode != ConversationMode.ENROLL)
         val old = records.firstOrNull { it.id == record.id }
-        val sourceChanged = old == null || sourceJSON(old) != sourceJSON(record)
-        val version = if (sourceChanged) (old?.revision ?: 0) + 1 else old!!.revision
-        val derived = (old?.derived.orEmpty() + record.derived).groupBy { it.id }.values.map { entries -> entries.maxBy { it.revision } }
-            .map { if (it.sourceRevision != version) it.copy(stale = true) else it }
-        val segmentsChanged = old?.segments?.map { it.json().toString() } != record.segments.map { it.json().toString() }
-        val changedDays = if (segmentsChanged) (old?.segments.orEmpty().map { old!!.timeOf(it) } + record.segments.map { record.timeOf(it) })
-            .map { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString() }.toSet() else emptySet()
-        val saved = record.copy(revision = version, changeSequence = ++sequence, derived = derived,
-            summaries = record.summaries.map { if (it.kind == "day_end" && it.day in changedDays) it.copy(stale = true) else it })
+        val plan = RecordCommit.plan(old, record, sequence + 1)
+        val saved = plan.saved
         write("session-" + saved.id, saved.json())
+        sequence = saved.changeSequence
         records = (records.filter { it.id != saved.id } + saved).sortedByDescending { it.createdAt }
-        if (changedDays.isNotEmpty()) records.filter { row -> row.id != saved.id && row.summaries.any { it.kind == "day_end" && it.day in changedDays && !it.stale } }.forEach { row ->
-            save(row.copy(summaries = row.summaries.map { if (it.kind == "day_end" && it.day in changedDays) it.copy(stale = true) else it }))
+        if (plan.changedDays.isNotEmpty()) records.filter { row -> row.id != saved.id && row.summaries.any { it.kind == "day_end" && it.day in plan.changedDays && !it.stale } }.forEach { row ->
+            save(row.copy(summaries = row.summaries.map { if (it.kind == "day_end" && it.day in plan.changedDays) it.copy(stale = true) else it }))
         }
         return saved
     }
@@ -182,32 +209,56 @@ internal class ConversationRepository(context: Context) {
      * bridge service (and every AI path behind it) from starting. Opened once per process.
      */
     @Synchronized fun openAgentOutbox(): RelayOutboxArchive.Loaded =
-        outboxLoad ?: outboxArchive.load { recovery.keyUnavailable }.also { outboxLoad = it }
-    @Synchronized fun saveAgentOutbox(items: JSONArray) {
-        // Bytes this process could not read are the only copy of the tasks they hold: a write would
-        // rename them to `.bak` and put a fresh, empty outbox in their place. The next start retries.
-        if (outboxLoad?.recovery?.writeBlocked == true) return
+        outboxArchive.load { recovery.keyUnavailable }.also { outboxLoad = it }
+    @Synchronized fun ownsAgentOutbox(owner: RelayOutboxArchive.Loaded): Boolean = outboxLoad === owner
+    @Synchronized fun saveAgentOutbox(items: JSONArray, owner: RelayOutboxArchive.Loaded) {
+        // A late callback from an earlier Service must not replace the
+        // current relay's outbox or treat a skipped write as a commit.
+        check(outboxLoad === owner) { "이전 AI 작업 대기열 세션이 종료되었습니다" }
+        check(!owner.recovery.writeBlocked) { "읽지 못한 AI 작업 대기열은 덮어쓰지 않습니다" }
         write("agent-outbox", JSONObject().put("items", items))
     }
     @Synchronized private fun read(name: String): JSONObject? {
         val file = AtomicFile(File(folder, "$name.enc"))
         if (!file.baseFile.exists() && !File(folder, "$name.enc.bak").exists()) return null
+        // Look up the existing key before AtomicFile can settle a legacy backup.
+        val key = existingKey() ?: throw ArchiveKeyUnavailableException()
         val bytes = file.openRead().use { it.readBytes() }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        try { cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(0, 12))) }
+        catch (error: java.security.InvalidKeyException) { throw ArchiveKeyUnavailableException(error) }
         return JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
     }
     private fun write(name: String, data: JSONObject) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        if (recovery.keyUnavailable) throw ArchiveKeyUnavailableException()
+        check(name !in recovery.unreadable) { "읽지 못한 기록의 원본 파일은 덮어쓰지 않습니다" }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keyForWrite()) }
         val bytes = cipher.iv + cipher.doFinal(data.toString().toByteArray(Charsets.UTF_8))
         val file = AtomicFile(File(folder, "$name.enc"))
         val stream = file.startWrite()
         try { stream.write(bytes); file.finishWrite(stream) }
         catch (error: Exception) { file.failWrite(stream); throw error }
     }
-    private fun key(): SecretKey {
+    private fun existingKey(): SecretKey? = try {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        val entry = store.getKey(alias, null)
+        if (entry == null && !store.containsAlias(alias)) null
+        else entry as? SecretKey ?: throw ArchiveKeyUnavailableException()
+    } catch (error: ArchiveKeyUnavailableException) { throw error }
+    catch (error: Exception) { throw ArchiveKeyUnavailableException(error) }
+
+    private fun keyForWrite(): SecretKey {
+        existingKey()?.let { return it }
+        // A missing key is only an initial provisioning case when there is
+        // no existing encrypted material, including interrupted writes and
+        // preserved recovery copies. An inaccessible directory is not empty.
+        val files = folder.listFiles() ?: throw ArchiveKeyUnavailableException()
+        val protectedBytes = files.any { file ->
+            if (file.name in setOf("quarantine", "outbox-quarantine"))
+                file.listFiles()?.isNotEmpty() != false
+            else file.name.endsWith(".enc") || file.name.endsWith(".enc.bak") || file.name.endsWith(".enc.new")
+        }
+        if (protectedBytes) throw ArchiveKeyUnavailableException()
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())

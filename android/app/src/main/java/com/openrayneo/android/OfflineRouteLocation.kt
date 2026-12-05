@@ -113,7 +113,7 @@ internal object OfflineRouteLocation {
     }
 
     @SuppressLint("MissingPermission")
-    fun watch(context: Context, receive: (OfflineRouteProgress.Fix?) -> Unit): AutoCloseable {
+    fun watch(context: Context, diagnostic: (String) -> Unit = {}, receive: (OfflineRouteProgress.Fix?) -> Unit): AutoCloseable {
         check(precise(context)) { "정확한 위치 권한이 필요합니다." }
         val manager = checkNotNull(context.getSystemService(LocationManager::class.java))
         val providers = enabledProviders(manager)
@@ -121,40 +121,84 @@ internal object OfflineRouteLocation {
         val stream = RouteLocationPolicy.Stream(NativePhoneGuidance.VALID_FOR_MS)
         val closed = AtomicBoolean(false)
         val registered = mutableListOf<android.location.LocationListener>()
+        val registeredProviders = mutableListOf<String>()
         try {
             providers.forEach { provider ->
                 val listener = object : android.location.LocationListener {
                     override fun onLocationChanged(location: Location) {
                         if (closed.get()) return
                         if (!precise(context) || !enabled(manager, provider)) {
-                            if (stream.invalidate(provider)) receive(null)
+                            if (stream.invalidate(provider)) {
+                                diagnostic("gps-source-invalid provider=$provider reason=permission-or-disabled")
+                                receive(null)
+                            }
                             return
                         }
                         val now = SystemClock.elapsedRealtime()
                         val stamp = location.elapsedRealtimeNanos / 1_000_000L
-                        if (rejection(location, now) != null) {
-                            if (stream.invalidate(provider, stamp)) receive(null)
+                        val reason = rejection(location, now)
+                        if (reason != null) {
+                            if (stream.invalidate(provider, stamp)) {
+                                diagnostic("gps-source-invalid provider=$provider reason=$reason")
+                                receive(null)
+                            }
                             return
                         }
                         when (stream.accept(provider, stamp, now)) {
                             RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
                             RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location))
                             RouteLocationPolicy.Stream.Decision.SWITCH -> {
+                                diagnostic("gps-source-switch provider=$provider")
                                 receive(null) // Never carry terminal/anchor evidence across sources.
                                 receive(toFix(location))
                             }
                         }
                     }
                     override fun onProviderDisabled(providerName: String) {
-                        if (!closed.get() && stream.invalidate(provider)) receive(null)
+                        if (!closed.get() && stream.invalidate(provider)) {
+                            diagnostic("gps-source-invalid provider=$provider reason=disabled")
+                            receive(null)
+                        }
                     }
                 }
                 // One unavailable provider must not prevent a working one.
                 if (runCatching {
                     manager.requestLocationUpdates(provider, preciseRequest(), context.mainExecutor, listener)
-                }.isSuccess) registered.add(listener)
+                }.isSuccess) {
+                    registered.add(listener)
+                    registeredProviders.add(provider)
+                }
             }
             check(registered.isNotEmpty()) { "위치 갱신 요청 실패" }
+            // Route calculation just acquired a real location, but a new
+            // listener may wait several seconds for its first callback.
+            // Seed from the newest still-valid framework observation once;
+            // never restamp a cached fix or let it replace a newer callback.
+            context.mainExecutor.execute {
+                if (!closed.get() && precise(context)) {
+                    val candidate = registeredProviders.mapNotNull { provider ->
+                        if (!enabled(manager, provider)) null else
+                            runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
+                                ?.takeIf { rejection(it, SystemClock.elapsedRealtime()) == null }
+                                ?.let { provider to it }
+                    }.maxByOrNull { it.second.elapsedRealtimeNanos }
+                    if (candidate != null) {
+                        val (provider, location) = candidate
+                        val now = SystemClock.elapsedRealtime()
+                        if (!closed.get() && precise(context) && enabled(manager, provider) &&
+                            rejection(location, now) == null) {
+                            when (stream.accept(provider, location.elapsedRealtimeNanos / 1_000_000L, now)) {
+                                RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
+                                RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location))
+                                RouteLocationPolicy.Stream.Decision.SWITCH -> {
+                                    receive(null)
+                                    receive(toFix(location))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } catch (error: Exception) {
             closed.set(true)
             registered.forEach { runCatching { manager.removeUpdates(it) } }

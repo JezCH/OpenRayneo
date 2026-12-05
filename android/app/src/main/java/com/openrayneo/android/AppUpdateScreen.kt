@@ -178,7 +178,7 @@ internal fun AppUpdateScreen(model: AppModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("v" + BuildConfig.VERSION_CODE, style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"))
             Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodyMedium)
-            Note("동일 패키지·서명·높은 버전만 설치합니다. 기존 설정과 기록을 지우지 않습니다.")
+            Note("동일 서명 · 기록 및 설정 유지")
         }
         if (job != null || AppUpdateInstall.stage != null || updates.downloading) {
             OpticalPanel {
@@ -195,11 +195,11 @@ internal fun AppUpdateScreen(model: AppModel) {
                     OpticalStateLine(status.ifBlank { "설치 준비 중" }, OpticalStatusTone.WAITING)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-                Note("파일 복사, Android 설치, 실행 버전 확인은 서로 다른 단계입니다. Android 설치 단계는 시스템이 진행하며 남은 시간은 표시하지 않습니다.")
+                Note("Android 설치 중에는 남은 시간을 확인할 수 없습니다.")
             }
         }
         SectionLabel("업데이트 확인")
-        Note("자동 확인 대상은 공개 GitHub Releases의 검증 채널입니다. Actions에만 생성된 APK는 자동으로 검색하거나 설치할 수 없습니다.")
+        Note("검증 채널")
         TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JezCH/OpenRayneo/actions/workflows/android-apk.yml"))) }.onFailure { status = "빌드 목록을 열 수 없습니다" } }) { Text("별도 검증 빌드 목록 열기") }
         val automaticEnabled = !busy && AppUpdateInstall.sessionId == null
         val autoInteraction = remember { MutableInteractionSource() }
@@ -254,7 +254,7 @@ internal fun AppUpdateScreen(model: AppModel) {
             })
             val cached = AppUpdate.hasDownloaded(app, item)
             if (needsDisconnect() && canPrepare()) Note("업데이트를 누르면 안경 연결 및 자동 재연결을 중단하고 안전하게 작업을 종료한 뒤 설치합니다.")
-            else if (!idle()) Note("다른 작업이 진행 중입니다. 아래 설치 차단 원인을 확인하세요.")
+            else if (!idle()) Note("작업 종료 후 설치 가능")
             ToolButton(onClick = {
                 if (!app.packageManager.canRequestPackageInstalls()) requestPermission()
                 else launchWork {

@@ -87,7 +87,7 @@ internal object NativeCourseRaster {
             // Use a rotation-safe diagonal when requesting a bounded window.
             val radiusDegrees = kotlin.math.hypot(width.toDouble(), height.toDouble()) / (2 * scale)
             val mapPaths = if (background == null) null else runCatching {
-                background.lookup(view, centerY, centerX / longitudeScale,
+                background?.lookup(view, centerY, centerX / longitudeScale,
                     radiusDegrees, radiusDegrees / longitudeScale, scale * longitudeScale)?.map { feature ->
                     val shape = Path()
                     feature.points.forEachIndexed { i, p ->

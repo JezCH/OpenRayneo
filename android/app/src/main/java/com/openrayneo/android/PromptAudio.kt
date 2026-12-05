@@ -24,7 +24,14 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         // Monotonic phone-side observations only; not physical speech timestamps.
         val startedAt: Long = 0L, val firstPacketAt: Long = 0L, val firstPcmAt: Long = 0L,
         val lastPacketAt: Long = 0L, val maxPacketGapMs: Long = 0L,
+        val packetRunStartedAt: Long = 0L,
     ) {
+        /** Stable milestones, suitable for bounded diagnostic exports; no speech or device identifiers. */
+        fun diagnosticTiming(): String {
+            val receive = if (startedAt > 0L && firstPacketAt >= startedAt) firstPacketAt - startedAt else -1L
+            val decode = if (firstPacketAt > 0L && firstPcmAt >= firstPacketAt) firstPcmAt - firstPacketAt else -1L
+            return "startToPacketMs=$receive packetToPcmMs=$decode maxPacketGapMs=${if (receivedPackets > 1L) maxPacketGapMs else -1L}"
+        }
         fun timingSummary(): String {
             if (startedAt == 0L) return "현재 디코더 측정 없음"
             val receive = if (firstPacketAt >= startedAt) "${firstPacketAt - startedAt}ms" else "대기"
@@ -32,33 +39,42 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
             val gap = if (receivedPackets > 1) "${maxPacketGapMs}ms" else "측정 전"
             return "디코더 시작→첫 패킷: $receive · 첫 패킷→첫 PCM: $decode · 최대 수신 간격: $gap"
         }
-        fun summary(): String {
-            if (!active) return "안경 음성 수신이 중지됨"
-            if (error != null) return "안경 오디오: $error"
-            if (receivedPackets == 0L) return "오디오 세션 확인됨, 첫 안경 오디오 패킷 대기"
-            if (lastAudio == 0L) return "수신: ${receivedPackets}개 오디오 패킷, 디코딩 출력 대기"
-            if (SystemClock.elapsedRealtime() - lastAudio > 3_000) return "안경 오디오가 중단됨, 내비게이션 표시는 계속 가능"
+        /** Phone-side evidence only. A quiet/packet-suppressed interval is
+         * not proof of a disconnected microphone or a failed decoder. */
+        fun phaseAt(now: Long): AudioPhase = when {
+            !active -> AudioPhase.STOPPED
+            error != null -> AudioPhase.FAILED
+            receivedPackets == 0L || lastPacketAt <= 0L -> AudioPhase.WAITING_PACKET
+            now - lastPacketAt > 3_000L && (lastAudio == 0L || now - lastAudio > 3_000L) -> AudioPhase.WAITING_PACKET
+            // A resumed packet after a quiet interval gets its own PCM wait
+            // window; time spent without packets is not decoder delay.
+            now - maxOf(lastAudio, packetRunStartedAt.takeIf { it > 0L } ?: firstPacketAt) > 3_000L -> AudioPhase.STALLED
+            lastAudio == 0L || lastAudio < packetRunStartedAt -> AudioPhase.WAITING_PCM
+            else -> AudioPhase.RECEIVING
+        }
+        fun summary(now: Long = SystemClock.elapsedRealtime()): String {
+            when (phaseAt(now)) {
+                AudioPhase.STOPPED -> return "안경 음성 수신이 중지됨"
+                AudioPhase.FAILED -> return "안경 오디오: $error"
+                AudioPhase.WAITING_PACKET -> return if (receivedPackets == 0L) "오디오 세션 확인됨, 첫 안경 오디오 패킷 대기"
+                    else "최근 오디오 패킷 없음 · 무음/송신 대기 또는 연결 상태 확인 필요"
+                AudioPhase.WAITING_PCM -> return "수신: ${receivedPackets}개 오디오 패킷, 디코딩 출력 대기"
+                AudioPhase.STALLED -> return "최근 오디오 패킷 수신 · PCM 출력 지연 (원인 미확정)"
+                AudioPhase.RECEIVING -> Unit
+            }
             fun db(value: Double) = if (value <= 0.00001) "무음" else "${(20 * log10(value)).toInt()} dBFS"
             val levels = if (channels == 1) "안경 모노 · ${db(left)}" else "안경 스테레오 · 채널 1 ${db(left)} · 채널 2 ${db(right)}"
             return "$levels\n디코딩됨 ${samples / 48_000}초 · 버림 ${dropped}개 패킷"
         }
         fun coordinatorState(): AudioState {
-            val phase = when {
-                !active -> AudioPhase.STOPPED
-                error != null -> AudioPhase.FAILED
-                receivedPackets == 0L -> AudioPhase.WAITING_PACKET
-                lastAudio == 0L -> AudioPhase.WAITING_PCM
-                SystemClock.elapsedRealtime() - lastAudio > 3_000 -> AudioPhase.STALLED
-                else -> AudioPhase.RECEIVING
-            }
-            return AudioState(phase, summary())
+            val now = SystemClock.elapsedRealtime()
+            return AudioState(phaseAt(now), summary(now))
         }
 
     }
     private val thread = HandlerThread("glasses-opus").apply { start() }
     private val worker = Handler(thread.looper)
     private val queued = AtomicInteger()
-    private val dropped = AtomicInteger()
     @Volatile private var generation = 0
     @Volatile var state = State(); private set
     private var codec: MediaCodec? = null
@@ -72,7 +88,6 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     @Synchronized fun start(channels: Int = 2) {
         val current = ++generation
         state = State(active = true, channels = channels, startedAt = SystemClock.elapsedRealtime())
-        dropped.set(0)
         worker.post {
             release()
             if (current != generation) return@post
@@ -105,22 +120,23 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         state = state.copy(receivedPackets = state.receivedPackets + 1,
             firstPacketAt = if (state.firstPacketAt == 0L) now else state.firstPacketAt,
             lastPacketAt = now, maxPacketGapMs = if (state.lastPacketAt == 0L) 0L else
-                maxOf(state.maxPacketGapMs, now - state.lastPacketAt))
-        if (queued.incrementAndGet() > 256) { queued.decrementAndGet(); dropped.incrementAndGet(); return }
+                maxOf(state.maxPacketGapMs, now - state.lastPacketAt),
+            packetRunStartedAt = if (state.lastPacketAt == 0L || now - state.lastPacketAt > 3_000L) now else state.packetRunStartedAt)
+        if (queued.incrementAndGet() > 256) { queued.decrementAndGet(); noteDrop(current); return }
         worker.post {
             try {
                 if (current != generation) return@post
-                val decoder = codec ?: return@post
+                val decoder = codec ?: run { noteDrop(current); return@post }
                 // RFC 6716 §2.1.2 permits mono-coded frames inside a stereo input stream.
                 // Do not drop or infer physical channel roles from the packet's TOC stereo bit.
                 val duration = packetDurationUs(packet)
                 drain(decoder, current)
                 val index = decoder.dequeueInputBuffer(5_000)
-                if (index < 0) { dropped.incrementAndGet(); return@post }
+                if (index < 0) { noteDrop(current); return@post }
                 decoder.getInputBuffer(index)!!.apply { clear(); put(packet) }
                 decoder.queueInputBuffer(index, 0, packet.size, timestamp, 0)
                 timestamp += duration
-                publish(current) { it.copy(packets = it.packets + 1, dropped = dropped.get()) }
+                publish(current) { it.copy(packets = it.packets + 1) }
                 drain(decoder, current)
             } catch (error: Exception) {
                 release()
@@ -163,7 +179,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                         it.copy(channels = actualChannels, samples = it.samples + count, left = sqrt(leftPower / count) / 32768,
                             right = sqrt(rightPower / count) / 32768, lastAudio = now,
                             firstPcmAt = if (it.firstPcmAt == 0L) now else it.firstPcmAt,
-                            dropped = dropped.get(), error = null)
+                            error = null)
                     }
                 } finally { decoder.releaseOutputBuffer(index, false) }
             }
@@ -176,6 +192,9 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         worker.post { release() }
     }
     fun close() { stop(); thread.quitSafely() }
+    // Publish a drop even if no later packet produces PCM, and never charge
+    // an in-flight packet from an old decoder generation to the new one.
+    private fun noteDrop(current: Int) = publish(current) { it.copy(dropped = it.dropped + 1) }
     @Synchronized private fun publish(current: Int, update: (State) -> State) {
         if (current == generation) state = update(state)
     }
