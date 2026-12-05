@@ -133,6 +133,9 @@ internal object NativeNavigationStartup {
             private set
         private var startMismatch = emptyList<String>()
         private var readyMismatch = emptyList<String>()
+        // Compatibility is scoped to a session with a positively validated
+        // default-mode startup response, not inferred from a raw frame.
+        private var peerUsesDefaultMode = false
         private var startIngress: String? = null
         private var readyIngress: String? = null
         val startupEvidence: String get() =
@@ -248,7 +251,8 @@ internal object NativeNavigationStartup {
             message.type != type -> "type"
             message.version != 1 -> "version"
             message.sequence != 0L -> "sequence"
-            message.mode != 2L && !(message.mode == 0L && type in setOf(2, 4)) -> "mode"
+            message.mode != 2L && !(message.mode == 0L && (type in setOf(2, 4) ||
+                (type == 3 && peerUsesDefaultMode))) -> "mode"
             message.audio?.isNotEmpty() == true -> "binary"
             message.json.orEmpty().length !in 1..8192 -> "json-size"
             else -> null
@@ -302,6 +306,7 @@ internal object NativeNavigationStartup {
                             incompatibleStartReply = true
                             return
                         }
+                        if (message.mode == 0L) peerUsesDefaultMode = true
                         startAccepted = true
                     }
                     4 -> {
@@ -316,16 +321,31 @@ internal object NativeNavigationStartup {
                             incompatibleReady = true
                             return
                         }
+                        if (message.mode == 0L) peerUsesDefaultMode = true
                         glassReady = true
                     }
                 }
                 if ((startAccepted || presetReplySent) && glassReady) phase = Phase.READY
-            } else if (phase == Phase.READY && raster?.receive(message) == true) {
+            } else if (phase == Phase.READY && raster?.receive(rasterEnvelope(message)) == true) {
                 if (message.type == 0x36 && raster?.state == NativeRasterTransfer.State.COMMITTED)
                     mapCommitObserved = true
                 return
             } else if (phase == Phase.SCENE_PENDING && scene?.committed(message) == true) {
                 phase = Phase.SCENE_ACCEPTED
+            }
+        }
+
+        // The live peer omitted mode for both lifecycle messages. On that
+        // exact validated session, allow the same default encoding for known
+        // raster controls only; the downstream parser still checks every
+        // SID, route, view, frame, CRC, dimension and result field. The raster
+        // variant is a compatibility inference, not yet field-observed.
+        private fun rasterEnvelope(message: ProtocolCodec.Message): ProtocolCodec.Message {
+            if (!peerUsesDefaultMode || message.mode != 0L) return message
+            return when (message.type) {
+                0x36, 0x37, 0x38 -> message.copy(mode = 1L)
+                0x39 -> message.copy(mode = 2L)
+                else -> message
             }
         }
 
