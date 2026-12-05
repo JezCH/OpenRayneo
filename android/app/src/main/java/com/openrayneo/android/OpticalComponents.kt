@@ -196,7 +196,13 @@ internal fun OpticalDialogDismiss(onClick: () -> Unit, content: @Composable RowS
 
 /** A single radio target including the full label; callers own selection. */
 @Composable
-internal fun OpticalRadioRow(selected: Boolean, onClick: () -> Unit, label: String) {
+internal fun OpticalRadioRow(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String,
+    enabled: Boolean = true,
+    labelStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium,
+) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -204,19 +210,19 @@ internal fun OpticalRadioRow(selected: Boolean, onClick: () -> Unit, label: Stri
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
             .background(when {
-                pressed -> colors.surfaceContainerHighest
+                enabled && pressed -> colors.surfaceContainerHighest
                 selected -> colors.surfaceContainerHigh
                 else -> Color.Transparent
             })
-            .then(if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
-            .selectable(selected = selected, role = Role.RadioButton,
+            .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton,
                 interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        RadioButton(selected = selected, onClick = null)
-        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        RadioButton(selected = selected, onClick = null, enabled = enabled)
+        Text(label, modifier = Modifier.weight(1f), style = labelStyle)
     }
 }
 

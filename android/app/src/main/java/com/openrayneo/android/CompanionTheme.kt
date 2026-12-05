@@ -31,6 +31,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -341,6 +343,13 @@ internal fun StatusPill(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** Keep label space before decorative insets on narrow and enlarged layouts. */
+@Composable
+private fun opticalButtonContentPadding(): PaddingValues =
+    if (LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f)
+        PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+    else ButtonDefaults.ContentPadding
+
 @Composable
 internal fun ToolButton(
     onClick: () -> Unit,
@@ -377,6 +386,7 @@ internal fun ToolButton(
         enabled = enabled,
         shape = OpticalControlShape,
         colors = ButtonDefaults.buttonColors(containerColor = face, contentColor = ink),
+        contentPadding = opticalButtonContentPadding(),
         border = when {
             !enabled -> null
             focused -> BorderStroke(2.dp, ink)
@@ -406,6 +416,7 @@ internal fun ToolOutlinedButton(
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = if (enabled && pressed) colors.surfaceContainerHigh else Color.Transparent,
         ),
+        contentPadding = opticalButtonContentPadding(),
         border = when {
             !enabled -> BorderStroke(1.dp, colors.onSurface.copy(alpha = .12f))
             focused -> BorderStroke(2.dp, colors.primary)
