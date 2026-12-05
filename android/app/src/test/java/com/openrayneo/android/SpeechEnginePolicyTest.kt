@@ -89,7 +89,11 @@ class SpeechEnginePolicyTest {
 
     @Test fun theSettingsListOffersTheNonChineseEnginesFirst() {
         val options = SpeechEnginePolicy.options().map { it.first }
-        assertEquals(listOf("stream", "nemotron", "gemini", "local"), options)
+        assertEquals(listOf("stream", "stream72", "stream174", "nemotron", "gemini", "local"), options)
+        assertEquals(true, SpeechEnginePolicy.koreanOnly("stream72"))
+        assertEquals(true, SpeechEnginePolicy.koreanOnly("stream174"))
+        assertEquals("nemotron", SpeechEnginePolicy.bilingualEngine("stream72", withGemini))
+        assertEquals("nemotron", SpeechEnginePolicy.bilingualEngine("stream174", withGemini))
         assertEquals(false, "cloud" in options)
         assertEquals("zipformer-ko", SpeechEnginePolicy.deviceEngineId("stream"))
         assertNull(SpeechEnginePolicy.deviceEngineId("gemini"))

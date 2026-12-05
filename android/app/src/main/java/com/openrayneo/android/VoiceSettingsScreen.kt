@@ -107,7 +107,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(engine == key, { drafts["asrEngine"] = key }); Text(label) }
             }
         }
-        UiDetails("모델 선택 도움말", "기본은 기기 내장 한국어 Zipformer입니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice는 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
+        UiDetails("모델 선택 도움말", "기본은 기기 내장 한국어 Zipformer입니다. 72M·174M은 같은 한국어 음성으로 비교할 수 있는 실험용 내장 모델이며 안경 마이크의 인식 정확도는 아직 검증되지 않았습니다. 선택한 모델만 준비하세요. 두 실험 모델로 한·영 통역을 사용할 때는 별도 내장 Nemotron이 필요합니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice는 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
         SpeechEnginePolicy.replaced(drafts["asrEngine"].orEmpty())?.let {
             Note("저장된 음성 엔진 '$it'은(는) 더 이상 실행되지 않습니다. 중국 클라우드로 음성을 보내던 경로를 없앴기 때문에 기기 내장 한국어 엔진으로 바뀝니다. 저장을 누르면 설정도 정리됩니다.")
         }
@@ -166,12 +166,15 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             val selected = if (on) asrLanguages + code else asrLanguages - code
             drafts["asrLanguage"] = listOf("ko", "en").filter { it in selected }.joinToString(",")
         }
-        Text("인식 언어 힌트")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox("ko" in asrLanguages, { toggleLanguage("ko", it) }); Text("한국어")
-            Checkbox("en" in asrLanguages, { toggleLanguage("en", it) }); Text("영어")
+        if (SpeechEnginePolicy.koreanOnly(engine)) Text("인식 언어 · 한국어 고정")
+        else {
+            Text("인식 언어 힌트")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox("ko" in asrLanguages, { toggleLanguage("ko", it) }); Text("한국어")
+                Checkbox("en" in asrLanguages, { toggleLanguage("en", it) }); Text("영어")
+            }
+            if (asrLanguages.isEmpty()) Note("언어 자동 감지")
         }
-        if (asrLanguages.isEmpty()) Note("언어 자동 감지")
         SectionLabel("안경 순정 자막")
         val dualCaptions = drafts["nativeDualCaptions"] == "true"
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(

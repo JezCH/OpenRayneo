@@ -52,6 +52,9 @@ internal object SpeechEnginePolicy {
 
     fun deviceEngineId(engine: String): String? = DEVICE_ENGINES[engine.trim()]
 
+    fun experimentalKorean(engine: String) = engine in setOf(KOREAN_STREAM_72, KOREAN_STREAM_174)
+    fun koreanOnly(engine: String) = engine == KOREAN_STREAM || experimentalKorean(engine)
+
     /** True when the engine needs no download and no key. */
     fun onDevice(engine: String, available: Availability) = available.installed(engine)
 
@@ -61,6 +64,9 @@ internal object SpeechEnginePolicy {
      */
     fun bilingualEngine(saved: String, available: Availability): String {
         val engine = engine(saved)
+        // The new explicit local comparison choices never opt into cloud ASR.
+        // A bilingual operation requires a multilingual local model instead.
+        if (experimentalKorean(engine)) return NEMOTRON
         if (engine != KOREAN_STREAM) return engine
         return when {
             available.installed(NEMOTRON) -> NEMOTRON
@@ -119,7 +125,9 @@ internal object SpeechEnginePolicy {
 
     /** Engines the settings screen may offer, with the registry label and the default marker. */
     fun options(): List<Pair<String, String>> = listOf(
-        KOREAN_STREAM to "기기 내장 · 실시간 한국어 (zipformer)",
+        KOREAN_STREAM to "기기 내장 · 실시간 한국어 (기본 Zipformer)",
+        KOREAN_STREAM_72 to "기기 내장 · 한국어 Zipformer 72M (실험)",
+        KOREAN_STREAM_174 to "기기 내장 · 한국어 Zipformer 174M (실험)",
         NEMOTRON to "기기 내장 · 실시간 다국어 (Nemotron)",
         GEMINI to "클라우드 · Gemini 실시간 (무료 API 키)",
         SENSEVOICE_LEGACY to "기기 내장 · 문장 단위 (SenseVoice · 중국계 레거시)"

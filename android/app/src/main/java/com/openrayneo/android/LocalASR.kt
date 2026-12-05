@@ -60,6 +60,8 @@ internal object SpeechRounds {
     /** Registry ids of the on-device models that are ready right now. */
     fun installedIds(context: Context): Set<String> = buildSet {
         if (LocalModels.zipformer.installed(context)) add("zipformer-ko")
+        if (LocalModels.zipformer72.installed(context)) add("zipformer-ko-72m")
+        if (LocalModels.zipformer174.installed(context)) add("zipformer-ko-174m")
         if (LocalModels.nemotron.installed(context)) add("nemotron-multilingual")
         if (LocalModels.senseVoice.installed(context)) add("sensevoice")
     }
@@ -79,7 +81,7 @@ internal object SpeechRounds {
     /** A Korean-only choice never silently switches to a cloud ASR. */
     fun bilingual(context: Context, config: JSONObject): JSONObject {
         val engine = engine(config)
-        if (engine != SpeechEnginePolicy.KOREAN_STREAM) return config
+        if (!SpeechEnginePolicy.koreanOnly(engine)) return config
         val chosen = SpeechEnginePolicy.bilingualEngine(engine, availability(context, config))
         return JSONObject(config.toString()).put("asrEngine", chosen)
     }

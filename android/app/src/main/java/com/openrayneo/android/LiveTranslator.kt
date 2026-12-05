@@ -204,7 +204,9 @@ internal class LiveTranslator(
 
     private fun offlineSpeech(settings: JSONObject): JSONObject {
         val copy = JSONObject().put("asrEngine", SpeechRounds.engine(settings)).put("asrLanguage", "ko,en")
-        if (SpeechRounds.engine(copy) !in setOf("local", "nemotron")) {
+        if (SpeechEnginePolicy.experimentalKorean(SpeechRounds.engine(copy))) {
+            copy.put("asrEngine", SpeechEnginePolicy.NEMOTRON)
+        } else if (SpeechRounds.engine(copy) !in setOf("local", "nemotron")) {
             copy.put("asrEngine", if (LocalModels.nemotron.installed(context)) "nemotron" else "local")
         }
         return copy
@@ -237,7 +239,7 @@ internal class LiveTranslator(
     /** On-glasses captions use installed ASR. Translation uses the selected model. */
     fun startNativeSubtitle(settings: JSONObject, request: NativeSubtitleStart) {
         request.localDualEngine?.let { engine ->
-            val koreanStream = engine in setOf(SpeechEnginePolicy.KOREAN_STREAM, SpeechEnginePolicy.KOREAN_STREAM_72, SpeechEnginePolicy.KOREAN_STREAM_174)
+            val koreanStream = SpeechEnginePolicy.koreanOnly(engine)
             val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (koreanStream) "ko" else "ko,en")
             require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
             val ready = mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL)
@@ -291,7 +293,7 @@ internal class LiveTranslator(
             return
         }
         if (SpeechRounds.model(preferred) == null || !SpeechRounds.ready(context, preferred) ||
-            (engine == SpeechEnginePolicy.KOREAN_STREAM && language != "ko")) {
+            (SpeechEnginePolicy.koreanOnly(engine) && language != "ko")) {
             preferred.put("asrEngine", when {
                 language == "ko" && LocalModels.zipformer.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM
                 LocalModels.senseVoice.installed(context) -> SpeechEnginePolicy.SENSEVOICE_LEGACY
