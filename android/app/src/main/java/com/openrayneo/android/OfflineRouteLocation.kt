@@ -121,6 +121,7 @@ internal object OfflineRouteLocation {
         val stream = RouteLocationPolicy.Stream(NativePhoneGuidance.VALID_FOR_MS)
         val closed = AtomicBoolean(false)
         val registered = mutableListOf<android.location.LocationListener>()
+        val registeredProviders = mutableListOf<String>()
         try {
             providers.forEach { provider ->
                 val listener = object : android.location.LocationListener {
@@ -152,7 +153,10 @@ internal object OfflineRouteLocation {
                 // One unavailable provider must not prevent a working one.
                 if (runCatching {
                     manager.requestLocationUpdates(provider, preciseRequest(), context.mainExecutor, listener)
-                }.isSuccess) registered.add(listener)
+                }.isSuccess) {
+                    registered.add(listener)
+                    registeredProviders.add(provider)
+                }
             }
             check(registered.isNotEmpty()) { "위치 갱신 요청 실패" }
             // Route calculation just acquired a real location, but a new
@@ -161,7 +165,7 @@ internal object OfflineRouteLocation {
             // never restamp a cached fix or let it replace a newer callback.
             context.mainExecutor.execute {
                 if (!closed.get() && precise(context)) {
-                    val candidate = providers.mapNotNull { provider ->
+                    val candidate = registeredProviders.mapNotNull { provider ->
                         if (!enabled(manager, provider)) null else
                             runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
                                 ?.takeIf { rejection(it, SystemClock.elapsedRealtime()) == null }
