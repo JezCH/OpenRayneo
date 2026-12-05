@@ -210,8 +210,8 @@ class ToolTaskReceiptsTest {
         receipts.started(requestId)
         receipts.ended(requestId, executed = true)
         assertEquals(TaskReceiptBook.Screen.OUTCOME_UNKNOWN, receipts.row(requestId)!!.screen)
-        assertEquals("이미 실행된 변경이 있을 수 있습니다 · 재조회하세요 · 자동으로 다시 실행하지 않습니다",
-            receipts.row(requestId)!!.detail)
+        assertEquals("이미 실행된 변경이 있을 수 있습니다 · 재조회하세요 · 자동으로 다시 실행하지 않습니다" +
+            " · 30일 뒤 기록에서 정리됩니다", receipts.row(requestId)!!.detail)
     }
 
     @Test fun aFailedReadOnlyCallIsFailed() {
@@ -335,6 +335,42 @@ class ToolTaskReceiptsTest {
         assertEquals(2, rows.size)
         assertEquals("req-row-2", rows[0].id)
         assertEquals("req-row-1", rows[1].id)
+    }
+
+    @Test fun anUnknownOutcomeSaysWhenItLeavesTheList() {
+        val receipts = runner()
+        assertTrue(admitted(receipts) is ToolTaskReceipts.Admission.New)
+        assertNull(receipts.started(requestId))
+        receipts.ended(requestId, executed = true)
+        val row = checkNotNull(receipts.row(requestId))
+        assertEquals(TaskReceiptBook.Screen.OUTCOME_UNKNOWN, row.screen)
+        assertEquals(now + TaskReceiptBook.RETENTION_MS, row.expiresAt)
+        assertEquals("30일 뒤 기록에서 정리됩니다", row.retention)
+        assertTrue("미확인 안내에 보관 기간이 붙어야 합니다: ${row.detail}",
+            row.detail.endsWith("자동으로 다시 실행하지 않습니다 · 30일 뒤 기록에서 정리됩니다"))
+    }
+
+    @Test fun anUnconfirmedEffectAlsoSaysWhenItLeavesTheList() {
+        val receipts = runner()
+        admitted(receipts)
+        assertNull(receipts.started(requestId))
+        assertNull(receipts.completed(requestId, JSONObject().put("queued", true)))
+        val row = checkNotNull(receipts.row(requestId))
+        assertEquals(TaskReceiptBook.Screen.COMPLETED, row.screen)
+        assertEquals("30일 뒤 기록에서 정리됩니다", row.retention)
+        assertTrue("효과 미확인 안내에 보관 기간이 붙어야 합니다: ${row.detail}",
+            row.detail.endsWith("자동으로 다시 실행하지 않습니다 · 30일 뒤 기록에서 정리됩니다"))
+    }
+
+    @Test fun aConfirmedCallCarriesNoRetentionSentence() {
+        val receipts = runner()
+        admitted(receipts)
+        assertNull(receipts.started(requestId))
+        assertNull(receipts.completed(requestId, JSONObject().put("readBack", true)))
+        val row = checkNotNull(receipts.row(requestId))
+        assertEquals(TaskReceiptBook.Screen.CONFIRMED_EFFECT, row.screen)
+        assertEquals("", row.detail)
+        assertEquals(now + TaskReceiptBook.RETENTION_MS, row.expiresAt)
     }
 
     @Test fun canonicalArgumentOrderDoesNotChangeTheFingerprint() {
