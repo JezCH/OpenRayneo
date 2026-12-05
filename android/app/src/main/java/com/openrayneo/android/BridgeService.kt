@@ -1611,6 +1611,8 @@ internal class BridgeService : Service() {
     private var ambientWakeGeneration = 0L
     var ambientWakeStatus = "호출 대기"; private set
     var nativeWakeStatus = "아직 안경 깨우기 이벤트 없음"; private set
+    /** What this app decided about each glasses wake, and whether it still owns it. */
+    private val wakeOwnership = NativeWakeOwnership()
     private var ambientWakeHoldUntil = 0L
     var wakeResult = "한국어 호출 대기 꺼짐"; private set
     val wakePending get() = wakeRequest != null
@@ -1699,6 +1701,7 @@ internal class BridgeService : Service() {
             syncNativeHostCapability()
             content.pollPeerWeather()
             pollNavigationVoiceHandoff()
+            pollNativeWakeOwnership()
             pollEndedNavigation()
             // A missed read-only negotiation gets at most one correlated
             // retry per authenticated connection; explicit rejects are terminal.
@@ -1836,6 +1839,9 @@ internal class BridgeService : Service() {
             voiceAudio.stop(); conversations.voiceRoundBoundary(); voiceAudio.start(1); conversations.nextRound()
         }, { ended ->
             if (ended) {
+                val wakeNow = SystemClock.elapsedRealtime()
+                wakeOwnership.peerExit()
+                diagnosticEvent("native-gate", wakeOwnership.line(wakeNow))
                 cancelNativeChat()
                 voiceAlwaysOnStart.nativeEnded(conversations.state.activeRecord?.id)
                 conversations.stop()
@@ -2053,6 +2059,7 @@ internal class BridgeService : Service() {
                     resetAmbientWake(); cancelNativeChat(clearHistory = true); nativeWakeStatus = "연결 끊김 · 깨우기 대기 종료"
                     cancelVoiceAlwaysOnStart()
                     conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop()
+                    wakeOwnership.linkChanged()
                     requests.disconnected(); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
                 }
                 if (previous.link.phase != LinkPhase.FULL && state.link.phase == LinkPhase.FULL) {
@@ -2766,6 +2773,8 @@ internal class BridgeService : Service() {
     }
     private fun onConversationStopped() {
         reconnectCapture.recordStopped()
+        // An explicit wake that only waited for this record's flush goes first.
+        if (resumeDeferredWake()) return
         if (reconnectCapture.pending) tryResumeAlwaysOn() else resumeBackground()
     }
     private fun tryResumeAlwaysOn() {
@@ -2846,31 +2855,38 @@ internal class BridgeService : Service() {
         if (nativeVoiceNavigationWake != null && nativeVoiceNavigationWake != voiceTransport.wakeId) {
             nativeVoiceNavigationWake = null; nativeVoiceNavigationEpoch = null
         }
+        val wake = voiceTransport.wakeId
+        val now = SystemClock.elapsedRealtime()
+        if (wake != null) wakeOwnership.arrive(wake, now)
         diagnosticEvent("ai-action", "native wake received")
+        diagnosticEvent("native-gate", wakeOwnership.line(now))
         nativeWakeStatus = "안경 기본 호출 이벤트 수신"
         // An unsolicited wake while auto-answer is disabled is not an owned
         // audio session. Do not leave all settings locked until a type-8 exit
         // that the firmware may never send.
         if (!settings.read().optBoolean("nativeAutoAnswer")) {
-            voiceTransport.declineUnownedWake()
+            refuseWake(wake, "auto-answer-off")
             nativeWakeStatus += " · 앱 자동 응답 꺼짐"
             onLog(nativeWakeStatus)
             notifyUI()
             return
         }
         if (deviceSettings.state.initialization.recorder.occupied) {
+            refuseWake(wake, "recorder-busy")
             nativeWakeStatus += " · 안경 자체 녹음 사용 중"; notifyUI(); return
         }
         if (speechOutput.speaking) speechOutput.stop()
-        if (translator.active || mediaCaptionState.busy) { nativeWakeStatus += " · 번역/자막 사용 중"; notifyUI(); return }
+        if (translator.active || mediaCaptionState.busy) { refuseWake(wake, "caption-active"); nativeWakeStatus += " · 번역/자막 사용 중"; notifyUI(); return }
         if (prompterReserved) {
             if (teleprompter.state.smartFollow) teleprompter.suspendFollow("음성 깨우기 감지: 따라 읽기 중지. 원고 상태를 확인하세요")
+            refuseWake(wake, "prompter-active")
             nativeWakeStatus += " · 프롬프터 사용 중"; notifyUI(); return
         }
         // Repeated wake while a page is closing: use the newest explicit wake ID.
         navigationVoiceHandoff?.takeIf { !it.started && !it.abandoned && state.intent == DisplayIntent.Idle &&
             state.session?.phase == PagePhase.CLOSING }?.let { pending ->
-            voiceTransport.wakeId?.let { navigationVoiceHandoff = pending.copy(wake = it) }
+            if (wake != null) navigationVoiceHandoff = pending.copy(wake = wake)
+            deferWake(pending.closeDeadline - now, wake, "navigation-handoff")
             nativeWakeStatus = "길 안내 화면 닫기 · 최신 호출 대기"; notifyUI(); return
         }
         if (state.intent == DisplayIntent.Navigation && state.navigation.enabled && navigation.enabled &&
@@ -2879,21 +2895,28 @@ internal class BridgeService : Service() {
             !conversations.state.running && !conversations.state.stopping && voiceTransport.source == null &&
             state.session?.let { it.mode == PageMode.NAVIGATION && it.phase == PagePhase.READY } == true) {
             val key = state.navigation.key
-            val wake = voiceTransport.wakeId
             if (key != null && wake != null && navigation.selectedKey == key) {
-                navigationVoiceHandoff = NavigationVoiceHandoff(key, wake, SystemClock.elapsedRealtime() + 8_000L)
+                navigationVoiceHandoff = NavigationVoiceHandoff(key, wake, now + 8_000L)
+                deferWake(8_000L, wake, "navigation-handoff")
                 dispatch(GlassesEvent.PauseDisplay)
                 nativeWakeStatus = "길 안내 화면 닫기 · 음성 호출 전환 대기"; notifyUI(); return
             }
         }
         if (state.session != null || state.intent != DisplayIntent.Idle) {
+            // The page in front of the wearer normally ends with the peer's own exit; keep
+            // the claim while it is there, but not forever if that exit never arrives.
+            deferWake(3_000L, wake, "page-in-use")
             nativeWakeStatus += " · 기존 화면 사용 중"; notifyUI(); return
         }
-        if (state.link.phase != LinkPhase.FULL || state.disconnecting) { nativeWakeStatus += " · 연결 불완전"; notifyUI(); return }
+        if (state.link.phase != LinkPhase.FULL || state.disconnecting) { refuseWake(wake, "link-incomplete"); nativeWakeStatus += " · 연결 불완전"; notifyUI(); return }
         if (conversations.state.stopping) {
             // A second wake while the old record is flushing must not overwrite the
-            // suspended recording or install a second continuation. Use the latest wake below.
-            nativeWakeStatus += " · 기존 기록 저장 대기"; notifyUI(); return
+            // suspended recording or install a second continuation. The user asked for
+            // this turn, so it waits for our own flush (bounded) instead of being lost:
+            // resumeDeferredWake starts it the moment the record ends, after checking
+            // that the peer still holds this exact wake.
+            deferWake(NativeWakeOwnership.DEFAULT_DEFER_LIMIT_MS, wake, "record-saving")
+            nativeWakeStatus += " · 기존 기록 저장 대기 · 저장이 끝나면 이 호출로 시작"; notifyUI(); return
         }
         resetAmbientWake(); cancelNativeChat(); nativeWakeStatus += " · 음성 수신 전환"; notifyUI()
         val reconnectAllowed = reconnectCapture.armed
@@ -2901,6 +2924,7 @@ internal class BridgeService : Service() {
         if (conversations.state.running) {
             if (conversations.state.source == ConversationSource.ALWAYS_ON) {
                 resumeAlwaysOn = conversations.state.mode.takeUnless { conversations.state.stopping }?.let { BackgroundResume(it, reconnectAllowed) }
+                deferWake(NativeWakeOwnership.DEFAULT_DEFER_LIMIT_MS, wake, "always-on-handoff")
                 conversations.handoffForWake {
                     if (reconnectCapture.pending) onConversationStopped()
                     else if (resumeAlwaysOn != null && voiceTransport.nativeActive && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
@@ -2910,11 +2934,67 @@ internal class BridgeService : Service() {
                 }
                 return
             }
-            if (conversations.state.source != ConversationSource.NATIVE) { nativeWakeStatus = "안경 호출 감지 · 실시간 힌트와 동시 사용 불가"; notifyUI(); return }
-            conversations.nextRound(voiceTransport.wakeId); agent.harness.cancel("route"); agent.harness.cancelPassiveHints(); voiceAudio.stop(); voiceAudio.start(1); voiceTransport.start(ConversationSource.NATIVE)
+            if (conversations.state.source != ConversationSource.NATIVE) {
+                refuseWake(wake, "realtime-hint")
+                nativeWakeStatus = "안경 호출 감지 · 실시간 힌트와 동시 사용 불가"; notifyUI(); return
+            }
+            // The running capture continues under the newest wake generation only.
+            if (!wakeOwnership.capture(wake, now)) { nativeWakeStatus = "안경 호출 세대가 바뀌어 이어가지 않음"; notifyUI(); return }
+            conversations.nextRound(wake); agent.harness.cancel("route"); agent.harness.cancelPassiveHints(); voiceAudio.stop(); voiceAudio.start(1); voiceTransport.start(ConversationSource.NATIVE)
         } else {
             try { startConversation(ConversationMode.DAILY, ConversationSource.NATIVE) }
-            catch (error: Exception) { conversations.report(error.message ?: "기본 응답 수신 실패") }
+            catch (error: Exception) { refuseWake(wake, "start-failed"); conversations.report(error.message ?: "기본 응답 수신 실패") }
+        }
+    }
+    /** A gate refused this wake: nothing will capture it. Drop only the local claim
+     * (no wire bytes, no ACK, the observed wake event is preserved) so the session does
+     * not stay blocked until a type-8 exit the firmware may never send. */
+    private fun refuseWake(wake: String?, reason: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (wakeOwnership.reject(wake, reason, now)) runCatching { voiceTransport.releaseUnclaimedWake() }
+        diagnosticEvent("native-gate", wakeOwnership.line(now))
+    }
+    /** Wait behind a blocker this app ends itself (a record flush, a page handoff). */
+    private fun deferWake(waitMs: Long, wake: String?, reason: String) {
+        val now = SystemClock.elapsedRealtime()
+        wakeOwnership.defer(wake, reason, now, now + waitMs.coerceAtLeast(0L))
+        diagnosticEvent("native-gate", wakeOwnership.line(now))
+    }
+    /** A wake that waited past its deadline and never captured is released here, so a
+     * missed peer exit cannot hold every other feature. Reuses the one-second tick. */
+    private fun pollNativeWakeOwnership() {
+        val now = SystemClock.elapsedRealtime()
+        val expired = wakeOwnership.expire(now) ?: return
+        diagnosticEvent("native-gate", wakeOwnership.line(now))
+        if (voiceTransport.source != null || conversations.state.running) return
+        if (voiceTransport.wakeId != expired || !voiceTransport.nativeActive) return
+        voiceTransport.declineUnownedWake()
+        nativeWakeStatus = "안경 호출 만료 · 로컬 점유 해제"; notifyUI()
+    }
+    /** The record this wake waited for has finished flushing: start its capture now, but
+     * only while the peer still holds that exact wake. A wake whose page already ended is
+     * dropped silently instead of capturing into a finished turn. */
+    private fun resumeDeferredWake(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val wake = wakeOwnership.deferred(now) ?: return false
+        val blocked = destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL || !foreground ||
+            state.intent != DisplayIntent.Idle || state.session != null || translator.active ||
+            mediaCaptionState.busy || prompterReserved || conversations.state.running || conversations.state.stopping ||
+            migration.state.busy || voiceTransport.source != null
+        if (blocked) return false
+        if (!voiceTransport.nativeActive || voiceTransport.wakeId != wake) {
+            wakeOwnership.peerExit("peer-exit-before-start")
+            diagnosticEvent("native-gate", wakeOwnership.line(now))
+            return false
+        }
+        return try {
+            startConversation(ConversationMode.DAILY, ConversationSource.NATIVE)
+            nativeWakeStatus = "기존 기록 저장 완료 · 안경 호출 시작"; notifyUI()
+            true
+        } catch (error: Exception) {
+            refuseWake(wake, "start-failed")
+            conversations.report(error.message ?: "기본 응답 수신 실패")
+            false
         }
     }
     private fun resumeBackground() {
@@ -2963,6 +3043,18 @@ internal class BridgeService : Service() {
             if (speechOutput.speaking) speechOutput.stop()
             check(!destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting && !conversations.state.stopping) {
                 "음성 수신 시작 전에 안경 연결 또는 기록 세션이 종료됨"
+            }
+            // A start that was delayed behind the record setup must not capture a later
+            // or finished turn: the peer's wake has to still be the one prepared here.
+            if (source == ConversationSource.NATIVE) {
+                val wake = voiceTransport.wakeId
+                val now = SystemClock.elapsedRealtime()
+                val owned = voiceTransport.nativeActive && wake != null && wakeOwnership.capture(wake, now)
+                diagnosticEvent("native-gate", wakeOwnership.line(now))
+                if (!owned) {
+                    nativeWakeStatus = "안경 호출이 이미 끝나 음성 수신을 시작하지 않음"; notifyUI()
+                    throw IllegalStateException("안경 호출이 이미 끝나 음성 수신을 시작하지 않았습니다")
+                }
             }
             captureStartedAt = SystemClock.elapsedRealtime()
             captureTimingSource = source; firstLiveFinalMs = null
