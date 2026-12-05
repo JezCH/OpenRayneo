@@ -284,6 +284,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                             } else MemoryRecordExcerpt(row)
                         } else MemoryRecordExcerpt(row)
                         if (row.summaryStale) Note("이전 요약 · 새로 고침 대기")
+                        state.recordSummaryNotes[row.id]?.let { Note(it) }
                     }
                 }
             }
@@ -310,6 +311,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                             } else MemoryRecordExcerpt(row)
                         }
                         if (row.summaryStale) Note("이전 요약 · 새로 고침 대기")
+                        state.recordSummaryNotes[row.id]?.let { Note(it) }
                         if (row.transcriptIncomplete) Note("전사 누락 구간 있음")
                     }
                 }
@@ -401,6 +403,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                                 }
                             } else MemoryRecordExcerpt(row, daySegments.firstOrNull()?.text)
                             if (row.summaryStale) Note("요약 갱신 필요")
+                            state.recordSummaryNotes[row.id]?.let { Note(it) }
                             if (row.derived.any { it.stale }) Note("연결된 Agent 결과를 새로 고쳐야 함")
                         }
                     }
@@ -527,9 +530,13 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionLabel(if (record.summaryStale) "이전 요약" else "AI 요약")
                     if (record.summaryStale) Note("요약 갱신 필요")
+                    state.recordSummaryNotes[record.id]?.let { Note(it) }
                     Text(record.summary, style = opticalReadingStyle())
                 }
-            } else if (record.summaryStale) Note("요약 갱신 필요")
+            } else if (record.summaryStale) {
+                Note("요약 갱신 필요")
+                state.recordSummaryNotes[record.id]?.let { Note(it) }
+            }
             record.summaries.filter { it.kind != "rolling" }.forEach { summary ->
                 Text(if (summary.kind == "day_end") "${summary.day.ifBlank { "날짜 미기록" }} 일일 요약" else "기록 종료 요약", style = MaterialTheme.typography.titleSmall)
                 if (summary.stale) Note("출처가 수정되어 새로 고침 대기 · 아래는 이전 요약")
@@ -543,7 +550,7 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
             else if (record.processingPending) Note("원본 오디오가 저장되었습니다. 전사와 화자 분석은 보충 대기 중이며 완료되면 함께 표시됩니다.")
             if (record.audioIncomplete) Note("저장 오류로 원본 음성 일부가 누락되었을 수 있습니다. 복구된 분량은 전체 녹음과 다를 수 있습니다.")
             ToolButton(onClick = { model.service().conversations.summarize(record.id) }, enabled = !state.summarizing && record.segments.isNotEmpty()) {
-                Text(if (state.summarizing) "정리 중…" else "요약 및 기억 정리")
+                Text(if (state.summarizing) (state.summaryProgress?.label ?: "정리 중…") else "요약 및 기억 정리")
             }
             if (!record.transcriptOnly && !record.audioPending && record.audioSamples > 0) {
                 Note("${record.audioChannels}채널 원본 오디오 ${record.audioSamples / 16000}초 저장됨. 휴대폰에 암호화 저장되며 컴퓨터는 필요할 때 가져옵니다.")
