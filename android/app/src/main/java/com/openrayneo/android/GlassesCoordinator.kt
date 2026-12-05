@@ -23,7 +23,7 @@ internal object GlassesCoordinator {
         fun setIntent(intent: DisplayIntent) {
             cancelRestore()
             state = state.copy(intent = intent, revision = state.revision + 1,
-                ownership = DisplayOwnership.APP, answerPermit = null, blockedRevision = null, error = null,
+                ownership = DisplayOwnership.APP, nativeHintEnded = false, answerPermit = null, blockedRevision = null, error = null,
                 captionMode = intent == DisplayIntent.Translation && state.captionMode,
                 mediaCaptionMode = intent == DisplayIntent.Translation && state.mediaCaptionMode,
                 translation = if (intent == DisplayIntent.Translation) state.translation else TranslationView())
@@ -66,7 +66,7 @@ internal object GlassesCoordinator {
                     // capture page or blank prompt must not reopen on automatic reconnect.
                     val resumeNavigation = state.intent == DisplayIntent.Navigation && state.navigation.enabled
                     state = state.copy(intent = if (resumeNavigation) DisplayIntent.Navigation else DisplayIntent.Idle,
-                        captionMode = false, mediaCaptionMode = false, translation = TranslationView(), standby = TranslationView(),
+                        captionMode = false, mediaCaptionMode = false, nativeHintEnded = false, translation = TranslationView(), standby = TranslationView(),
                         revision = state.revision + 1, answerPermit = null, blockedRevision = null, error = null)
                 }
                 state = state.copy(link = event.state)
@@ -87,6 +87,12 @@ internal object GlassesCoordinator {
                     state.session == null && state.error == null && state.navigation.enabled &&
                     state.navigation.key == event.key && state.navigation.frame != null)
                     setIntent(DisplayIntent.Navigation)
+            }
+            GlassesEvent.ReselectAfterNativeHint -> {
+                if (state.link.phase == LinkPhase.FULL && !state.disconnecting && state.nativeHintEnded &&
+                    state.ownership == DisplayOwnership.YIELDED && state.intent == DisplayIntent.Idle &&
+                    state.session == null && !state.navigation.enabled)
+                    setIntent(DisplayIntent.Idle)
             }
             GlassesEvent.ReserveNativeNavigation -> {
                 if (state.link.phase == LinkPhase.FULL && !state.disconnecting &&
@@ -181,7 +187,8 @@ internal object GlassesCoordinator {
                     is PageSignal.Ended -> {
                         resetSession()
                         setIntent(DisplayIntent.Idle)
-                        state = state.copy(ownership = DisplayOwnership.YIELDED, error = signal.message)
+                        state = state.copy(ownership = DisplayOwnership.YIELDED, error = signal.message,
+                            nativeHintEnded = signal.nativeHintClosed && session.nativeHint != null)
                     }
                     else -> if (session.phase != PagePhase.CLOSING) when (signal) {
                         PageSignal.NativePaused -> if ((session.nativeSubtitle != null || session.nativeHint != null) && !session.nativePaused) {
@@ -250,7 +257,7 @@ internal object GlassesCoordinator {
             }
             is GlassesEvent.ExternalPage -> {
                 if (state.ownership == DisplayOwnership.YIELDED && state.session == null && state.intent == DisplayIntent.Idle)
-                    return GlassesTransition(state, emptyList())
+                    return GlassesTransition(state.copy(nativeHintEnded = false), emptyList())
                 resetSession()
                 setIntent(DisplayIntent.Idle)
                 state = state.copy(ownership = DisplayOwnership.YIELDED, error = event.description)
