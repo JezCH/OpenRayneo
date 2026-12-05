@@ -17,11 +17,11 @@ internal object MemoryTimeScope {
     private val koreanDate = Regex("([0-9]{4})년[ \\t]*([0-9]{1,2})월[ \\t]*([0-9]{1,2})일")
     private val isoDate = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
     private val leading = Regex("^(오늘|어제|그제|그저께|이번[ \\t]*주|지난[ \\t]*주|이번[ \\t]*달|지난[ \\t]*달|${koreanDate.pattern.replace("(", "(?:")}|"
-        + isoDate.pattern + ")(에는|에도|부터|까지|이후|이전|말고|은|는|에|의|도)?(?:[ \\t]+(.*))?$")
+        + isoDate.pattern + ")(에는|에도|부터의|까지의|이후의|이전의|부터|까지|이후|이전|말고|하고|은|는|에|의|도|와|과|랑)?(?:[ \\t]+(.*))?$")
     // A second date cue, range, contrast, or quotation can change what the leading date means.
     private val ambiguous = Regex("오늘|어제|그제|그저께|내일|모레|지난[ \\t]*(주|달)|이번[ \\t]*(주|달)|다음[ \\t]*(주|달)|[0-9]+[ \\t]*(일|월|년|주)|"
         + isoDate.pattern + "|말고|제외|비교|이후|이전|부터|까지|[\"'“”‘’「」『』]")
-    private val unsupportedSuffixes = setOf("부터", "까지", "이후", "이전", "말고")
+    private val unsupportedSuffixes = setOf("부터의", "까지의", "이후의", "이전의", "부터", "까지", "이후", "이전", "말고", "하고", "와", "과", "랑")
 
     /** A recognized date request must not turn into an unrestricted search when it is ambiguous. */
     fun hasLeadingDate(question: String): Boolean = leading.matches(question.trim())
