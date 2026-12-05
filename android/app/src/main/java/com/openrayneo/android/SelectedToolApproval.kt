@@ -21,23 +21,30 @@ internal object SelectedToolApproval {
      * passive hint, quoted example or refusal can grant it. */
     private fun requestsLocation(q: String): Boolean {
         if (listOf("gps원리", "지피에스원리", "gps정의", "gps란", "gps기능", "gps설정", "gps사용법",
-            "gps작동원리", "gps정확도", "gps오차", "gps기술", "gps방법").any { q.contains(it) }) return false
+            "gps작동원리", "gps정확도", "gps오차", "gps기술", "gps방법", "위치권한", "위치서비스",
+            "켜져있는지", "꺼져있는지", "활성화여부", "설정상태", "gps상태", "지피에스상태",
+            "gpsenabled", "gpsstatus", "locationpermission").any { q.contains(it) }) return false
         val direct = listOf("알려", "조회", "확인", "찾아", "검색", "어디", "보여", "가져", "불러",
             "찍어", "측정", "파악", "받아", "뭐야", "어때", "어떻게돼", "what", "where", "check", "show", "get", "tell", "find").any { q.contains(it) }
-        val target = listOf("gps", "지피에스", "현재위치", "현위치", "내위치", "지금위치", "휴대폰위치",
+        val target = listOf("gps위치", "지피에스위치", "지피에스좌표", "gpslocation", "gpscoordinates", "gpsfix", "현재위치", "현위치", "내위치", "지금위치", "휴대폰위치",
             "핸드폰위치", "폰위치", "위치조회", "위치확인", "위치알려", "내좌표", "현재좌표", "gps좌표",
             "위도경도", "지금어디", "내가어디", "여기가어디", "여기어디", "내가있는곳",
             "currentlocation", "mylocation", "whereami", "mycoordinates").any { q.contains(it) }
+        // A bare GPS command is a fix request only when the entire command matches.
+        // Merely mentioning GPS plus a generic read verb is not location authority.
+        val gpsFix = Regex("^(?:현재|지금|내|휴대폰|핸드폰)?(?:gps|지피에스)(?:를|을)?(?:조회|확인|찍어|가져와|알려|보여|측정|받아)(?:해줘|해주세요|해봐|해|줘|주세요|봐)?[?.!]*$").matches(q) ||
+            Regex("^(?:please)?(?:get|show|check|find)(?:my|current)?(?:gpsfix|gpslocation|gpscoordinates)[?.!]*$").matches(q)
         // "강남역 근처" does not require the wearer's own location. Only a
         // current-position relative or unqualified leading proximity request does.
         val nearby = listOf("내근처", "내주변", "지금근처", "여기근처", "이근처", "이주변",
             "내게가까운", "nearme").any { q.contains(it) } ||
-            listOf("근처", "주변", "가까운", "가장가까운", "인근", "nearby", "closest").any { q.startsWith(it) }
+            listOf("근처", "주변", "가까운", "가장가까운", "인근", "nearby", "closest").any { q.startsWith(it) } ||
+            Regex("^(?:please)?(?:find|showme|searchfor|lookfor|get|whereis|whereare)(?:the)?(?:nearby|closest|nearest).+").matches(q)
         // Current-position weather questions may need the same built-in read.
         // A named city does not grant the wearer's location.
         val currentWeather = q in setOf("오늘날씨", "지금날씨", "현재날씨") ||
             listOf("오늘날씨", "지금날씨", "현재날씨", "우리동네날씨").any { q.startsWith(it) } && direct
-        return (direct && (target || nearby)) || currentWeather ||
+        return gpsFix || (direct && (target || nearby)) || currentWeather ||
             q in setOf("gps조회", "지피에스조회", "현재위치", "현위치", "내위치", "현재좌표", "내좌표", "whereami")
     }
 
