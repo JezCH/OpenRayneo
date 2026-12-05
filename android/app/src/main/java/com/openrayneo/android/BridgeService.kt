@@ -904,12 +904,16 @@ internal class BridgeService : Service() {
         }
         val now = SystemClock.elapsedRealtime()
         val displayBefore = probe.session.displayEvidence
+        val locationPendingBefore = live.locationRecoveryPending
         val write = runCatching { live.next(navProbeTransportSequence++ and 65535, now) }.getOrElse {
             closeNativeStartTest(probe, "순정 내비 경로 데이터 규격 오류")
             return
         }
-        if (probe.session.displayEvidence != displayBefore) {
-            nativeStartTestStatus = "순정 내비 · " + probe.session.displayEvidence
+        if (locationPendingBefore != live.locationRecoveryPending)
+            diagnosticEvent("navigation-action", if (live.locationRecoveryPending) "gps recovery pending; accepted route retained" else "gps recovery; fresh route observation")
+        if (probe.session.displayEvidence != displayBefore || locationPendingBefore != live.locationRecoveryPending) {
+            nativeStartTestStatus = if (live.locationRecoveryPending) "GPS 위치 확인 중 · 기존 경로 유지 · 방향/거리 갱신 대기"
+                else "순정 내비 · " + probe.session.displayEvidence
             notifyUI()
         }
         live.failure?.let { failure ->
@@ -936,7 +940,8 @@ internal class BridgeService : Service() {
                     live.written(write, result.isSuccess, SystemClock.elapsedRealtime(),
                         notSubmitted = result.exceptionOrNull() is RayneoConnection.WriteNotSubmitted)
                     if (probe.session.displayEvidence != before) {
-                        nativeStartTestStatus = "순정 내비 · " + probe.session.displayEvidence
+                        nativeStartTestStatus = if (live.locationRecoveryPending) "GPS 위치 확인 중 · 기존 경로 유지 · 방향/거리 갱신 대기"
+                            else "순정 내비 · " + probe.session.displayEvidence
                         notifyUI()
                     }
                     recordNavigationEvidence()
