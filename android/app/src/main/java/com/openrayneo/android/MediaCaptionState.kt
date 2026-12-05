@@ -14,7 +14,7 @@ internal data class MediaCaptionOptions(val scope: MediaCaptionScope = MediaCapt
                                         val enhancePlayback: Boolean = true) {
     init {
         require(language in setOf("auto", "en", "ja", "zh", "ko"))
-        require(koreanModel == KoreanMediaModel.DEFAULT || (language == "ko" && !translateToKorean))
+        require(koreanModel == KoreanMediaModel.DEFAULT || (language == "ko" && !translateToKorean) || (language == "auto" && !twoPass))
         require(!twoPass || (language == "auto" && translateToKorean))
     }
 }

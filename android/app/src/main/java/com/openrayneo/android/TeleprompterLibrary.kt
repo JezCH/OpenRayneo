@@ -18,7 +18,10 @@ internal data class TeleprompterState(val documents: List<JSONObject> = emptyLis
 internal class TeleprompterLibrary(private val context: Context, private val requests: GlassesRequests, private val changed: () -> Unit,
     private val followAllowed: () -> Boolean = { true }) {
     private val folder = File(context.filesDir, "scripts").apply { mkdirs() }
-    @Volatile var state = TeleprompterState(documents = folder.listFiles().orEmpty().filter { it.extension == "json" }.map { JSONObject(it.readText()) }); private set
+    private fun sorted(documents: List<JSONObject>) = TeleprompterDocumentOrder.sort(documents) {
+        TeleprompterDocumentOrder.Key(it.getString("did"), it.optBoolean("pinned"), it.optLong("updated", 0))
+    }
+    @Volatile var state = TeleprompterState(documents = sorted(folder.listFiles().orEmpty().filter { it.extension == "json" }.map { JSONObject(it.readText()) })); private set
     private val messages = LinkedBlockingQueue<Pair<Int, JSONObject>>(64)
     private val transfer = LinkedBlockingQueue<WireFields.Value>(64)
     @Volatile private var task: String? = null
@@ -32,13 +35,38 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             requests.perform({ send(8, JSONObject().put("action", 1).put("did", id).put("pageOffset", page).put("highLightOffset", highlight)) }, complete)
         }
     }, { notice, offset, total -> state = state.copy(followStatus = notice, followOffset = offset, followTotal = total); changed() })
-    fun save(title: String, text: String, id: String = UUID.randomUUID().toString()): String {
+    companion object {
+        fun playbackPreferences(document: JSONObject?): TeleprompterPlaybackPreferences {
+            val stored = document?.optJSONObject("playback")
+            return TeleprompterPlaybackPreferences.fromStored(stored?.opt("speed"), stored?.opt("smartFollow"))
+        }
+    }
+    fun save(title: String, text: String, id: String = UUID.randomUUID().toString(),
+             playback: TeleprompterPlaybackPreferences? = null): String {
         require(title.isNotBlank() && text.isNotBlank()); require(id.matches(Regex("[A-Za-z0-9-]{1,80}")))
-        val document = JSONObject().put("did", id).put("title", title).put("text", text).put("updated", System.currentTimeMillis())
+        val existing = state.documents.firstOrNull { it.getString("did") == id }
+        val document = (existing?.let { JSONObject(it.toString()) } ?: JSONObject().put("pinned", false))
+            .put("did", id).put("title", title).put("text", text).put("updated", System.currentTimeMillis())
+        if (playback != null) document.put("playback", JSONObject().put("speed", playback.speed).put("smartFollow", playback.smartFollow))
+        saveDocument(document)
+        return id
+    }
+    /** Same local metadata mutation as the macOS library. No standalone device sync is implied. */
+    fun togglePin(id: String) {
+        check(!state.busy && state.active == null) { "현재 프롬프터 재생 또는 전송을 먼저 종료하세요" }
+        val existing = checkNotNull(state.documents.firstOrNull { it.getString("did") == id }) { "원고가 없습니다" }
+        val document = JSONObject(existing.toString()).put("pinned", !existing.optBoolean("pinned"))
+            .put("updated", System.currentTimeMillis())
+        saveDocument(document)
+    }
+    private fun saveDocument(document: JSONObject) {
+        val id = document.getString("did")
+        require(id.matches(Regex("[A-Za-z0-9-]{1,80}")))
         val file = android.util.AtomicFile(File(folder, "$id.json")); val out = file.startWrite()
         try { out.write(document.toString().toByteArray(Charsets.UTF_8)); file.finishWrite(out) }
         catch (error: Exception) { file.failWrite(out); throw error }
-        state = state.copy(documents = listOf(document) + state.documents.filter { it.getString("did") != id }); changed(); return id
+        state = state.copy(documents = sorted(listOf(document) + state.documents.filter { it.getString("did") != id }))
+        changed()
     }
     /** Identify activity from our reserved document, not every 0x14 frame.
      * Call before observe() can change active/paused on a peer event. */
@@ -127,8 +155,8 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         val scroll = if (smart) 1 else 2
         val settings = JSONObject().put("countdown", 3).put("scroll", scroll).put("speed", speed).put("gear", 1)
             .put("depth", 1).put("size", 18).put("width", 492).put("leading", 4)
-        val item = JSONObject().put("did", id).put("pin", false).put("title", document.getString("title")).put("offset", 0)
-            .put("scroll", scroll).put("total", content.size).put("timestamp", System.currentTimeMillis() / 1000)
+        val item = JSONObject().put("did", id).put("pin", document.optBoolean("pinned")).put("title", document.getString("title")).put("offset", 0)
+            .put("scroll", scroll).put("total", content.size).put("timestamp", document.optLong("updated", System.currentTimeMillis()) / 1000)
             .put("preview", text.take(80)).put("timezone", ZonedDateTime.now().offset.totalSeconds)
         send(1, JSONObject().put("action", 2).put("type", 3).put("total", state.documents.size)
             .put("chunkinfo", JSONObject().put("chunkid", 1).put("total_items", 1).put("islast", true)).put("items", JSONArray().put(item)))

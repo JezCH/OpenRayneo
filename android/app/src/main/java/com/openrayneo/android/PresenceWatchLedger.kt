@@ -23,7 +23,8 @@ internal class PresenceWatchLedger {
 
     /** One closed window: a fixed-vocabulary [summary] line plus its [outcome] so the
      * owner can decide whether it is worth a new evidence row. */
-    data class Window(val outcome: String, val windows: Int, val summary: String)
+    data class Window(val outcome: String, val windows: Int, val summary: String,
+                      val watch: Int = 0, val recoveryOutcome: String = outcome)
 
     var watch = 0
         private set
@@ -41,6 +42,8 @@ internal class PresenceWatchLedger {
     private var bondMissing = 0
     private var matched = 0
     private var terminated = true
+    private var adsAtArm = 0
+    private var scanFailuresAtArm = 0
 
     /** Starts a new watch streak. Returns the previous streak's window when it never
      * reached a terminal decision, so an interrupted watch is reported as such instead of
@@ -64,6 +67,8 @@ internal class PresenceWatchLedger {
      * A thrown registration ends this wait: the owner retries as a new watch. */
     fun arm(registered: Boolean) {
         windows++
+        adsAtArm = advertisements
+        scanFailuresAtArm = scanFailures
         armed = registered
         armFailed = !registered
         terminated = !registered
@@ -97,7 +102,14 @@ internal class PresenceWatchLedger {
     /** Closes the window that is open now, or `null` when this streak never armed. */
     fun close(): Window? {
         if (windows == 0) return null
-        return Window(outcome(), windows, line())
+        // Diagnostic counters remain cumulative; recovery must use only this registration.
+        val recoveryOutcome = when {
+            scanFailures > scanFailuresAtArm -> "scan-failed"
+            armFailed -> "registration-failed"
+            advertisements == adsAtArm -> "no-advertisement"
+            else -> "observed"
+        }
+        return Window(outcome(), windows, line(), watch, recoveryOutcome)
     }
 
     /** Priority is fixed so the same window always reads the same way. A match ends the
@@ -133,4 +145,33 @@ internal class PresenceWatchLedger {
         fun reportable(window: Window, lastReportedOutcome: String?): Boolean =
             window.outcome in ALWAYS || window.outcome != lastReportedOutcome || window.windows % PULSE_EVERY == 0
     }
+}
+
+/** A silent filtered scan does not establish absence. Give the Android stack one
+ * bounded passive connection opportunity after two unobserved windows. A short
+ * reconnect cannot replenish this budget; only a stable link or explicit reset can.
+ * Identity/non-connectable rejections are not scan silence. */
+internal class RecoveryScanFallback {
+    private var silent = 0
+    private var used = false
+    private var lastWatch = -1
+    private var lastWindow = -1
+    val eligible: Boolean get() = !used && silent >= 2
+    fun observe(window: PresenceWatchLedger.Window?) {
+        // A later connection failure can report the same cumulative window again.
+        // Do not count it as a second independent missed scan registration.
+        if (window == null || window.watch < lastWatch || (window.watch == lastWatch && window.windows <= lastWindow)) return
+        lastWatch = window.watch
+        lastWindow = window.windows
+        silent = if (window.recoveryOutcome in setOf("no-advertisement", "scan-failed", "registration-failed")) (silent + 1).coerceAtMost(2) else 0
+    }
+    fun claim(): Boolean {
+        if (!eligible) return false
+        used = true
+        silent = 0
+        return true
+    }
+    fun connected() { silent = 0 }
+    fun lost(stableMs: Long) { if (stableMs >= 120_000L) reset() else connected() }
+    fun reset() { silent = 0; used = false }
 }

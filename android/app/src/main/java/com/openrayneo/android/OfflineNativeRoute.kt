@@ -19,6 +19,8 @@ internal class OfflineNativeRoute(
     internal val requiresProviderSelection: Boolean = false,
     private val diagnostic: (String) -> Unit = {},
     override val requestedDestination: String? = null,
+    private val recoverySettingsCurrent: (() -> Boolean)? = null,
+    private val minimumFixAt: Long = 0L,
     private val changed: () -> Unit
 ) : NativeLiveNavigation.Route {
     internal class Wire(val travelMode: Int, val guidingState: Int, val unitSystem: Int,
@@ -115,10 +117,26 @@ internal class OfflineNativeRoute(
     var remainingAutomaticReroutes = if (requiresProviderSelection) 1 else 0
         internal set
     val requestedEnd get() = course.requestedEnd
+
+    /** Only a calculated provider route with its original settings contract can
+     * be retained after link loss. No GPS listener, rendered pixels, old route
+     * token or socket write is retained. Recovered routes get no new ticket. */
+    internal class RecoveryPlan(val course: OfflineWalkingRoute.Route, val wire: Wire,
+        val destination: String, val displayDestination: String, val rerouteBudget: Int,
+        val settingsCurrent: () -> Boolean)
+    fun recoveryPlan(now: Long): RecoveryPlan? {
+        val destination = requestedDestination ?: return null
+        val settings = recoverySettingsCurrent ?: return null
+        if (!requiresProviderSelection || closed || terminal || failureReason != null ||
+            current?.guidance?.arrival == true || !course.usableAt(now) || !settings()) return null
+        return RecoveryPlan(course, wire, destination, parameters.destination, remainingAutomaticReroutes, settings)
+    }
     // Expiry, rendering and other source failures are not measured deviation.
     var confirmedDeviation = false
         private set
     private val terminalTracker = OfflineRouteProgress.TerminalTracker()
+    var recoveryArrivalPending = false
+        private set
     override var failureReason: String? = null
         private set
     override val generation = 1L
@@ -154,12 +172,13 @@ internal class OfflineNativeRoute(
                         diagnostic("gps-fix-invalid-or-inaccurate")
                         ++revision
                         terminalTracker.reset()
+                        recoveryArrivalPending = false
                         progressAnchor = null
                         latest = null
                         current = null
                         invalidateRender()
                         changed()
-                    } else if (fix.observedAtMs > lastSeenAt) {
+                    } else if (fix.observedAtMs >= minimumFixAt && fix.observedAtMs > lastSeenAt) {
                         diagnostic("gps-fix-valid")
                         lastSeenAt = fix.observedAtMs
                         latest = fix
@@ -198,6 +217,9 @@ internal class OfflineNativeRoute(
                         now-fix.observedAtMs < NativePhoneGuidance.VALID_FOR_MS) progressAnchor = assessment.anchor
                     else if (assessment.confidentlyOffRoute) progressAnchor = null
                     val decision = terminalTracker.observe(assessment, fix.observedAtMs, now)
+                    // A fresh but not yet confirmed arrival candidate must not
+                    // start a new navigation session after link recovery.
+                    recoveryArrivalPending = decision == null && assessment.arrivalCandidate
                     current = when (decision) {
                         OfflineRouteProgress.Terminal.ARRIVED -> {
                             diagnostic("arrival-confirmed")

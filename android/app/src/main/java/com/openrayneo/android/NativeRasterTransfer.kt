@@ -32,6 +32,12 @@ internal class NativeRasterTransfer(
     private var nextFragment = 0
     private var deadline = 0L
     private var statusQueries = 0
+    // Bound replacement of expired/unavailable frames on one peer view.
+    // A fresh view request or a confirmed commit renews this map-only budget.
+    private var abandonedFrames = 0
+    val recoveryStatus: String? get() = if (abandonedFrames == 0) null
+        else if (state == State.WAITING_VIEW) "지도 갱신 보류 · 새 뷰 요청 대기"
+        else "지도 갱신 중 · 이전 프레임 미완료"
     // An outstanding transport callback survives a superseding view. Do not
     // issue a new frame until the old write has completed.
     private var outstanding: Write? = null
@@ -110,6 +116,7 @@ internal class NativeRasterTransfer(
             deadline = 0
             statusQueries = 0
             failureCode = null
+            abandonedFrames = 0
             state = State.WAITING_IMAGE
             return true
         }
@@ -120,14 +127,19 @@ internal class NativeRasterTransfer(
         if (state !in setOf(State.AWAITING_COMMIT, State.QUERYING)) return false
         val reply = encoded?.reply(message) ?: return false
         when (reply) {
-            NativeRasterFrame.Reply.Committed -> finish(State.COMMITTED)
+            NativeRasterFrame.Reply.Committed -> { abandonedFrames = 0; finish(State.COMMITTED) }
             NativeRasterFrame.Reply.Pending -> {
                 // Do not retransmit a pending frame. At most one more status
                 // query may be scheduled using the existing deadline.
                 if (statusQueries >= MAX_STATUS_QUERIES) finish(State.FAILED, 43)
                 else state = State.AWAITING_COMMIT
             }
-            NativeRasterFrame.Reply.NotFound -> finish(State.FAILED, 42)
+            NativeRasterFrame.Reply.NotFound -> {
+                // Stock status handler 0x10751D50 checks committed, assembly
+                // and decode keys before returning FRAME_NOT_FOUND (42).
+                // Only accept this as a replacement opportunity after a query.
+                if (statusQueries > 0) abandonFrame(42) else finish(State.FAILED, 42)
+            }
             is NativeRasterFrame.Reply.Rejected -> finish(State.FAILED, reply.code)
         }
         return true
@@ -221,6 +233,38 @@ internal class NativeRasterTransfer(
         if (write.generation != viewRequest?.generation) return
         if (state in setOf(State.AWAITING_COMMIT, State.QUERYING) &&
             (write.finalFragment || write.statusQuery)) deadline = nowMs + REPLY_TIMEOUT_MS
+    }
+
+    /** Only at a settled local write boundary. Stock 1.0.6.11
+     * 0x1075209A..B2 compares active assembly identity and frame sequence,
+     * accepting a newer frame through its replacement path. Never resend
+     * an expired fragment or reset the frame sequence on the same view. */
+    fun discardExpiredPartial(): Boolean {
+        if (blockedTransport || outstanding != null || state != State.SENDING) return false
+        abandonFrame()
+        return true
+    }
+
+    /** The transport explicitly confirms that this packet never reached
+     * OutputStream.write. This is not an I/O failure or uncertain delivery. */
+    fun discardUnsentFragment(write: Write): Boolean {
+        if (blockedTransport || outstanding !== write || write.statusQuery) return false
+        if (write.generation != viewRequest?.generation) {
+            outstanding = null
+            return true // a newer peer view already retired this frame
+        }
+        if (state !in setOf(State.SENDING, State.AWAITING_COMMIT)) return false
+        outstanding = null
+        abandonFrame()
+        return true
+    }
+
+    private fun abandonFrame(code: Long? = null) {
+        abandonedFrames++
+        // One initial frame plus at most two fresh replacements. If still
+        // unsuccessful, preserve guidance, wait for a strictly newer view.
+        finish(if (abandonedFrames <= 2) State.WAITING_IMAGE else State.WAITING_VIEW, code)
+        mapReport = null
     }
 
     fun close() {

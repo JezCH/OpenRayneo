@@ -154,9 +154,26 @@ internal data class ConversationState(
     val enrollmentSeconds: Float = 0f, val enrollmentReady: Boolean = false, val enrollmentCanConfirm: Boolean = false, val enrollmentTotalSeconds: Float = 0f, val decodedSeconds: Double = 0.0,
     val voiceGate: String = "",
     val modelReady: Boolean = false, val summarizing: Boolean = false, val stopping: Boolean = false,
+    // How far the summary the user is waiting for has got, in parts of one pass (SummaryPacing).
+    val summaryProgress: SummaryProgress? = null,
+    // Why a record's own summary is still stale and whether the app will finish it (SummaryRetryLedger).
+    val recordSummaryNotes: Map<String, String> = emptyMap(),
     // Runtime purpose, not inferred from running or from the presence of an old record.
     val reprocessing: Boolean = false,
     val liveTranscriptOnly: Boolean = false,
     // What the last open of the encrypted archive had to set aside; empty on a healthy folder.
     val recovery: ConversationRecovery = ConversationRecovery(),
 )
+
+/**
+ * One summary pass's advance through its parts.
+ *
+ * A record longer than a free request is summarized in parts ([ConversationSummarizer.coverTail]),
+ * and a pass can legitimately sit on a free minute window for minutes. The screen said only
+ * "기록 요약 중" for that whole time, so the user could not tell a pass that was moving from one
+ * that was stuck. A single-part pass is not a progress bar, so it keeps the plain wording.
+ */
+internal data class SummaryProgress(val kind: String, val part: Int = 0, val total: Int = 0) {
+    val measurable: Boolean get() = total > 1 && part > 0
+    val label: String get() = if (measurable) "정리 중… $part/$total" else "정리 중…"
+}
