@@ -17,6 +17,11 @@ internal object MemoryConsentPolicy {
         consent.owner === owner && target != null && consent.target == target &&
             consent.target.receiver === target.receiver && consent.topicId == topicId &&
             consent.payloadDigest == payloadDigest
+    // These are the only private-memory reads exposed by the direct model tool catalog.
+    fun privateRead(name: String): Boolean = name == "memory_reference" || name == "about_you_read"
+    fun allowsToolRecipient(name: String, selectedRecipient: Boolean): Boolean =
+        !privateRead(name) || selectedRecipient
+
     // An attachment is authorized for the selected destination, not every saved model.
     fun allowAlternate(explicitReferences: Boolean, automaticReferences: Boolean): Boolean =
         !explicitReferences && !automaticReferences
