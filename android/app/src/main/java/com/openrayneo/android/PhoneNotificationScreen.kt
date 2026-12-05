@@ -36,12 +36,13 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
             .filter { (pkg, _) -> !pkg.startsWith("com.openrayneo.") && pkg != NavigationFeed.PACKAGE }
             .distinctBy { it.first }.sortedBy { it.second.lowercase() }
     }
+    val query = search.trim()
     val allApps = apps + allowed.filter { pkg -> apps.none { it.first == pkg } }.map { it to it }
     val duplicateNames = allApps.groupingBy { it.second }.eachCount().filterValues { it > 1 }.keys
     val choices = allApps
         .filter { (pkg, name) ->
             (when (filter) { "allowed" -> pkg in allowed; "preview" -> pkg in allowed && pkg in previews; else -> true }) &&
-                (name.contains(search, true) || pkg.contains(search, true))
+                (name.contains(query, true) || pkg.contains(query, true))
         }
         .sortedWith(compareBy<Pair<String, String>> { it.second.lowercase() }.thenBy { it.first })
     val previewCount = previews.intersect(allowed).size
@@ -76,8 +77,6 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
                 Text("현재 전달 조건", style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.semantics { heading() })
                 OpticalStateLine(deliveryCondition.first, deliveryCondition.second)
-                if (deliveryCondition.second == OpticalStatusTone.READY) {
-                }
                 if (!model.notificationAllowed) ToolButton(onClick = actions.notificationAccess,
                     modifier = Modifier.fillMaxWidth()) { Text("알림 접근 허용") }
                 else if (!model.state.notificationConnected) ToolOutlinedButton(onClick = {
@@ -132,7 +131,8 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
                 FilterChip(filter == "preview", { filter = "preview" }, label = { Text("본문 허용 $previewCount") },
                     modifier = Modifier.heightIn(min = 48.dp))
             }
-            Note("표시된 앱 ${choices.size}개")
+            Text("${choices.size}개 앱", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(choices, key = { it.first }) { (pkg, name) ->
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -145,19 +145,14 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
                     },
                 ) {
                     Text(name, style = MaterialTheme.typography.titleSmall)
-                    if (name in duplicateNames || search.contains('.') || privacyDetails) Note(pkg)
-                    Note(when {
-                        pkg !in allowed -> "전달 안 함"
-                        pkg in previews -> "잠금 해제 시 본문 허용"
-                        else -> "앱 이름만 표시"
-                    })
+                    if (name in duplicateNames || query.contains('.') || privacyDetails) Note(pkg)
                 }
                 if (pkg in allowed) Box(Modifier.padding(start = 12.dp)) {
                     OpticalCheckRow(checked = pkg in previews, onCheckedChange = {
                         PhoneNotificationForwarding.setPreview(context, pkg, it)
                         previews = PhoneNotificationForwarding.previews(context)
                     }) {
-                        Text("$name · 잠금 해제 시 본문 미리보기 허용",
+                        Text("$name · 잠금 해제 시 본문 미리보기",
                             style = MaterialTheme.typography.bodyMedium)
                     }
                 }
@@ -166,14 +161,14 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
         }
         if (choices.isEmpty()) item {
             Note(when {
-                search.isNotBlank() -> "검색 결과가 없습니다."
+                query.isNotBlank() -> "현재 필터에 일치하는 앱이 없습니다."
                 filter == "preview" -> "본문 미리보기를 허용한 앱이 없습니다."
                 filter == "allowed" -> "선택한 앱이 없습니다."
                 else -> "선택할 앱이 없습니다. 설치된 앱을 확인하세요."
             })
-            if (search.isNotBlank()) TextButton(onClick = { search = "" },
+            if (query.isNotBlank()) TextButton(onClick = { search = "" },
                 modifier = Modifier.heightIn(min = 48.dp)) { Text("검색어 지우기") }
-            if (filter != "all") TextButton(onClick = { filter = "all" },
+            if (filter != "all") TextButton(onClick = { filter = "all"; search = "" },
                 modifier = Modifier.heightIn(min = 48.dp)) { Text("전체 앱 보기") }
         }
     }
