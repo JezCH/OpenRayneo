@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -110,14 +111,15 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
         topBar = {
             if (!model.onboarding || route.isNotEmpty())
                 Column {
+                val compactFrame = keyboardVisible || LocalConfiguration.current.screenWidthDp <= 360 ||
+                    LocalDensity.current.fontScale > 1.3f
                 OpticalFrameHeader(
                     title = CompanionRoutePolicy.title(route, AppUpdate.supported)
                         ?: listOf("홈", "AI", "기억", "도구", "기기")[tab.coerceIn(0, 4)],
-                    isDetail = route.isNotEmpty(), compact = keyboardVisible,
+                    isDetail = route.isNotEmpty(), compact = compactFrame,
                     back = { backRoute() }, settings = { openRoute("settings") },
                     status = if (route == "system-status") null else ({
-                        SystemStatusIndicator(model, phoneInput, compact = keyboardVisible ||
-                            LocalDensity.current.fontScale > 1.3f) { openRoute("system-status") }
+                        SystemStatusIndicator(model, phoneInput, compact = compactFrame) { openRoute("system-status") }
                     })
                 )
                 if (route != "system-status") SystemStatusStrip(model, phoneInput)
@@ -159,7 +161,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
                 "voice-settings", "voice-asr" -> VoiceSettingsScreen(model, actions, initialCategory = if (route == "voice-asr") 0 else 1) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
-                "device-settings" -> GlassesSettingsScreen(model)
+                "device-settings" -> GlassesSettingsScreen(model) { devices = true }
                 "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission)
                 "teleprompter" -> TeleprompterScreen(model, manuscript)
                 "agent-api" -> AgentServerScreen(model, actions.bluetoothPermission)
