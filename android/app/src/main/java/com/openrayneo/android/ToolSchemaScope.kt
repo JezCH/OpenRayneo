@@ -153,7 +153,12 @@ internal object ToolSchemaScope {
             val name = function.getString("name")
             if (name !in ALL) continue
             out[name] = JSONObject(function.toString()).apply {
-                getJSONObject("parameters").getJSONObject("properties").remove("request_id")
+                val properties = getJSONObject("parameters").getJSONObject("properties")
+                properties.remove("request_id")
+                // Only the selected-model route supports this explicit, reviewed search mode.
+                if (name == "memory_reference") properties.put("matchMode", JSONObject()
+                    .put("type", "string").put("enum", JSONArray(listOf("exact", "related")))
+                    .put("description", "기본 exact. 띄어쓰기·조사 차이 또는 관련어 후보가 필요하면 related를 명시. 일부 검색어만 일치할 수 있으므로 실제 원문으로 판단. 날짜·인물·기록 범위는 동일."))
             }
         }
         out
