@@ -113,7 +113,7 @@ internal object OfflineRouteLocation {
     }
 
     @SuppressLint("MissingPermission")
-    fun watch(context: Context, receive: (OfflineRouteProgress.Fix?) -> Unit): AutoCloseable {
+    fun watch(context: Context, diagnostic: (String) -> Unit = {}, receive: (OfflineRouteProgress.Fix?) -> Unit): AutoCloseable {
         check(precise(context)) { "정확한 위치 권한이 필요합니다." }
         val manager = checkNotNull(context.getSystemService(LocationManager::class.java))
         val providers = enabledProviders(manager)
@@ -128,26 +128,37 @@ internal object OfflineRouteLocation {
                     override fun onLocationChanged(location: Location) {
                         if (closed.get()) return
                         if (!precise(context) || !enabled(manager, provider)) {
-                            if (stream.invalidate(provider)) receive(null)
+                            if (stream.invalidate(provider)) {
+                                diagnostic("gps-source-invalid provider=$provider reason=permission-or-disabled")
+                                receive(null)
+                            }
                             return
                         }
                         val now = SystemClock.elapsedRealtime()
                         val stamp = location.elapsedRealtimeNanos / 1_000_000L
-                        if (rejection(location, now) != null) {
-                            if (stream.invalidate(provider, stamp)) receive(null)
+                        val reason = rejection(location, now)
+                        if (reason != null) {
+                            if (stream.invalidate(provider, stamp)) {
+                                diagnostic("gps-source-invalid provider=$provider reason=$reason")
+                                receive(null)
+                            }
                             return
                         }
                         when (stream.accept(provider, stamp, now)) {
                             RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
                             RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location))
                             RouteLocationPolicy.Stream.Decision.SWITCH -> {
+                                diagnostic("gps-source-switch provider=$provider")
                                 receive(null) // Never carry terminal/anchor evidence across sources.
                                 receive(toFix(location))
                             }
                         }
                     }
                     override fun onProviderDisabled(providerName: String) {
-                        if (!closed.get() && stream.invalidate(provider)) receive(null)
+                        if (!closed.get() && stream.invalidate(provider)) {
+                            diagnostic("gps-source-invalid provider=$provider reason=disabled")
+                            receive(null)
+                        }
                     }
                 }
                 // One unavailable provider must not prevent a working one.
