@@ -162,14 +162,16 @@ internal class OfflineNativeRoute(
     private var progressAnchor: OfflineRouteProgress.Anchor? = null
     private var revision = 0L
     private var lastSeenAt = -1L
+    private var locationInvalid = true
     private var terminal = false
     init {
         try {
             diagnostic("gps-watch-start")
-            watch = OfflineRouteLocation.watch(context) { fix ->
+            watch = OfflineRouteLocation.watch(context, diagnostic) { fix ->
                 if (!closed && !terminal) {
                     if (fix == null || !fix.accuracyMeters.isFinite() || fix.accuracyMeters !in 0.0..25.0) {
                         diagnostic("gps-fix-invalid-or-inaccurate")
+                        locationInvalid = true
                         ++revision
                         terminalTracker.reset()
                         recoveryArrivalPending = false
@@ -181,6 +183,7 @@ internal class OfflineNativeRoute(
                     } else if (fix.observedAtMs >= minimumFixAt && fix.observedAtMs > lastSeenAt) {
                         diagnostic("gps-fix-valid")
                         lastSeenAt = fix.observedAtMs
+                        locationInvalid = false
                         latest = fix
                         process()
                     }
@@ -300,6 +303,15 @@ internal class OfflineNativeRoute(
                 processRender()
             }
         }
+    }
+
+    override fun weakLocationStatus(now: Long): NativePhoneGuidance.Snapshot? {
+        if (closed || terminal || failureReason != null || !course.usableAt(now)) return null
+        // Distinguish no usable GPS from a fresh fix whose route match/render
+        // is still pending. A renderer failure is not weak GPS.
+        if (!locationInvalid && lastSeenAt >= 0 && now >= lastSeenAt &&
+            now - lastSeenAt < NativePhoneGuidance.VALID_FOR_MS) return null
+        return NativePhoneGuidance.locationUnavailable(now)
     }
 
     override fun observation(): NativeLiveNavigation.Observation? {
