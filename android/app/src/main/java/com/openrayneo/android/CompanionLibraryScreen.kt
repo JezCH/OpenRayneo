@@ -153,7 +153,9 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
     var smartFollow by rememberSaveable { mutableStateOf(false) }
     var search by rememberSaveable { mutableStateOf("") }
     val linked = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
-    val documents = state.documents.filter { it.getString("title").contains(search, ignoreCase = true) }
+    val query = search.trim()
+    val documents = state.documents.filter { it.getString("title").contains(query, ignoreCase = true) ||
+        it.getString("text").contains(query, ignoreCase = true) }
     var workspace by rememberSaveable { mutableStateOf(if (dirty) "edit" else if (saved != null) "play" else "library") }
     var fullPreview by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
@@ -227,10 +229,14 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = Modifier.fillMaxWidth()) { Text("편집 중인 원고로 이동") }
         }
         ToolOutlinedButton(onClick = { choose() }, modifier = Modifier.fillMaxWidth()) { Text("새 원고 작성") }
-        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), label = { Text("원고 제목 검색") }, singleLine = true)
+        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), label = { Text("제목·본문 검색") }, singleLine = true)
         Note("${documents.size}개 원고 · 휴대폰에 저장")
+        UiDetails("원고 고정 안내", "고정한 원고는 원고함 위에 표시합니다. 최근 원고는 수정 시각순입니다. 고정 상태는 휴대폰에 저장하고 해당 원고 재생 전송 시 안경에 전달합니다.")
         if (documents.isEmpty()) Note(if (search.isBlank()) "저장된 원고가 없습니다. 새 원고를 작성하세요." else "일치하는 원고가 없습니다.")
-        documents.forEach { document ->
+        documents.forEachIndexed { index, document ->
+            val pinned = document.optBoolean("pinned")
+            if (index == 0 || pinned != documents[index - 1].optBoolean("pinned"))
+                SectionLabel(if (pinned) "고정 원고" else "최근 원고")
             val id = document.getString("did")
             val name = document.getString("title")
             val body = document.getString("text")
@@ -267,7 +273,14 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
                 Text(if (fullPreview) "원고 미리보기 접기" else "전체 원고 미리보기")
             }
             Note("미리보기 · 실제 안경과 다를 수 있음")
-            ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = Modifier.fillMaxWidth()) { Text("원고 수정") }
+            OpticalQuickPair(first = { modifier ->
+                ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = modifier) { Text("원고 수정") }
+            }, second = { modifier ->
+                ToolOutlinedButton(onClick = {
+                    model.attempt { model.service().teleprompter.togglePin(checkNotNull(saved).getString("did")) }
+                }, enabled = saved != null && model.state.available && !state.busy && state.active == null,
+                    modifier = modifier) { Text(if (saved?.optBoolean("pinned") == true) "고정 해제" else "원고 고정") }
+            })
         }
         SectionLabel("재생 방식")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
