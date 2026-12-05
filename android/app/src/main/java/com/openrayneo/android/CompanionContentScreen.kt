@@ -9,13 +9,20 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 import java.time.LocalDateTime
@@ -40,7 +47,7 @@ internal class ContentEditorDrafts {
 }
 private data class ContentDeleteReview(val page: Int, val id: Long, val title: String, val row: String, val device: String)
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts, initialPage: Int = 0, locationPermission: () -> Unit) {
     val state = model.state.content
@@ -78,9 +85,17 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
     // A title requester belongs to the selected workspace, not a disposed sibling tab.
     val editor = remember(page) { BringIntoViewRequester() }
     val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val startField = remember { BringIntoViewRequester() }
     val endField = remember { BringIntoViewRequester() }
+    val startFocus = remember { FocusRequester() }
+    val endFocus = remember { FocusRequester() }
     var focusedField by remember { mutableIntStateOf(0) }
+    fun finishEditingInput() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        focusedField = 0
+    }
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     var editRequest by remember { mutableIntStateOf(0) }
     fun chooseDraft(next: ContentEditDraft) {
@@ -255,7 +270,10 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                         OutlinedTextField(title, { setDraft(drafts.todo.copy(title = it), 1) },
                             Modifier.fillMaxWidth().bringIntoViewRequester(editor).onFocusChanged {
                                 if (it.isFocused) focusedField = 1 else if (focusedField == 1) focusedField = 0
-                            }, label = { Text("할 일 제목") }, enabled = inputsEnabled, singleLine = true)
+                            }, label = { Text("할 일 제목") }, enabled = inputsEnabled, singleLine = true,
+                            shape = OpticalControlShape,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { finishEditingInput() }))
                         if (!draft.unresolved) Note("저장 후 기기 확인 필요")
                 ToolButton(onClick = { model.attempt { submitDraft() } }, enabled = editReady && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
                     Text(if (draft.unresolved) "같은 요청 확인 재시도" else if (editId == null) "안경에 추가" else "할 일 저장")
@@ -299,24 +317,47 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                         OutlinedTextField(title, { setDraft(drafts.schedule.copy(title = it), 2) },
                             Modifier.fillMaxWidth().bringIntoViewRequester(editor).onFocusChanged {
                                 if (it.isFocused) focusedField = 1 else if (focusedField == 1) focusedField = 0
-                            }, label = { Text("일정 제목") }, enabled = inputsEnabled, singleLine = true)
-                OutlinedTextField(start, { setDraft(drafts.schedule.copy(start = it), 2) },
-                    Modifier.fillMaxWidth().bringIntoViewRequester(startField).onFocusChanged {
-                        if (it.isFocused) focusedField = 2 else if (focusedField == 2) focusedField = 0
-                    }, label = { Text("시작: yyyy-MM-dd HH:mm") }, singleLine = true, enabled = inputsEnabled, isError = start.isNotBlank() && scheduleStart == null)
-                OutlinedTextField(end, { setDraft(drafts.schedule.copy(end = it), 2) },
-                    Modifier.fillMaxWidth().bringIntoViewRequester(endField).onFocusChanged {
-                        if (it.isFocused) focusedField = 3 else if (focusedField == 3) focusedField = 0
-                    }, label = { Text("종료: yyyy-MM-dd HH:mm") }, singleLine = true, enabled = inputsEnabled, isError = end.isNotBlank() && (scheduleEnd == null || scheduleStart != null && !validSchedule))
-                if (!draft.unresolved) Note("저장 후 기기 확인 필요")
-                if (start.isNotBlank() || end.isNotBlank()) {
-                    if (scheduleStart == null || scheduleEnd == null) Note("날짜와 시간을 yyyy-MM-dd HH:mm 형식으로 정확히 입력하세요.")
-                    else if (!validSchedule) Note("종료 시간은 시작 시간보다 뒤여야 합니다.")
+                            }, label = { Text("일정 제목") }, enabled = inputsEnabled, singleLine = true,
+                            shape = OpticalControlShape,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = { startFocus.requestFocus() }))
+                // Keep the return-to-list action near the title, before date fields.
+                ToolOutlinedButton(onClick = { finishEditingInput(); showEditor(false) },
+                    enabled = !state.busy && !draft.unresolved, modifier = Modifier.fillMaxWidth()) {
+                    Text("편집 접기 · 입력 유지")
                 }
+                // Keep the format visible without crowding the floating labels.
+                Note("날짜·시간 형식: yyyy-MM-dd HH:mm")
+                val hasTimeInput = start.isNotBlank() || end.isNotBlank()
+                val startError = if (!draft.unresolved && hasTimeInput && scheduleStart == null)
+                    if (start.isBlank()) "시작 시간을 입력하세요." else "날짜와 시간 형식을 확인하세요."
+                    else null
+                val endError = if (draft.unresolved || !hasTimeInput) null else when {
+                    end.isBlank() -> "종료 시간을 입력하세요."
+                    scheduleEnd == null -> "날짜와 시간 형식을 확인하세요."
+                    scheduleStart != null && !validSchedule -> "종료 시간은 시작 시간보다 뒤여야 합니다."
+                    else -> null
+                }
+                OutlinedTextField(start, { setDraft(drafts.schedule.copy(start = it), 2) },
+                    Modifier.fillMaxWidth().focusRequester(startFocus).bringIntoViewRequester(startField).onFocusChanged {
+                        if (it.isFocused) focusedField = 2 else if (focusedField == 2) focusedField = 0
+                    }, label = { Text("시작") }, singleLine = true, enabled = inputsEnabled,
+                    shape = OpticalControlShape, isError = startError != null,
+                    supportingText = if (startError != null) ({ Text(startError) }) else null,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { endFocus.requestFocus() }))
+                OutlinedTextField(end, { setDraft(drafts.schedule.copy(end = it), 2) },
+                    Modifier.fillMaxWidth().focusRequester(endFocus).bringIntoViewRequester(endField).onFocusChanged {
+                        if (it.isFocused) focusedField = 3 else if (focusedField == 3) focusedField = 0
+                    }, label = { Text("종료") }, singleLine = true, enabled = inputsEnabled,
+                    shape = OpticalControlShape, isError = endError != null,
+                    supportingText = if (endError != null) ({ Text(endError) }) else null,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { finishEditingInput() }))
+                if (!draft.unresolved) Note("저장 후 기기 확인 필요")
                 ToolButton(onClick = { model.attempt { submitDraft() } }, enabled = editReady && title.isNotBlank() && validSchedule, modifier = Modifier.fillMaxWidth()) {
                     Text(if (draft.unresolved) "같은 요청 확인 재시도" else if (editId == null) "안경에 추가" else "일정 저장")
                 }
-                TextButton(onClick = { focusManager.clearFocus(); focusedField = 0; showEditor(false) }, enabled = !state.busy && !draft.unresolved) { Text("편집 접기 · 입력 유지") }
                 if (editId != null || draft.dirty || draft.unresolved) TextButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy) { Text("새 일정으로 전환") }
                 }
             }

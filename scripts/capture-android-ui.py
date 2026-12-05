@@ -770,7 +770,9 @@ def check_prompter(root, size, out, case):
     root = open_tool(root, size, "프롬프터")
     try:
         _, root = seek_label(root, "저장된 원고", size)
-        assert not matching_nodes(root, "본문"), "editor unexpectedly visible in library"
+        # The library search label contains 본문 but is not the body editor.
+        assert not any(n.get("text") == "본문" or n.get("content-desc") == "본문"
+                       for n in matching_nodes(root, "본문")), "editor unexpectedly visible in library"
         root = action(root, "새 원고 작성", size)
         root = type_field(root, size, "원고 제목", "OpticalScript")
         root = type_field(root, size, "본문", "OpticalBody")
