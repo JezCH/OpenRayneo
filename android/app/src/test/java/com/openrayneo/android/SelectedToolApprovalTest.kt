@@ -39,6 +39,8 @@ class SelectedToolApprovalTest {
     @Test fun navigationApprovalFollowsTheAsrVariantAndItsOwnPlace() {
         val cases = listOf(
             "버거킹청라점까지도보로길안해줘" to "버거킹청라점",
+            "버거킹 청라점으로 길을 도보로 안내해줘" to "버거킹 청라점",
+            "강남역까지 길을 걸어서 안내해줘" to "강남역",
             "강남역으로 걸어서 안내해줘" to "강남역",
             "강남역 데려다줘" to "강남역",
             "집까지 가는 길 찾아줘" to "집"

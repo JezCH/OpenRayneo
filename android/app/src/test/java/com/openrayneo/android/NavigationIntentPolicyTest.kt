@@ -139,6 +139,30 @@ class NavigationIntentPolicyTest {
         }
     }
 
+    @Test fun walkingModifierAfterPathObjectUsesTheSameExplicitStartGates() {
+        for ((utterance, place) in listOf(
+            "버거킹 청라점으로 길을 도보로 안내해줘" to "버거킹 청라점",
+            "강남역까지 길을 걸어서 안내해줘" to "강남역",
+            "집으로길을도보로안내해주세요" to "집"
+        )) {
+            val intent = NavigationIntentPolicy.parse(utterance)
+            assertTrue(utterance, intent.startRequest)
+            assertEquals(utterance, place, intent.destination)
+            assertEquals(utterance, NavigationIntentPolicy.Mode.WALK, intent.mode)
+            assertEquals(utterance, place, NativeDirectNavigationPolicy.explicitRequest(utterance)?.destination)
+            assertTrue(utterance, NativeDirectNavigationPolicy.eligible(utterance))
+            assertTrue(utterance, ToolSchemaScope.scopeFor(utterance).contains(ToolSchemaScope.Group.DEVICE))
+            assertTrue(utterance, ToolCatalogIndex.plan(utterance).admitted.contains("native_navigation_start"))
+        }
+        for (utterance in listOf("길을 도보로 안내해줘", "여기로 길을 도보로 안내해줘",
+            "강남역까지 길을 도보로 안내하지 마", "강남역까지 길을 도보로 안내해줘라고 말했어",
+            "서울역에서 강남역까지 길을 도보로 안내해줘",
+            "강남역까지 길을 차로 안내해줘", "네이버로 강남역까지 길을 도보로 안내해줘")) {
+            assertFalse(utterance, start(utterance))
+            assertNull(utterance, NativeDirectNavigationPolicy.explicitRequest(utterance))
+        }
+    }
+
     @Test fun ordinaryConversationDoesNotRecallOrAdmitNavigation() {
         val ordinary = listOf(
             "오늘 날씨 알려줘", "할 일 추가해줘", "이거 안경에 띄워줘", "대본 스크롤 시작해줘",
