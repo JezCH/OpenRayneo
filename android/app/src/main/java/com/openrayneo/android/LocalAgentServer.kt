@@ -245,6 +245,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                            channel: ToolTaskReceipts.Channel = ToolTaskReceipts.Channel.EXTERNAL_AGENT,
                            explicitlyAuthorized: Boolean = false): JSONObject {
         check(ownerAllowed()) { "업무 요청 취소" }
+        // Do not expand the external Agent's existing exact-memory contract.
+        require(name != "memory_reference" || !args.has("matchMode") || channel == ToolTaskReceipts.Channel.SELECTED_MODEL) {
+            "외부 Agent는 기존 정확 검색을 사용하세요"
+        }
         tasks.values.toList().forEach(::expire)
         tasks.entries.removeAll { it.value.state != "running" && SystemClock.elapsedRealtime() - it.value.startedAt > taskMs }
         val approval = SelectedToolApproval.requiresReview(name,

@@ -23,7 +23,8 @@ internal object MemoryReferenceSearch {
         } else null
         return MemoryReferencePolicy.Scope(string(args, "query").orEmpty(), integer(args, "from", 253402300799999L),
             integer(args, "to", 253402300799999L), ids, string(args, "personId"),
-            integer(args, "limit", MemoryReferencePolicy.MAX_RESULTS.toLong())?.toInt() ?: 4)
+            integer(args, "limit", MemoryReferencePolicy.MAX_RESULTS.toLong())?.toInt() ?: 4,
+            string(args, "matchMode") ?: "exact")
     }
     fun search(scope: MemoryReferencePolicy.Scope, records: List<ConversationRecord>): MemoryReferencePolicy.Result {
         val sources = records.asSequence().filter { scope.recordIds == null || it.id in scope.recordIds }

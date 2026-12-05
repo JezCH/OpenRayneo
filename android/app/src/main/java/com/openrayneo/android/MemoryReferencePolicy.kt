@@ -10,9 +10,11 @@ internal object MemoryReferencePolicy {
     const val MAX_RESULTS = 6
     const val MAX_TEXT = 200
     data class Scope(val query: String = "", val from: Long? = null, val to: Long? = null,
-                     val recordIds: Set<String>? = null, val personId: String? = null, val limit: Int = 4) {
+                     val recordIds: Set<String>? = null, val personId: String? = null, val limit: Int = 4,
+                     val matchMode: String = "exact") {
         init {
             require(query.length <= 160 && limit in 1..MAX_RESULTS)
+            require(matchMode in setOf("exact", "related") && (matchMode == "exact" || query.isNotBlank())) { "관련어 검색에는 검색어가 필요합니다" }
             require((from == null) == (to == null) && (from == null || (from >= 0 && to!! > from)))
             require(recordIds == null || (recordIds.size in 1..20 && recordIds.all { it.isNotBlank() && it.length <= 128 }))
             require(personId == null || (personId.isNotBlank() && personId.length <= 128))
@@ -84,17 +86,23 @@ internal object MemoryReferencePolicy {
         return best
     }
 
+    /** Same source boundary for exact and explicitly approved related-word searches. */
+    private fun accepts(scope: Scope, source: Source): Boolean =
+        source.recordId.isNotBlank() && source.segmentId.isNotBlank() && source.text.isNotBlank() &&
+            (scope.recordIds == null || source.recordId in scope.recordIds) &&
+            (scope.from == null || (source.start >= scope.from && source.end <= scope.to!! && source.end > source.start)) &&
+            (scope.personId == null || (source.personId == scope.personId && source.stable && !source.mixed &&
+                source.identityBasis !in setOf("unknown", "mixed", "channel1_default_self")))
+
     fun search(scope: Scope, sources: Sequence<Source>): Result {
+        val eligible = sources.filter { accepts(scope, it) }
+        if (scope.matchMode == "related") return AutomaticMemoryPolicy.related(scope.query, scope.limit, eligible)
         val query = normalize(scope.query)
         val tokens = query.split(Regex("\\s+")).filter { it.isNotBlank() }.distinct()
         val best = PriorityQueue<Hit>(scope.limit, order.reversed())
         var count = 0L
         var omittedEvidence = false
-        for (source in sources) {
-            if (source.recordId.isBlank() || source.segmentId.isBlank() || source.text.isBlank()) continue
-            if (scope.recordIds != null && source.recordId !in scope.recordIds) continue
-            if (scope.from != null && (source.start < scope.from || source.end > scope.to!! || source.end <= source.start)) continue
-            if (scope.personId != null && (source.personId != scope.personId || !source.stable || source.mixed || source.identityBasis in setOf("unknown", "mixed", "channel1_default_self"))) continue
+        for (source in eligible) {
             val score = matchScore(normalize(source.text), query, tokens)
             if (score < 0) continue
             val hit = evidenceExcerpt(source, query, tokens, score)

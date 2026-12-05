@@ -5475,7 +5475,10 @@ internal class BridgeService : Service() {
                     main.post {
                         if (!destroyed && allowed()) completion(result.mapCatching { found ->
                             check(MemoryReferenceSearch.current(found, repository.referenceSnapshot())) { "검색 중 원본 기록이 변경되었습니다. 다시 검색하세요" }
-                            MemoryReferenceSearch.json(found)
+                            MemoryReferenceSearch.json(found).apply {
+                                if (scope.matchMode == "related") put("matchMode", "related")
+                                    .put("matchNotice", "한국어 띄어쓰기·조사 및 일부 검색어가 일치한 관련 후보입니다. 의미가 같다는 보장이 없으므로 실제 원문으로 확인하세요.")
+                            }
                         })
                     }
                 }
