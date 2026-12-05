@@ -35,13 +35,48 @@ internal class GlassesVoiceTransport(
     /** Wake whose final transcript was already sent; later partials would arrive out of order. */
     private var finalSent: String? = null
     private val navigationExit = NativeNavigationExitGate()
+    // The route gate, not the local capture write fence, owns the exit attempt.
     private var navigationExitAllowed: (() -> Boolean)? = null
-    private fun resetNavigationExit() { navigationExit.reset(); navigationExitAllowed = null }
+    private var navigationExitDeadline = 0L
+    private fun resetNavigationExit() {
+        navigationExit.reset(); navigationExitAllowed = null; navigationExitDeadline = 0L
+    }
+    fun cancelNavigationExit() {
+        if (!navigationExit.owns(wakeId)) return
+        diagnostic("navigation handoff: cancelled")
+        if (navigationExit.ticket(wakeId)?.cancelBeforeWrite() == true) resetNavigationExit()
+        else {
+            // The worker already claimed the bytes. Never synthesize an ACK or resend.
+            navigationExitAllowed = null
+        }
+    }
+    fun armNavigationExit(id: String, allowed: () -> Boolean): Boolean {
+        if (!nativeActive || wakeId != id || !allowed()) return false
+        if (navigationExit.owns(id)) return navigationExitAllowed != null
+        resetNavigationExit()
+        val attempt = navigationExit.arm(id)
+        navigationExitAllowed = allowed
+        navigationExitDeadline = android.os.SystemClock.elapsedRealtime() + 12_000L
+        diagnostic("navigation handoff: armed")
+        // Optional answer delivery cannot own the route transition. The same
+        // serial SPP writer orders the fallback behind earlier queued frames.
+        main.postDelayed({ if (navigationExit.current(attempt)) exitForNavigation(id) }, 6_000L)
+        return true
+    }
     private fun exitForNavigation(id: String) {
-        if (!nativeActive || wakeId != id || navigationExitAllowed?.invoke() != true || !navigationExit.take(id)) return
-        // Existing documented ABORT_RECV, corroborated by AIX SDK implementation.
-        // Only the device's type 8 may clear nativeActive.
-        send(0x0d, 7, JSONObject().put("rc", 1))
+        if (!nativeActive || wakeId != id || !navigationExit.owns(id) || navigationExit.sent(id)) return
+        if (navigationExitAllowed?.invoke() != true ||
+            android.os.SystemClock.elapsedRealtime() >= navigationExitDeadline) {
+            diagnostic("navigation handoff: expired or invalid")
+            cancelNavigationExit()
+            return
+        }
+        if (!navigationExit.take(id)) return
+        diagnostic("navigation handoff: exit queued")
+        // Documented ABORT_RECV. Only a real peer type8 clears nativeActive.
+        send(0x0d, 7, JSONObject().put("rc", 1)) { success ->
+            diagnostic("navigation handoff: exit write success=$success")
+        }
     }
     private val client = UUID.randomUUID().toString().replace("-", "")
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -120,12 +155,17 @@ internal class GlassesVoiceTransport(
             3 -> if (source == ConversationSource.NATIVE && !navigationExit.owns(wakeId) &&
                 NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply))
                 message.audio?.let(audio)
-            8 -> { nativeWrites.invalidateSession(); resetNavigationExit(); nativeActive = false; if (source == ConversationSource.NATIVE) endRound(true) }
+            8 -> {
+                if (navigationExit.owns(wakeId)) diagnostic("navigation handoff: peer exit observed")
+                nativeWrites.invalidateSession(); resetNavigationExit(); nativeActive = false
+                if (source == ConversationSource.NATIVE) endRound(true)
+            }
             11 -> {
                 if (navigationExit.sent(wakeId)) return // await real type 8 even if route was canceled
                 if (navigationExit.owns(wakeId) && nativeActive && navigationExitAllowed?.invoke() == true) {
                     val sid = body.optString("sid")
-                    if (sid.isBlank() || sid == lastReply) wakeId?.let(::exitForNavigation)
+                    if (lastReply == wakeId?.replace("-", "")?.lowercase() &&
+                        (sid.isBlank() || sid == lastReply)) wakeId?.let(::exitForNavigation)
                     return
                 }
                 if (navigationExit.owns(wakeId)) resetNavigationExit()
@@ -182,23 +222,21 @@ internal class GlassesVoiceTransport(
     }
     fun reply(text: String, query: String, expectedWake: String,
               navigationHandoff: (() -> Boolean)? = null): Boolean {
-        if (!nativeActive || wakeId != expectedWake || navigationExit.owns(expectedWake) ||
+        if (!nativeActive || wakeId != expectedWake || navigationExit.sent(expectedWake) ||
+            (navigationExit.owns(expectedWake) && navigationHandoff == null) ||
             lastReply == expectedWake.replace("-", "").lowercase()) return false
-        if (navigationHandoff != null) {
-            navigationExit.arm(expectedWake)
-            navigationExitAllowed = navigationHandoff
-        }
-        // Start the optional navigation exit fallback only after the actual
-        // reply writes complete, not while the answer is waiting in the SPP
-        // queue. Type11 can still complete the handoff immediately.
-        val answerWrites = if (navigationHandoff != null) NativeNavigationAnswerWrites() else null
+        if (navigationHandoff != null && !armNavigationExit(expectedWake, navigationHandoff)) return false
+        // Preserve the normal reading window after answer writes; the independent
+        // route fallback covers optional answer delivery that never completes.
+        val exitAttempt = if (navigationHandoff != null) navigationExit.ticket(expectedWake) else null
+        val answerWrites = if (exitAttempt != null) NativeNavigationAnswerWrites() else null
         fun sendReply(type: Int, body: JSONObject) {
             send(0x0d, type, body) { success ->
                 if (answerWrites?.completed(type, success) == true &&
-                    nativeActive && wakeId == expectedWake && navigationExit.owns(expectedWake) &&
+                    nativeActive && wakeId == expectedWake && navigationExit.current(exitAttempt) &&
                     !navigationExit.sent(expectedWake)) {
                     diagnostic("navigation handoff: answer writes completed; exit fallback armed")
-                    main.postDelayed({ exitForNavigation(expectedWake) }, 4_000L)
+                    main.postDelayed({ if (navigationExit.current(exitAttempt)) exitForNavigation(expectedWake) }, 4_000L)
                 }
             }
         }
@@ -222,9 +260,15 @@ internal class GlassesVoiceTransport(
             protocol == 0x0d && type in setOf(162, 168) -> lifeWrites.round()
             else -> null
         }
-        val current = life?.current ?: if (protocol == 0x0d && type in setOf(2, 4, 5, 7, 9, 12, 32))
-            nativeWrites.ticket(content = !control) else { { true } }
-        val beforeWrite = life?.beforeWrite ?: current
+        val routeExit = protocol == 0x0d && type == 7
+        val exitAttempt = if (routeExit) checkNotNull(navigationExit.ticket(wakeId)) else null
+        val current = life?.current ?: if (exitAttempt != null) ({ navigationExit.current(exitAttempt) })
+            else if (protocol == 0x0d && type in setOf(2, 4, 5, 9, 12, 32))
+                nativeWrites.ticket(content = !control) else { { true } }
+        val exitDeadline = navigationExitDeadline
+        val beforeWrite = life?.beforeWrite ?: if (exitAttempt != null) {
+            { exitAttempt.claimWrite(android.os.SystemClock.elapsedRealtime() < exitDeadline) }
+        } else current
         val meta = "0x${protocol.toString(16)} type=$type rc=${body.optInt("rc", -1)}"
         if (control) { trace("음성 이벤트 송신 $meta"); diagnostic("tx $meta") }
         try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, body.toString()), beforeWrite) { result ->
@@ -234,11 +278,16 @@ internal class GlassesVoiceTransport(
             }
             if (control) diagnostic("write $meta success=${result.isSuccess}")
             completed?.invoke(result.isSuccess)
-            result.onFailure { failure("안경 음성 제어 전송 실패: ${it.message}") }
+            result.onFailure {
+                if (exitAttempt?.cancelBeforeWrite() == true) resetNavigationExit()
+                if (!routeExit || it !is RayneoConnection.WriteNotSubmitted)
+                    failure("안경 음성 제어 전송 실패: ${it.message}")
+            }
         } } catch (error: Exception) {
             if (!current()) return
             diagnostic("write $meta failed")
             completed?.invoke(false)
+            if (exitAttempt?.cancelBeforeWrite() == true) resetNavigationExit()
             failure("안경 음성 제어 전송 실패: ${error.message}")
         }
     }
