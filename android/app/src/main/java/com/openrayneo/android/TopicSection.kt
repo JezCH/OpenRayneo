@@ -76,7 +76,7 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
         title = { Text(if (editingId == null) "새 주제" else "주제 이름 변경") },
         text = {
             Column {
-                Note("주제는 기존 기록의 연결 모음입니다. 한 기록을 여러 주제에 넣을 수 있습니다.")
+                UiDetails("주제 사용 방법", "한 기록을 여러 주제에 연결할 수 있습니다.")
                 OutlinedTextField(title, { title = it }, label = { Text("주제 이름") }, singleLine = true)
                 if (state.error.isNotBlank()) Note(state.error)
             }

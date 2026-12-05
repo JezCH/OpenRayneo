@@ -2924,7 +2924,7 @@ internal class BridgeService : Service() {
         if (conversations.state.running) {
             if (conversations.state.source == ConversationSource.ALWAYS_ON) {
                 resumeAlwaysOn = conversations.state.mode.takeUnless { conversations.state.stopping }?.let { BackgroundResume(it, reconnectAllowed) }
-                deferWake(NativeWakeOwnership.DEFAULT_DEFER_LIMIT_MS, wake, "always-on-handoff")
+                deferWake(40_000L, wake, "always-on-handoff")
                 conversations.handoffForWake {
                     if (reconnectCapture.pending) onConversationStopped()
                     else if (resumeAlwaysOn != null && voiceTransport.nativeActive && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
@@ -2963,20 +2963,26 @@ internal class BridgeService : Service() {
     /** A wake that waited past its deadline and never captured is released here, so a
      * missed peer exit cannot hold every other feature. Reuses the one-second tick. */
     private fun pollNativeWakeOwnership() {
+        // A record flush and its wake handoff are bounded by that record's own end:
+        // expiring its wake here would strand the always-on recording it replaced.
+        if (conversations.state.running || conversations.state.stopping) return
         val now = SystemClock.elapsedRealtime()
         val expired = wakeOwnership.expire(now) ?: return
         diagnosticEvent("native-gate", wakeOwnership.line(now))
-        if (voiceTransport.source != null || conversations.state.running) return
+        if (voiceTransport.source != null) return
         if (voiceTransport.wakeId != expired || !voiceTransport.nativeActive) return
         voiceTransport.declineUnownedWake()
         nativeWakeStatus = "안경 호출 만료 · 로컬 점유 해제"; notifyUI()
     }
     /** The record this wake waited for has finished flushing: start its capture now, but
      * only while the peer still holds that exact wake. A wake whose page already ended is
-     * dropped silently instead of capturing into a finished turn. */
+     * dropped silently instead of capturing into a finished turn. Handoffs that own their
+     * own continuation (an always-on handoff, a closing navigation page) are left to it. */
     private fun resumeDeferredWake(): Boolean {
         val now = SystemClock.elapsedRealtime()
         val wake = wakeOwnership.deferred(now) ?: return false
+        val waitingFor = wakeOwnership.deferredReason(now)
+        if (waitingFor == "always-on-handoff" || waitingFor == "navigation-handoff") return false
         val blocked = destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL || !foreground ||
             state.intent != DisplayIntent.Idle || state.session != null || translator.active ||
             mediaCaptionState.busy || prompterReserved || conversations.state.running || conversations.state.stopping ||

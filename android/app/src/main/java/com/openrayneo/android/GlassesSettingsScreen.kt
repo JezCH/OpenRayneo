@@ -47,7 +47,6 @@ internal fun GlassesSettingsScreen(model: AppModel) {
             if (snapshot.loaded) Note("기기 보고값 · " + snapshot.readback.label)
             if (snapshot.loaded && (!connected || snapshot.readback != DeviceReadback.VERIFIED))
                 Note("아래 값은 현재 기기 상태로 확인되지 않았습니다.")
-            Note("항목별로 적용 버튼을 눌러 설정하세요.")
             ToolButton(onClick = { model.attempt { model.service().deviceSettings.refresh() } },
                 enabled = connected && !snapshot.busy, modifier = Modifier.fillMaxWidth()) {
                 Text(if (snapshot.busy) "기기 응답 대기 중…" else "안경 설정 다시 읽기")
@@ -172,7 +171,8 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var enabled by remember(current) { mutableStateOf(current) }
                 SettingsSection("안경 AI 자체 활성화") {
                     SettingsToggle("펌웨어 AI 허용", enabled, editable, reported = current) { enabled = it }
-                    Note("공식 앱 없이 기본 호출을 사용하려면 이 기기 스위치와 음성 깨우기, 앱 자동 응답이 모두 필요합니다. 계정 연결이나 실제 호출 성공을 보장하지 않습니다.")
+                    Note("기본 호출 조건: 펌웨어 AI · 음성 깨우기 · 앱 자동 응답")
+                    Note("계정 연결·실제 호출 성공 미확인")
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.assistantEnabled(enabled) } }, enabled = editable && model.recommendedEditable, modifier = Modifier.fillMaxWidth()) { Text("안경 AI 활성화 적용") }
                 }
             }
@@ -180,7 +180,6 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var enabled by remember(current) { mutableStateOf(current) }
                 SettingsSection("음성 깨우기") {
                     SettingsToggle("안경 어시스턴트 깨우기 허용", enabled, editable, reported = current) { enabled = it }
-                    Note("응답 방식은 '음성 및 프롬프트'에서 설정하세요.")
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.voiceWake(enabled) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("음성 깨우기 적용") }
                 }
             }
@@ -188,7 +187,6 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var enabled by remember(current) { mutableStateOf(current) }
                 SettingsSection("대화 끊기") {
                     SettingsToggle("AI가 말하는 중에 말로 끊기", enabled, editable, reported = current) { enabled = it }
-                    Note("AI 답변 중에도 말로 끊고 다음 질문을 할 수 있습니다.")
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.interrupt(enabled) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("대화 끊기 적용") }
                 }
             }
@@ -196,7 +194,7 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var word by remember(current) { mutableStateOf(current) }
                 SettingsSection("깨우기 명령어") {
                     SettingsChoice("명령어", word, listOf(2 to "Hey RayNeo (영어)", 1 to "샤오레이 샤오레이 (중국어)"), editable, reported = current) { word = it }
-                    Note("안경 펌웨어는 현재 확인된 프로토콜에서 영어·중국어 깨우기만 허용합니다. 한국어 깨우기 값은 확인되지 않았습니다. 영어로 깨우거나 다이얼의 어시스턴트 동작을 사용한 뒤 한국어로 질문할 수 있습니다. 실제 한국어 수신에는 안경 ASR 준비가 필요합니다.")
+                    UiDetails("깨우기 언어 상세", "안경 펌웨어는 현재 확인된 프로토콜에서 영어·중국어 깨우기만 허용합니다. 한국어 깨우기 값은 확인되지 않았습니다. 영어로 깨우거나 다이얼의 어시스턴트 동작을 사용한 뒤 한국어로 질문할 수 있습니다. 실제 한국어 수신에는 안경 ASR 준비가 필요합니다.")
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeWord(word) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("깨우기 명령어 적용") }
                 }
             }

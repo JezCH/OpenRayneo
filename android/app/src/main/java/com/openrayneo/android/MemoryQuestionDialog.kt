@@ -101,7 +101,7 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("관련 기록 검색") }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                if (current != null && hits.isEmpty()) Note("일치하는 전사 기록이 없습니다. 검색어를 바꿔 보거나 기억 없이 질문할 수 있습니다.")
+                if (current != null && hits.isEmpty()) Note("일치하는 전사 없음")
                 if (hits.isNotEmpty()) Text("검색 후보 ${hits.size}개 · 선택 ${selected.size}개", style = MaterialTheme.typography.titleSmall)
                 hits.forEachIndexed { index, hit ->
                     OpticalCheckRow(checked = index in selected, enabled = !busy, onCheckedChange = { checked ->

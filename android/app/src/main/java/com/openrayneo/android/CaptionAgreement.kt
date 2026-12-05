@@ -93,6 +93,53 @@ internal class MediaCaptionBoundary(private val maxSamples: Int = 8000) {
         CaptionText.stripRepeatedPrefix(previous, current).ifBlank { current }
 }
 
+/** Conservative Korean partial rewriting, inspired by Google arXiv:2312.09463.
+ * Caller must provide a same-segment, whole-prefix acoustic result, not a tail
+ * window or final from another utterance. Ambiguous alignment returns raw fast text.
+ * Character spans retain original fast suffix, including spaces and punctuation. */
+internal object KoreanPartialRewrite {
+    private const val MAX_CHARS = 160
+    private fun normalized(s: String): String = s.filter { it.isLetterOrDigit() }.lowercase()
+
+    fun merge(fast: String, precise: String): String {
+        val correction = precise.trim()
+        val x = normalized(correction)
+        val y = normalized(fast)
+        if (x.length !in 4..MAX_CHARS || y.length !in 4..MAX_CHARS) return fast
+        // The independent recognizer may still be behind. Require a distinctive
+        // right-hand anchor and a unique minimum edit-distance prefix.
+        var previous = IntArray(y.length + 1) { it }
+        var current = IntArray(y.length + 1)
+        for (i in x.indices) {
+            current[0] = i + 1
+            for (j in y.indices) {
+                current[j + 1] = minOf(previous[j + 1] + 1, current[j] + 1,
+                    previous[j] + if (x[i] == y[j]) 0 else 1)
+            }
+            val swap = previous; previous = current; current = swap
+        }
+        val cost = previous.minOrNull() ?: return fast
+        if (cost > minOf(8, x.length / 4)) return fast
+        val ends = previous.indices.filter { previous[it] == cost }
+        if (ends.size != 1) return fast
+        val cut = ends.single()
+        if (cut < 3 || y.substring(cut - 3, cut) != x.takeLast(3)) return fast
+        // No guessed character count: map normalized prefix back to raw span.
+        // Reject exotic case-fold expansion rather than cut at the wrong offset.
+        var count = 0
+        var end = 0
+        while (end < fast.length && count < cut) {
+            if (fast[end].isLetterOrDigit()) count++
+            end++
+        }
+        if (count != cut || normalized(fast.substring(0, end)).length != cut) return fast
+        var suffix = fast.substring(end)
+        if (suffix.isNotEmpty() && correction.last() == suffix.first() && !suffix.first().isLetterOrDigit())
+            suffix = suffix.substring(1)
+        return correction + suffix
+    }
+}
+
 internal class CaptionInterimGate {
     private var last: Pair<String, String>? = null
     private var repeated = false

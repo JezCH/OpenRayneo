@@ -136,6 +136,12 @@ internal class NativeWakeOwnership(
         return id
     }
 
+    /** Why that wake is waiting, so the flow that owns the blocker can be the one to resume it. */
+    @Synchronized fun deferredReason(now: Long): String? {
+        if (phase != Phase.DEFERRED || now > deadline) return null
+        return reason
+    }
+
     /** Still a wake this app may start capture for. */
     @Synchronized fun open(wake: String?, now: Long): Boolean {
         if (wake == null || wake != id) return false

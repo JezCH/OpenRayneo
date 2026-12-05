@@ -206,7 +206,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     enterRecording(ConversationMode.DAILY, hint = true)
                 }
             }, fourth = { tileModifier ->
-                OpticalLaunchTile("한국어 호출", "말로 AI 호출", OpticalCommand.WAKE, tileModifier, banked = true) { open("korean-wake") }
+                OpticalLaunchTile("한국어 호출", "", OpticalCommand.WAKE, tileModifier, banked = true) { open("korean-wake") }
             })
         }
         item(key = "caption-launch-heading") {
@@ -216,18 +216,18 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             OpticalCommandBank(first = { tileModifier ->
                 OpticalLaunchTile("영상 자막", "유튜브·휴대폰 재생음", OpticalCommand.VIDEO, tileModifier, banked = true) { open("caption-media-start") }
             }, second = { tileModifier ->
-                OpticalLaunchTile("한영 통역", "양방향 통역", OpticalCommand.INTERPRET, tileModifier, banked = true) { open("caption-bilingual-start") }
+                OpticalLaunchTile("한영 통역", "", OpticalCommand.INTERPRET, tileModifier, banked = true) { open("caption-bilingual-start") }
             }, third = { tileModifier ->
                 OpticalLaunchTile("주변 대화 자막", "자동 한국어 자막", OpticalCommand.AMBIENT, tileModifier, banked = true) { open("caption-ambient-start") }
             }, fourth = { tileModifier ->
-                OpticalLaunchTile("자막 설정·진단", "입력 선택 · 실행 상태", OpticalCommand.TUNE, tileModifier, banked = true) { open("captions") }
+                OpticalLaunchTile("자막 설정·진단", "", OpticalCommand.TUNE, tileModifier, banked = true) { open("captions") }
             })
         }
         item(key = "caption-launch-note") {
-            Note("자막 입력은 한 번에 하나만 사용할 수 있습니다.")
+            if (s.realtimeCaptionActive) Note("다른 자막을 시작하려면 현재 자막을 중지하세요.")
         }
         item(key = "navigation-launch") {
-            OpticalLaunchTile("길 안내", "도보 경로", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
+            OpticalLaunchTile("길 안내", "", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
         }
         item(key = "speech-status") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
@@ -259,7 +259,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     Icon(Icons.Outlined.Visibility, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
                     Column(Modifier.weight(1f)) {
                         Text(model.deviceName, style = MaterialTheme.typography.titleMedium)
-                        Note(if (linked) "BLE·SPP 연결 · " + s.deviceSettings.readback.label else s.glasses.link.detail)
+                        Note(if (linked) "통신 연결 · " + s.deviceSettings.readback.label else s.glasses.link.detail)
                         if (!linked) s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
                         if (linked && s.deviceSettings.loaded && s.deviceSettings.readback == DeviceReadback.VERIFIED) s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 }?.let { Note("배터리 $it%") }
                     }
@@ -268,7 +268,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 if (s.glasses.link.reconnectWaiting) TextButton(onClick = { model.attempt { model.service().disconnect() } }, enabled = s.available) { Text("자동 재연결 중지") }
             }
         }
-        item { FeatureLink("모든 도구", "대화 자막 · 프롬프터 · 길 안내 · 일정", Icons.Outlined.Dashboard) { navigate(3) } }
+        item { FeatureLink("모든 도구", "자막 · 프롬프터 · 길 안내 · 일정", Icons.Outlined.Dashboard) { navigate(3) } }
         item { SectionLabel("관리") }
         item { FeatureLink("자동 기능 관리", if (model.recommendedPending) "호출·힌트·기억·알림 설정 확인" else "호출·힌트·기억·알림의 실행 상태", Icons.Outlined.Tune) { open("feature-controls") } }
         if (AppUpdate.supported && model.updateCheck.candidate != null && model.updateCheck.error.isBlank()) {
@@ -328,10 +328,11 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
 
 private data class ToolDestination(
     val title: String,
-    val subtitle: String,
+    val searchKeywords: String,
     val icon: ImageVector,
     val status: String? = null,
     val symbol: OpticalCommand? = null,
+    val capabilities: String = "",
     val open: () -> Unit,
 )
 
@@ -368,7 +369,7 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(destination.title, style = MaterialTheme.typography.titleMedium)
-                        Note(destination.subtitle)
+                        if (destination.capabilities.isNotBlank()) Text(destination.capabilities, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary) }
                     }
                     if (!enlarged) Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
@@ -388,7 +389,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     val groups = listOf(
         "자막" to listOf(
-            ToolDestination("실시간 자막", "안경 마이크 · YouTube · 미디어 · 원문 · 번역 · 통역", Icons.Outlined.GraphicEq, symbol = OpticalCommand.CAPTION,
+            ToolDestination("실시간 자막", "안경 마이크 · YouTube · 미디어 · 원문 · 번역 · 통역", Icons.Outlined.GraphicEq, symbol = OpticalCommand.CAPTION, capabilities = "주변 대화 · 영상 · 번역 · 통역",
                 status = when {
                     !visible -> null
                     s.realtimeCaptionActive -> s.realtimeCaptionLabel
@@ -404,11 +405,11 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                     s.nativeWakeAvailable -> "기본 호출 처리 중"
                     else -> null
                 }) { open("korean-wake") },
-                ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus, symbol = OpticalCommand.RECORD) { navigate(2) },
+                ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus, symbol = OpticalCommand.RECORD, capabilities = "전사 · 요약 · 기억") { navigate(2) },
             ),
         "생활 및 업무" to listOf(
-                ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
-                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · GPX · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
+                ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, capabilities = "원고 · 음성 따라 읽기", status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
+                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, capabilities = "네이버지도 · 카카오 · TMAP · GPX · BRouter", status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
                 ToolDestination("할 일 · 일정 · 날씨", "할 일 목록 · 일정 확인 · 날씨 관리", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
                 ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
             ),
@@ -418,7 +419,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     )
     val matches = groups.mapNotNull { (group, destinations) ->
         val results = destinations.filter { destination ->
-            val searchable = "$group ${destination.title} ${destination.subtitle}"
+            val searchable = "$group ${destination.title} ${destination.searchKeywords} ${destination.capabilities}"
             terms.all { searchable.contains(it, ignoreCase = true) }
         }
         if (results.isEmpty()) null else group to results
@@ -440,10 +441,9 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
             item(key = group) { ToolDestinationGroup(group, destinations) }
         }
         if (matches.isEmpty()) item {
-            Note("일치하는 도구가 없습니다. 검색어를 바꾸거나 전체 도구를 확인하세요.")
+            Note("검색 결과 없음")
             ToolOutlinedButton(onClick = { query = "" }, modifier = Modifier.fillMaxWidth()) { Text("전체 도구 보기") }
         }
-        item { Note("안경 화면과 마이크를 공유하는 기능은 동시에 사용하지 못할 수 있습니다. 실행 중인 기능은 홈에서 중지하세요.") }
     }
 }
 
@@ -489,7 +489,7 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                                 color = if (connection.phase == SystemStatusPolicy.Phase.ERROR) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(battery?.let { "${it}%" } ?: "배터리 미확인", style = if (battery != null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleSmall)
-                            if (battery != null) Note("기기가 보고한 배터리")
+                            if (battery != null) Text("기기 보고값", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (showArt)
                             GlassesArtwork(Modifier.width(128.dp).height(78.dp), MaterialTheme.colorScheme.primary)
@@ -523,15 +523,15 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
         }
         item {
             ToolDestinationGroup("안경 사용 및 설정", listOf(
-                ToolDestination("안경 설정", "밝기 · 배터리 · 화면 위치 · 제스처 · 언어", Icons.Outlined.Settings) { open("device-settings") },
-                ToolDestination("휴대폰 알림", "앱별 전달 · 본문 표시", Icons.Outlined.NotificationsNone) { open("phone-notifications") },
-                ToolDestination("홈 화면 및 위젯", "레이아웃 · 콘텐츠", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content") },
+                ToolDestination("안경 설정", "밝기 · 배터리 · 화면 위치 · 제스처 · 언어", Icons.Outlined.Settings, capabilities = "밝기 · 화면 · 제스처 · 언어") { open("device-settings") },
+                ToolDestination("휴대폰 알림", "앱별 전달 · 본문 표시", Icons.Outlined.NotificationsNone, capabilities = "앱별 전달 · 본문") { open("phone-notifications") },
+                ToolDestination("홈 화면 및 위젯", "레이아웃 · 콘텐츠", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS, capabilities = "레이아웃 · 콘텐츠") { open("content") },
                 ToolDestination("화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility, symbol = OpticalCommand.DISPLAY) { open("display-controls") },
             ))
         }
         item {
             ToolDestinationGroup("고급 및 문제 해결", listOf(
-                ToolDestination("연결 문제 해결", "테스트 알림 · 연결 로그", Icons.Outlined.Tune) { open("diagnostics") },
+                ToolDestination("연결 문제 해결", "테스트 알림 · 연결 로그", Icons.Outlined.Tune, capabilities = "테스트 알림 · 연결 로그") { open("diagnostics") },
                 ToolDestination("한글 표시 검사", "내장 폰트 · 글리프 확인", Icons.Outlined.Visibility) { open("korean-glyphs") },
             ))
         }

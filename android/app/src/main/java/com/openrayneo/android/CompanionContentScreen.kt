@@ -213,7 +213,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 if (!todoEditor && !draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
                     Text("편집 중인 할 일로 이동")
                 }
-                if (state.todos.isEmpty()) Note("할 일이 없습니다. 동기화하거나 추가하세요.")
+                if (state.todos.isEmpty()) Note("할 일 없음")
                 val completedCount = state.todos.count { it.optInt("status") == 1 && it.optString("syncState") != "outcome_unknown" }
                 if (completedCount > 0) FilterChip(showCompleted, { showCompleted = !showCompleted }, label = { Text("완료 항목 ${completedCount}개 포함") })
                 val visibleTodos = state.todos.filter { showCompleted || it.optInt("status") != 1 || it.optString("syncState") == "outcome_unknown" }
@@ -246,7 +246,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                             Modifier.fillMaxWidth().bringIntoViewRequester(editor).onFocusChanged {
                                 if (it.isFocused) focusedField = 1 else if (focusedField == 1) focusedField = 0
                             }, label = { Text("할 일 제목") }, enabled = inputsEnabled, singleLine = true)
-                        if (!draft.unresolved) Note("저장 후 안경의 변경 내용을 확인하세요.")
+                        if (!draft.unresolved) Note("저장 후 기기 확인 필요")
                 ToolButton(onClick = { model.attempt { submitDraft() } }, enabled = editReady && title.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
                     Text(if (draft.unresolved) "같은 요청 확인 재시도" else if (editId == null) "안경에 추가" else "할 일 저장")
                 }
@@ -260,7 +260,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 if (!scheduleEditor && !draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
                     Text("편집 중인 일정으로 이동")
                 }
-                if (state.schedules.isEmpty()) Note("일정이 없습니다. 동기화하거나 추가하세요.")
+                if (state.schedules.isEmpty()) Note("일정 없음")
                 state.schedules.forEach { row ->
                     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(row.optString("title"), style = MaterialTheme.typography.titleMedium)
@@ -294,7 +294,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                     Modifier.fillMaxWidth().bringIntoViewRequester(endField).onFocusChanged {
                         if (it.isFocused) focusedField = 3 else if (focusedField == 3) focusedField = 0
                     }, label = { Text("종료: yyyy-MM-dd HH:mm") }, singleLine = true, enabled = inputsEnabled, isError = end.isNotBlank() && (scheduleEnd == null || scheduleStart != null && !validSchedule))
-                if (!draft.unresolved) Note("저장 후 안경의 변경 내용을 확인하세요.")
+                if (!draft.unresolved) Note("저장 후 기기 확인 필요")
                 if (start.isNotBlank() || end.isNotBlank()) {
                     if (scheduleStart == null || scheduleEnd == null) Note("날짜와 시간을 yyyy-MM-dd HH:mm 형식으로 정확히 입력하세요.")
                     else if (!validSchedule) Note("종료 시간은 시작 시간보다 뒤여야 합니다.")
@@ -396,7 +396,7 @@ private fun DashboardLayoutEditor(model: AppModel) {
             TextButton(onClick = { widgets = widgets + id }, enabled = widgets.size < 5) { Text("추가: ${names[id]}") }
         }
     }
-    Note("날씨는 휴대폰 현재 위치로 채웁니다. 세계 시계는 휴대폰의 현재 시간대를 사용합니다. 기존 주식·메일 위젯은 유지되며 데이터 소스는 원래 설정을 따릅니다.")
+    UiDetails("위젯 데이터 상세", "날씨는 휴대폰 현재 위치로 채웁니다. 세계 시계는 휴대폰의 현재 시간대를 사용합니다. 기존 주식·메일 위젯은 유지되며 데이터 소스는 원래 설정을 따릅니다.")
     ToolButton(onClick = { model.attempt {
         val content = model.service().content
         val addedWeather = 1 in widgets && 1 !in config.optJSONArray("widgets").ints()

@@ -618,7 +618,7 @@ private fun NavigationScreen(
                 ) {
                     GridPreview(frame, "내비게이션 레이아웃 전송 대기")
                 }
-                Note("네이버지도 방향·거리 안내 (지도 없음)")
+                Note("방향·거리 · 지도 없음")
             }
             if (nav.enabled) {
                 SectionLabel("안경 화면")
@@ -630,7 +630,8 @@ private fun NavigationScreen(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 if (nav.enabled) {
-                    Note("하단 중지 버튼은 안경 안내만 종료하며 네이버지도의 길 안내는 계속됩니다. 기본 호출 후 '안경 알림 안내 종료해 줘'라고 요청할 수 있습니다. 음성 전환은 안경 펌웨어에서 실제 검증이 필요합니다.")
+                    Note("중지: 안경 안내만 종료")
+                    UiDetails("음성 종료 명령", "기본 호출 후 '안경 알림 안내 종료해 줘'라고 요청할 수 있습니다. 실제 펌웨어 동작은 미검증입니다.")
                 }
                 Note(s.notificationReadStatus)
                 if (model.notificationAllowed && (!s.notificationConnected || s.notificationReadPhase == NotificationReadPhase.FAILED)) {
@@ -663,7 +664,7 @@ private fun NavigationScreen(
                     }
                 else if (!nav.enabled && !s.navigationSwitchPending)
                     Column {
-                        Note("네이버지도에서 도보 또는 내비게이션 안내를 시작한 뒤 돌아오세요.")
+                        Note("네이버지도 안내 시작 필요")
                         if (NavigationFeed.PACKAGE !in model.installedMaps) Note("네이버지도 앱 설치가 필요합니다.")
                         else ToolButton(onClick = actions.openNaverMap, modifier = Modifier.fillMaxWidth()) { Text("네이버지도 열기") }
                         if (candidates.isNotEmpty() && s.notificationConnected) {
@@ -733,7 +734,7 @@ private fun NavigationScreen(
             Text(if (setupExpanded) "길 안내 설정 접기" else "길 안내 설정 · 집/회사·경로 공급자")
         }
         val showSetup = setupExpanded || s.nativePresetPending
-        if (showSetup) Note("편집값은 이 화면에서만 유지됩니다. 화면을 나가기 전에 저장하세요.")
+        if (showSetup) Note("변경 후 저장 필요")
         NativeNavigationPresetSettings(model, visible = showSetup)
         OfflineNativeRoutingSettings(model, actions, visible = showSetup)
         NaverPlaceLookupSettings(model, visible = showSetup)
@@ -742,13 +743,13 @@ private fun NavigationScreen(
                 Text("안경으로 지도 자동 실행 (선택)", style = MaterialTheme.typography.titleMedium)
                 val address = runCatching { model.service().authenticatedNavigationDevice }.getOrNull()
                 val associated = NaverCompanionAccess.allowed(model.getApplication(), address)
-                Note(if (associated) "현재 연결된 안경의 시스템 부속 기기 등록 확인됨" else "현재 안경의 자동 실행 등록 없음")
-                Note("한 번 시스템 등록을 승인하면 안경의 명시적 길찾기 요청으로 네이버지도 백그라운드 실행을 시도합니다. 잠금 화면을 해제하거나 우회하지 않습니다. 등록은 기존 블루투스 연결과 별개입니다.")
+                Note(if (associated) "자동 실행 등록됨" else "자동 실행 미등록")
+                UiDetails("자동 실행 상세", "한 번 시스템 등록을 승인하면 안경의 명시적 길찾기 요청으로 네이버지도 백그라운드 실행을 시도합니다. 잠금 화면을 해제하거나 우회하지 않습니다. 등록은 기존 블루투스 연결과 별개입니다.")
                 ToolButton(onClick = actions.registerNaverCompanion, enabled = address != null && !associated,
                     modifier = Modifier.fillMaxWidth()) { Text("현재 안경 시스템 등록 및 사용") }
                 ToolOutlinedButton(onClick = actions.revokeNaverCompanion,
                     modifier = Modifier.fillMaxWidth()) { Text("자동 실행 사용 중지 및 등록 해제") }
-                Note("실제 안내는 네이버지도에서 확인된 신규 알림만 안경에 표시합니다. 실행이 제한된 경우 휴대폰 알림을 사용합니다.")
+                Note("신규 안내 알림만 표시 · 자동 실행 제한 시 휴대폰 알림")
             }
         }
         ToolOutlinedButton(onClick = { diagnosticsExpanded = !diagnosticsExpanded },
@@ -822,7 +823,7 @@ private fun NativeNavigationStartTest(model: AppModel) {
     var consentEpoch by remember { mutableStateOf<String?>(null) }
     ContentCard {
         Text("순정 내비 상태 · 시작 시험", style = MaterialTheme.typography.titleMedium)
-        Note("시작 시험 버튼은 정지 상태에서 연결만 확인합니다. 실제 경로 내비와 구분됩니다.")
+        Note("정지 상태 전용 · 실제 경로 안내 아님")
         Note(s.nativeStartTestStatus.ifBlank { "안경 연결 및 순정 PNG 프로파일 회신 필요" })
         ToolOutlinedButton(onClick = { consentEpoch = s.nativePresetConsentEpoch },
             enabled = s.nativeStartTestCanRun && !s.nativeStartTestPending,
@@ -832,7 +833,7 @@ private fun NativeNavigationStartTest(model: AppModel) {
             ToolOutlinedButton(onClick = { model.attempt { model.service().cancelNativeStartTest() } },
                 modifier = Modifier.fillMaxWidth()) { Text("순정 내비/시험 종료") }
         }
-        Note("시작 시험만 자동 종료합니다. 실제 경로 내비의 상태는 위의 회신·전송 정보로 확인하세요.")
+        Note("시작 시험만 자동 종료")
     }
     consentEpoch?.let { epoch -> AlertDialog(
         onDismissRequest = { consentEpoch = null },
@@ -873,7 +874,7 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
             Text(if (providerExpanded) "카카오 API 설정 접기" else "카카오 API 설정")
         }
         if (providerExpanded || model.kakaoProviderCheckBusy || (saved != null && !unchanged)) {
-        Note("TMAP 선택을 해제한 상태에서 카카오를 선택하면 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
+        UiDetails("공급자 우선순위", "TMAP 선택을 해제한 상태에서 카카오를 선택하면 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("카카오맵 선택", modifier = Modifier.weight(1f))
             Switch(enabled, { enabled = it }, enabled = saved != null && idle)
@@ -895,12 +896,6 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
         } }, enabled = saved != null && idle && (!enabled || key.isNotBlank()),
             modifier = Modifier.fillMaxWidth()) { Text("선택 및 API 키 저장") }
         }
-        Note("안경이나 GPS 없이 카카오 공식 예제 좌표로 실제 도보 API 1회 호출 및 PNG 생성을 확인합니다. API 쿼터가 소모됩니다.")
-        ToolOutlinedButton(onClick = model::checkKakaoProvider,
-            enabled = unchanged && saved?.configured == true && !model.kakaoProviderCheckBusy && !s.nativeStartTestPending,
-            modifier = Modifier.fillMaxWidth()) { Text("카카오 API 독립 검증") }
-        if (model.kakaoProviderCheckBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        Note(model.kakaoProviderCheckStatus)
         TextButton(onClick = actions.locationPermission) { Text("정확한 위치 권한 허용") }
         OutlinedTextField(destination, { destination = it }, label = { Text("목적지 이름 또는 위도, 경도") },
             singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = idle)
@@ -925,6 +920,21 @@ private fun KakaoNativeRoutingSettings(model: AppModel, actions: UiActions) {
         }
         if (s.nativeStartTestPending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelNativeStartTest() } }) { Text("순정 내비 종료·취소") }
         Note(s.nativeStartTestStatus.ifBlank { "연결 및 경로 준비 대기" })
+        var verificationExpanded by rememberSaveable { mutableStateOf(false) }
+        TextButton(onClick = { verificationExpanded = !verificationExpanded }) {
+            Text(if (verificationExpanded) "카카오 API 검증 접기" else "카카오 API 검증")
+        }
+        if (verificationExpanded || model.kakaoProviderCheckBusy) {
+            Note("도보 요청 1회 · API 쿼터 소모")
+            UiDetails("검증 범위", "안경이나 GPS 없이 카카오 공식 예제 좌표로 실제 도보 API 1회 호출 및 PNG 생성을 확인합니다. API 쿼터가 소모됩니다.")
+            ToolOutlinedButton(onClick = model::checkKakaoProvider,
+                enabled = unchanged && saved?.configured == true && !model.kakaoProviderCheckBusy && !s.nativeStartTestPending,
+                modifier = Modifier.fillMaxWidth()) { Text("카카오 API 독립 검증") }
+            if (model.kakaoProviderCheckBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Note(model.kakaoProviderCheckStatus)
+        } else if (!model.kakaoProviderCheckStatus.startsWith("카카오 API 독립 검증 미실행")) {
+            Note(model.kakaoProviderCheckStatus)
+        }
     }
 }
 
@@ -956,7 +966,7 @@ private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
             Text(if (providerExpanded) "TMAP API 설정 접기" else "TMAP API 설정")
         }
         if (providerExpanded || model.tmapProviderCheckBusy || (saved != null && !unchanged)) {
-        Note("TMAP을 선택하면 기존 카카오/BRouter 설정을 유지하면서 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
+        UiDetails("공급자 우선순위", "TMAP을 선택하면 기존 카카오/BRouter 설정을 유지하면서 일반 순정 도보 및 집·회사 요청에 우선 사용합니다. 명시한 네이버 요청은 바꾸지 않으며 실패 시 다른 공급자로 자동 전환하지 않습니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("TMAP 선택", modifier = Modifier.weight(1f))
             Switch(enabled, { enabled = it }, enabled = saved != null && configIdle)
@@ -978,16 +988,10 @@ private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
         } }, enabled = saved != null && configIdle && (!enabled || key.isNotBlank()),
             modifier = Modifier.fillMaxWidth()) { Text("선택 및 API 키 저장") }
         }
-        Note("안경이나 GPS 없이 공개 장소 검색 1회, 공식 예제 도보 경로 1회 및 PNG 생성을 각각 확인합니다. API 쿼터가 소모됩니다.")
-        ToolOutlinedButton(onClick = model::checkTmapProvider,
-            enabled = unchanged && saved?.key?.let(TmapWalkingRoute::validKey) == true && !model.tmapProviderCheckBusy && !s.nativeStartTestPending,
-            modifier = Modifier.fillMaxWidth()) { Text("TMAP API 독립 검증") }
-        if (model.tmapProviderCheckBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        Note(model.tmapProviderCheckStatus)
         TextButton(onClick = actions.locationPermission) { Text("정확한 위치 권한 허용") }
         OutlinedTextField(destination, { destination = it }, label = { Text("목적지 이름 또는 위도, 경도") },
             singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = idle)
-        Note("경로 요청 시 현재 위치와 목적지를 TMAP에 전송합니다. 검색 결과는 직접 선택하며 경로는 1시간 이내 사용합니다.")
+        Note("현재 위치·목적지 TMAP 전송 · 경로 사용 1시간 이내")
         ToolButton(onClick = { model.attempt { model.service().startTmapNativeNavigation(destination) } },
             enabled = idle && unchanged && saved?.configured == true && destination.isNotBlank(),
             modifier = Modifier.fillMaxWidth()) { Text("TMAP 도보 안내 시작") }
@@ -1008,6 +1012,21 @@ private fun TmapNativeRoutingSettings(model: AppModel, actions: UiActions) {
         }
         if (s.nativeStartTestPending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelNativeStartTest() } }) { Text("순정 내비 종료·취소") }
         Note(s.nativeStartTestStatus.ifBlank { "연결 및 경로 준비 대기" })
+        var verificationExpanded by rememberSaveable { mutableStateOf(false) }
+        TextButton(onClick = { verificationExpanded = !verificationExpanded }) {
+            Text(if (verificationExpanded) "TMAP API 검증 접기" else "TMAP API 검증")
+        }
+        if (verificationExpanded || model.tmapProviderCheckBusy) {
+            Note("장소 검색·도보 요청 각 1회 · API 쿼터 소모")
+            UiDetails("검증 범위", "안경이나 GPS 없이 공개 장소 검색 1회, 공식 예제 도보 경로 1회 및 PNG 생성을 각각 확인합니다. API 쿼터가 소모됩니다.")
+            ToolOutlinedButton(onClick = model::checkTmapProvider,
+                enabled = unchanged && saved?.key?.let(TmapWalkingRoute::validKey) == true && !model.tmapProviderCheckBusy && !s.nativeStartTestPending,
+                modifier = Modifier.fillMaxWidth()) { Text("TMAP API 독립 검증") }
+            if (model.tmapProviderCheckBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Note(model.tmapProviderCheckStatus)
+        } else if (!model.tmapProviderCheckStatus.startsWith("TMAP API 독립 검증 미실행")) {
+            Note(model.tmapProviderCheckStatus)
+        }
     }
 }
 

@@ -98,10 +98,10 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 Text(label)
             }
         }
-        Note("기본은 한국어입니다. 일반 AI 답변과 한국어 호출 질문, PC 작업 응답에 적용할 언어를 선택합니다. 사용자가 명시한 번역·다른 언어 요청은 우선합니다. 기록 원문 및 별도 요약 설정은 변경하지 않습니다.")
+        UiDetails("답변 언어 적용 범위", "기본은 한국어입니다. 일반 AI 답변과 한국어 호출 질문, PC 작업 응답에 적용할 언어를 선택합니다. 사용자가 명시한 번역·다른 언어 요청은 우선합니다. 기록 원문 및 별도 요약 설정은 변경하지 않습니다.")
         TextButton(onClick = { drafts["answerLanguage"] = KoreanLanguage.DEFAULT_LOCALE; drafts["phoneSpeechLanguage"] = KoreanLanguage.DEFAULT_LOCALE }) { Text("기본 한국어로 복원") }
         SectionLabel("한국어 음성 재생")
-        Note("AI 화면에서 직접 재생할 때만 사용합니다. 기본은 무음 HUD이며 한국어 오프라인 음성이 필요합니다.")
+        Note("기본: 무음 HUD · 직접 재생 시 적용")
         val output = drafts["ttsOutput"].orEmpty().let { if (it == "media") "media" else "headphones" }
         Text("음성 재생 출력 경로")
         listOf("headphones" to "이어폰 경로 확인 후 재생 (기본)", "media" to "휴대폰 미디어 출력 허용").forEach { (code, label) ->
@@ -113,7 +113,8 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 Text(label, modifier = Modifier.weight(1f))
             }
         }
-        Note("이어폰 기본 모드는 미디어 경로를 확인하고 변경 시 재생을 중지합니다. Bluetooth 스피커도 이어폰과 같은 A2DP 유형일 수 있고 경로 전환 순간의 소리를 완전히 차단한다고 보장할 수 없습니다. 무음이 필수인 장소에서는 HUD만 사용하세요.")
+        Note("완전한 무음이 필요하면 HUD만 사용하세요.")
+        UiDetails("출력 경로 제한", "이어폰 기본 모드는 미디어 경로를 확인하고 변경 시 재생을 중지합니다. Bluetooth 스피커도 이어폰과 같은 A2DP 유형일 수 있고 경로 전환 순간의 소리를 완전히 차단한다고 보장할 수 없습니다.")
         val rate = drafts["ttsRate"]?.toFloatOrNull()?.takeIf { it.isFinite() && it in 0.75f..1.5f } ?: 1f
         val pitch = drafts["ttsPitch"]?.toFloatOrNull()?.takeIf { it.isFinite() && it in 0.75f..1.25f } ?: 1f
         Text("말하기 속도 · " + String.format(java.util.Locale.KOREA, "%.2f배", rate))
@@ -121,7 +122,6 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         Text("목소리 높이 · " + String.format(java.util.Locale.KOREA, "%.2f배", pitch))
         Slider(value = pitch, onValueChange = { drafts["ttsPitch"] = it.toString() }, valueRange = 0.75f..1.25f, steps = 9)
         TextButton(onClick = { drafts["ttsRate"] = "1.0"; drafts["ttsPitch"] = "1.0"; drafts["ttsOutput"] = "headphones" }) { Text("음성 기본값 복원") }
-        Note("다음 재생부터 적용됩니다. 휴대폰의 미디어 연결을 따릅니다.")
         }
         if (category == 0) {
         SectionLabel("안경 음성 인식 모델")
@@ -131,7 +131,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(engine == key, { drafts["asrEngine"] = key }); Text(label) }
             }
         }
-        Note("기본은 기기 내장 한국어 Zipformer입니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice는 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
+        UiDetails("모델 선택 도움말", "기본은 기기 내장 한국어 Zipformer입니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice는 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
         SpeechEnginePolicy.replaced(drafts["asrEngine"].orEmpty())?.let {
             Note("저장된 음성 엔진 '$it'은(는) 더 이상 실행되지 않습니다. 중국 클라우드로 음성을 보내던 경로를 없앴기 때문에 기기 내장 한국어 엔진으로 바뀝니다. 저장을 누르면 설정도 정리됩니다.")
         }
@@ -179,10 +179,10 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(keepLoaded, { drafts["asrKeepLoaded"] = it.toString() }); Text("기기 내장 ASR 모델을 항상 메모리에 유지")
         }
-        Note("켜면 고른 기기 내장 모델을 미리 올려 두어 깨울 때 불러오기 지연(Nemotron은 수 초)이 없습니다. 휴대폰 메모리를 계속 차지합니다(Nemotron 약 700MB, SenseVoice 약 250MB). 끄면 1분 동안 쓰지 않을 때 내립니다.")
+        UiDetails("메모리 사용량", "켜면 고른 기기 내장 모델을 미리 올려 두어 깨울 때 불러오기 지연(Nemotron은 수 초)이 없습니다. 휴대폰 메모리를 계속 차지합니다(Nemotron 약 700MB, SenseVoice 약 250MB). 끄면 1분 동안 쓰지 않을 때 내립니다.")
         if (engine == SpeechEnginePolicy.GEMINI) {
             SectionLabel("Gemini 실시간 음성 인식 (선택)")
-            Note("무료 API 키로 Gemini 3.5 전사 모델을 사용합니다. 이 엔진을 선택하면 음성이 Google로 전송되며 인터넷 연결이 필요합니다.")
+            Note("온라인 · 음성 Google 전송 · 무료 API 키 필요")
             VoiceField(model, "geminiKey", "Gemini API Key", secret = true)
         }
         val asrLanguages = drafts["asrLanguage"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -195,7 +195,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Checkbox("ko" in asrLanguages, { toggleLanguage("ko", it) }); Text("한국어")
             Checkbox("en" in asrLanguages, { toggleLanguage("en", it) }); Text("영어")
         }
-        Note("선택하지 않으면 언어를 자동 감지합니다.")
+        if (asrLanguages.isEmpty()) Note("언어 자동 감지")
         SectionLabel("안경 순정 자막")
         val dualCaptions = drafts["nativeDualCaptions"] == "true"
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
@@ -205,7 +205,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Spacer(Modifier.width(12.dp))
             Text("한·영 이중 자막 자동 전환 (실험)", modifier = Modifier.weight(1f))
         }
-        Note("다음 안경 자막 시작부터 적용됩니다. 설치된 로컬 음성 모델로만 동작하며, 번역 모델 준비 중에는 원문을 표시합니다. 준비된 로컬 인식 모델이 없으면 기존 자막 모드를 유지합니다. 별도 음성 전송이나 자동 다운로드는 하지 않습니다.")
+        UiDetails("이중 자막 상세", "다음 안경 자막 시작부터 적용됩니다. 설치된 로컬 음성 모델로만 동작하며, 번역 모델 준비 중에는 원문을 표시합니다. 준비된 로컬 인식 모델이 없으면 기존 자막 모드를 유지합니다. 별도 음성 전송이나 자동 다운로드는 하지 않습니다.")
         }
         if (category == 2) {
         SectionLabel("기본 호출 및 알림")
@@ -215,11 +215,11 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Text(if (showExamples) "음성 명령 예시 접기" else "지원 음성 명령 및 동작 예시")
         }
         if (showExamples) {
-        Note("기본 음성 깨우기에서 한국어 안경 배터리·밝기·화면 높이/거리·자동 절전 명령은 기기에서 바로 처리합니다. 다른 질문은 자연어 그대로 AI에 전달합니다. 연결된 Agent에서 실제 조회·작업이 필요한 명시적 요청만 도구 경로로 넘기며, 쓰기 작업에는 기존 승인 절차가 적용됩니다. 별도 호출 접두어는 필요하지 않습니다.")
-        Note("휴대폰 기반 타이머·스톱워치: 안경 타이머 5분 시작해줘 / 안경 타이머 남은 시간 알려줘 / 안경 타이머 취소해줘 / 안경 스톱워치 시작해줘 / 안경 스톱워치 시간 알려줘 / 안경 스톱워치 중지해줘 / 안경 스톱워치 초기화해줘. 숫자와 시간·분·초 단위의 전사를 지원합니다.")
+        UiDetails("기본 호출 지원 범위", "기본 음성 깨우기에서 한국어 안경 배터리·밝기·화면 높이/거리·자동 절전 명령은 기기에서 바로 처리합니다. 다른 질문은 자연어 그대로 AI에 전달합니다. 연결된 Agent에서 실제 조회·작업이 필요한 명시적 요청만 도구 경로로 넘기며, 쓰기 작업에는 기존 승인 절차가 적용됩니다. 별도 호출 접두어는 필요하지 않습니다.")
+        UiDetails("타이머·스톱워치 명령 예시", "휴대폰 기반 타이머·스톱워치: 안경 타이머 5분 시작해줘 / 안경 타이머 남은 시간 알려줘 / 안경 타이머 취소해줘 / 안경 스톱워치 시작해줘 / 안경 스톱워치 시간 알려줘 / 안경 스톱워치 중지해줘 / 안경 스톱워치 초기화해줘. 숫자와 시간·분·초 단위의 전사를 지원합니다.")
         Note("안경 내장 기능이 아니라 연결 서비스의 타이머 1개와 스톱워치입니다. 타이머 완료는 휴대폰 알림과 연결 중인 안경 알림으로 요청합니다. 절전 중 알림은 늦어질 수 있고 서비스 종료·수동 연결 해제·기기 변경 시 초기화됩니다. 중요 안전 알람으로 사용하지 마세요. 스톱워치 재시작은 이전 측정값에 이어서 계산합니다.")
-        Note("예: 안경 자동 밝기 상태 알려줘 / 안경 화면 높이를 5단계로 설정해줘 / 안경 화면 거리 3단계로 맞춰줘 / 안경 자동 절전 시간을 60초로 설정해줘. 높이 1~6, 거리 1~3, 절전 5·10·15·25·40·60·120초. 자동 화면 밝기는 조회만 지원합니다.")
-        Note("예: 안경 배터리 얼마야 / 안경 밝기 몇 단계야 / 안경 밝기 올려줘 / 안경 밝기 내려줘 / 안경 밝기 7단계로 설정해줘. 밝기는 한 단계씩 또는 1~17단계로 조절하며, 안경의 재조회 결과를 확인합니다.")
+        UiDetails("화면·절전 명령 예시", "예: 안경 자동 밝기 상태 알려줘 / 안경 화면 높이를 5단계로 설정해줘 / 안경 화면 거리 3단계로 맞춰줘 / 안경 자동 절전 시간을 60초로 설정해줘. 높이 1~6, 거리 1~3, 절전 5·10·15·25·40·60·120초. 자동 화면 밝기는 조회만 지원합니다.")
+        UiDetails("배터리·밝기 명령 예시", "예: 안경 배터리 얼마야 / 안경 밝기 몇 단계야 / 안경 밝기 올려줘 / 안경 밝기 내려줘 / 안경 밝기 7단계로 설정해줘. 밝기는 한 단계씩 또는 1~17단계로 조절하며, 안경의 재조회 결과를 확인합니다.")
         Note("종일 기록의 현재 발화는 도구 없는 짧은 선제 힌트로만 처리합니다. 필요할 때만 표시하며 오래된 힌트는 폐기합니다. 기억 조회·실시간 검색·작업이 필요하면 기본 음성 깨우기 후 원하는 내용을 직접 말하세요. 연결된 Agent의 도구 지원 여부와 기존 승인 절차가 적용됩니다. 힌트 추론은 연결한 DSH Go 모델을 사용합니다.")
         }
         SectionLabel("앱 집중 모드 · 알림")
@@ -250,26 +250,26 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Checkbox(fastRealtimeHints, { drafts["fastRealtimeHints"] = it.toString() })
             Text("실시간 힌트 화면: 빠른 스트리밍 (도구 없는 답변)")
         }
-        Note("켜면 답변 작성 중에도 표시하고, 끄면 완성된 답변만 표시합니다.")
+        Note(if (fastRealtimeHints) "작성 중에도 표시" else "완성된 답변만 표시")
         UiDetails("실시간 힌트 상세", "실시간 힌트는 켜짐/꺼짐 모두 도구 없는 질문 경로입니다. 선택하면 작성 중에도 갱신하고, 끄면 최종 힌트만 표시합니다. 새 발화·화면 전환·만료 시 이전 요청을 중단합니다. 기억 조회·실시간 검색·업무 실행은 일반 Agent 화면 또는 직접 깨우기를 사용하세요. 이전 플러그인은 최종 답변만 표시할 수 있습니다.")
         }
         if (category == 3) {
         SectionLabel("녹음 보존 및 화자 분리")
         val voiceGate = drafts["glassesVoiceGate"] != "false"
         Row { Checkbox(voiceGate, { drafts["glassesVoiceGate"] = it.toString() }); Text("종일 기록: 안경 음성 감지(VPU/VAD) 구간만 인식") }
-        Note("안경이 말소리로 표시한 구간만 ASR에 보내고 나머지는 무음 처리해 잡음 전사를 줄입니다. 원본 저장 모드의 오디오는 그대로입니다. 기록 화면의 감지 비율이 0%에 가깝다면 꺼 주세요.")
+        UiDetails("음성 감지 상세", "안경이 말소리로 표시한 구간만 ASR에 보내고 나머지는 무음 처리해 잡음 전사를 줄입니다. 원본 저장 모드의 오디오는 그대로입니다. 기록 화면의 감지 비율이 0%에 가깝다면 꺼 주세요.")
         ToolOutlinedButton(onClick = { showCalibration = !showCalibration }, modifier = Modifier.fillMaxWidth()) {
             Text(if (showCalibration) "음성 감도 조정 접기" else "음성 감도 및 중복 전사 조정 · 고급")
         }
         if (showCalibration) {
         SectionLabel("Hey RayNeo: 답변 중 말로 끊기 감도")
-        Note("안경 설정의 \"대화 끊기\"가 켜져 있을 때, 답변 중 마이크 소리가 기준보다 큰 상태가 정해진 시간 이상 이어지면 바로 끊습니다(글자 인식을 기다리지 않음). 앱 로그의 \"대화 끊기 진단: 답변 중 마이크 최대 N dBFS\"로 답변 소리 크기를 보고 맞추세요.")
+        UiDetails("대화 끊기 상세", "안경 설정의 \"대화 끊기\"가 켜져 있을 때, 답변 중 마이크 소리가 기준보다 큰 상태가 정해진 시간 이상 이어지면 바로 끊습니다(글자 인식을 기다리지 않음). 앱 로그의 \"대화 끊기 진단: 답변 중 마이크 최대 N dBFS\"로 답변 소리 크기를 보고 맞추세요.")
         GateSlider(drafts, "bargeInLevelDb", "감지 기준 소리 크기", -30f, -60f..-10f, 49, { "${it.toInt()} dBFS" },
             "말해도 안 끊기면 내리고(예: -38), 답변 소리나 잡음에 저절로 끊기면 올리세요. 진단 로그의 최대값보다 조금 높게 두면 됩니다.")
         GateSlider(drafts, "bargeInMinMs", "기준 이상이 이어져야 하는 시간", 250f, 50f..1000f, 18, { "${it.toInt()} ms" },
             "짧은 소리에 끊기면 늘리고, 끊기기까지 느리면 줄이세요.")
         SectionLabel("실시간 듣기: 채널 2에서 본인 목소리 걸러내기")
-        Note("채널 1(본인 마이크)이 채널 2(바깥 마이크)보다 기준 이상 크면 본인이 말하는 것으로 보고, 그동안 채널 2를 무음 처리해 같은 말이 다른 사람 발화로 두 번 적히지 않게 합니다. 바깥 소리가 커도 두 채널이 함께 커지므로 비율로 판단합니다. 기록 화면에 무음 처리 비율이 표시되며, 다음 기록부터 적용됩니다.")
+        UiDetails("중복 발화 제거 상세", "채널 1(본인 마이크)이 채널 2(바깥 마이크)보다 기준 이상 크면 본인이 말하는 것으로 보고, 그동안 채널 2를 무음 처리해 같은 말이 다른 사람 발화로 두 번 적히지 않게 합니다. 바깥 소리가 커도 두 채널이 함께 커지므로 비율로 판단합니다. 기록 화면에 무음 처리 비율이 표시되며, 다음 기록부터 적용됩니다.")
         GateSlider(drafts, "selfVoiceMarginDb", "판단 기준 (채널 1이 더 커야 하는 정도)", 6f, 0f..20f, 19, { if (it < 0.5f) "끔" else "${it.toInt()} dB" },
             "상대 말이 잘리면 올리고, 본인 말이 채널 2에 남으면 내리세요.")
         GateSlider(drafts, "selfVoiceFloorDb", "무음 판정 수준 (채널 1이 이보다 작으면 판단 안 함)", -50f, -70f..-20f, 9, { "${it.toInt()} dBFS" },
@@ -288,12 +288,12 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         Note("미보존 모드는 기기 내장 ASR이 준비된 경우에만 시작합니다. 완료된 전사와 화자 특징·기억은 기존처럼 보존되며 설정한 Agent·요약 서비스에 텍스트가 전달될 수 있습니다. 휴대폰 절전 모드만으로 직접 시작한 전사를 차단하지 않습니다. 심각한 발열·배터리 부족·처리 오류로 중단되면 누락된 음성은 복구할 수 없습니다. 기존 저장 음성 및 진행 중 기록은 변경하지 않습니다. 번역·목소리 등록에는 별도 처리 경로가 적용됩니다.")
         VoiceField(model, "answerClearSeconds", "실시간 힌트 답변 후 화면 지우기까지 초 (0이면 유지)", "0")
         VoiceField(model, "answerMaxChars", "안경 답변 최대 글자 수 (0이면 제한 없음)", DEFAULT_ANSWER_MAX_CHARS.toString())
-        Note("답변이 안경 화면 아래로 잘리면 숫자를 줄이세요. Agent에게 이 길이 안에서 답하도록 요청합니다.")
+        UiDetails("답변 길이 조정", "답변이 안경 화면 아래로 잘리면 숫자를 줄이세요. Agent에게 이 길이 안에서 답하도록 요청합니다.")
         SectionLabel("현재 위치 및 날씨")
         Note("로컬 Agent는 도구로 날씨를 조회할 수 있으며 위치 도구에는 위치 권한이 필요합니다. 백그라운드 음성은 안경 연결 포그라운드 서비스를 사용합니다.")
         TextButton(onClick = actions.locationPermission) { Text("위치 접근 허용") }
         SectionLabel("채널 및 식별 판단")
-        Note("일반 2채널 동시 처리: 채널 1은 기본 본인, 채널 2는 별도 식별. 종일 기록과 기타 모노 오디오는 전체 화자 식별. 이 옵션은 직접 등록에만 쓰이며 기록 정책은 바뀌지 않습니다.")
+        UiDetails("화자 구분 상세", "일반 2채널 동시 처리: 채널 1은 기본 본인, 채널 2는 별도 식별. 종일 기록과 기타 모노 오디오는 전체 화자 식별. 이 옵션은 직접 등록에만 쓰이며 기록 정책은 바뀌지 않습니다.")
         VoiceField(model, "audioChannel", "등록 진단 채널: 0/1 채널 1, 2 채널 2", "0")
         VoiceField(model, "speakerThreshold", "목소리 매칭 임계값 (내 목소리로 보정 필요)", "0.7")
         }

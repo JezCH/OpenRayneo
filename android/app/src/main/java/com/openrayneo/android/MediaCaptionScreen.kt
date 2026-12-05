@@ -195,12 +195,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 if (capture.busy) Note("휴대폰 앱에서 시작 · 내부 재생음 전용")
                 else if (native?.phoneOriginated == false) {
                     Note("안경 자막 · 안경 마이크")
-                    Note(if (native.captions) "원문 자막 모드입니다. 자동 한국어 번역·재생음은 이 세션에서 시작되지 않습니다." else "한영 통역 요청 · 내부 재생음은 수집하지 않습니다.")
+                    Note(if (native.captions) "원문 자막 · 자동 번역·재생음 없음" else "한영 통역 · 재생음 없음")
                 } else Note("휴대폰 앱에서 시작 · 안경 마이크 전용")
                 Note(if (capture.busy) capture.detail else if (s.captionActive) s.captionStatus else s.translationStatus)
                 Note(s.glasses.displayDescription + " · 실제 안경 표시 별도 확인")
                 if (!capture.busy) Note("음성 수신: " + s.glasses.audio.detail)
-                Note("입력이나 출력 방식을 바꾸려면 이 세션을 먼저 종료하세요.")
+                Note("변경하려면 자막 중지")
             } else {
                 Text(if (ambient) "주변 대화" else "휴대폰 재생음", style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.semantics { heading() })
@@ -236,8 +236,10 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                             CaptionRadioRow(label, backend == mode.name, editable) { backend = mode.name }
                         }
                     }
-                    if (backend == MediaCaptionBackend.PROJECTION.name)
-                        Note("Android 화면 공유 승인이 필요하지만 영상은 수집하지 않습니다. 공유 자체가 제한되는 환경에서는 이 방식이 작동하지 않을 수 있습니다.")
+                    if (backend == MediaCaptionBackend.PROJECTION.name) {
+                        Note("화면 공유 승인 필요 · 영상 미수집")
+                        UiDetails("재생음 수집 제한", "화면 공유가 제한되는 환경에서는 작동하지 않을 수 있습니다.")
+                    }
                 }
                 if (!ambient && !audioGranted) ToolOutlinedButton(onClick = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                     enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("오디오 권한 허용") }
@@ -248,7 +250,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         modifier = Modifier.fillMaxWidth()) { Text("Shizuku 권한 별도 허용") }
                     if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku 미준비 · 위에서 Android 시스템 승인 방식을 선택하거나 Shizuku를 시작하세요. 자동 전환하지 않습니다.")
                 }
-                Note("주변 대화와 휴대폰 재생음은 현재 동시에 수집하지 않습니다.")
+                Note("주변 대화·재생음 동시 수집 미지원")
             }
         } }
         if (active) item(key = "caption-active-preview") {

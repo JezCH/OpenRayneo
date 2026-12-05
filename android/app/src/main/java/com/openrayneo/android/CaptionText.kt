@@ -66,6 +66,16 @@ internal object CaptionText {
         return !(speechRatio < 0.15f && mean < 0.35f)
     }
 
+    /** sherpa-onnx v2.0.1 transducer exports LogSoftmax scores through JNI
+     * unchanged. Unknown/malformed scores are not evidence for deleting speech. */
+    fun acceptLogProbs(text: String, logProbs: FloatArray, tokenCount: Int, speechRatio: Float): Boolean {
+        if (text.isBlank()) return false
+        if (speechRatio >= 0.15f || logProbs.isEmpty() || logProbs.size != tokenCount ||
+            logProbs.any { !it.isFinite() || it > 0f }) return true
+        val mean = logProbs.sumOf { kotlin.math.exp(it.toDouble()) } / logProbs.size
+        return !(speechRatio < 0.15f && mean < 0.35)
+    }
+
     /** 영어 절에 서술어가 있는지. EN→KO 초안을 서술어 전에 내보내면 한국어 문장이 비문이 된다. */
     private val AUX = setOf(
         "is", "are", "was", "were", "be", "been", "am", "do", "does", "did", "have", "has", "had",

@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -40,18 +42,29 @@ private fun FeatureStateRow(title: String, status: FeatureStatusPolicy.Status, a
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (checked != null && change != null) {
             OpticalSwitchRow(checked = checked, enabled = enabled, onCheckedChange = change) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Note(if (checked) "사용 허용" else "사용 허용 안 됨")
+                Text("$title 허용", style = MaterialTheme.typography.titleSmall)
+                // A switch is permission, not proof that a session is running.
             }
         } else {
             Text(title, style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.padding(horizontal = 8.dp))
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            OpticalStateLine(phase.label, tone)
-            Note(status.detail)
-            ToolOutlinedButton(onClick = onAction, modifier = Modifier.fillMaxWidth()) { Text(action) }
+        val detail = status.detail.trim()
+        val duplicate = detail == phase.label || (phase == FeatureStatusPolicy.Phase.OFF && detail == "사용 허용 안 됨") ||
+            (phase == FeatureStatusPolicy.Phase.ACTIVE && detail == "실행 중") ||
+            (phase == FeatureStatusPolicy.Phase.READY && detail == "사용 가능")
+        val label = if (duplicate || detail.isBlank()) phase.label else "${phase.label} · $detail"
+        val recovery = phase in setOf(FeatureStatusPolicy.Phase.ERROR, FeatureStatusPolicy.Phase.BLOCKED, FeatureStatusPolicy.Phase.SETUP)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+            val stack = recovery || maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f
+            if (stack) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                OpticalStateLine(label, tone)
+                if (recovery) ToolOutlinedButton(onClick = onAction, modifier = Modifier.fillMaxWidth()) { Text(action) }
+                else TextButton(onClick = onAction) { Text(action) }
+            } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { OpticalStateLine(label, tone) }
+                TextButton(onClick = onAction, modifier = Modifier.weight(0.8f)) { Text(action) }
+            }
         }
     }
 }
