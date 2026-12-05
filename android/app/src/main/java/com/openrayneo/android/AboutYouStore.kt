@@ -18,6 +18,10 @@ internal class AboutYouStore(context: Context) {
         storage.save(JSONObject().put("about", value.about).put("interests", value.interests)
             .put("preferences", value.preferences).put("shareWithAgent", value.shareWithAgent))
     }
+    /** The same exact authorized profile projection, not a new or broader selection. */
+    fun currentAgentView(expected: JSONObject): Boolean =
+        SelectedModelToolTransport.canonical(agentView()) == SelectedModelToolTransport.canonical(expected)
+
     fun agentView(): JSONObject {
         val value = AboutYouPolicy.forAgent(read()) ?: return JSONObject().put("available", false)
         return JSONObject().put("available", true).put("source", "user_entered")
