@@ -88,7 +88,7 @@ internal class ConversationSummarizer(
             tokensOf(profile, segments)
         }
         if (plan is SummaryPacking.Plan.TooLarge)
-            throw IllegalStateException("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
+            throw SummaryTooLarge("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
         val chunks = (plan as SummaryPacking.Plan.Ready).chunks
         val decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
             AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, chunks.first()))
@@ -208,7 +208,7 @@ internal class ConversationSummarizer(
         if (tail.empty) return RunningOutcome(written = 0, total = 0, stop = null, message = null)
         val plan = SummaryPacking.plan(tail.segments, budgetFor(profile, SUMMARY_ANSWER_TOKENS)) { segments -> tokensOf(profile, segments) }
         if (plan is SummaryPacking.Plan.TooLarge)
-            throw IllegalStateException("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
+            throw SummaryTooLarge("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
         val chunks = (plan as SummaryPacking.Plan.Ready).chunks
         var decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
             AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, chunks.first()))
@@ -295,7 +295,7 @@ internal class ConversationSummarizer(
         }
         val plan = DayDigest.pack(sections, budgetFor(profile, DAY_ANSWER_TOKENS)) { part -> tokensOf(profile, part) }
         if (plan is DayDigest.Plan.TooLarge)
-            throw IllegalStateException("기록 하나의 요약이 무료 모델 한 요청의 입력 한도를 넘습니다(기록 ${plan.section.recordId} / ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
+            throw SummaryTooLarge("기록 하나의 요약이 무료 모델 한 요청의 입력 한도를 넘습니다(기록 ${plan.section.recordId} / ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
         val parts = (plan as DayDigest.Plan.Ready).parts
         var decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
             AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, parts.first()))
@@ -325,7 +325,9 @@ internal class ConversationSummarizer(
                 }
             }
         } catch (stopped: RunStopped) {
-            throw IllegalStateException(stopped.message)
+            // The run stopped on its own free-limit pacing; the caller decides whether that is a
+            // spent window or a pause worth retrying ([DaySummaryRetry.reasonOf]).
+            throw SummaryPacingStop(stopped.reason, stopped.message)
         }
         synchronized(dayProgress) { dayProgress.remove(fingerprint) }
         return mergeDay(records, date, people, parts, written, parts.size)
