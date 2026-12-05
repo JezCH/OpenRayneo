@@ -210,7 +210,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             1 -> {
                 SectionLabel("할 일 목록 · ${state.todos.size}개")
                 ToolOutlinedButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("새 할 일 작성") }
-                if (!todoEditor && !draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
+                if (!draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
                     Text("편집 중인 할 일로 이동")
                 }
                 if (state.todos.isEmpty()) Note("할 일 없음")
@@ -257,7 +257,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             2 -> {
                 SectionLabel("일정 목록 · ${state.schedules.size}개")
                 ToolOutlinedButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("새 일정 작성") }
-                if (!scheduleEditor && !draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
+                if (!draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
                     Text("편집 중인 일정으로 이동")
                 }
                 if (state.schedules.isEmpty()) Note("일정 없음")
