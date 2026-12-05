@@ -79,8 +79,12 @@ internal class NativeLiveNavigation(
         } == true
         if (!freshArrival && session.rasterState == NativeRasterTransfer.State.SENDING &&
             (lastMapAt < 0 || now - lastMapAt >= NativePhoneGuidance.VALID_FOR_MS)) {
-            failure = "순정 지도 원본 갱신 중단"
-            return null
+            if (!session.discardExpiredPartialRaster()) {
+                failure = "순정 지도 원본 갱신 중단"
+                return null
+            }
+            // The previous partial frame is retired, not replayed. Guidance
+            // can continue and a fresh PNG uses the next frame sequence.
         }
         if (observation == null) return null
         val guidance = observation.guidance
@@ -125,9 +129,12 @@ internal class NativeLiveNavigation(
         !closed && failure == null && inFlight === write && write.observedAtMs >= 0L &&
             now >= write.observedAtMs && now - write.observedAtMs < NativePhoneGuidance.VALID_FOR_MS
 
-    fun written(write: Write, success: Boolean, now: Long) {
+    fun written(write: Write, success: Boolean, now: Long, notSubmitted: Boolean = false) {
         if (closed || inFlight !== write) return
         inFlight = null
+        if (!success && notSubmitted && write.raster != null &&
+            now - write.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS &&
+            session.discardUnsentRasterFragment(write.raster)) return
         write.raster?.let { session.rasterWritten(it, success, now) }
         // A raster view/PNG write is display traffic, not the route registration a guidance
         // frame performs; only the latter counts as guidance evidence (A07).
