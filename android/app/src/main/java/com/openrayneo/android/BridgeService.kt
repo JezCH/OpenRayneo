@@ -2017,7 +2017,8 @@ internal class BridgeService : Service() {
         // An explicit phone-map request remains phone-only, including a
         // deferred launch. The notification HUD requires an explicit selection.
         NaverVoiceLaunch.onOpened = null
-        agent = MobileAgent(settings, conversations.repository, chatContinuity, { question -> ordinaryContextProvider(question, false) }, { question, answer, input -> deliverExternalVoice(question, answer, input) }, ::notifyUI, { name, args, allowed, completion -> agentServer.selectedTool(name, args, allowed, completion) }) { question, answer -> completed(AnswerSource.MOBILE_AGENT, question, answer) }
+        agent = MobileAgent(settings, conversations.repository, chatContinuity, { question -> ordinaryContextProvider(question, false) }, { question, answer, input -> deliverExternalVoice(question, answer, input) }, ::notifyUI, { name, args, allowed, completion -> agentServer.selectedTool(name, args, allowed, completion) },
+            profileCurrent = { payload -> !destroyed && !migration.state.busy && AboutYouStore(this).currentAgentView(payload) }) { question, answer -> completed(AnswerSource.MOBILE_AGENT, question, answer) }
         agent.harness.diagnostic = { stage -> diagnosticEvent("agent-request", stage) }
         if (AiModelSelection.legacy(settings.read()) && settings.read().optBoolean("localAgentEnabled")) {
             runCatching { agentServer.start() }.onFailure { onLog("AI 연결 초기화 실패 · 나머지 기능은 계속 사용 가능") }
