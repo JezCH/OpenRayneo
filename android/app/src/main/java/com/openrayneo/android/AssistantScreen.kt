@@ -452,7 +452,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 item {
                     OpticalPanel {
                         Text("기존 PC 작업 이력", style = MaterialTheme.typography.titleMedium)
-                        Note("현재 선택한 AI에서는 새 PC 실행을 지원하지 않습니다. 이전 답변과 남은 승인 요청은 여기서 확인할 수 있습니다.")
+                        Note("새 PC 작업 미지원 · 이력·승인 확인 가능")
                         TextButton(onClick = { configure("model") }) { Text("AI 모델 관리") }
                     }
                 }
@@ -466,8 +466,6 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                         if (!compactSetup) {
                             if (statusDetail.isNotBlank()) Note(statusDetail)
-                            Note(if (mobile) "AI 연결 전에도 초안을 작성할 수 있습니다."
-                                else "Codex 연결 후 PC 작업을 보낼 수 있습니다.")
                         }
                     }
                 }
@@ -476,7 +474,6 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     OpticalPanel {
                         Text("AI 연결 대기 중", style = MaterialTheme.typography.titleMedium)
                         Note(model.aiStatus)
-                        Note(if (model.aiLegacy) "외부 AI 연결 대기 · 초안 유지" else "AI 연결 설정 확인 · 초안 유지")
                         ToolButton(onClick = { configure("model") }) { Text("AI 연결 확인") }
                     }
                 }
@@ -484,7 +481,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 item {
                     ContentCard {
                         Text("컴퓨터 Codex 연결", style = MaterialTheme.typography.titleLarge)
-                        Note("컴퓨터 연결 프로그램이 실행 중인지 확인하세요. USB 모드는 데이터 케이블과 포트 포워딩이 필요합니다.")
+                        UiDetails("컴퓨터 연결 도움말", "컴퓨터 연결 프로그램이 실행 중인지 확인하세요. USB 모드는 데이터 케이블과 포트 포워딩이 필요합니다.")
                         ToolButton(
                             onClick = { model.attempt { model.service().connectCodex() } },
                             enabled = s.available,
@@ -498,7 +495,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 item {
                     OpticalIdleWorkspace(
                         title = if (mobile) "무엇을 도와드릴까요?" else "새 PC 작업",
-                        detail = if (mobile) "질문을 입력하거나 기억을 첨부해 대화를 시작하세요." else "작업을 입력하면 컴퓨터의 Codex가 처리합니다.",
+                        detail = "",
                     ) { art ->
                         if (mobile) OpticalSignature(art)
                         else Box(art, contentAlignment = Alignment.Center) {
@@ -511,8 +508,6 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 item(key = "assistant-setup-detail") {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (statusDetail.isNotBlank()) Note(statusDetail)
-                        Note(if (mobile) "AI 연결 전에도 초안을 작성할 수 있습니다."
-                            else "Codex 연결 후 PC 작업을 보낼 수 있습니다.")
                     }
                 }
             }

@@ -206,7 +206,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     enterRecording(ConversationMode.DAILY, hint = true)
                 }
             }, fourth = { tileModifier ->
-                OpticalLaunchTile("한국어 호출", "말로 AI 호출", OpticalCommand.WAKE, tileModifier, banked = true) { open("korean-wake") }
+                OpticalLaunchTile("한국어 호출", "", OpticalCommand.WAKE, tileModifier, banked = true) { open("korean-wake") }
             })
         }
         item(key = "caption-launch-heading") {
@@ -216,18 +216,18 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             OpticalCommandBank(first = { tileModifier ->
                 OpticalLaunchTile("영상 자막", "유튜브·휴대폰 재생음", OpticalCommand.VIDEO, tileModifier, banked = true) { open("caption-media-start") }
             }, second = { tileModifier ->
-                OpticalLaunchTile("한영 통역", "양방향 통역", OpticalCommand.INTERPRET, tileModifier, banked = true) { open("caption-bilingual-start") }
+                OpticalLaunchTile("한영 통역", "", OpticalCommand.INTERPRET, tileModifier, banked = true) { open("caption-bilingual-start") }
             }, third = { tileModifier ->
                 OpticalLaunchTile("주변 대화 자막", "자동 한국어 자막", OpticalCommand.AMBIENT, tileModifier, banked = true) { open("caption-ambient-start") }
             }, fourth = { tileModifier ->
-                OpticalLaunchTile("자막 설정·진단", "입력 선택 · 실행 상태", OpticalCommand.TUNE, tileModifier, banked = true) { open("captions") }
+                OpticalLaunchTile("자막 설정·진단", "", OpticalCommand.TUNE, tileModifier, banked = true) { open("captions") }
             })
         }
         item(key = "caption-launch-note") {
-            Note("자막 입력은 한 번에 하나만 사용할 수 있습니다.")
+            if (s.realtimeCaptionActive) Note("다른 자막을 시작하려면 현재 자막을 중지하세요.")
         }
         item(key = "navigation-launch") {
-            OpticalLaunchTile("길 안내", "도보 경로", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
+            OpticalLaunchTile("길 안내", "", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
         }
         item(key = "speech-status") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
@@ -328,7 +328,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
 
 private data class ToolDestination(
     val title: String,
-    val subtitle: String,
+    val searchKeywords: String,
     val icon: ImageVector,
     val status: String? = null,
     val symbol: OpticalCommand? = null,
@@ -368,7 +368,6 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(destination.title, style = MaterialTheme.typography.titleMedium)
-                        Note(destination.subtitle)
                         destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary) }
                     }
                     if (!enlarged) Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
@@ -418,7 +417,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     )
     val matches = groups.mapNotNull { (group, destinations) ->
         val results = destinations.filter { destination ->
-            val searchable = "$group ${destination.title} ${destination.subtitle}"
+            val searchable = "$group ${destination.title} ${destination.searchKeywords}"
             terms.all { searchable.contains(it, ignoreCase = true) }
         }
         if (results.isEmpty()) null else group to results
@@ -440,10 +439,9 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
             item(key = group) { ToolDestinationGroup(group, destinations) }
         }
         if (matches.isEmpty()) item {
-            Note("일치하는 도구가 없습니다. 검색어를 바꾸거나 전체 도구를 확인하세요.")
+            Note("검색 결과 없음")
             ToolOutlinedButton(onClick = { query = "" }, modifier = Modifier.fillMaxWidth()) { Text("전체 도구 보기") }
         }
-        item { Note("안경 화면과 마이크를 공유하는 기능은 동시에 사용하지 못할 수 있습니다. 실행 중인 기능은 홈에서 중지하세요.") }
     }
 }
 

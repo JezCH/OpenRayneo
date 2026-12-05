@@ -76,7 +76,6 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
             })
             Note("기본 호출 이벤트: " + if (s.available && linked && s.nativeWakeObserved) "현재 연결에서 수신 확인" else "미확인")
             if (continuous && capturing) Note("최근 기록 중 호출: " + s.ambientWakeStatus)
-            Note("기본 호출과 한국어 호출은 별도 기능입니다.")
             if (!linked) Note("안경 연결이 필요합니다.")
             if (!speechReady) ToolOutlinedButton(onClick = voiceSettings, modifier = Modifier.fillMaxWidth()) { Text("음성 인식 설정") }
             if (dirty) ToolOutlinedButton(onClick = {
@@ -121,7 +120,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                     Text("경량 호출 모델로 먼저 감지 (시험)")
                 }
                 if (keyword) {
-                    Note("한국어 전용 약 9.3MB KWS로 대기하고 후보가 감지되면 기존 로컬 ASR로 호출어를 다시 확인합니다. 확인되지 않은 후보는 AI에 보내지 않습니다. 모델 출처: kairess/ko-kws-zipformer-tiny (Apache-2.0). 실제 감지율과 전력은 미검증입니다.")
+                    UiDetails("경량 모델 상세", "한국어 전용 약 9.3MB KWS로 대기하고 후보가 감지되면 기존 로컬 ASR로 호출어를 다시 확인합니다. 확인되지 않은 후보는 AI에 보내지 않습니다. 모델 출처: kairess/ko-kws-zipformer-tiny (Apache-2.0). 실제 감지율과 전력은 미검증입니다.")
                     if (!keywordReady) ToolOutlinedButton(onClick = { kws.download(context.applicationContext) }, enabled = !kws.downloading) {
                         Text(if (kws.downloading) "경량 모델 다운로드 ${(kws.progress * 100).toInt()}%" else "경량 호출 모델 내려받기")
                     }
@@ -138,7 +137,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                 Note("기본은 로컬 명령만 실행합니다. AI를 허용하면 호출 후 인식한 한 문장이 설정된 AI로 전송될 수 있으며 이용량이나 비용이 발생할 수 있습니다. 화자 인증은 하지 않습니다.")
                 if (!linked) Note("먼저 안경을 연결하세요.")
                 if (!localReady) ToolOutlinedButton(onClick = voiceSettings) { Text("로컬 음성 모델 설정") }
-                if (dirty) Note("아래 호출어 설정에서 변경 내용을 먼저 저장하세요.")
+                if (dirty) Note("호출어 변경사항 저장 필요")
                 if (busy) Note("진행 중인 다른 작업을 먼저 종료하세요.")
                 ToolButton(onClick = { confirm = true }, enabled = linked && localReady && !busy && !dirty && (!keyword || keywordReady), modifier = Modifier.fillMaxWidth()) { Text("호출 대기 시작") }
             }
@@ -166,7 +165,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                 }
                 Note("같은 기록·식별된 화자(또는 실시간 본인 채널)의 최근 질문/답변 최대 3개를 2분 동안 다음 명시 호출에 함께 보냅니다. 화자 미확인 시 맥락을 보내지 않습니다. 작업 도구 없음. 호출을 다시 말해야 합니다.")
             }
-            Note("기록 중 호출은 화자 인증과 업무 실행을 지원하지 않습니다.")
+            Note("화자 인증·업무 실행 미지원")
             UiDetails("호출 방식 상세", "종일 기록은 안경의 오디오 전송 및 전사 지연에 의존합니다. 빠른 실시간 힌트는 화면을 유지하는 듀얼 마이크 경로를 사용합니다. 두 경로 모두 전사가 끝난 후 호출을 검사하며 별도 120초 제한은 없습니다. 화자 인증 및 작업 도구는 지원하지 않습니다.")
             Note(if (continuous && capturing) "최근 호출 상태: " + s.ambientWakeStatus else "종일 또는 빠른 실시간 기록을 시작해야 호출을 감지합니다.")
             if (s.alwaysOnResumePending) {

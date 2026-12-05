@@ -39,7 +39,7 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("외부 AI 답변 · 일반 텍스트", style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.semantics { heading() })
-            Note("텍스트를 안경에 표시합니다. 추가 AI 요청 없음.")
+            Note("추가 AI 요청 없음")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
             OpticalStateLine(problem ?: "전송 조건 확인됨 · 실제 안경 표시 미확인",
@@ -109,7 +109,7 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
                 Text(pages[page], style = opticalReadingStyle(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp))
             }
-            Note("미리보기 · 실제 안경과 다를 수 있음")
+            Note("미리보기 · 실표시 미확인")
             OpticalQuickPair(
                 first = { modifier -> ToolOutlinedButton(onClick = { previous() },
                     enabled = !transfer.busy && page > 0, modifier = modifier.heightIn(min = 48.dp)) { Text("이전 페이지") } },
