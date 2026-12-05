@@ -15,6 +15,22 @@ internal object SelectedToolApproval {
 
     private fun compact(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
         .lowercase(java.util.Locale.ROOT).filterNot(Char::isWhitespace)
+    /** A requested location read is not arbitrary external code execution. The
+     * current explicit turn authorizes a single built-in lookup, including the
+     * position needed for a walking route or nearby search. No historical text,
+     * passive hint, quoted example or refusal can grant it. */
+    private fun requestsLocation(q: String): Boolean {
+        val direct = listOf("알려", "조회", "확인", "찾아", "검색", "어디", "보여", "가져", "불러",
+            "찍어", "측정", "파악", "받아", "what", "where", "check", "show", "get", "tell", "find").any { q.contains(it) }
+        val target = listOf("gps", "지피에스", "현재위치", "현위치", "내위치", "지금위치", "휴대폰위치",
+            "핸드폰위치", "폰위치", "위치조회", "위치확인", "위치알려", "내좌표", "현재좌표", "gps좌표",
+            "위도경도", "지금어디", "내가어디", "여기가어디", "여기어디", "내가있는곳",
+            "currentlocation", "mylocation", "whereami", "mycoordinates").any { q.contains(it) }
+        val nearby = listOf("근처", "주변", "가까운", "인근", "nearby", "nearme", "closest").any { q.contains(it) }
+        return (direct && (target || nearby)) ||
+            q in setOf("gps조회", "지피에스조회", "현재위치", "현위치", "내위치", "현재좌표", "내좌표", "whereami")
+    }
+
     fun authorizes(name: String, question: String, args: JSONObject): Boolean {
         val q = compact(question)
         if (q.isBlank() || q.length > 400 || q.any { it in "\"“”‘’" }) return false
@@ -23,9 +39,7 @@ internal object SelectedToolApproval {
         val directRead = listOf("알려", "조회", "확인", "찾아", "어디", "뭐야", "어때", "어떻게돼", "보여",
             "where", "what", "check", "show", "get", "tell").any { q.contains(it) }
         return when (name) {
-            "location_current" -> directRead && listOf("현재위치", "내위치", "지금위치", "휴대폰위치", "핸드폰위치",
-                "위치조회", "위치확인", "위치알려", "지금어디", "내가어디", "여기가어디",
-                "currentlocation", "mylocation", "whereami").any { q.contains(it) }
+            "location_current" -> requestsLocation(q) || NavigationIntentPolicy.parse(question).startRequest
             "weather_current" -> (directRead || q.endsWith("?") || q in setOf("오늘날씨", "지금날씨", "현재날씨", "날씨")) && listOf("날씨", "기온", "온도", "강수", "비와", "비오", "비가", "비올", "우산",
                 "눈와", "눈오", "weather", "temperature", "forecast").any { q.contains(it) }
             "native_navigation_start" -> {
@@ -49,6 +63,12 @@ internal object SelectedToolApproval {
             remove(INTERNAL_KEY)
             if (authorizes(name, question, args)) put(INTERNAL_KEY, true)
         }
+
+    /** Missing location intent must never turn into a redundant GPS approval card.
+     * This is checked at the selected-model executor boundary before submitting a task.
+     * Other sensitive tools retain their existing review behavior. */
+    fun canSubmitSelected(name: String, explicitlyAuthorized: Boolean): Boolean =
+        name != "location_current" || explicitlyAuthorized
 
     fun requiresReview(name: String, selectedModel: Boolean, explicitlyAuthorized: Boolean): Boolean {
         if (selectedModel && explicitlyAuthorized && name in narrowlyAuthorized) return false
