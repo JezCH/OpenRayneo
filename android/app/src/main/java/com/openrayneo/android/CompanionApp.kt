@@ -114,10 +114,13 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                     title = CompanionRoutePolicy.title(route, AppUpdate.supported)
                         ?: listOf("홈", "AI", "기억", "도구", "기기")[tab.coerceIn(0, 4)],
                     isDetail = route.isNotEmpty(), compact = keyboardVisible,
-                    back = { backRoute() }, settings = { openRoute("settings") }
+                    back = { backRoute() }, settings = { openRoute("settings") },
+                    status = if (route == "system-status") null else ({
+                        SystemStatusIndicator(model, phoneInput, compact = keyboardVisible ||
+                            LocalDensity.current.fontScale > 1.3f) { openRoute("system-status") }
+                    })
                 )
-                if (route != "system-status") SystemStatusStrip(model, phoneInput, compact = keyboardVisible ||
-                    androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f) { openRoute("system-status") }
+                if (route != "system-status") SystemStatusStrip(model, phoneInput)
                 }
         },
         bottomBar = {

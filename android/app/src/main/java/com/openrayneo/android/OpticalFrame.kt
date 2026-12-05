@@ -78,14 +78,15 @@ internal fun Modifier.opticalFocalEdge(): Modifier {
 private val FrameTabs = listOf("홈", "AI", "기억", "도구", "기기")
 
 @Composable
-internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boolean, back: () -> Unit, settings: () -> Unit) {
+internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boolean, back: () -> Unit, settings: () -> Unit,
+    status: (@Composable () -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val dense = compact || LocalDensity.current.fontScale > 1.3f
     Column(Modifier.fillMaxWidth().background(colors.background)
         .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         Row(Modifier.fillMaxWidth().heightIn(min = if (dense) 48.dp else 56.dp)
-            .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            .padding(horizontal = if (dense) 8.dp else 16.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (dense) 4.dp else 8.dp)) {
             if (isDetail) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "뒤로") }
             else Box(Modifier.size(if (dense) 28.dp else 36.dp), contentAlignment = Alignment.Center) {
                 OpticalFrameGlyph(FrameTabs.indexOf(title).coerceAtLeast(0), colors.primary,
@@ -94,9 +95,7 @@ internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boole
             Text(title, style = if (dense || isDetail) MaterialTheme.typography.titleLarge
                 else MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f).semantics { heading() })
-            if (!dense && !isDetail && title == "홈")
-                Text("OPENRAYNEO", style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium)
+            status?.invoke()
             if (!isDetail) IconButton(onClick = settings) { Icon(Icons.Outlined.Settings, "설정") }
         }
         HorizontalDivider(color = colors.outlineVariant)

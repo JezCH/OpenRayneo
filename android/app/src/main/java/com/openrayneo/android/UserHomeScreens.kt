@@ -65,8 +65,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     fun entryHint(hint: Boolean, normal: String): String {
         val next = entry(s, hint)
         return when (next.kind) {
-            SystemStatusPolicy.HomeEntryKind.CONNECT -> "안경 연결 필요"
-            SystemStatusPolicy.HomeEntryKind.CONNECTION -> "연결 상태 확인"
+            // The primary home command already exposes the shared link recovery.
+            // Preserve each tile's purpose and its existing click-time admission.
+            SystemStatusPolicy.HomeEntryKind.CONNECT, SystemStatusPolicy.HomeEntryKind.CONNECTION -> normal
             SystemStatusPolicy.HomeEntryKind.SPEECH -> "음성 인식 준비 필요"
             SystemStatusPolicy.HomeEntryKind.AI -> "AI 연결 확인 필요"
             SystemStatusPolicy.HomeEntryKind.WORKSPACE -> when (next.route) {

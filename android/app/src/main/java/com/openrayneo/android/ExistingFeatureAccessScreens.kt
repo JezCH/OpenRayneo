@@ -24,6 +24,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
@@ -58,9 +59,13 @@ internal fun LocalClockScreen(model: AppModel) {
     var focusedField by remember { mutableIntStateOf(0) }
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(focusedField, imeBottom) {
-        if (imeBottom > 0) when (focusedField) {
-            1 -> minuteField.bringIntoView()
-            2 -> secondField.bringIntoView()
+        if (imeBottom > 0 && focusedField != 0) {
+            // Wait for the compact header and IME-adjusted viewport to be laid out.
+            withFrameNanos {}
+            when (focusedField) {
+                1 -> minuteField.bringIntoView()
+                2 -> secondField.bringIntoView()
+            }
         }
     }
     val duration = minutes.toLongOrNull()?.takeIf { it in 0..1440 }?.let { m ->
@@ -90,36 +95,42 @@ internal fun LocalClockScreen(model: AppModel) {
     Column(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }
         .imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OpticalStateLine(deviceConnectionStatus(s).label, if (connected) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
-        if (!connected) Note("안경 연결 후 시작할 수 있습니다.")
+        if (imeBottom == 0) {
+            OpticalStateLine(deviceConnectionStatus(s).label, if (connected) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
+            if (!connected) Note("안경 연결 후 시작할 수 있습니다.")
+        }
         OpticalHeroPanel {
-            ClockInstrumentHeading("타이머", OpticalCommand.CLOCK)
-            // Draft duration is deliberately not presented as a countdown.
-            val minutesValue = minutes.toIntOrNull() ?: 0
-            val secondsValue = seconds.toIntOrNull() ?: 0
-            Text("설정할 시간", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val compact = maxWidth < 260.dp || LocalDensity.current.fontScale > 1.3f
-                val style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displaySmall
-                Text(duration?.let { ms ->
-                    val total = ms / 1000
-                    if (total >= 3600) String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
-                    else String.format(java.util.Locale.ROOT, "%02d:%02d", total / 60, total % 60)
-                } ?: "—", style = style.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurface)
-            }
-            if (duration != null) Note("설정할 시간: ${minutesValue}분 ${secondsValue}초")
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            ClockReadout(readout?.timer)
-            SectionLabel("시간 설정")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(1, 3, 5, 10, 25).forEach { preset ->
-                    FilterChip(selected = minutes.toIntOrNull() == preset && seconds.toIntOrNull() == 0,
-                        onClick = { minutes = preset.toString(); seconds = "0" },
-                        label = { Text("${preset}분") }, modifier = Modifier.heightIn(min = 48.dp))
+            if (imeBottom == 0) {
+                ClockInstrumentHeading("타이머", OpticalCommand.CLOCK)
+                // Draft duration is deliberately not presented as a countdown.
+                Text("설정할 시간", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val compact = maxWidth < 260.dp || LocalDensity.current.fontScale > 1.3f
+                    val style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displaySmall
+                    Text(duration?.let { ms ->
+                        val total = ms / 1000
+                        if (total >= 3600) String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
+                        else String.format(java.util.Locale.ROOT, "%02d:%02d", total / 60, total % 60)
+                    } ?: "—", style = style.copy(fontFeatureSettings = "tnum"),
+                        modifier = Modifier.semantics {
+                            stateDescription = duration?.let { ms ->
+                                val total = ms / 1000
+                                "${total / 60}분 ${total % 60}초"
+                            } ?: "유효한 시간 없음"
+                        },
+                        color = MaterialTheme.colorScheme.onSurface)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 3, 5, 10, 25).forEach { preset ->
+                        FilterChip(selected = minutes.toIntOrNull() == preset && seconds.toIntOrNull() == 0,
+                            onClick = { minutes = preset.toString(); seconds = "0" },
+                            label = { Text("${preset}분") }, modifier = Modifier.heightIn(min = 48.dp))
+                    }
                 }
             }
+            // The fields stay at the same composition position during IME changes.
+            // Presets and the non-editing readout do not consume the editing viewport.
             OpticalQuickPair(first = { modifier ->
                 OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) },
                     modifier.testTag("local-clock-minutes").bringIntoViewRequester(minuteField).onFocusChanged {
@@ -139,6 +150,10 @@ internal fun LocalClockScreen(model: AppModel) {
                     keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }))
             })
             if (duration == null) Note("분 0~1440, 초 0~59 · 총 1초~24시간으로 입력하세요.")
+            if (imeBottom == 0) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ClockReadout(readout?.timer)
+            }
             val phase = readout?.timerPhase
             val action = when (phase) {
                 LocalClockPolicy.TimerPhase.RUNNING -> LocalClockPolicy.Kind.TIMER_PAUSE

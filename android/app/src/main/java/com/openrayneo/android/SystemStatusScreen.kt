@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -326,83 +327,91 @@ internal fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
     else -> OpticalStatusTone.NEUTRAL
 }
 @Composable private fun statusColor(phase: Phase): Color = opticalStatusInk(statusTone(phase))
-@Composable internal fun SystemStatusStrip(model: AppModel, phoneInput: String?, compact: Boolean = false, open: () -> Unit) {
+/** The ordinary frame exposes one accessible status destination. Only
+ * attention and real ongoing capture use the separate text surface below. */
+@Composable
+internal fun SystemStatusIndicator(model: AppModel, phoneInput: String?, compact: Boolean, open: () -> Unit) {
     val s = model.state
     val rec = recording(s)
     val caption = s.realtimeCaptionStatus
     val capture = when {
-        phoneInput != null -> phoneInput
-        !s.available -> "기록 미확인"
-        s.realtimeCaptionActive -> s.realtimeCaptionLabel
-        s.wakeActive || s.wakePending -> "호출 대기"
-        s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending -> rec.label
-        s.audioLevels.active -> "음성 수신 세션"
-        caption.phase == Phase.BUSY -> caption.label
-        caption.phase == Phase.ERROR -> "최근 재생음 오류"
-        else -> "기록 꺼짐"
-    }
-    val capturePhase = when {
-        phoneInput != null -> rec.phase
-        !s.available -> Phase.UNKNOWN
-        s.realtimeCaptionActive -> caption.phase
-        s.wakeActive || s.wakePending -> Phase.WAITING
-        s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending -> rec.phase
-        s.audioLevels.active -> Phase.ACTIVE
-        caption.phase in setOf(Phase.BUSY, Phase.ERROR) -> caption.phase
-        else -> rec.phase
+        phoneInput != null -> status(if (phoneInput == "마이크 입력 중") Phase.ACTIVE else Phase.BUSY, phoneInput)
+        !s.available -> status(Phase.UNKNOWN, "기록 미확인")
+        s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending -> rec
+        s.realtimeCaptionActive -> status(caption.phase, s.realtimeCaptionLabel)
+        s.wakeActive || s.wakePending -> status(Phase.WAITING, "호출 대기")
+        s.audioLevels.active -> status(Phase.ACTIVE, "음성 수신 세션")
+        caption.phase in setOf(Phase.BUSY, Phase.ERROR) -> caption
+        else -> rec
     }
     val link = deviceConnectionStatus(s)
     val ai = selectedAiStatus(model)
     val pending = s.aiApprovalCount
+    val description = "안경 · ${link.label}; 기록·입력 · ${capture.label}; AI · ${ai.label}" +
+        if (pending > 0) "; 승인 대기 ${pending}건" else ""
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
-    val face = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh)
-    Surface(onClick = open, color = face, shape = OpticalControlShape,
+    Surface(onClick = open, color = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh),
+        shape = OpticalControlShape,
+        modifier = Modifier.semantics {
+            contentDescription = "시스템 현황 열기"
+            stateDescription = description
+        },
         border = if (focused) androidx.compose.foundation.BorderStroke(2.dp, colors.primary) else null,
         interactionSource = interaction) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
+        Row(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val captureColor = if (capture == "녹음 중" || capture == "마이크 입력 중") MaterialTheme.colorScheme.error else statusColor(capturePhase)
-                if (compact) {
-                    // The keyboard consumes the viewport, but recording/input and
-                    // approval indicators must remain visible and accessible.
-                    Text("기록·입력 · $capture", style = MaterialTheme.typography.labelMedium, color = captureColor)
-                    if (link.phase == Phase.ERROR || link.phase == Phase.BLOCKED || link.phase == Phase.UNKNOWN)
-                        Text("안경 · ${link.label}", style = MaterialTheme.typography.labelSmall, color = statusColor(link.phase))
-                } else BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    if (maxWidth < 240.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("안경 · ${link.label}", style = MaterialTheme.typography.labelMedium, color = statusColor(link.phase))
-                            Text("기록·입력 · $capture", style = MaterialTheme.typography.labelMedium, color = captureColor)
-                            Text("AI · ${ai.label}", style = MaterialTheme.typography.labelMedium, color = statusColor(ai.phase))
-                        }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatusStripItem("안경", link.label, statusColor(link.phase), Modifier.weight(1f))
-                            StatusStripItem("기록·입력", capture, captureColor, Modifier.weight(1.25f))
-                            StatusStripItem("AI", ai.label, statusColor(ai.phase), Modifier.weight(1f))
-                        }
-                    }
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+            if (compact) {
+                val tone = when {
+                    link.phase == Phase.ERROR || capture.phase == Phase.ERROR || ai.phase == Phase.ERROR -> Phase.ERROR
+                    pending > 0 -> Phase.WAITING
+                    capture.phase == Phase.ACTIVE -> Phase.ACTIVE
+                    else -> Phase.UNKNOWN
                 }
-                if (pending > 0) Text("승인 대기 ${pending}건", style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.tertiary)
+                Icon(Icons.Outlined.Info, null, Modifier.size(24.dp), tint = statusColor(tone))
+            } else {
+                OpticalFrameGlyph(4, statusColor(link.phase), Modifier.size(20.dp))
+                Icon(Icons.Outlined.MicNone, null, Modifier.size(20.dp), tint = statusColor(capture.phase))
+                OpticalFrameGlyph(1, statusColor(ai.phase), Modifier.size(20.dp))
             }
-            Icon(Icons.Outlined.ChevronRight, "시스템 현황 열기")
         }
     }
 }
 
+/** Never suppress active recording/input, approvals or actual errors to gain space.
+ * Ordinary disconnected/off/unconfirmed setup is available in the header action. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StatusStripItem(title: String, value: String, color: Color, modifier: Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.labelMedium, color = color)
+internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
+    val s = model.state
+    val rec = recording(s)
+    val caption = s.realtimeCaptionStatus
+    val link = deviceConnectionStatus(s)
+    val ai = selectedAiStatus(model)
+    val pending = s.aiApprovalCount
+    val attention = buildList<Pair<String, Phase>> {
+        if (phoneInput != null) add(phoneInput to if (phoneInput == "마이크 입력 중") Phase.ACTIVE else Phase.BUSY)
+        if (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending || s.conversation.reprocessing)
+            add(rec.label to rec.phase)
+        if (s.realtimeCaptionActive || caption.phase in setOf(Phase.BUSY, Phase.ERROR))
+            add((if (s.realtimeCaptionActive) s.realtimeCaptionLabel else caption.label) to caption.phase)
+        if (s.wakeActive || s.wakePending) add("호출 대기" to Phase.WAITING)
+        if (s.audioLevels.active && none { it.second == Phase.ACTIVE }) add("음성 수신 세션" to Phase.ACTIVE)
+        if (link.phase in setOf(Phase.ERROR, Phase.BLOCKED)) add("안경 · ${link.label}" to link.phase)
+        if (ai.phase == Phase.ERROR) add("AI · ${ai.label}" to ai.phase)
+        if (pending > 0) add("승인 대기 ${pending}건" to Phase.WAITING)
+    }.distinctBy { it.first }
+    if (attention.isNotEmpty()) {
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            attention.forEach { (label, phase) ->
+                Text(label, style = MaterialTheme.typography.labelMedium,
+                    color = if (label == "녹음 중" || label == "마이크 입력 중") MaterialTheme.colorScheme.error else statusColor(phase))
+            }
+        }
     }
 }
 @Composable internal fun SystemStatusScreen(model: AppModel, phoneInput: String?, navigate: (Int)->Unit, open: (String)->Unit, connect: ()->Unit) {
