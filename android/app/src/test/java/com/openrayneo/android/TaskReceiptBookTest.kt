@@ -213,7 +213,7 @@ class TaskReceiptBookTest {
         assertEquals(TaskReceiptBook.Execution.QUEUED, book.receipt(task)!!.execution)
     }
 
-    @Test fun oldFinishedReceiptsAreForgottenButUnknownOnesAreKept() {
+    @Test fun everyReceiptLeavesAfterTheWindowWhateverItsState() {
         val done = TaskReceiptBook.Receipt("task-old", "c", "phone-agent", args,
             TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Verification.VERIFIED,
             TaskReceiptBook.Delivery.DELIVERED, null, null, now - 40L * 86_400_000, now - 40L * 86_400_000,
@@ -223,8 +223,9 @@ class TaskReceiptBookTest {
         val store = MemoryStore(TaskReceiptCodec.encode(now, listOf(done, unknown)))
         val book = book(store)
         assertNull(book.receipt("task-old"))
-        assertNotNull(book.receipt("task-unknown"))
-        assertEquals(TaskReceiptBook.Screen.OUTCOME_UNKNOWN, book.screen(book.receipt("task-unknown")!!))
+        // The window is a promise about the receipt, not about its outcome: an unknown outcome
+        // that nobody could resolve stopped being actionable long before 30 days had passed.
+        assertNull("미확인 작업도 보관 기간이 지나면 정리되어야 합니다", book.receipt("task-unknown"))
     }
 
     @Test fun theStoredReceiptCarriesNoArgumentsOrResultText() {
@@ -275,6 +276,77 @@ class TaskReceiptBookTest {
         val admission = book.open(task, "turn-1", "phone-agent", args)
         assertEquals("receipt-store", (admission as TaskReceiptBook.Admission.Rejected).code)
         assertNotNull(book.receipt("task-live-0"))
+    }
+
+    @Test fun anUnresolvedOutcomeIsKeptForTheWindowAndThenLeaves() {
+        val book = book()
+        opened(book)
+        assertNull(book.transition(task, execution = TaskReceiptBook.Execution.RUNNING))
+        assertNull(book.transition(task, execution = TaskReceiptBook.Execution.OUTCOME_UNKNOWN))
+        now += TaskReceiptBook.RETENTION_MS - 1
+        assertNotNull("보관 기간 안에는 남아 있어야 합니다", book.receipt(task))
+        now += 1
+        assertNull("보관 기간이 지난 미확인 작업은 정리되어야 합니다", book.receipt(task))
+    }
+
+    @Test fun aFinishedReceiptLeavesAfterTheSameWindow() {
+        val book = book()
+        opened(book)
+        assertNull(book.transition(task, execution = TaskReceiptBook.Execution.RUNNING))
+        assertNull(book.transition(task, execution = TaskReceiptBook.Execution.COMPLETED))
+        now += TaskReceiptBook.RETENTION_MS - 1
+        assertNotNull(book.receipt(task))
+        now += 1
+        assertNull(book.receipt(task))
+    }
+
+    @Test fun theWindowRunsFromTheLastChangeNotFromCreation() {
+        val book = book()
+        opened(book)
+        now += 20L * 24 * 60 * 60 * 1_000
+        assertNull(book.transition(task, execution = TaskReceiptBook.Execution.RUNNING))
+        now += 20L * 24 * 60 * 60 * 1_000
+        // Created 40 days ago, but it moved 20 days ago: still inside its own window.
+        assertNotNull(book.receipt(task))
+        now += 9L * 24 * 60 * 60 * 1_000
+        assertNotNull(book.receipt(task))
+        now += 2L * 24 * 60 * 60 * 1_000
+        assertNull("마지막 변화에서 보관 기간이 지나면 정리되어야 합니다", book.receipt(task))
+    }
+
+    @Test fun aBookFullOfStaleUnresolvedWorkAcceptsNewWorkAgain() {
+        val live = (0 until TaskReceiptCodec.MAX_RECEIPTS).map {
+            TaskReceiptBook.Receipt("task-live-$it", "c", "phone-agent", args,
+                TaskReceiptBook.Execution.OUTCOME_UNKNOWN, TaskReceiptBook.Verification.NOT_CHECKED,
+                TaskReceiptBook.Delivery.PENDING, null, null, now, now, null)
+        }
+        val book = book(MemoryStore(TaskReceiptCodec.encode(now, live)))
+        assertEquals("receipt-store",
+            (book.open(task, "turn-1", "phone-agent", args) as TaskReceiptBook.Admission.Rejected).code)
+        // The same unresolved rows, once the window they were promised has passed, stop blocking.
+        now += TaskReceiptBook.RETENTION_MS + 1
+        assertTrue(book.open(task, "turn-1", "phone-agent", args) is TaskReceiptBook.Admission.New)
+        assertEquals(1, book.receipts().size)
+    }
+
+    @Test fun aReceiptThatLeftByTimeDoesNotComeBackAfterARestart() {
+        val store = MemoryStore()
+        opened(book(store))
+        now += TaskReceiptBook.RETENTION_MS + 1
+        val restarted = book(store)
+        assertNull(restarted.receipt(task))
+        assertFalse("정리된 영수증은 저장본에도 남지 않아야 합니다", store.payload.orEmpty().contains(task))
+    }
+
+    @Test fun theRowStatesHowLongItIsKept() {
+        val expiresAt = now + TaskReceiptBook.RETENTION_MS
+        assertEquals(30, TaskReceiptBook.daysLeft(expiresAt, now))
+        assertEquals(1, TaskReceiptBook.daysLeft(expiresAt, now + TaskReceiptBook.RETENTION_MS - 1))
+        assertEquals(0, TaskReceiptBook.daysLeft(expiresAt, now + TaskReceiptBook.RETENTION_MS))
+        assertEquals("30일 뒤 기록에서 정리됩니다", TaskReceiptBook.retentionLine(expiresAt, now))
+        assertEquals("오늘 기록에서 정리됩니다",
+            TaskReceiptBook.retentionLine(expiresAt, now + TaskReceiptBook.RETENTION_MS))
+        assertEquals("", TaskReceiptBook.retentionLine(0, now))
     }
 
     @Test fun theFingerprintIsStableAndOpaque() {
