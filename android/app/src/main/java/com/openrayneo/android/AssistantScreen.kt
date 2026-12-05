@@ -808,11 +808,17 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
     if (history.isNotEmpty()) {
         item(key = "receipt-history-toggle") {
             TextButton(onClick = toggleHistory, modifier = Modifier.fillMaxWidth()) {
-                Text("최근 작업 결과 ${history.size}건 · " + if (historyExpanded) "접기" else "보기")
+                Text("지난 ${TaskReceiptBook.retentionDays}일 작업 기록 ${history.size}건 · " +
+                    if (historyExpanded) "접기" else "보기")
             }
         }
-        (if (historyExpanded) history else emptyList()).forEach { receipt ->
-            item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+        if (historyExpanded) {
+            // The list reaches exactly as far back as the receipt book keeps a row, so the one
+            // place the user sees it is also the one place the end of that window is stated.
+            item(key = "receipt-history-notice") { Note(TaskReceiptBook.retentionNotice()) }
+            history.forEach { receipt ->
+                item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+            }
         }
     }
 }
