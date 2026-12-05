@@ -19,6 +19,8 @@ internal class OfflineNativeRoute(
     internal val requiresProviderSelection: Boolean = false,
     private val diagnostic: (String) -> Unit = {},
     override val requestedDestination: String? = null,
+    private val recoverySettingsCurrent: (() -> Boolean)? = null,
+    private val minimumFixAt: Long = 0L,
     private val changed: () -> Unit
 ) : NativeLiveNavigation.Route {
     internal class Wire(val travelMode: Int, val guidingState: Int, val unitSystem: Int,
@@ -115,6 +117,20 @@ internal class OfflineNativeRoute(
     var remainingAutomaticReroutes = if (requiresProviderSelection) 1 else 0
         internal set
     val requestedEnd get() = course.requestedEnd
+
+    /** Only a calculated provider route with its original settings contract can
+     * be retained after link loss. No GPS listener, rendered pixels, old route
+     * token or socket write is retained. Recovered routes get no new ticket. */
+    internal class RecoveryPlan(val course: OfflineWalkingRoute.Route, val wire: Wire,
+        val destination: String, val displayDestination: String, val rerouteBudget: Int,
+        val settingsCurrent: () -> Boolean)
+    fun recoveryPlan(now: Long): RecoveryPlan? {
+        val destination = requestedDestination ?: return null
+        val settings = recoverySettingsCurrent ?: return null
+        if (!requiresProviderSelection || closed || terminal || failureReason != null ||
+            current?.guidance?.arrival == true || !course.usableAt(now) || !settings()) return null
+        return RecoveryPlan(course, wire, destination, parameters.destination, remainingAutomaticReroutes, settings)
+    }
     // Expiry, rendering and other source failures are not measured deviation.
     var confirmedDeviation = false
         private set
@@ -159,7 +175,7 @@ internal class OfflineNativeRoute(
                         current = null
                         invalidateRender()
                         changed()
-                    } else if (fix.observedAtMs > lastSeenAt) {
+                    } else if (fix.observedAtMs >= minimumFixAt && fix.observedAtMs > lastSeenAt) {
                         diagnostic("gps-fix-valid")
                         lastSeenAt = fix.observedAtMs
                         latest = fix
