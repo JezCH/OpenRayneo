@@ -26,8 +26,14 @@ internal class NativeLiveNavigation(
         val failureReason: String? get() = null
         fun close()
     }
+    // A renderer may complete an older, still-fresh real fix while guidance
+    // has advanced. Never stamp its pixels with the newer guidance time.
     class Observation(val guidance: NativePhoneGuidance.Snapshot,
-                      val miniPng: ByteArray?, val overviewPng: ByteArray?)
+                      val miniPng: ByteArray?, val overviewPng: ByteArray?,
+                      val mapObservedAtMs: Long = guidance.observedAtMs) {
+        fun mapFreshAt(now: Long): Boolean = mapObservedAtMs in 0L..guidance.observedAtMs &&
+            now >= mapObservedAtMs && now - mapObservedAtMs < NativePhoneGuidance.VALID_FOR_MS
+    }
     class Write(val packet: ByteArray, val observedAtMs: Long,
                 val raster: NativeRasterTransfer.Write? = null)
     private var lastGuidance = -1L
@@ -88,11 +94,12 @@ internal class NativeLiveNavigation(
         }
         fun rasterWrite(): Write? {
             val view = session.rasterView
-            if (view != null && (view.generation != lastView || guidance.observedAtMs > lastMapAt)) {
+            if (view != null && observation.mapFreshAt(now) &&
+                (view.generation != lastView || observation.mapObservedAtMs > lastMapAt)) {
                 val png = if (view.view == NativeRasterFrame.View.MINI) observation.miniPng else observation.overviewPng
                 if (png != null && session.submitRaster(view, png)) {
                     lastView = view.generation
-                    lastMapAt = guidance.observedAtMs
+                    lastMapAt = observation.mapObservedAtMs
                 }
             }
             return session.nextRasterWrite(sequence, now)?.let {
