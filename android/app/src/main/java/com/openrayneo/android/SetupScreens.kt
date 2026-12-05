@@ -27,6 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -279,7 +281,7 @@ internal fun SettingsScreen(
             }
             SettingsRow("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub) { open("agent-api") }
         }
-        SectionLabel("음성·기억 설정")
+        SectionLabel("음성 및 기억")
         SettingsGroup {
             SettingsRow("자동 기능 관리", "호출 · 힌트 · 기억 · 알림", Icons.Outlined.Tune) { open("feature-controls") }
             SettingsRow("음성·기억 설정", "내장 음성 모델 · 언어 · 기억 및 요약", Icons.Outlined.Mic) { open("voice-settings") }
@@ -291,7 +293,7 @@ internal fun SettingsScreen(
         SettingsGroup {
             SettingsRow("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
         }
-        SectionLabel("안경 설정")
+        SectionLabel("안경")
         SettingsGroup {
             SettingsRow("안경 설정", "밝기, 화면 위치 및 깨우기", Icons.Outlined.Settings) { open("device-settings") }
             SettingsRow("홈 화면 및 콘텐츠", "위젯, 할 일, 일정 및 날씨", Icons.Outlined.Dashboard) { open("content") }
@@ -370,28 +372,32 @@ private fun SettingsRow(title: String, summary: String, icon: ImageVector, click
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
+    val compact = LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f
+    val horizontalInset = if (compact) 8.dp else 12.dp
+    val iconWidth = if (compact) 24.dp else 32.dp
+    val rowGap = if (compact) 8.dp else 12.dp
     val frame = if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier
-    // One aligned reading plane; the whole row remains an action.
+    // Keep the reading plane wide at large font scales; the row itself is the action.
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(OpticalControlShape)
             .background(if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
             .then(frame)
             .clickable(interactionSource = interaction, indication = androidx.compose.foundation.LocalIndication.current,
                 role = Role.Button, onClick = click)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = horizontalInset, vertical = 10.dp),
+        verticalAlignment = if (compact) Alignment.Top else Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(rowGap),
     ) {
-        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(iconWidth), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = colors.primary, modifier = Modifier.size(23.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
             if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
-        Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        if (!compact) Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
     }
-    HorizontalDivider(Modifier.padding(start = 56.dp, end = 12.dp), color = colors.outlineVariant)
+    HorizontalDivider(Modifier.padding(start = horizontalInset + iconWidth + rowGap, end = horizontalInset), color = colors.outlineVariant)
 }
 
 @Composable
