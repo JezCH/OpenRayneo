@@ -1,71 +1,71 @@
 {
-  "tag_name": "validation-v2131",
+  "tag_name": "validation-v2142",
   "draft": false,
   "prerelease": true,
-  "body": "## What's Changed\n* Port per-manuscript playback preferences to Android by @JezCH in https://github.com/JezCH/OpenRayneo/pull/346\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v2127...validation-v2131",
+  "body": "## What's Changed\n* Fix explicit Korean walking navigation command from v2061 by @JezCH in https://github.com/JezCH/OpenRayneo/pull/327\n* Read the always-on archive once per change so the fifteen-second tick stops measuring the whole day by @JezCH in https://github.com/JezCH/OpenRayneo/pull/349\n* Keep a summary out of the revision it was written from by @JezCH in https://github.com/JezCH/OpenRayneo/pull/350\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v2131...validation-v2142",
   "assets": [
     {
-      "name": "delta-2093-to-2131.orp",
+      "name": "delta-2122-to-2142.orp",
       "state": "uploaded",
-      "size": 10647586,
-      "digest": "sha256:f543acb6c14b6ccf527d31ed8fac9d291f92ae36f8c4bc7b07b81def1d565a62",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2131/delta-2093-to-2131.orp"
+      "size": 10663970,
+      "digest": "sha256:f17e8248b05c3ec1ac7c8b8da2264102dfb11efc0f738bd6417751771822bcfe",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2142/delta-2122-to-2142.orp"
     },
     {
-      "name": "delta-2122-to-2131.orp",
+      "name": "delta-2127-to-2142.orp",
       "state": "uploaded",
-      "size": 10647586,
-      "digest": "sha256:94634a843959bbdf22e036b1b7d02df60fd8be3a713c0ab2a1546809acdcc10b",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2131/delta-2122-to-2131.orp"
+      "size": 10663970,
+      "digest": "sha256:c1efb58a9a469566af0e5b704b9aca28a1880e33931bb73de20bd5ed22b0c6ac",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2142/delta-2127-to-2142.orp"
     },
     {
-      "name": "delta-2127-to-2131.orp",
+      "name": "delta-2131-to-2142.orp",
       "state": "uploaded",
-      "size": 10647586,
-      "digest": "sha256:d6d79991c688f73c8f20568f2e39275b36731fa82f10c47bf77913c31811eceb",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2131/delta-2127-to-2131.orp"
+      "size": 10663970,
+      "digest": "sha256:be36dc0aa4deb8c2ffb138070bc72b54758c024045e873fab53fa21c021ad027",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2142/delta-2131-to-2142.orp"
     },
     {
       "name": "mozilla-native-8eada038-r2.sources.tar.gz",
       "state": "uploaded",
       "size": 22653302,
       "digest": "sha256:befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2131/mozilla-native-8eada038-r2.sources.tar.gz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2142/mozilla-native-8eada038-r2.sources.tar.gz"
     },
     {
       "name": "openrayneo-badging.txt",
       "state": "uploaded",
       "size": 7470,
-      "digest": "sha256:e57c082c617164daee5335fecb26b82a29345fa5dd274e020e1ba0b6a505acaa",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2131/openrayneo-badging.txt"
+      "digest": "sha256:48a11c66b9149c16b158290950e10a15b78494109f9b4a3724f336c6e20be30f",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2142/openrayneo-badging.txt"
     },
     {
       "name": "openrayneo-certs.txt",
       "state": "uploaded",
       "size": 961,
       "digest": "sha256:502d49893d48652ce89b20428533ad5def8c99036be5624f65cef70b8562178d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2131/openrayneo-certs.txt"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2142/openrayneo-certs.txt"
     },
     {
       "name": "openrayneo-dsh-0.1.12.tgz",
       "state": "uploaded",
       "size": 19625,
       "digest": "sha256:a30b3983af0c16db2efa55f392fa983393464e4b8f97271cf5ef779d08effcec",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2131/openrayneo-dsh-0.1.12.tgz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2142/openrayneo-dsh-0.1.12.tgz"
     },
     {
       "name": "OpenRayneo-validation.apk",
       "state": "uploaded",
-      "size": 1342084188,
-      "digest": "sha256:7d9196440f96c75a5d03c3ffd512e9dc26d7293a25cd88cfdb860bb769292951",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2131/OpenRayneo-validation.apk"
+      "size": 1342100572,
+      "digest": "sha256:c88ab71fd2b690aea79aab8fe10cbf581de1f2cf1115b7f7549188c3ee465140",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2142/OpenRayneo-validation.apk"
     },
     {
       "name": "update-manifest.json",
       "state": "uploaded",
       "size": 1643,
-      "digest": "sha256:364e4960925f2645353aef803268ff3ba788896b5bcd896b15b056fd5755ac20",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2131/update-manifest.json"
+      "digest": "sha256:01d470c44e0bdf33e880ba5b5d143c4dada8492eaf0ecd3f3f99f9bb0152aa7c",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2142/update-manifest.json"
     }
   ]
 }
