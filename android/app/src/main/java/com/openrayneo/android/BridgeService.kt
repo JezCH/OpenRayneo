@@ -216,6 +216,7 @@ internal class BridgeService : Service() {
     /** Explain the existing admission gates without weakening them. */
     private fun nativeRouteStartWaitReason(route: NativeLiveNavigation.Route?): String = when {
         route == null -> "실제 경로 준비 미확인"
+        nativeReconnectRoute != null && (route as? OfflineNativeRoute)?.recoveryArrivalPending == true -> "재연결 후 목적지 도착 여부 확인 중"
         !liveNativeSourceMatches(route) -> "경로 공급자 또는 기존 지도 안내 상태 확인"
         !nativeHostRegisteredForStart() -> "휴대폰 내비 기능 등록 대기"
         !nativeNavCoreReadbackReady -> initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).reason
@@ -732,6 +733,8 @@ internal class BridgeService : Service() {
             notifyUI()
             return nativeStartTestStatus
         }
+        if (recovery != null && (route as? OfflineNativeRoute)?.recoveryArrivalPending == true)
+            return "순정 내비 복구 대기 · 목적지 도착 여부 확인 중"
         val ready = guidance?.freshAt(now) == true
         if (!ready || !liveNativeCanStart(route)) {
             if (peerSid == null) {
@@ -867,7 +870,8 @@ internal class BridgeService : Service() {
                 val route = preparedNativeRoute
                 if (route != null && route.parameters.destination == destination &&
                     route.observation()?.guidance?.freshAt(SystemClock.elapsedRealtime()) == true) {
-                    if (liveNativeCanStart(route)) {
+                    if (liveNativeCanStart(route) &&
+                        (nativeReconnectRoute == null || (route as? OfflineNativeRoute)?.recoveryArrivalPending != true)) {
                         navigationSwitchStatus = startPreparedNativeRoute(destination, queuedNativePeerSid)
                         notifyUI()
                     }

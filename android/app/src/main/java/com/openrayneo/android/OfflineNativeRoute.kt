@@ -135,6 +135,8 @@ internal class OfflineNativeRoute(
     var confirmedDeviation = false
         private set
     private val terminalTracker = OfflineRouteProgress.TerminalTracker()
+    var recoveryArrivalPending = false
+        private set
     override var failureReason: String? = null
         private set
     override val generation = 1L
@@ -170,6 +172,7 @@ internal class OfflineNativeRoute(
                         diagnostic("gps-fix-invalid-or-inaccurate")
                         ++revision
                         terminalTracker.reset()
+                        recoveryArrivalPending = false
                         progressAnchor = null
                         latest = null
                         current = null
@@ -214,6 +217,9 @@ internal class OfflineNativeRoute(
                         now-fix.observedAtMs < NativePhoneGuidance.VALID_FOR_MS) progressAnchor = assessment.anchor
                     else if (assessment.confidentlyOffRoute) progressAnchor = null
                     val decision = terminalTracker.observe(assessment, fix.observedAtMs, now)
+                    // A fresh but not yet confirmed arrival candidate must not
+                    // start a new navigation session after link recovery.
+                    recoveryArrivalPending = decision == null && assessment.arrivalCandidate
                     current = when (decision) {
                         OfflineRouteProgress.Terminal.ARRIVED -> {
                             diagnostic("arrival-confirmed")
