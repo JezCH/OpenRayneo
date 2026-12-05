@@ -7,6 +7,8 @@ import org.json.JSONObject
  * current explicit phone/native conversation can get the local marker.
  * The selected executor strips it before admission, arguments and receipts.
  * Passive hints, external agents and other sensitive reads retain their policy. */
+internal class SelectedLocationIntentMissing : IllegalStateException("현재 요청에 내 위치 조회가 필요하다고 확인되지 않았습니다. 위치를 조회하지 않았습니다.")
+
 internal object SelectedToolApproval {
     const val INTERNAL_KEY = "_localExplicitToolAuthorization"
     private val selectedSensitive = setOf("memory_reference", "about_you_read",
@@ -15,6 +17,31 @@ internal object SelectedToolApproval {
 
     private fun compact(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
         .lowercase(java.util.Locale.ROOT).filterNot(Char::isWhitespace)
+    /** Whole current-position requests, not arbitrary GPS settings or named origins. */
+    private fun requestsLocation(q: String): Boolean {
+        val text = q.trimEnd('?', '.', '!', '？', '。', '！')
+        if (listOf("설정", "권한", "상태", "정확도", "오차", "원리", "사용법", "방법", "기술",
+                "켜져", "꺼져", "활성화여부", "수신여부", "settings", "permission",
+                "status", "enabled", "accuracy", "howdoes").any { text.contains(it) }) return false
+        val action = "(?:조회|확인|찍어|가져와|알려|보여|측정|받아|파악|알고싶어)(?:해줘|해주세요|해봐|해|줘|주세요|봐)?"
+        val target = "(?:(?:지금|현재)?(?:내|나의|휴대폰|핸드폰|폰)?(?:현재위치|현위치|위치|좌표|gps(?:위치|좌표)?|지피에스(?:위치|좌표)?|위도경도))"
+        if (Regex("^" + target + "(?:를|을)?(?:" + action + ")?$").matches(text) ||
+            Regex("^(?:please)?(?:get|show|check|find|tellme)(?:my|current)?(?:gpsfix|gpslocation|gpscoordinates|currentlocation|mylocation|mycoordinates)$").matches(text) ||
+            text in setOf("whereami", "지금어디", "내가어디", "여기가어디", "여기어디", "내가있는곳") ||
+            Regex("^(?:whatis|whats|whereis)(?:mycurrentlocation|mycurrentposition|mylocation|myposition|mygpslocation|mygpscoordinates)$").matches(text) ||
+            Regex("^whereami(?:rightnow|currently|now)$").matches(text) ||
+            Regex("^(?:지금|현재)?(?:내가|나는|난|여기가|여기)?어디(?:야|인지|에있어|에있는지|에있는거야|에있니|있는지)?(?:" + action + ")?$").matches(text)) return true
+        if (listOf("기준", "에서", "까지", "인근의", "근처의").any { text.contains(it) }) return false
+        val generic = "(?:약국|편의점|병원|식당|음식점|카페|주유소|화장실|주차장|버스정류장|지하철역|은행|마트)"
+        val find = "(?:을|를|이|가)?(?:찾아줘|찾아봐|찾아주세요|검색해줘|알려줘|보여줘|어디야|어디있어)?"
+        // Generic nearby requests have no alternative reference place.
+        if (Regex("^(?:내근처|내주변|지금근처|여기근처|이근처|이주변|내게가까운|근처|주변|가까운|가장가까운|인근)" + generic + find + "$").matches(text)) return true
+        val englishGeneric = "(?:pharmacy|pharmacies|cafe|cafes|restaurant|restaurants|hospital|hospitals|conveniencestore|conveniencestores|parking|gasstation|gasstations|restroom|restrooms)"
+        if (Regex("^(?:please)?(?:find|showme|searchfor|lookfor|get|whereis|whereare)(?:the)?(?:nearby|closest|nearest)" + englishGeneric + "$").matches(text) ||
+            Regex("^(?:please)?(?:find|showme|searchfor|lookfor|get|whereis|whereare)(?:the)?" + englishGeneric + "nearme$").matches(text)) return true
+        return Regex("^(?:오늘|지금|현재|우리동네)?날씨(?:를|는|가)?(?:알려줘|알려주세요|확인해줘|어때|조회해줘|보여줘)?$").matches(text)
+    }
+
     fun authorizes(name: String, question: String, args: JSONObject): Boolean {
         val q = compact(question)
         if (q.isBlank() || q.length > 400 || q.any { it in "\"“”‘’" }) return false
@@ -23,9 +50,7 @@ internal object SelectedToolApproval {
         val directRead = listOf("알려", "조회", "확인", "찾아", "어디", "뭐야", "어때", "어떻게돼", "보여",
             "where", "what", "check", "show", "get", "tell").any { q.contains(it) }
         return when (name) {
-            "location_current" -> directRead && listOf("현재위치", "내위치", "지금위치", "휴대폰위치", "핸드폰위치",
-                "위치조회", "위치확인", "위치알려", "지금어디", "내가어디", "여기가어디",
-                "currentlocation", "mylocation", "whereami").any { q.contains(it) }
+            "location_current" -> requestsLocation(q) || NavigationIntentPolicy.parse(question).startRequest
             "weather_current" -> (directRead || q.endsWith("?") || q in setOf("오늘날씨", "지금날씨", "현재날씨", "날씨")) && listOf("날씨", "기온", "온도", "강수", "비와", "비오", "비가", "비올", "우산",
                 "눈와", "눈오", "weather", "temperature", "forecast").any { q.contains(it) }
             "native_navigation_start" -> {
@@ -49,6 +74,9 @@ internal object SelectedToolApproval {
             remove(INTERNAL_KEY)
             if (authorizes(name, question, args)) put(INTERNAL_KEY, true)
         }
+
+    fun canSubmitSelected(name: String, explicitlyAuthorized: Boolean): Boolean =
+        name != "location_current" || explicitlyAuthorized
 
     fun requiresReview(name: String, selectedModel: Boolean, explicitlyAuthorized: Boolean): Boolean {
         if (selectedModel && explicitlyAuthorized && name in narrowlyAuthorized) return false

@@ -325,7 +325,11 @@ internal class DirectModelInference(
                     check(allowed()) { "AI 요청 취소 · 실제 변경 여부를 확인하세요" }
                     val outcome = checkNotNull(result.get())
                     val failure = outcome.exceptionOrNull()
-                    val value = if (failure is RecoverableToolReadFailure && CompanionTools.allowsReadRecovery(tool.name)) {
+                    val value = if (failure is SelectedLocationIntentMissing && tool.name == "location_current") {
+                        failedReads.add(callKey)
+                        JSONObject().put("isError", true).put("code", "location_intent_missing")
+                            .put("message", failure.message + " 지정된 장소를 검색하거나 위치 조회가 필요한지 질문하세요. 같은 요청을 반복하지 마세요.")
+                    } else if (failure is RecoverableToolReadFailure && CompanionTools.allowsReadRecovery(tool.name)) {
                         failedReads.add(callKey)
                         JSONObject().put("isError", true).put("code", "read_failed")
                             .put("message", "조회 실패 · 같은 요청 반복 금지. 허용된 대안만 확인하거나 미확인 상태를 알려 주세요.")
