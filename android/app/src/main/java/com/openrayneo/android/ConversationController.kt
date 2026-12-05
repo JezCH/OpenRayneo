@@ -141,9 +141,17 @@ internal class ConversationController(private val context: Context, private val 
     // maintenance tick. A successful explicit summary retry can resume them.
     private var summaryWritesBlocked = false
     private val summaryJobs = ArrayDeque<Triple<String, String, String>>()
-    // Worker-owned. A day that a free model cannot take right now is not asked for again on every
-    // maintenance tick ([DaySummaryRetry]).
-    private val dayRetry = DaySummaryRetry()
+    // Worker-owned. Why the last attempt at a day's summary did not finish, so the maintenance tick
+    // can ask again only when asking could go differently ([SummaryRetryLedger]).
+    private val dayRetry = SummaryRetryLedger()
+    // The same question for a finished record's own summary: one of these is asked for again by the
+    // maintenance tick, in the order the records were finished ([RecordSummaryResume]).
+    private val recordRetry = SummaryRetryLedger(SummaryRetryLedger.Scope.RECORD)
+    // Records whose remaining tail this session undertook and has not written yet: the record-end
+    // pass ran and stopped short, or the record stopped while its audio was still being read. Only
+    // these (and records a pass already wrote part of) are summarized again automatically; the
+    // archive's older records are not swept on the first tick after an update.
+    private val owedTails = LinkedHashSet<String>()
     private fun engine(channel: Int): SpeakerEngine = engines.getOrPut(channel) {
         SpeakerEngine(context, { repository.people.filter { it.mergedInto == null } },
             { settings.read().optDouble("speakerThreshold", 0.7).toFloat() }, { begin, end -> classified(channel, begin, end) })
@@ -170,6 +178,7 @@ internal class ConversationController(private val context: Context, private val 
                 if (constraint == null && deferredProcessing && !liveBackfill && savingAudio && captureChannels > 0 && queuedSamples.get() == 0 && System.currentTimeMillis() >= nextBackfillAt && SpeechRounds.ready(context, settings.read())) resumeLive()
                 drainAgent()
             } else if (!closing && state.modelReady) resumePending()
+            scheduleRecordSummaries()
             if (!disposed) { scheduleDaySummaries(false); worker.postDelayed(this, 15_000) }
         }
     }
@@ -711,7 +720,17 @@ internal class ConversationController(private val context: Context, private val 
         publish(state.copy(running = false, stopping = false, reprocessing = false, liveTranscriptOnly = false, segments = savedSegments, activeRecord = null, records = repository.records, status = finalMessage))
         closing = false
         if (disposed) { stopAfter = null; teardownAfterStop(); return }
-        if (persisted && !rawWriteFailed && !metadataFailed && finished != null && finished.mode != ConversationMode.ENROLL && !finished.audioPending && !finished.processingPending && finished.segments.isNotEmpty()) { enqueueSummary(finished.id, "record_end"); scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON) }
+        if (persisted && !rawWriteFailed && !metadataFailed && finished != null && finished.mode != ConversationMode.ENROLL && finished.segments.isNotEmpty()) {
+            // The record's own summary is written now, or — when its audio is still being read —
+            // owed here so the maintenance tick writes it once the transcript catches up. Before
+            // this, a record stopped with audio still pending was never summarized at all.
+            if (!finished.audioPending && !finished.processingPending) enqueueSummary(finished.id, "record_end")
+            else {
+                owedTails += finished.id
+                while (owedTails.size > SummaryRetryLedger.MAX_RECORDS) owedTails.remove(owedTails.first())
+            }
+            scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON)
+        }
         val continuation = stopAfter; stopAfter = null; main.post {
             if (!disposed) { if (continuation != null) continuation() else stopped() }
         }
@@ -798,7 +817,53 @@ internal class ConversationController(private val context: Context, private val 
     }
     /** What a day's summary would be written from: the day's records as they stand and the model. */
     private fun dayFingerprint(sources: List<ConversationRecord>, model: String) =
-        DaySummaryRetry.fingerprint(sources.map { it.id to it.changeSequence }, model)
+        SummaryRetryLedger.fingerprint(sources.map { it.id to it.changeSequence }, model)
+    /**
+     * A finished record whose own summary stops short of its speech is finished here.
+     *
+     * The live pass stops when the record stops and the record-end pass runs once, so a pass a free
+     * window ended in the middle left the record's remaining tail — and the memories it would have
+     * produced — unwritten for good ([RecordSummaryResume]). The newest record is finished first,
+     * because that is the one the user just made; one pass runs at a time through `drainSummaries`.
+     * A record this ledger already showed impossible or spent is not asked for again until what it
+     * would be written from changes.
+     */
+    private fun scheduleRecordSummaries() {
+        val cfg = settings.read()
+        if (!SummaryDispatchPolicy.allows("record_end", cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg)) return
+        val model = modelIdentity(cfg)
+        // Newest first, but a record this ledger already found impossible or spent does not block
+        // the older ones behind it.
+        val next = repository.records
+            .filter { row -> RecordSummaryResume.unfinished(row, row.id in owedTails || recordRetry.entry(row.id) != null) }
+            .filter { row -> recordRetry.eligible(row.id, RecordSummaryResume.fingerprint(row, model)) }
+            .maxByOrNull { it.endedAt ?: it.createdAt } ?: return
+        enqueueSummary(next.id, "record_end")
+    }
+    /**
+     * Remembers why a record's own summary stopped, so the tick does not ask four times a minute for
+     * something that cannot change, and puts the same closed sentence under the record's stale note.
+     */
+    private fun reportRecordFailure(id: String, error: Throwable) {
+        val entry = noteRecordPause(id, SummaryRetryLedger.reasonOf(error)) ?: return
+        val prefix = if (entry.spent) "요약을 끝내지 못했습니다" else "요약은 나중에 다시 시도할 수 있음"
+        publish(state.copy(error = "$prefix: ${error.message} · ${entry.describe(System.currentTimeMillis())}"))
+    }
+    /** Remembers a pass that stopped without finishing this record, for the tick and for its note. */
+    private fun noteRecordPause(id: String, reason: SummaryRetryLedger.Reason): SummaryRetryLedger.Entry? {
+        val row = repository.records.firstOrNull { it.id == id } ?: return null
+        val entry = recordRetry.record(id, reason, RecordSummaryResume.fingerprint(row, modelIdentity(settings.read())))
+        publish(state.copy(recordSummaryNotes = recordRetry.notes()))
+        return entry
+    }
+    /** A record's own summary now covers its speech, so it owes nothing and says nothing. */
+    private fun forgetRecordRetry(id: String) {
+        owedTails.remove(id)
+        if (recordRetry.entry(id) != null) {
+            recordRetry.clear(id)
+            publish(state.copy(recordSummaryNotes = recordRetry.notes()))
+        }
+    }
     /** The selected endpoint as one value: a different provider or model is a different question. */
     private fun modelIdentity(cfg: JSONObject): String =
         AiModelSelection.endpoint(cfg)?.let { "${it.id}/${it.model}" }.orEmpty()
@@ -858,6 +923,8 @@ internal class ConversationController(private val context: Context, private val 
                             val saved = repository.save(updated)
                             if (record?.id == id) record = saved
                             summaryWritesBlocked = false
+                            // The user asked for this record's summary, and it now covers the record.
+                            forgetRecordRetry(id)
                         } catch (_: Exception) {
                             // A failed summary commit must not terminate the
                             // recording worker or trigger repeated model calls.
@@ -920,7 +987,7 @@ internal class ConversationController(private val context: Context, private val 
      * maintenance tick would ask again four times a minute for as long as the reason stands.
      */
     private fun reportDayFailure(date: String, fingerprint: String, error: Throwable) {
-        val entry = dayRetry.record(date, DaySummaryRetry.reasonOf(error), fingerprint)
+        val entry = dayRetry.record(date, SummaryRetryLedger.reasonOf(error), fingerprint)
         val now = System.currentTimeMillis()
         val prefix = if (entry.spent) "요약을 끝내지 못했습니다" else "요약은 나중에 다시 시도할 수 있음"
         publish(state.copy(error = "$prefix: ${error.message} · ${entry.describe(now)}"))
@@ -934,22 +1001,48 @@ internal class ConversationController(private val context: Context, private val 
      */
     private fun runRunningSummary(input: ConversationRecord, kind: String, date: String) {
         // Nothing new was said since the last pass: no request, and no "정리 중" flicker every minute.
-        if (SummaryCoverage.tail(input).empty) return drainSummaries()
-        activeSummary = Triple(input.id, kind, date); publish(state.copy(summarizing = true))
+        if (SummaryCoverage.tail(input).empty) { forgetRecordRetry(input.id); return drainSummaries() }
+        activeSummary = Triple(input.id, kind, date)
+        publish(state.copy(summarizing = true, summaryProgress = SummaryProgress(kind)))
         val id = input.id
         inference.execute {
+            var message: String? = null
+            var stop: SummaryPacing.Reason? = null
+            var done = false
+            var failure: Exception? = null
             try {
                 val currentConfig = settings.read()
                 val outcome = if (!disposed && SummaryDispatchPolicy.allows(kind, currentConfig.optString("memoryAutoSummary")) && summaryConfigured(currentConfig))
                     summarizer.coverTail(input, repository.people, currentConfig) { part -> applyRunningPart(kind, id, part) }
                 else null
-                // The user is told once per pass, not once per minute of a spent free tier.
-                outcome?.message?.let { message -> publish(state.copy(error = message)) }
+                message = outcome?.message
+                stop = outcome?.stop
+                // Nothing left to read: the record's own summary now covers its speech.
+                done = outcome == null || outcome.done
             } catch (error: Exception) {
-                publish(state.copy(error = "요약은 나중에 다시 시도할 수 있음: ${error.message}"))
-            } finally {
+                failure = error
+            }
+            // The ledger and the state are the worker's, not this thread's: the tick that reads them
+            // runs there, and a record's verdict must not be written beside it from here.
+            worker.post {
+                // The user is told once per pass, not once per minute of a spent free tier.
+                message?.let { line -> publish(state.copy(error = line)) }
+                val stopped = stop
+                val error = failure
+                when {
+                    error != null -> reportRecordFailure(id, error)
+                    done -> forgetRecordRetry(id)
+                    // A free window ended the pass after some parts landed: remember when asking
+                    // again could go otherwise, and say so on the record's own line.
+                    stopped != null -> reportRecordFailure(id, SummaryPacingStop(stopped, message.orEmpty()))
+                    // A part was dropped because the words it was written from changed under it. The
+                    // next pass reads the record as it now stands, so this waits like a transient
+                    // failure but is not a failure the user needs a line about.
+                    else -> noteRecordPause(id, SummaryRetryLedger.Reason.TRANSIENT)
+                }
                 activeSummary = null
-                publish(state.copy(summarizing = false, records = repository.records, activeRecord = if (state.running) record else null))
+                publish(state.copy(summarizing = false, summaryProgress = null, records = repository.records,
+                    activeRecord = if (state.running) record else null))
                 drainSummaries()
             }
         }
@@ -983,7 +1076,9 @@ internal class ConversationController(private val context: Context, private val 
         val saved = repository.save(updated)
         if (record?.id == id) record = saved
         summaryWritesBlocked = false
-        publish(state.copy(records = repository.records, activeRecord = if (state.running) record else null))
+        // One line per part, so a pass waiting on a free minute window is visibly moving.
+        publish(state.copy(records = repository.records, activeRecord = if (state.running) record else null,
+            summaryProgress = SummaryProgress(kind, part.part, part.total)))
         return true
     }
     fun refreshRecords() { worker.post {
