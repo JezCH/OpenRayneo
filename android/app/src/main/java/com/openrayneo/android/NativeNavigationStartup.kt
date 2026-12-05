@@ -248,7 +248,7 @@ internal object NativeNavigationStartup {
             message.type != type -> "type"
             message.version != 1 -> "version"
             message.sequence != 0L -> "sequence"
-            message.mode !in setOf(0L, 2L) -> "mode"
+            message.mode != 2L && !(message.mode == 0L && type in setOf(2, 4)) -> "mode"
             message.audio?.isNotEmpty() == true -> "binary"
             message.json.orEmpty().length !in 1..8192 -> "json-size"
             else -> null
