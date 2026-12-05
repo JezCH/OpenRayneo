@@ -58,6 +58,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     var query by rememberSaveable { mutableStateOf("") }
     var searchAllDates by rememberSaveable { mutableStateOf(true) }
     val searchQuery = query.trim()
+    val recordSearch = remember(searchQuery) { RecordSearchPolicy.prepare(searchQuery) }
     var personFilterId by rememberSaveable { mutableStateOf<String?>(null) }
     var personMenu by remember { mutableStateOf(false) }
     var dateText by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
@@ -93,7 +94,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     // Use existing speaker links only: a textual name match is not identity evidence.
     val matchingRecords = remember(state.records, peopleById, searchQuery, selectedPersonId) {
         state.records.filter { row ->
-            (searchQuery.isBlank() || RecordSearchPolicy.matches(row, peopleById, searchQuery)) &&
+            (searchQuery.isBlank() || recordSearch.matches(row, peopleById)) &&
                 (selectedPersonId == null || row.segments.any { segment ->
                     (segment.personId ?: row.speakerPeople[segment.speaker]) == selectedPersonId
                 })
@@ -275,7 +276,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         if (row.transcriptIncomplete) Note("전사 누락 구간 있음")
                         if (searchQuery.isNotBlank()) {
                             Note("검색 일치 내용")
-                            Text(RecordSearchPolicy.excerpt(row, peopleById, searchQuery), style = MaterialTheme.typography.bodyMedium)
+                            Text(recordSearch.excerpt(row, peopleById), style = MaterialTheme.typography.bodyMedium)
                         } else if (selectedPersonId != null) {
                             val linkedSpeech = row.segments.firstOrNull { (it.personId ?: row.speakerPeople[it.speaker]) == selectedPersonId }
                             if (linkedSpeech != null) {
@@ -302,7 +303,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         Note("${localDate(row.createdAt)} · ${row.source.title} · ${recordTime(row)}")
                         if (searchQuery.isNotBlank()) {
                             Note("검색 일치 내용")
-                            Text(RecordSearchPolicy.excerpt(row, peopleById, searchQuery), style = MaterialTheme.typography.bodyMedium)
+                            Text(recordSearch.excerpt(row, peopleById), style = MaterialTheme.typography.bodyMedium)
                         } else {
                             val linkedSpeech = row.segments.firstOrNull { (it.personId ?: row.speakerPeople[it.speaker]) == selectedPersonId }
                             if (linkedSpeech != null) {
@@ -389,7 +390,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                             if (row.audioIncomplete) Note("원본 음성 일부가 누락되었을 수 있음")
                             if (searchQuery.isNotBlank()) {
                                 Note("검색 일치 내용")
-                                Text(RecordSearchPolicy.excerpt(row, peopleById, searchQuery), style = MaterialTheme.typography.bodyMedium)
+                                Text(recordSearch.excerpt(row, peopleById), style = MaterialTheme.typography.bodyMedium)
                             } else if (selectedPersonId != null) {
                                 val linkedSpeech = daySegments.firstOrNull { (it.personId ?: row.speakerPeople[it.speaker]) == selectedPersonId }
                                 if (linkedSpeech != null) {
