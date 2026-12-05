@@ -19,6 +19,7 @@ internal typealias SelectedToolExecutor = (String, JSONObject, () -> Boolean, (R
 internal class DirectModelInference(
     /** The input one request may carry for the selected model; null when the endpoint is unmanaged. */
     private val inputBudget: (AiModelSelection.Profile, Int) -> Int? = SelectedModelTransport::inputBudget,
+    private val referenceCurrent: (JSONObject) -> Boolean = { false },
 ) {
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
@@ -32,6 +33,7 @@ internal class DirectModelInference(
                       val route: String? = null,
                       // Transient guard for the main-thread delivery boundary, never serialized.
                       private val memoryCurrent: (() -> Boolean)? = null) {
+        val containsMemory: Boolean get() = memoryCurrent != null
         fun verifyMemory(): Answer {
             memoryCurrent?.let { OrdinaryContextPolicy.requireResponseCurrent(it, usedTools) }
             return this
@@ -65,7 +67,14 @@ internal class DirectModelInference(
                 if (automatic != null) data.put("automaticContext", automatic)
                 // Once materialized, the same memory-bearing message cannot
                 // be sent again after its grant/source/recipient changes.
-                fun memoryCurrent() = automatic == null || prepared?.isCurrent() == true
+                val toolReferences = java.util.concurrent.CopyOnWriteArrayList<OrdinaryContextPolicy.Prepared<Unit>>()
+                fun memoryCurrent() = (automatic == null || prepared?.isCurrent() == true) &&
+                    toolReferences.all { it.isCurrent() }
+                fun trackMemoryReference(value: JSONObject) {
+                    val snapshot = JSONObject(value.toString())
+                    val reference = OrdinaryContextPolicy.Prepared(Unit) { referenceCurrent(snapshot) }
+                    toolReferences.add(reference)
+                }
                 check(data.toString().length <= 400_000 && text.length <= 60_000) { "AI 요청 문맥 길이 초과" }
                 // Deferred tool admission: the catalog decides from this utterance which domain
                 // tools the request can need. The always-on read-only core plus the tools the
@@ -113,14 +122,14 @@ internal class DirectModelInference(
                 fun answered(answer: Answer): Answer {
                     val displayed = if (!explicit || notice == null) answer
                         else answer.copy(text = answer.text + "\n· " + notice)
-                    return if (automatic == null) displayed else
+                    return if (automatic == null && toolReferences.isEmpty()) displayed else
                         displayed.copy(memoryCurrent = ::memoryCurrent).verifyMemory()
                 }
                 val allowAlternate = route.allowQuotaFailover &&
                     MemoryConsentPolicy.allowAlternate(data.has("references"), data.has("automaticContext"))
                 val allowedAlternates = if (allowAlternate) alternates else emptyList()
                 if (tools) return@runCatching answered(runTask(id, profile, route, allowedAlternates, instruction, text, messages, plan, work, valid, toolExecutor,
-                    allowAlternate, ::memoryCurrent, fitted.summary))
+                    allowAlternate, ::memoryCurrent, ::trackMemoryReference, fitted.summary))
                 val routed = callWithRouting(profile, route, allowedAlternates, messages, work,
                     { !work.cancelled && valid() && memoryCurrent() }, allowFailover = allowAlternate)
                 answered(Answer(if (explicit) terminus(routed.answer.text, text, emptyList()) else routed.answer.text,
@@ -247,7 +256,7 @@ internal class DirectModelInference(
                         alternates: List<AiModelSelection.Profile>, instruction: String, question: String, messages: JSONArray,
                         initialPlan: ToolCatalogIndex.Plan, work: Work,
                         valid: () -> Boolean, executor: SelectedToolExecutor, allowAlternate: Boolean,
-                        memoryCurrent: () -> Boolean, contextLine: String): Answer {
+                        memoryCurrent: () -> Boolean, trackMemoryReference: (JSONObject) -> Unit, contextLine: String): Answer {
         fun allowed() = !work.cancelled && valid()
         // Preserve the main memory-send boundary for every model call, including plan repair.
         fun sendAllowed() = allowed() && memoryCurrent()
@@ -335,6 +344,10 @@ internal class DirectModelInference(
                             .put("message", "조회 실패 · 같은 요청 반복 금지. 허용된 대안만 확인하거나 미확인 상태를 알려 주세요.")
                     } else outcome.getOrThrow()
                     usedTools = true
+                    if (tool.name == "memory_reference") {
+                        trackMemoryReference(value)
+                        OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
+                    }
                     effectEvidence(tool.name, value)?.let { evidence.add(it) }
                     // Starting native navigation owns the next display. Do not delay the
                     // correlated assistant exit with a second cloud answer.

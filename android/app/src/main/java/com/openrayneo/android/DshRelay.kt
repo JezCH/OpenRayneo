@@ -12,7 +12,9 @@ import java.util.UUID
 internal class DshRelay(private val main: Handler, private val repository: ConversationRepository,
     private val restored: (String, String, JSONObject) -> Unit, private val selectedConfig: () -> JSONObject, private val selectedTool: SelectedToolExecutor,
     private val receipts: () -> RelayTaskReceipts = { AgentRelayReceipts.current() }, private val progress: (String) -> Unit) {
-    private val directInference = DirectModelInference()
+    private val directInference = DirectModelInference(referenceCurrent = { payload ->
+        MemoryReferenceSearch.currentPayload(payload, repository.referenceSnapshot())
+    })
     private data class Request(val id: String, val text: String, val context: String,
         val complete: (Result<String>) -> Unit, val kind: String, val input: JSONObject?,
         var state: String = "queued", var session: String = "", var claimedAt: Long = 0L, var answer: String? = null, var delivered: Boolean = false, val createdAt: Long = System.currentTimeMillis(), val hintDeadline: Long = 0L,
@@ -22,7 +24,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var memoryAllowed: (() -> Boolean)? = null,
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false,
         /** Whether an answer may be kept at all: memory-attached and no-history questions never are. */
-        val answerRetained: Boolean = true) {
+        var answerRetained: Boolean = true) {
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
         val persistedRow: Boolean get() = hintDeadline == 0L && !direct
         val explicitHint: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("record_followup", "agent_probe", "korean_wake", "explicit_question")
@@ -261,6 +263,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             // Link the answer to the row exactly where the external-Agent branch
                             // keeps it. A direct row is never persisted, so this stays in memory
                             // and the ephemeral/no-outbox policy is unchanged.
+                            if (completed?.containsMemory == true) request.answerRetained = false
                             if (request.answerRetained)
                                 request.answer = completed?.text?.trim()?.takeIf { it.isNotEmpty() }
                             if (completed != null && toolPermission != null)
