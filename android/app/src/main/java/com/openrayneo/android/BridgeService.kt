@@ -991,7 +991,8 @@ internal class BridgeService : Service() {
             NativeNavigationStartup.Session.Phase.REJECTED ->
                 closeNativeStartTest(probe, "시작 거부/확인 요구(${probe.session.rejectionCode}) · 자동 승인하지 않음")
             NativeNavigationStartup.Session.Phase.ENDED ->
-                finishNativeStartTest(probe, "안경 종료 요청 확인 · 지도/길 안내 미시험", false)
+                finishNativeStartTest(probe, "안경 종료 요청 확인" +
+                    if (probe.live == null) " · 지도/길 안내 미시험" else "", false)
             NativeNavigationStartup.Session.Phase.STARTING -> {
                 val after = probe.session.startupEvidence
                 if (before != after) {
@@ -1040,7 +1041,8 @@ internal class BridgeService : Service() {
         }
         val frame = probe.session.closeFrame(navProbeTransportSequence++ and 65535)
         if (frame == null) {
-            finishNativeStartTest(probe, "$reason · 지도/길 안내 미시험", false)
+            finishNativeStartTest(probe, reason +
+                if (probe.live == null) " · 지도/길 안내 미시험" else "", false)
             return
         }
         nativeStartTestStatus = "$reason · 순정 종료 전송 중"

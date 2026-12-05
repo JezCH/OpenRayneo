@@ -141,6 +141,9 @@ internal class ConversationController(private val context: Context, private val 
     // maintenance tick. A successful explicit summary retry can resume them.
     private var summaryWritesBlocked = false
     private val summaryJobs = ArrayDeque<Triple<String, String, String>>()
+    // Worker-owned. A day that a free model cannot take right now is not asked for again on every
+    // maintenance tick ([DaySummaryRetry]).
+    private val dayRetry = DaySummaryRetry()
     private fun engine(channel: Int): SpeakerEngine = engines.getOrPut(channel) {
         SpeakerEngine(context, { repository.people.filter { it.mergedInto == null } },
             { settings.read().optDouble("speakerThreshold", 0.7).toFloat() }, { begin, end -> classified(channel, begin, end) })
@@ -777,6 +780,7 @@ internal class ConversationController(private val context: Context, private val 
     private fun scheduleDaySummaries(includeToday: Boolean) {
         val cfg = settings.read()
         if (!SummaryDispatchPolicy.allows("day_end", cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg)) return
+        val model = modelIdentity(cfg)
         val today = LocalDate.now().toString()
         val days = repository.records.filter { it.source == ConversationSource.ALWAYS_ON && !it.processingPending }
             .flatMap { row -> row.segments.map { day(row.timeOf(it)) } }.distinct().filter { includeToday || it < today }
@@ -784,9 +788,20 @@ internal class ConversationController(private val context: Context, private val 
             val sources = repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && row.segments.any { day(row.timeOf(it)) == date } }
             if (sources.any { it.processingPending }) return@forEach
             if (repository.records.any { row -> row.summaries.any { it.kind == "day_end" && it.day == date && !it.stale } }) return@forEach
+            // A day whose last attempt already showed that another one cannot finish — a spent free
+            // window, a record summary larger than one request, an unusable model — is not asked for
+            // again on this tick. Nothing else changes for it: the attempt used to flicker
+            // "요약 중" and block model switching and update install every fifteen seconds.
+            if (!dayRetry.eligible(date, dayFingerprint(sources, model))) return@forEach
             sources.maxByOrNull { it.createdAt }?.let { enqueueSummary(it.id, "day_end", date) }
         }
     }
+    /** What a day's summary would be written from: the day's records as they stand and the model. */
+    private fun dayFingerprint(sources: List<ConversationRecord>, model: String) =
+        DaySummaryRetry.fingerprint(sources.map { it.id to it.changeSequence }, model)
+    /** The selected endpoint as one value: a different provider or model is a different question. */
+    private fun modelIdentity(cfg: JSONObject): String =
+        AiModelSelection.endpoint(cfg)?.let { "${it.id}/${it.model}" }.orEmpty()
     private fun enqueueSummary(id: String, kind: String, date: String = "") {
         val cfg = settings.read()
         if (disposed || (summaryWritesBlocked && kind != "manual") ||
@@ -868,6 +883,7 @@ internal class ConversationController(private val context: Context, private val 
         // Any save of a source record is a change; the change counter says so without serializing
         // every utterance of the day on each attempt.
         val versions = sources.associate { it.id to it.changeSequence }
+        val fingerprint = dayFingerprint(sources, modelIdentity(settings.read()))
         activeSummary = Triple(id, "day_end", date); publish(state.copy(summarizing = true))
         inference.execute {
             val result = runCatching {
@@ -887,16 +903,27 @@ internal class ConversationController(private val context: Context, private val 
                         try {
                             val saved = repository.save(updated)
                             if (record?.id == id) record = saved
-                            summaryWritesBlocked = false
+                            summaryWritesBlocked = false; dayRetry.clear(date)
                         } catch (_: Exception) {
                             summaryWritesBlocked = true
                             publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요"))
                         }
                     }
-                }, { error -> publish(state.copy(error = "요약은 나중에 다시 시도할 수 있음: ${error.message}")) })
+                }, { error -> reportDayFailure(date, fingerprint, error) })
                 activeSummary = null; publish(state.copy(summarizing = false, records = repository.records, activeRecord = if (state.running) record else null)); drainSummaries()
             }
         }
+    }
+    /**
+     * Tells the user once why a day's summary did not finish, and remembers when asking again could.
+     * The day already carries the same records and the same model next tick, so without this the
+     * maintenance tick would ask again four times a minute for as long as the reason stands.
+     */
+    private fun reportDayFailure(date: String, fingerprint: String, error: Throwable) {
+        val entry = dayRetry.record(date, DaySummaryRetry.reasonOf(error), fingerprint)
+        val now = System.currentTimeMillis()
+        val prefix = if (entry.spent) "요약을 끝내지 못했습니다" else "요약은 나중에 다시 시도할 수 있음"
+        publish(state.copy(error = "$prefix: ${error.message} · ${entry.describe(now)}"))
     }
     /**
      * A live or record-end summary reads only the speech this record has not covered yet
