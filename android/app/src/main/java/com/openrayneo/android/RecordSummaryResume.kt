@@ -35,5 +35,5 @@ internal object RecordSummaryResume {
     fun unfinished(record: ConversationRecord, owed: Boolean): Boolean =
         record.endedAt != null && !record.processingPending && !record.audioPending &&
             record.mode != ConversationMode.ENROLL && record.segments.isNotEmpty() &&
-            (record.summaryCoveredThrough > 0 || owed) && !SummaryCoverage.tail(record).empty
+            (record.summaryCoveredThrough > 0 || owed) && SummaryCoverage.owes(record)
 }

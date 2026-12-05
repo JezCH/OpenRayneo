@@ -66,4 +66,20 @@ class SummaryCoverageTest {
         assertFalse(SummaryCoverage.bound(whole.copy(summaryCoveredThrough = through + 1), listOf("s0"), fingerprint, through))
         assertNotEquals(fingerprint, SummaryCoverage.fingerprint(whole, whole.segments))
     }
+
+    @Test fun whetherAnythingIsLeftIsAnsweredWithoutOrderingTheSpeech() {
+        // The maintenance tick asks this for every finished record every fifteen seconds, so it must
+        // agree with [SummaryCoverage.tail] while allocating nothing and sorting nothing.
+        val whole = record(0, 1, 2)
+        assertTrue("the first pass reads a record nothing has covered", SummaryCoverage.owes(whole))
+        val halfway = whole.copy(summaryCoveredThrough = whole.endTimeOf(whole.segments.first { it.id == "s1" }))
+        assertTrue(SummaryCoverage.owes(halfway))
+        val end = whole.copy(summaryCoveredThrough = whole.endTimeOf(whole.segments.last()))
+        assertFalse(SummaryCoverage.owes(end))
+        assertEquals(SummaryCoverage.tail(end).empty, !SummaryCoverage.owes(end))
+        // Speech stored out of order is still judged by the clock, and an empty record owes nothing.
+        val reversed = whole.copy(segments = whole.segments.reversed())
+        assertTrue(SummaryCoverage.owes(reversed))
+        assertFalse(SummaryCoverage.owes(whole.copy(segments = emptyList())))
+    }
 }

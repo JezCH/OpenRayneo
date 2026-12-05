@@ -152,6 +152,11 @@ internal class ConversationController(private val context: Context, private val 
     // these (and records a pass already wrote part of) are summarized again automatically; the
     // archive's older records are not swept on the first tick after an update.
     private val owedTails = LinkedHashSet<String>()
+    // Worker-owned. Which days the always-on archive speaks on, kept per record until that record
+    // changes: the maintenance tick used to format the day of every utterance of every record and
+    // rescan them for each candidate day (a year of recordings: about thirteen seconds every fifteen
+    // seconds, on the thread a capture start waits behind) ([AlwaysOnDayIndex]).
+    private val dayIndex = AlwaysOnDayIndex { day(it) }
     private fun engine(channel: Int): SpeakerEngine = engines.getOrPut(channel) {
         SpeakerEngine(context, { repository.people.filter { it.mergedInto == null } },
             { settings.read().optDouble("speakerThreshold", 0.7).toFloat() }, { begin, end -> classified(channel, begin, end) })
@@ -801,12 +806,16 @@ internal class ConversationController(private val context: Context, private val 
         if (!SummaryDispatchPolicy.allows("day_end", cfg.optString("memoryAutoSummary")) || !summaryConfigured(cfg)) return
         val model = modelIdentity(cfg)
         val today = LocalDate.now().toString()
-        val days = repository.records.filter { it.source == ConversationSource.ALWAYS_ON && !it.processingPending }
-            .flatMap { row -> row.segments.map { day(row.timeOf(it)) } }.distinct().filter { includeToday || it < today }
+        dayIndex.trim(repository.records.map { it.id })
+        val days = dayIndex.days(repository.records.filter { it.source == ConversationSource.ALWAYS_ON && !it.processingPending })
+            .filter { includeToday || it < today }
         days.forEach { date ->
-            val sources = repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && row.segments.any { day(row.timeOf(it)) == date } }
-            if (sources.any { it.processingPending }) return@forEach
+            // A day that already has a current day summary is answered before its records are
+            // looked up: the archive's summarized days are the common case, and this check reads no
+            // record's speech at all.
             if (repository.records.any { row -> row.summaries.any { it.kind == "day_end" && it.day == date && !it.stale } }) return@forEach
+            val sources = repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && dayIndex.covers(row, date) }
+            if (sources.any { it.processingPending }) return@forEach
             // A day whose last attempt already showed that another one cannot finish — a spent free
             // window, a record summary larger than one request, an unusable model — is not asked for
             // again on this tick. Nothing else changes for it: the attempt used to flicker
@@ -883,9 +892,7 @@ internal class ConversationController(private val context: Context, private val 
         if (summaryJobs.isEmpty()) return
         val (id, kind, date) = summaryJobs.removeFirst()
         val target = repository.records.firstOrNull { it.id == id } ?: return drainSummaries()
-        fun selectedSegments(row: ConversationRecord) = if (kind == "day_end")
-            row.segments.filter { day(row.timeOf(it)) == date } else row.segments
-        val sources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && selectedSegments(row).isNotEmpty() } else listOf(target)
+        val sources = if (kind == "day_end") repository.records.filter { row -> row.source == ConversationSource.ALWAYS_ON && dayIndex.covers(row, date) } else listOf(target)
         // A queued daily job can have become obsolete while another summary
         // was running. Do not spend another model call for an unchanged day.
         if (kind == "day_end" && (sources.none { it.id == id } || sources.any { it.processingPending } ||

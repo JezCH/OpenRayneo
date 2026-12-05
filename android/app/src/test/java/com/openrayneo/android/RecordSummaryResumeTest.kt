@@ -101,6 +101,17 @@ class RecordSummaryResumeTest {
         assertFalse(RecordSummaryResume.unfinished(whole.copy(summaryCoveredThrough = covered), owed = false))
     }
 
+    @Test fun speechStoredOutOfOrderStillOwesItsTail() {
+        // The tick asks "is anything left?" for every finished record every fifteen seconds; the
+        // answer must not depend on the order segments happen to be stored in.
+        val whole = record(0, 1, 2, 3)
+        val reversed = whole.copy(segments = whole.segments.reversed(), summaryCoveredThrough = boundaryOf(whole, 1))
+        assertTrue(RecordSummaryResume.unfinished(reversed, owed = false))
+        val done = whole.copy(segments = whole.segments.reversed(),
+            summaryCoveredThrough = whole.endTimeOf(whole.segments.last()))
+        assertFalse(RecordSummaryResume.unfinished(done, owed = false))
+    }
+
     @Test fun theRecordTheUserJustMadeIsFinishedBeforeOlderOnes() {
         fun row(id: String, ended: Long, covered: Long) = ConversationRecord(
             id = id, mode = ConversationMode.MEETING, createdAt = ended - 60_000L,
