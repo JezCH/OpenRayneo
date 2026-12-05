@@ -304,7 +304,9 @@ def check_clock_task(root, size, scale, out, case):
         _, root = tree()
         assert selected_label(root, "3분"), "preset selection not observed"
         _, root = seek_label(root, "03:00", size, direction=-1)
-        _, root = seek_label(root, "설정할 시간: 3분 0초", size)
+        # The formatted duration is the single visual value; do not require the
+        # old redundant sentence. Keep the selected preset and numeric value checks.
+        assert not matching_nodes(root, "설정할 시간: 3분 0초"), "duplicate duration text"
         save_check(out, case + "-clock-preset", tree()[0])
         # Stacked fields at large font scales need independent viewport searches.
         for key, value in (("minutes", "4"), ("seconds", "45")):
@@ -322,7 +324,7 @@ def check_clock_task(root, size, scale, out, case):
             time.sleep(.7)
             _, root = tree()
         _, root = seek_label(root, "04:45", size, direction=-1, steps=24)
-        _, root = seek_label(root, "설정할 시간: 4분 45초", size, steps=24)
+        assert not matching_nodes(root, "설정할 시간: 4분 45초"), "duplicate duration text"
         save_check(out, case + "-clock-numeric-retained", tree()[0])
         node, root = seek_label(root, "타이머 시작", size)
         parents = {child: parent for parent in root.iter() for child in parent}

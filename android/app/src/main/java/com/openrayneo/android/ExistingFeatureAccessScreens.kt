@@ -24,6 +24,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
@@ -99,27 +100,33 @@ internal fun LocalClockScreen(model: AppModel) {
         }
         OpticalHeroPanel {
             if (imeBottom == 0) {
-            ClockInstrumentHeading("타이머", OpticalCommand.CLOCK)
-            // Draft duration is deliberately not presented as a countdown.
-            Text("설정할 시간", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val compact = maxWidth < 260.dp || LocalDensity.current.fontScale > 1.3f
-                val style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displaySmall
-                Text(duration?.let { ms ->
-                    val total = ms / 1000
-                    if (total >= 3600) String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
-                    else String.format(java.util.Locale.ROOT, "%02d:%02d", total / 60, total % 60)
-                } ?: "—", style = style.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurface)
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(1, 3, 5, 10, 25).forEach { preset ->
-                    FilterChip(selected = minutes.toIntOrNull() == preset && seconds.toIntOrNull() == 0,
-                        onClick = { minutes = preset.toString(); seconds = "0" },
-                        label = { Text("${preset}분") }, modifier = Modifier.heightIn(min = 48.dp))
+                ClockInstrumentHeading("타이머", OpticalCommand.CLOCK)
+                // Draft duration is deliberately not presented as a countdown.
+                Text("설정할 시간", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val compact = maxWidth < 260.dp || LocalDensity.current.fontScale > 1.3f
+                    val style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.displaySmall
+                    Text(duration?.let { ms ->
+                        val total = ms / 1000
+                        if (total >= 3600) String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
+                        else String.format(java.util.Locale.ROOT, "%02d:%02d", total / 60, total % 60)
+                    } ?: "—", style = style.copy(fontFeatureSettings = "tnum"),
+                        modifier = Modifier.semantics {
+                            stateDescription = duration?.let { ms ->
+                                val total = ms / 1000
+                                "${total / 60}분 ${total % 60}초"
+                            } ?: "유효한 시간 없음"
+                        },
+                        color = MaterialTheme.colorScheme.onSurface)
                 }
-            }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 3, 5, 10, 25).forEach { preset ->
+                        FilterChip(selected = minutes.toIntOrNull() == preset && seconds.toIntOrNull() == 0,
+                            onClick = { minutes = preset.toString(); seconds = "0" },
+                            label = { Text("${preset}분") }, modifier = Modifier.heightIn(min = 48.dp))
+                    }
+                }
             }
             // The fields stay at the same composition position during IME changes.
             // Presets and the non-editing readout do not consume the editing viewport.
