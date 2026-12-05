@@ -32,6 +32,15 @@ internal object OrdinaryContextPolicy {
         } else null
     }
 
+    /** Recheck a materialized memory snapshot before consuming its model response.
+     * Revocation cannot recall a request already sent to a provider or undo an effect. */
+    fun requireResponseCurrent(current: () -> Boolean, mayHaveExecuted: Boolean = false) {
+        check(current()) {
+            "기억 참조 범위가 변경되어 AI 응답을 표시하지 않습니다 · 이미 전송된 자료는 회수되지 않습니다" +
+                if (mayHaveExecuted) " · 이미 실행된 업무가 있을 수 있으니 실제 결과를 확인하세요" else ""
+        }
+    }
+
     /** Local-only turn marker. A materialized payload may influence the reply
      * even when we cannot prove delivery or model use. Never retain its bytes here. */
     class Turn<T>(private val prepare: (() -> Unit) -> Prepared<T>?) : () -> Prepared<T>? {

@@ -14,17 +14,20 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** One ASR round over 16 kHz mono PCM; timestamps are milliseconds from the first appended sample. */
 internal interface SpeechRound : StreamingAsrPort
 
-/** Numeric-only local inference measurements; the queue excludes the currently executing chunk. */
+/** Content-free local inference measurements; queue excludes the currently executing chunk. */
 internal data class AsrWorkTiming(val queuedSamples: Int, val peakQueuedSamples: Int,
-                                  val processedSamples: Long, val workNanos: Long) {
+                                  val processedSamples: Long, val workNanos: Long,
+                                  val backgroundWorkNanos: Long = 0L, val previewModel: String? = null) {
     val rtfPermille: Long? get() = if (processedSamples > 0) (workNanos.toDouble() * 16_000_000.0 / 1_000_000_000.0 / processedSamples).toLong() else null
 }
 internal class AsrWorkMeter(private val queued: AtomicInteger) {
@@ -57,6 +60,8 @@ internal object SpeechRounds {
     /** Registry ids of the on-device models that are ready right now. */
     fun installedIds(context: Context): Set<String> = buildSet {
         if (LocalModels.zipformer.installed(context)) add("zipformer-ko")
+        if (LocalModels.zipformer72.installed(context)) add("zipformer-ko-72m")
+        if (LocalModels.zipformer174.installed(context)) add("zipformer-ko-174m")
         if (LocalModels.nemotron.installed(context)) add("nemotron-multilingual")
         if (LocalModels.senseVoice.installed(context)) add("sensevoice")
     }
@@ -76,7 +81,7 @@ internal object SpeechRounds {
     /** A Korean-only choice never silently switches to a cloud ASR. */
     fun bilingual(context: Context, config: JSONObject): JSONObject {
         val engine = engine(config)
-        if (engine != SpeechEnginePolicy.KOREAN_STREAM) return config
+        if (!SpeechEnginePolicy.koreanOnly(engine)) return config
         val chosen = SpeechEnginePolicy.bilingualEngine(engine, availability(context, config))
         return JSONObject(config.toString()).put("asrEngine", chosen)
     }
@@ -112,7 +117,7 @@ internal object SpeechRounds {
             SpeechEnginePolicy.KOREAN_STREAM -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
             SpeechEnginePolicy.KOREAN_STREAM_72 -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
             SpeechEnginePolicy.KOREAN_STREAM_174 -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
-            SpeechEnginePolicy.NEMOTRON -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            SpeechEnginePolicy.NEMOTRON -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"), mediaTranslationDrafts = config.optBoolean("mediaTranslationDrafts") && languageHints(config) == "en")
             SpeechEnginePolicy.GEMINI -> GeminiLiveAsr(config, sentence, failed, completed, interim)
             // [engine] only returns a known id, so nothing reaches this branch; the non-Chinese
             // on-device default is the only safe thing to run if it ever did.
@@ -123,12 +128,13 @@ internal object SpeechRounds {
 /**
  * A model bundled in the APK, or an existing downloaded/copied model. Resolve the file-backed
  * native runtime on its worker without network or storage permission; loaded while rounds use it and freed after a
- * minute idle. All loading, decoding and releasing happens on [LocalModels.executor].
+ * minute idle. Each model is confined to its serial owner; SenseVoice has its own owner.
  */
 internal class LocalModel<T>(val title: String, val size: String, private val folderName: String,
     /** Folder name of the official sherpa-onnx archive, looked up under [LocalModels.SHARED_ROOT] so copied files survive reinstalls. */
     val sharedName: String, private val base: String,
-    private val files: List<Pair<String, Float>>, private val load: (File) -> T, private val free: (T) -> Unit) {
+    private val files: List<Pair<String, Float>>, private val load: (File) -> T, private val free: (T) -> Unit,
+    private val owner: ScheduledExecutorService = LocalModels.executor) {
     var downloading by mutableStateOf(false); private set
     var progress by mutableStateOf(0f); private set
     var message by mutableStateOf<String?>(null); private set
@@ -305,7 +311,7 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
         users = (users - 1).coerceAtLeast(0)
         if (users == 0 && loaded != null && LocalModels.resident !== this) {
             idle?.cancel(false)
-            idle = LocalModels.executor.schedule(Runnable { if (users == 0) { loaded?.let(free); loaded = null }; idle = null }, 60, TimeUnit.SECONDS)
+            idle = owner.schedule(Runnable { if (users == 0) { loaded?.let(free); loaded = null }; idle = null }, 60, TimeUnit.SECONDS)
         }
     }
 }
@@ -321,13 +327,17 @@ internal object LocalModels {
         val target = if (config.optString("asrKeepLoaded", "true") != "false") SpeechRounds.model(config) else null
         executor.execute {
             resident = target
-            listOf(senseVoice, zipformer, nemotron, zipformer72, zipformer174).forEach { it.settle(context.applicationContext, it === target) }
+            senseVoiceExecutor.execute { senseVoice.settle(context.applicationContext, senseVoice === target) }
+            listOf(zipformer, nemotron, zipformer72, zipformer174).forEach { it.settle(context.applicationContext, it === target) }
         }
     }
     /** Copy official model folders here (e.g. from a PC over USB): /sdcard/OpenRayneo/models/<archive folder>/ */
     const val SHARED_ROOT = "OpenRayneo/models"
-    /** All recognizer work (load, decode, release) for every on-device round is serialized here. */
+    /** Streaming models and PCM/VAD state remain on this serial worker. */
     val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { Thread(it, "local-asr").apply { isDaemon = true } }
+    /** One owner for ALL SenseVoice load, decode, and release. No shared native handle is
+     * decoded concurrently or released while an asynchronous language check is running. */
+    val senseVoiceExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { Thread(it, "sensevoice-asr").apply { isDaemon = true } }
 
     private fun spec(id: String): CapabilityRegistry.Speech =
         requireNotNull(CapabilityRegistry.bundled.speech(id)) { "능력 레지스트리에 음성 엔진이 없습니다: $id" }
@@ -337,10 +347,11 @@ internal object LocalModels {
      * registry, so a moved or re-pinned upstream model is a registry edit (blueprint §8.6).
      */
     private fun <T> deviceModel(id: String, files: List<Pair<String, Float>>,
-                                load: (File) -> T, free: (T) -> Unit): LocalModel<T> {
+                                load: (File) -> T, free: (T) -> Unit,
+                                owner: ScheduledExecutorService = executor): LocalModel<T> {
         val speech = spec(id)
         val device = requireNotNull(speech.device) { "기기 음성 엔진이 아닙니다: $id" }
-        return LocalModel(speech.label, device.size, device.folder, device.sharedName, device.baseUrl, files, load, free)
+        return LocalModel(speech.label, device.size, device.folder, device.sharedName, device.baseUrl, files, load, free, owner)
     }
 
     /** SenseVoice int8 (zh/en/ja/ko/yue), automatic language detection; rounds filter by their language hints. */
@@ -353,7 +364,7 @@ internal object LocalModels {
                 modelConfig = OfflineModelConfig(
                     senseVoice = OfflineSenseVoiceModelConfig(File(dir, "model.int8.onnx").absolutePath, "", useInverseTextNormalization = true),
                     tokens = File(dir, "tokens.txt").absolutePath, numThreads = threads)))
-        }, { it.release() })
+        }, { it.release() }, owner = senseVoiceExecutor)
 
     /** Korean-only streaming zipformer transducer (KsponSpeech recipe); int8 encoder/joiner, fp32 decoder as in upstream examples. */
     val zipformer = deviceModel("zipformer-ko",
@@ -374,7 +385,8 @@ internal object LocalModels {
 
     /** Optional Korean playback trials: immutable upstream revision; reuse existing download integrity checks.
      * Match the author's CPU reference: 320ms chunk, 80 mel bins, modified beam search, eight paths.
-     * Do not substitute these for the bundled model or multilingual automatic captions.
+     * Automatic captions may use an installed candidate only as a Korean preview;
+     * SenseVoice still owns language detection and final correction.
      * Repository, revision, folder and label come from the capability registry. */
     private fun trialZipformer(id: String): LocalModel<OnlineRecognizer> {
         val encoder = "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
@@ -397,6 +409,14 @@ internal object LocalModels {
 
     val zipformer72 = trialZipformer("zipformer-ko-72m")
     val zipformer174 = trialZipformer("zipformer-ko-174m")
+
+    // One preview model per round. Default favors the smaller installed 320ms model;
+    // users may explicitly choose the larger model. No implicit downloads.
+    fun koreanPreviewModels(choice: KoreanMediaModel): List<LocalModel<OnlineRecognizer>> = when (choice) {
+        KoreanMediaModel.FAST -> listOf(zipformer72, zipformer, zipformer174)
+        KoreanMediaModel.ACCURATE -> listOf(zipformer174, zipformer, zipformer72)
+        KoreanMediaModel.DEFAULT -> listOf(zipformer72, zipformer174, zipformer)
+    }
 
     /**
      * NVIDIA Nemotron 3.5 ASR Streaming 0.6B, multilingual (ko-KR, en-US, ...), 560 ms chunks, int8.
@@ -444,7 +464,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
     private val workMeter = AsrWorkMeter(queued)
-    override fun timing() = workMeter.snapshot()
+    private val backgroundWork = AtomicLong()
+    @Volatile private var previewStatus: String? = null
+    override fun timing() = workMeter.snapshot().copy(backgroundWorkNanos = backgroundWork.get(), previewModel = previewStatus)
     @Volatile private var ended = false
     @Volatile private var finishing = false
     // Executor-thread state.
@@ -461,15 +483,36 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var adaptiveStep = MEDIA_FIRST_STEP
     private val interimGate = CaptionInterimGate()
     private val mediaTranslationDrafts = adaptiveMediaInterim && config.optBoolean("mediaTranslationDrafts")
+    // SenseVoice remains the language authority and final correction. Use an existing
+    // Korean streaming model for early hypotheses when the utterance is identified as Korean.
+    private val koreanPreview = adaptiveMediaInterim && allowed.isEmpty() && !mediaTwoPass
+    private val previewChoice = KoreanMediaModel.entries.firstOrNull { it.name == config.optString("mediaKoreanPreview") } ?: KoreanMediaModel.DEFAULT
+    private var previewAttempted = false
+    private var audioPosition = 0L
+    private val previewLanguage = KoreanPreviewLanguage()
+    private var carriedLanguage = false
+    @Volatile private var previewEpoch = 0L
+    private var interimInFlight = false
+    // Native type 5 cannot address an already closed historical segment. Keep final
+    // delivery ordered, even while PCM ingestion proceeds during correction.
+    private data class FinalWork(val task: FutureTask<Pair<String, String>?>,
+                                 val segmentEpoch: Long, val segmentStart: Long,
+                                 val samples: FloatArray, val overlap: Boolean, val evidenceAt: Long)
+    private var pendingFinal: FinalWork? = null
+    private var previewSource: LocalModel<OnlineRecognizer>? = null
     private var streamingModel: OnlineRecognizer? = null
     private var streamingPass: OnlineStream? = null
     private var streamingText = ""
+    private var precisePrefix = ""
+    private var preciseAt = 0
+    private var liveOriginShifted = false
     private var confirmedLanguage = ""
     private var languageCheckedAt = 0
     private var streamingSuppressed = false
     private var nativeSpeaking = false
     private var previousText = ""
     private var boundary = FloatArray(0)
+    private val mediaBoundary = MediaCaptionBoundary()
 
     override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
@@ -497,7 +540,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 denoiser?.let { windows(detector, it.flush().samples) }
                 if (windowSize > 0) { detector.acceptWaveform(window.copyOf(windowSize)); windowSize = 0 }
                 detector.flush(); drain(detector)
-                ended = true; release(); completed()
+                completePendingFinal(wait = true)
+                if (!ended) { ended = true; release(); completed() }
             }
         }
     }
@@ -510,8 +554,14 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     }
     private fun prepare(): Vad {
         vad?.let { return it }
-        if (recognizer == null) recognizer = LocalModels.senseVoice.acquire(context)
-        if (mediaTwoPass && streamingModel == null) streamingModel = LocalModels.nemotron.acquire(context)
+        if (recognizer == null) recognizer = LocalModels.senseVoiceExecutor.submit<OfflineRecognizer> {
+            LocalModels.senseVoice.acquire(context)
+        }.get()
+        if (mediaTwoPass && streamingModel == null) {
+            streamingModel = LocalModels.nemotron.acquire(context)
+            previewSource = LocalModels.nemotron
+        }
+        // Do not load the optional Korean preview model before the first recognized text.
         if (!rawPlayback && denoiser == null) denoiser = LocalModels.denoiser(context)
         // A slightly longer silence keeps short pauses inside one sentence instead of decoding fragments.
         return Vad(context.assets, VadModelConfig(
@@ -519,11 +569,15 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             sampleRate = 16000, numThreads = 1)).also { vad = it }
     }
     private fun release() {
+        pendingFinal?.task?.cancel(false); pendingFinal = null
         resetStreamingPass()
-        if (streamingModel != null) { streamingModel = null; LocalModels.nemotron.releaseUser() }
+        if (streamingModel != null) { streamingModel = null; previewSource?.releaseUser(); previewSource = null }
         vad?.release(); vad = null
         denoiser?.release(); denoiser = null
-        if (recognizer != null) { recognizer = null; LocalModels.senseVoice.releaseUser() }
+        if (recognizer != null) {
+            recognizer = null
+            LocalModels.senseVoiceExecutor.execute { LocalModels.senseVoice.releaseUser() }
+        }
     }
 
     private fun feed(samples: FloatArray) {
@@ -539,13 +593,23 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             windowSize += count; first += count
             if (windowSize == WINDOW) {
                 val chunk = window.copyOf()
+                audioPosition += chunk.size
                 detector.acceptWaveform(chunk); windowSize = 0
                 val speaking = nativeActivity != null && detector.isSpeechDetected()
                 if (speaking && !nativeSpeaking) { nativeSpeaking = true; nativeActivity?.invoke(true) }
                 // A ready final has priority over an expensive speculative re-decode.
                 if (interim != null) {
                     if (!adaptiveMediaInterim || detector.empty()) track(detector, chunk)
-                    else remember(chunk)
+                    else {
+                        // A streaming hypothesis already available at the boundary must reach
+                        // the HUD before the expensive full-segment correction. Do not run a
+                        // second offline partial decode or delay finalization under load.
+                        if (streamingPass != null && queued.get() < STREAMING_BACKLOG_LIMIT) {
+                            val decoded = feedStreamingPass(chunk)
+                            publishStreamingInterim(decoded)
+                        }
+                        remember(chunk)
+                    }
                 }
                 drain(detector)
                 if (!speaking && nativeSpeaking) { nativeSpeaking = false; nativeActivity?.invoke(false) }
@@ -557,44 +621,78 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private fun track(detector: Vad, chunk: FloatArray) {
         if (detector.isSpeechDetected()) {
             if (liveSize == 0) {
+                liveOriginShifted = false
                 recent.forEach(::keep); liveDecodedAt = 0
                 // Long previous utterances must not delay the first partial of a new one.
                 // Keep the queue guard and recalculate the cadence from actual inference cost.
                 if (adaptiveMediaInterim) adaptiveStep = MEDIA_FIRST_STEP
-                streamingModel?.takeUnless { streamingSuppressed }?.let { model ->
+                // Do not create a second recognizer stream or replay its lead-in when already behind.
+                if (streamingModel != null && queued.get() >= STREAMING_BACKLOG_LIMIT) streamingSuppressed = true
+                // Korean-only preview starts only after actual language identification.
+                if (mediaTwoPass) streamingModel?.takeUnless { streamingSuppressed }?.let { model ->
                     streamingPass = model.createStream().also { it.setOption("language", "auto") }
                     recent.forEach { feedStreamingPass(it) }
                 }
             }
             keep(chunk)
+            // Keep the previous final ordered, but do not make the next streaming
+            // encoder wait for it. A short lease is based on actual prior SenseVoice
+            // Korean evidence, never on the Korean model's guessed script alone.
+            completePendingFinal(wait = false)
+            val seed = koreanPreview && streamingPass == null && streamingModel != null &&
+                previewLanguage.canCarry(audioPosition)
+            val seeded = if (seed) startKoreanPreview("ko", 0, carried = true) else false
             // If combined inference cannot keep pace, retain the baseline final path for this utterance.
             if (streamingPass != null && queued.get() >= STREAMING_BACKLOG_LIMIT) suppressStreamingPass()
-            val streamingDecoded = feedStreamingPass(chunk)
+            val streamingDecoded = if (seeded) streamingText.isNotBlank() else feedStreamingPass(chunk)
+            if (pendingFinal != null) { remember(chunk); return }
+            // Publish the freshly recognized text before potentially expensive language recheck.
+            // It is provisional; a recheck or final may correct it immediately afterwards.
+            publishStreamingInterim(streamingDecoded)
             // Confirm language with SenseVoice, not guessed script or removed Nemotron tags.
             // Recheck occasionally for language changes; final always decodes the entire VAD segment.
-            val useStreaming = mediaTwoPass && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank()
+            val useStreaming = streamingPass != null && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank()
             val step = if (useStreaming) maxOf(adaptiveStep, LANGUAGE_RECHECK_STEP) else if (adaptiveMediaInterim) adaptiveStep else INTERIM_STEP
             val queueLimit = if (adaptiveMediaInterim) MEDIA_QUEUE_LIMIT else INTERIM_STEP
-            if (liveSize - liveDecodedAt >= step && queued.get() < queueLimit) {
+            // A delayed language check must not leave the preview silent for another
+            // full four-second interval. Fall back to a fresh full-window interim.
+            val languageAgeLimit = KoreanPreviewLanguage.validFor(carriedLanguage, checking = true)
+            if (koreanPreview && streamingPass != null && liveSize - languageCheckedAt > languageAgeLimit) {
+                suppressStreamingPass()
+                liveDecodedAt = (liveSize - adaptiveStep).coerceAtLeast(0)
+            }
+            val checkLanguageOnly = koreanPreview && streamingPass != null && confirmedLanguage == "ko" && (carriedLanguage || streamingText.isNotBlank())
+            val checkInterval = if (checkLanguageOnly && !carriedLanguage && !liveOriginShifted && liveSize <= REWRITE_MAX_AUDIO)
+                maxOf(REWRITE_INTERVAL, adaptiveStep) else KoreanPreviewLanguage.recheckAt(carriedLanguage)
+            val due = if (checkLanguageOnly) liveSize - languageCheckedAt >= checkInterval
+                else liveSize - liveDecodedAt >= if (koreanPreview) adaptiveStep else step
+            if (due && queued.get() < queueLimit) {
+                if (koreanPreview) {
+                    // All automatic playback interim inference runs on the model owner;
+                    // PCM/VAD can keep advancing. Only one optional job is outstanding.
+                    requestMediaInterim(checkLanguageOnly)
+                    remember(chunk)
+                    return
+                }
                 liveDecodedAt = liveSize
                 val started = System.nanoTime()
                 val result = decode(live.copyOfRange(maxOf(0, liveSize - MAX_INTERIM), liveSize))
                 if (adaptiveMediaInterim) {
                     val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-                    adaptiveStep = (elapsedMs * 48L).coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                    // A healthy queue can afford a faster partial cadence. Under pressure retain
+                    // the previous one-third compute budget and final-first scheduling.
+                    val samplesPerMs = if (queued.get() < MEDIA_QUEUE_LIMIT) 32L else 48L
+                    adaptiveStep = (elapsedMs * samplesPerMs).coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
                 }
-                if (mediaTwoPass && streamingPass != null) {
+                if (streamingPass != null) {
                     val detected = result?.second.orEmpty()
-                    // Do not re-label a whole accumulated multilingual stream after a language change.
-                    if (confirmedLanguage.isNotBlank() && detected != confirmedLanguage) suppressStreamingPass()
+                    // Never re-label an accumulated stream after a language change.
+                    val firstLanguage = confirmedLanguage.isBlank()
+                    if (!firstLanguage && detected != confirmedLanguage) suppressStreamingPass()
                     confirmedLanguage = if (streamingSuppressed) "" else detected
                     languageCheckedAt = liveSize
-                    if (result != null && (streamingSuppressed || confirmedLanguage !in MEDIA_LANGUAGES || streamingText.isBlank())) publishInterim(result, freshDecode = true)
+                    if (result != null && (firstLanguage || streamingSuppressed || confirmedLanguage !in MEDIA_LANGUAGES || streamingText.isBlank())) publishInterim(result, freshDecode = true)
                 } else if (result != null) publishInterim(result, freshDecode = true)
-            }
-            if (mediaTwoPass && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank() &&
-                liveSize - languageCheckedAt in 0..LANGUAGE_RECHECK_STEP * 2) {
-                publishInterim(streamingText to confirmedLanguage, freshDecode = streamingDecoded)
             }
         } else {
             liveSize = 0
@@ -604,25 +702,205 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         remember(chunk)
     }
 
+    private fun publishStreamingInterim(freshDecode: Boolean) {
+        // Never emit a cached catch-up prefix or use an indefinitely stale language tag.
+        if (pendingFinal != null) return
+        val validFor = KoreanPreviewLanguage.validFor(carriedLanguage, interimInFlight)
+        if (freshDecode && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank() &&
+            liveSize - languageCheckedAt in 0..validFor) {
+            val text = if (koreanPreview && confirmedLanguage == "ko" && precisePrefix.isNotBlank() && !liveOriginShifted)
+                KoreanPartialRewrite.merge(streamingText, precisePrefix) else streamingText
+            publishInterim(text to confirmedLanguage, freshDecode = true)
+        }
+    }
+
+    /** Only one optional decode can be in flight. A boundary invalidates it before
+     * queued native work starts, and prevents a late result from replacing a new segment. */
+    private fun requestMediaInterim(languageOnly: Boolean) {
+        if (interimInFlight || pendingFinal != null) return
+        val model = checkNotNull(recognizer)
+        val epoch = previewEpoch
+        val checkedAt = liveSize
+        val evidenceAt = audioPosition
+        // Reuse scheduled language checks for actual in-utterance correction.
+        // Keep the prefix short and one optional decode outstanding; longer
+        // checks retain the original recent-audio path.
+        val limit = if (languageOnly && (liveOriginShifted || checkedAt > REWRITE_MAX_AUDIO)) LANGUAGE_CHECK_WINDOW
+            else if (languageOnly) REWRITE_MAX_AUDIO else MAX_INTERIM
+        val fullSnapshot = !liveOriginShifted && checkedAt <= limit
+        val audio = live.copyOfRange(maxOf(0, checkedAt - limit), checkedAt)
+        interimInFlight = true
+        liveDecodedAt = checkedAt
+        LocalModels.senseVoiceExecutor.execute {
+            val started = System.nanoTime()
+            val result = runCatching {
+                if (ended || previewEpoch != epoch) null else decodeOnOwner(model, audio)
+            }
+            val elapsed = (System.nanoTime() - started).coerceAtLeast(0L)
+            backgroundWork.addAndGet(elapsed)
+            executor.execute {
+                interimInFlight = false
+                if (!ended && previewEpoch != epoch && !languageOnly) {
+                    // A real Korean hypothesis from the just-closed utterance is still
+                    // displayable while its correction is pending. No newer utterance
+                    // can publish a partial until that ordered final has been delivered.
+                    val final = pendingFinal
+                    val recognized = result.getOrNull()
+                    if (final != null && final.segmentEpoch == epoch && !final.task.isDone && recognized?.second == "ko") {
+                        val callback = detectedInterim
+                        if (callback != null) callback(recognized.first, recognized.second)
+                        else interim?.invoke(recognized.first)
+                    }
+                }
+                if (!ended && previewEpoch == epoch) attempt {
+                    if (languageOnly) {
+                        if (streamingPass != null && confirmedLanguage == "ko") {
+                            val recognized = result.getOrNull()
+                            val detected = recognized?.second
+                            rememberLanguage(detected, evidenceAt)
+                            if (detected == "ko") {
+                                languageCheckedAt = checkedAt
+                                carriedLanguage = false
+                                // A carried stream may still be catching up. When the
+                                // check covered the whole utterance, its real words
+                                // are usable now, without another model call.
+                                if (fullSnapshot && !liveOriginShifted && recognized != null) {
+                                    if (checkedAt >= preciseAt) {
+                                        preciseAt = checkedAt
+                                        precisePrefix = recognized.first
+                                    }
+                                    if (streamingText.isBlank()) publishInterim(recognized, freshDecode = true)
+                                    else publishStreamingInterim(true)
+                                }
+                                // Bound the next optional check by its actual compute cost.
+                                val samplesPerMs = if (queued.get() < MEDIA_QUEUE_LIMIT) 32L else 48L
+                                adaptiveStep = (elapsed / 1_000_000L * samplesPerMs)
+                                    .coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                            } else {
+                                suppressStreamingPass()
+                                if (fullSnapshot && recognized != null) {
+                                    // Early carried-language verification already
+                                    // decoded the complete current buffer. Reuse it
+                                    // instead of immediately decoding it a second time.
+                                    publishInterim(recognized, freshDecode = true)
+                                    val samplesPerMs = if (queued.get() < MEDIA_QUEUE_LIMIT) 32L else 48L
+                                    adaptiveStep = (elapsed / 1_000_000L * samplesPerMs)
+                                        .coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                                    liveDecodedAt = checkedAt
+                                } else {
+                                    // A tail-only language check is not a full
+                                    // transcript; schedule the original full path.
+                                    liveDecodedAt = (liveSize - adaptiveStep).coerceAtLeast(0)
+                                }
+                            }
+                        }
+                    } else {
+                        val samplesPerMs = if (queued.get() < MEDIA_QUEUE_LIMIT) 32L else 48L
+                        adaptiveStep = (elapsed / 1_000_000L * samplesPerMs)
+                            .coerceIn(MEDIA_FIRST_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                        val recognized = result.getOrThrow()
+                        rememberLanguage(recognized?.second, evidenceAt)
+                        recognized?.let { recognized ->
+                            publishInterim(recognized, freshDecode = true)
+                            if (startKoreanPreview(recognized.second, checkedAt) && fullSnapshot && !liveOriginShifted) {
+                                preciseAt = checkedAt
+                                precisePrefix = recognized.first
+                                publishStreamingInterim(true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun rememberLanguage(language: String?, at: Long) {
+        if (!koreanPreview) return
+        previewLanguage.observe(language, at)
+    }
+
+    /** Returns true if the current PCM buffer was replayed into a new stream.
+     * A carried language is provisional and must be checked after 640 ms of live
+     * audio, even if the model has not emitted a word yet. The first cold model
+     * acquisition still occurs only after actual SenseVoice recognition. */
+    private fun startKoreanPreview(language: String, checkedAt: Int, carried: Boolean = false): Boolean {
+        if (language != "ko" || streamingSuppressed || streamingPass != null ||
+            liveSize > KOREAN_PREVIEW_START_LIMIT || queued.get() >= MEDIA_QUEUE_LIMIT) return false
+        if (!previewAttempted && !carried) {
+            previewAttempted = true
+            for (candidate in LocalModels.koreanPreviewModels(previewChoice)) {
+                if (!candidate.installed(context)) continue
+                streamingModel = runCatching { candidate.acquire(context) }.getOrNull()
+                if (streamingModel != null) {
+                    previewSource = candidate
+                    previewStatus = when (candidate) {
+                        LocalModels.zipformer72 -> "zipformer72"
+                        LocalModels.zipformer174 -> "zipformer174"
+                        else -> "zipformer"
+                    }
+                    break
+                }
+            }
+            if (streamingModel == null) previewStatus = "fallback"
+        }
+        val model = streamingModel?.takeIf { queued.get() < MEDIA_QUEUE_LIMIT } ?: return false
+        try {
+            streamingPass = model.createStream()
+            confirmedLanguage = "ko"
+            carriedLanguage = carried
+            languageCheckedAt = checkedAt
+            feedStreamingPass(live.copyOfRange(0, liveSize))
+            return streamingPass != null
+        } catch (error: Exception) {
+            disableKoreanPreview()
+            return false
+        }
+    }
+
     private fun publishInterim(result: Pair<String, String>, freshDecode: Boolean) {
-        if (adaptiveMediaInterim && !interimGate.offer(result, mediaTranslationDrafts, freshDecode)) return
+        // Korean is already output text; repeat evidence is only useful to foreign-language MT.
+        if (adaptiveMediaInterim && !interimGate.offer(result, mediaTranslationDrafts && result.second != "ko", freshDecode)) return
         val callback = detectedInterim
         if (callback != null) callback(result.first, result.second) else interim?.invoke(result.first)
     }
 
-    private fun feedStreamingPass(chunk: FloatArray): Boolean {
+    private fun feedStreamingPass(chunk: FloatArray): Boolean = try {
+        decodeStreamingPass(chunk)
+    } catch (error: Exception) {
+        if (!koreanPreview) throw error
+        disableKoreanPreview()
+        false
+    }
+
+    // The experimental preview must not take the established SenseVoice path down.
+    private fun disableKoreanPreview() {
+        streamingPass?.let { runCatching { it.release() } }; streamingPass = null
+        suppressStreamingPass()
+        previewSource?.releaseUser(); previewSource = null; streamingModel = null
+        previewAttempted = true
+        previewStatus = "fallback"
+        liveDecodedAt = (liveSize - adaptiveStep).coerceAtLeast(0)
+    }
+
+    private fun decodeStreamingPass(chunk: FloatArray): Boolean {
         val model = streamingModel ?: return false
         val stream = streamingPass ?: return false
         stream.acceptWaveform(chunk, 16000)
         var decoded = false
         while (model.isReady(stream)) { model.decode(stream); decoded = true }
-        if (decoded) streamingText = model.getResult(stream).text.trim()
+        if (decoded) {
+            val result = model.getResult(stream)
+            val text = result.text.trim()
+            val rebuilt = if (koreanPreview && result.tokens.isNotEmpty()) CaptionText.fromTokens(result.tokens) else text
+            streamingText = if (rebuilt.filterNot { it == ' ' } == text.filterNot { it == ' ' }) rebuilt else text
+        }
         return decoded
     }
 
     private fun resetStreamingPass() {
+        previewEpoch++
         streamingPass?.release(); streamingPass = null
-        streamingText = ""; confirmedLanguage = ""; languageCheckedAt = 0; streamingSuppressed = false
+        streamingText = ""; precisePrefix = ""; preciseAt = 0; confirmedLanguage = ""; languageCheckedAt = 0; streamingSuppressed = false; carriedLanguage = false
     }
 
     private fun suppressStreamingPass() {
@@ -639,33 +917,100 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (liveSize + chunk.size > MAX_LIVE) {
             val half = MAX_LIVE / 2
             live.copyInto(live, 0, liveSize - half, liveSize); liveSize = half; liveDecodedAt = 0
+            liveOriginShifted = true; precisePrefix = ""; preciseAt = 0
+            if (koreanPreview) suppressStreamingPass()
         }
         chunk.copyInto(live, liveSize); liveSize += chunk.size
     }
 
     private fun drain(detector: Vad) {
         while (!detector.empty()) {
+            // Keep at most one outstanding correction. Do not accumulate arbitrary
+            // audio or re-order sentences when recognition cannot keep up.
+            completePendingFinal(wait = true)
+            if (ended) return
             val segment = detector.front(); detector.pop()
+            val segmentEpoch = previewEpoch
             liveSize = 0; liveDecodedAt = 0; interimGate.reset()
             resetStreamingPass()
-            // A caption segment starts with the last 0.5 s of the previous one, so a syllable cut at
-            // the VAD boundary is decoded again; the repeated words are removed below.
-            val overlap = if (interim != null) boundary else FloatArray(0)
-            val (text, lang) = decode(if (overlap.isEmpty()) segment.samples else overlap + segment.samples) ?: continue
-            val emitted = if (overlap.isEmpty()) text else CaptionText.stripRepeatedPrefix(previousText, text)
-            if (interim != null) boundary = segment.samples.takeLast(minOf(OVERLAP_SAMPLES, segment.samples.size)).toFloatArray()
-            if (emitted.isEmpty()) continue
-            previousText = emitted
-            val begin = segment.start.toLong() * 1000 / 16000
-            val callback = detectedSentence
-            if (callback != null) callback(emitted, lang)
-            else sentence(emitted, begin, begin + segment.samples.size * 1000L / 16000, "$task:${index++}", emptyList())
+            val begin = segment.start.toLong()
+            val overlap = when {
+                interim == null -> FloatArray(0)
+                adaptiveMediaInterim -> mediaBoundary.prefixFor(begin)
+                else -> boundary
+            }
+            val audio = if (overlap.isEmpty()) segment.samples else overlap + segment.samples
+            if (koreanPreview && !finishing) {
+                val model = checkNotNull(recognizer)
+                val task = FutureTask<Pair<String, String>?> {
+                    val started = System.nanoTime()
+                    try { if (ended) null else decodeOnOwner(model, audio) }
+                    finally { backgroundWork.addAndGet((System.nanoTime() - started).coerceAtLeast(0L)) }
+                }
+                val work = FinalWork(task, segmentEpoch, begin, segment.samples, overlap.isNotEmpty(), audioPosition)
+                pendingFinal = work
+                LocalModels.senseVoiceExecutor.execute {
+                    task.run()
+                    executor.execute {
+                        if (!ended && pendingFinal === work) attempt { completePendingFinal(wait = false) }
+                    }
+                }
+            } else emitFinal(decode(audio), begin, segment.samples, overlap.isNotEmpty(), audioPosition)
         }
+    }
+
+    private fun completePendingFinal(wait: Boolean) {
+        val work = pendingFinal ?: return
+        if (!wait && !work.task.isDone) return
+        pendingFinal = null
+        val result = work.task.get()
+        if (!ended) {
+            emitFinal(result, work.segmentStart, work.samples, work.overlap, work.evidenceAt)
+            // The next stream may already have decoded new words during correction.
+            // Release that real hypothesis immediately after its predecessor, rather
+            // than waiting for another encoder chunk. Korean duplicate gate remains.
+            if (streamingPass != null && liveSize > 0) publishStreamingInterim(true)
+        }
+    }
+
+    private fun emitFinal(result: Pair<String, String>?, segmentStart: Long, samples: FloatArray, overlap: Boolean, evidenceAt: Long) {
+        rememberLanguage(result?.second, evidenceAt)
+        // A previous final may disprove the tentative language of a stream already
+        // warming up for the next segment. Never publish that stream afterwards.
+        if (carriedLanguage && result?.second != "ko") {
+            suppressStreamingPass()
+            liveDecodedAt = (liveSize - adaptiveStep).coerceAtLeast(0)
+        }
+        if (result == null) {
+            if (adaptiveMediaInterim) mediaBoundary.remember(segmentStart, samples, "")
+            return
+        }
+        val (text, lang) = result
+        val emitted = when {
+            !overlap -> text
+            adaptiveMediaInterim -> mediaBoundary.removeReplay(previousText, text)
+            else -> CaptionText.stripRepeatedPrefix(previousText, text)
+        }
+        if (interim != null) {
+            if (adaptiveMediaInterim) mediaBoundary.remember(segmentStart, samples, emitted)
+            else boundary = samples.takeLast(minOf(OVERLAP_SAMPLES, samples.size)).toFloatArray()
+        }
+        if (emitted.isEmpty()) return
+        previousText = emitted
+        val begin = segmentStart * 1000 / 16000
+        val callback = detectedSentence
+        if (callback != null) callback(emitted, lang)
+        else sentence(emitted, begin, begin + samples.size * 1000L / 16000, "$task:${index++}", emptyList())
     }
 
     /** Returns null for empty results or a detected language outside the configured hints (noise is often read as zh). */
     private fun decode(samples: FloatArray): Pair<String, String>? {
-        val recognizer = checkNotNull(recognizer)
+        val model = checkNotNull(recognizer)
+        return LocalModels.senseVoiceExecutor.submit<Pair<String, String>?> { decodeOnOwner(model, samples) }.get()
+    }
+
+    /** Called only on senseVoiceExecutor, including final decode and language checks. */
+    private fun decodeOnOwner(recognizer: OfflineRecognizer, samples: FloatArray): Pair<String, String>? {
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, 16000)
@@ -690,6 +1035,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         const val MEDIA_MAX_STEP = 48000 // 3 s under sustained inference load
         const val STREAMING_BACKLOG_LIMIT = 16000 // 1 s waiting PCM: fall back for this utterance
         const val LANGUAGE_RECHECK_STEP = 64000 // 4 s; final language still comes from the full segment
+        const val LANGUAGE_CHECK_WINDOW = 32000 // only recent 2 s for long-utterance language recheck
+        const val REWRITE_MAX_AUDIO = 64000 // <=4 s whole-prefix acoustic correction
+        const val REWRITE_INTERVAL = 32000 // 2 s minimum between confirmed-language checks
+        const val KOREAN_PREVIEW_START_LIMIT = 32000 // do not replay a long old utterance to start a preview
         val MEDIA_LANGUAGES = setOf("ko", "en", "ja", "zh")
         const val MAX_LIVE = 16000 * 12
         const val MAX_QUEUED = 16000 * 8
@@ -712,7 +1061,8 @@ internal class StreamASR(private val context: Context, private val source: Local
     private val interim: ((String) -> Unit)? = null,
     private val nativeActivity: ((Boolean) -> Unit)? = null,
     private val mediaPlayback: Boolean = false,
-    private val rawPlayback: Boolean = false) : SpeechRound {
+    private val rawPlayback: Boolean = false,
+    private val mediaTranslationDrafts: Boolean = false) : SpeechRound {
     private val task = UUID.randomUUID().toString()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -738,7 +1088,10 @@ internal class StreamASR(private val context: Context, private val source: Local
     private var index = 0
     // Caption segmentation: the model's blank-run endpoint is only a hint here.
     private val endpointing = mediaPlayback
-    private val endpoint = CaptionEndpoint()
+    // Fixed-English translation should not accumulate an 18-second streaming segment:
+    // retain the 8-second ceiling of the existing SenseVoice media route.
+    private val endpoint = CaptionEndpoint(maxSegmentSeconds = if (mediaTranslationDrafts) 8f else 18f)
+    private val mediaInterimGate = CaptionInterimGate()
     private val overlapChunks = ArrayDeque<FloatArray>()
     private var overlapSamples = 0
     private var dedupeTail = ""
@@ -776,7 +1129,7 @@ internal class StreamASR(private val context: Context, private val source: Local
                 current.inputFinished()
                 while (model.isReady(current)) model.decode(current)
                 val result = model.getResult(current)
-                close(displayed(mediaResultText(result)), result.ysProbs)
+                close(displayed(mediaResultText(result)), result.ysProbs, result.tokens.size)
                 ended = true; release(); completed()
             }
         }
@@ -839,11 +1192,15 @@ internal class StreamASR(private val context: Context, private val source: Local
         if (mediaPlayback && nativeActivity == null && !decoded) return
         val result = model.getResult(current)
         val text = displayed(mediaResultText(result))
-        if (text.isNotEmpty() && text != partial) { partial = text; interim?.invoke(text) }
+        // A freshly decoded identical streaming hypothesis is valid agreement evidence once,
+        // just like the SenseVoice media path. Original captions still suppress repeats.
+        if (text.isNotEmpty() && (if (mediaTranslationDrafts) mediaInterimGate.offer(text to "en", true, decoded) else text != partial)) {
+            partial = text; interim?.invoke(text)
+        }
         val hinted = model.isEndpoint(current)
         // Dictation keeps the model's own endpoint; captions add the 3-fold judgment.
         if (if (endpointing) endpoint.decide(fed, hinted, text) != null else hinted) {
-            val emitted = close(text, result.ysProbs)
+            val emitted = close(text, result.ysProbs, result.tokens.size)
             startNextSegment(model, current, emitted)
         }
         if (!nativeSpeaking && nativeActivityPublished) { nativeActivityPublished = false; nativeActivity?.invoke(false) }
@@ -874,6 +1231,7 @@ internal class StreamASR(private val context: Context, private val source: Local
     private fun startNextSegment(model: OnlineRecognizer, current: OnlineStream, emitted: String) {
         model.reset(current); configure(current)
         partial = ""
+        mediaInterimGate.reset()
         var start = fed
         if (endpointing && overlapSamples > 0) {
             val audio = overlapAudio()
@@ -903,14 +1261,14 @@ internal class StreamASR(private val context: Context, private val source: Local
     private fun configure(stream: OnlineStream) { language?.let { stream.setOption("language", it) } }
 
     /** Ends the segment. @return the text the listener saw (empty when the noise gate dropped it). */
-    private fun close(text: String, probs: FloatArray): String {
+    private fun close(text: String, logProbs: FloatArray, tokenCount: Int): String {
         // A BGM stretch the decoder read as words has low VAD coverage and low token confidence.
         val speechRatio = if (allWindows > 0) speechWindows.toFloat() / allWindows else 1f
         val beginMS = minOf(sentenceStart, sourceFrames) / 16
         val endMS = minOf(fed, sourceFrames) / 16
         // Padding is valid model input, not recorded speech. Never publish a
         // range beyond the actual audio or invent a new padding-only sentence.
-        val emitted = if (endMS > beginMS && text.isNotEmpty() && CaptionText.accept(text, probs, speechRatio)) text else ""
+        val emitted = if (endMS > beginMS && text.isNotEmpty() && CaptionText.acceptLogProbs(text, logProbs, tokenCount, speechRatio)) text else ""
         if (emitted.isNotEmpty())
             sentence(emitted, beginMS, endMS, "$task:${index++}", emptyList())
         sentenceStart = fed; partial = ""

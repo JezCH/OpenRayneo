@@ -77,52 +77,42 @@ internal class ConversationRepository(context: Context) {
         }
         return people.first { it.id == target.id }
     }
-    private fun sourceJSON(record: ConversationRecord) = record.json().apply {
-        listOf("revision", "changeSequence", "derived").forEach(::remove)
-    }.toString()
-    /** A new sentence today must not invalidate unchanged historical days of
-     * an ongoing recording. Compare the actual segment and its assigned day. */
-    private fun changedSummaryDays(old: ConversationRecord?, next: ConversationRecord): Set<String> {
-        val zone = java.time.ZoneId.systemDefault()
-        fun day(record: ConversationRecord, segment: SpeechSegment) =
-            java.time.Instant.ofEpochMilli(record.timeOf(segment)).atZone(zone).toLocalDate().toString()
-        val previous = old?.segments.orEmpty().associateBy { it.id }.toMutableMap()
-        val changed = mutableSetOf<String>()
-        for (segment in next.segments) {
-            val before = previous.remove(segment.id)
-            if (old == null || before == null) {
-                changed += day(next, segment)
-            } else if (old.transcriptIncomplete != next.transcriptIncomplete ||
-                before.json().toString() != segment.json().toString()) {
-                // The summary input includes the recording's completeness flag.
-                changed += day(old, before)
-                changed += day(next, segment)
-            } else if (old.timeOf(before) != next.timeOf(segment)) {
-                val oldDay = day(old, before)
-                val nextDay = day(next, segment)
-                if (oldDay != nextDay) {
-                    changed += oldDay
-                    changed += nextDay
-                }
-            }
-        }
-        if (old != null) previous.values.forEach { changed += day(old, it) }
-        return changed
+    /**
+     * Commits the speech of [record] as it now stands, keeping the results written from that speech
+     * as the archive holds them ([RecordCommit.keepingStoredResults]).
+     *
+     * A record is stored as one value and is committed from more than one place: the capture commits
+     * its speech as sentences arrive, while a running summary writes its summary, its memories and
+     * how far it has covered from its own thread. The copy the capture holds was taken before those
+     * parts landed, so storing it whole would put the older summary back.
+     */
+    @Synchronized fun saveSpeech(record: ConversationRecord): ConversationRecord {
+        val stored = records.firstOrNull { it.id == record.id }
+        return save(if (stored == null) record else RecordCommit.keepingStoredResults(stored, record))
     }
+    /**
+     * Stores a change to the record as the archive holds it now, under the lock that stores it.
+     *
+     * Reading a record and then storing the copy is only sound while one thread does both. A summary
+     * part is written from a record read a minute earlier while the capture keeps adding speech to
+     * that same record, so [change] is given the current record and returns what to store, or null
+     * when the change no longer applies. Nothing the caller did not name is taken from its copy.
+     */
+    @Synchronized fun commit(recordId: String, change: (ConversationRecord) -> ConversationRecord?): ConversationRecord? {
+        val current = records.firstOrNull { it.id == recordId } ?: return null
+        return change(current)?.let { save(it) }
+    }
+    /** The commit's meaning is settled by [RecordCommit]; this only stores it and settles other records. */
     @Synchronized fun save(record: ConversationRecord): ConversationRecord {
         require(record.mode != ConversationMode.ENROLL)
         val old = records.firstOrNull { it.id == record.id }
-        val sourceChanged = old == null || sourceJSON(old) != sourceJSON(record)
-        val version = if (sourceChanged) (old?.revision ?: 0) + 1 else old!!.revision
-        val derived = (old?.derived.orEmpty() + record.derived).groupBy { it.id }.values.map { entries -> entries.maxBy { it.revision } }
-            .map { if (it.sourceRevision != version) it.copy(stale = true) else it }
-        val changedDays = changedSummaryDays(old, record)
-        val saved = record.copy(revision = version, changeSequence = ++sequence, derived = derived,
-            summaries = record.summaries.map { if (it.kind == "day_end" && it.day in changedDays) it.copy(stale = true) else it })
+        val plan = RecordCommit.plan(old, record, sequence + 1)
+        val saved = plan.saved
         write("session-" + saved.id, saved.json())
+        sequence = saved.changeSequence
         records = (records.filter { it.id != saved.id } + saved).sortedByDescending { it.createdAt }
-        if (changedDays.isNotEmpty()) records.filter { row -> row.id != saved.id && row.summaries.any { it.kind == "day_end" && it.day in changedDays && !it.stale } }.forEach { row ->
-            save(row.copy(summaries = row.summaries.map { if (it.kind == "day_end" && it.day in changedDays) it.copy(stale = true) else it }))
+        if (plan.changedDays.isNotEmpty()) records.filter { row -> row.id != saved.id && row.summaries.any { it.kind == "day_end" && it.day in plan.changedDays && !it.stale } }.forEach { row ->
+            save(row.copy(summaries = row.summaries.map { if (it.kind == "day_end" && it.day in plan.changedDays) it.copy(stale = true) else it }))
         }
         return saved
     }

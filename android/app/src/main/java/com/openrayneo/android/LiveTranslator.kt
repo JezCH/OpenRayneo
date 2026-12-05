@@ -14,6 +14,55 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
+ * One main-queue slot for a burst of display-only partials. Finals and
+ * translation agreement evidence are ordered barriers, never conflated.
+ * A barrier seals the preceding slot so later words cannot overtake it.
+ * The poster must enqueue asynchronously (Android Handler on main).
+ */
+internal class MediaCaptionCallbackDispatch(
+    private val post: (() -> Unit) -> Unit,
+    private val nowNanos: () -> Long = System::nanoTime
+) {
+    private class Slot(var action: () -> Unit, var offeredAt: Long)
+    private var pending: Slot? = null
+    private var coalesced = 0L
+    private var lastWaitMs = 0L
+    private var peakWaitMs = 0L
+
+    @Synchronized fun partial(action: () -> Unit) {
+        val at = nowNanos()
+        pending?.let { it.action = action; it.offeredAt = at; coalesced++; return }
+        val slot = Slot(action, at)
+        pending = slot
+        post {
+            val next = synchronized(this) {
+                if (pending === slot) pending = null
+                measure(slot.offeredAt)
+                slot.action
+            }
+            next()
+        }
+    }
+
+    @Synchronized fun ordered(action: () -> Unit) {
+        pending = null
+        val at = nowNanos()
+        post {
+            synchronized(this) { measure(at) }
+            action()
+        }
+    }
+
+    private fun measure(at: Long) {
+        lastWaitMs = (nowNanos() - at).coerceAtLeast(0L) / 1_000_000L
+        peakWaitMs = maxOf(peakWaitMs, lastWaitMs)
+    }
+
+    @Synchronized fun timing(): String =
+        " · main 콜백 대기=${lastWaitMs}ms 최대=${peakWaitMs}ms 중간병합=$coalesced"
+}
+
+/**
  * Korean ↔ English live interpretation on the phone. The glasses prompt page is only the window and
  * microphone: glasses PCM → ASR round (on-device by default, or the Gemini transcription lane) →
  * translation through [TranslationPort].
@@ -75,23 +124,29 @@ internal class LiveTranslator(
     /** A new playback attempt owns its final count from the moment it opens: an earlier
      * attempt's total must not be attributed to it before ASR is even opened. */
     fun resetMediaFinals() { mediaFinalCount = 0 }
+    private var mediaCallbackDispatch: MediaCaptionCallbackDispatch? = null
     @Volatile private var firstMediaSignalAt = -1L
     private var firstMediaPartialMs: Long? = null
     private var firstMediaFinalMs: Long? = null
     private var firstMediaDisplayMs: Long? = null
+    private var firstMediaTranslationMs: Long? = null
 
     /** Main-thread snapshot. Times are relative to first accepted nonzero PCM, not true speech onset. */
     @Synchronized fun mediaTimingSummary(): String {
         if (mediaSessionId == null) return ""
         val work = asr?.timing()
-        return "첫 비무음 PCM 기준 · ASR 중간=${firstMediaPartialMs ?: -1}ms 확정=${firstMediaFinalMs ?: -1}ms 표시요청=${firstMediaDisplayMs ?: -1}ms" +
-            (work?.let { " · ASR 대기=${it.queuedSamples / 16}ms 최대=${it.peakQueuedSamples / 16}ms 처리=${it.processedSamples / 16}ms RTF×1000=${it.rtfPermille ?: -1}" } ?: "")
+        val mt = mediaTranslation.state
+        return "첫 비무음 PCM 기준 · engine=${SpeechRounds.engine(config)} ASR 중간=${firstMediaPartialMs ?: -1}ms 확정=${firstMediaFinalMs ?: -1}ms 번역출력=${firstMediaTranslationMs ?: -1}ms 표시요청=${firstMediaDisplayMs ?: -1}ms" +
+            (if (mediaTranslate || autoKoreanSession != null) " · MT 대기=${mt.lastQueueMs ?: -1}ms 연산=${mt.lastMs ?: -1}ms 합계=${mt.lastTotalMs ?: -1}ms 생략=${mt.skipped}" else "") +
+            (work?.let { " · ASR 대기=${it.queuedSamples / 16}ms 최대=${it.peakQueuedSamples / 16}ms 처리=${it.processedSamples / 16}ms PCM작업 RTF×1000=${it.rtfPermille ?: -1} 비동기ASR연산=${it.backgroundWorkNanos / 1_000_000}ms" + (it.previewModel?.let { model -> " · 한국어미리보기=$model" } ?: "") } ?: "") +
+            (mediaCallbackDispatch?.timing() ?: "")
     }
     private fun mediaElapsed(): Long? = firstMediaSignalAt.takeIf { mediaSessionId != null && it >= 0 }?.let {
         (android.os.SystemClock.elapsedRealtime() - it).coerceAtLeast(0L)
     }
     private fun markMediaPartial() { if (firstMediaPartialMs == null) firstMediaPartialMs = mediaElapsed() }
     private fun markMediaFinal() { if (firstMediaFinalMs == null) firstMediaFinalMs = mediaElapsed() }
+    private fun markMediaTranslation() { if (firstMediaTranslationMs == null) firstMediaTranslationMs = mediaElapsed() }
     private fun emit(source: String, target: String, final: Boolean) {
         if (target.isNotBlank() && target != "…" && firstMediaDisplayMs == null) firstMediaDisplayMs = mediaElapsed()
         show(source, target, final)
@@ -149,7 +204,9 @@ internal class LiveTranslator(
 
     private fun offlineSpeech(settings: JSONObject): JSONObject {
         val copy = JSONObject().put("asrEngine", SpeechRounds.engine(settings)).put("asrLanguage", "ko,en")
-        if (SpeechRounds.engine(copy) !in setOf("local", "nemotron")) {
+        if (SpeechEnginePolicy.experimentalKorean(SpeechRounds.engine(copy))) {
+            copy.put("asrEngine", SpeechEnginePolicy.NEMOTRON)
+        } else if (SpeechRounds.engine(copy) !in setOf("local", "nemotron")) {
             copy.put("asrEngine", if (LocalModels.nemotron.installed(context)) "nemotron" else "local")
         }
         return copy
@@ -182,7 +239,7 @@ internal class LiveTranslator(
     /** On-glasses captions use installed ASR. Translation uses the selected model. */
     fun startNativeSubtitle(settings: JSONObject, request: NativeSubtitleStart) {
         request.localDualEngine?.let { engine ->
-            val koreanStream = engine in setOf(SpeechEnginePolicy.KOREAN_STREAM, SpeechEnginePolicy.KOREAN_STREAM_72, SpeechEnginePolicy.KOREAN_STREAM_174)
+            val koreanStream = SpeechEnginePolicy.koreanOnly(engine)
             val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (koreanStream) "ko" else "ko,en")
             require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
             val ready = mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL)
@@ -236,7 +293,7 @@ internal class LiveTranslator(
             return
         }
         if (SpeechRounds.model(preferred) == null || !SpeechRounds.ready(context, preferred) ||
-            (engine == SpeechEnginePolicy.KOREAN_STREAM && language != "ko")) {
+            (SpeechEnginePolicy.koreanOnly(engine) && language != "ko")) {
             preferred.put("asrEngine", when {
                 language == "ko" && LocalModels.zipformer.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM
                 LocalModels.senseVoice.installed(context) -> SpeechEnginePolicy.SENSEVOICE_LEGACY
@@ -251,11 +308,18 @@ internal class LiveTranslator(
     fun mediaCaptionConfig(language: String, koreanModel: KoreanMediaModel = KoreanMediaModel.DEFAULT,
                            twoPass: Boolean = false, credentials: JSONObject = JSONObject()): JSONObject {
         require(language in setOf("auto", "en", "ja", "zh", "ko"))
-        require(koreanModel == KoreanMediaModel.DEFAULT || language == "ko")
+        require(koreanModel == KoreanMediaModel.DEFAULT || language == "ko" || (language == "auto" && !twoPass))
+        if (language == "auto" && koreanModel != KoreanMediaModel.DEFAULT) {
+            require(LocalModels.senseVoice.installed(context)) { "자동 언어 감지용 SenseVoice 모델을 먼저 준비하세요" }
+            require(LocalModels.koreanPreviewModels(koreanModel).first().installed(context)) { "선택한 한국어 스트리밍 모델을 먼저 준비하세요" }
+        }
         require(!twoPass || language == "auto")
         require(!twoPass || LocalModels.nemotron.installed(context)) { "고속 2단계 인식용 Nemotron 모델을 먼저 준비하세요" }
-        val engine = koreanModel.engine ?: when {
+        val engine = koreanModel.engine?.takeIf { language == "ko" } ?: when {
             language == "ko" && LocalModels.zipformer.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM
+            // Fixed English has no need for SenseVoice language detection. Keep the automatic
+            // route on the installed language-tagged engine (including optional two-pass).
+            language == "en" && LocalModels.nemotron.installed(context) -> SpeechEnginePolicy.NEMOTRON
             LocalModels.senseVoice.installed(context) -> SpeechEnginePolicy.SENSEVOICE_LEGACY
             LocalModels.nemotron.installed(context) -> SpeechEnginePolicy.NEMOTRON
             else -> SpeechEnginePolicy.captionEngine(language, SpeechRounds.availability(context, credentials))
@@ -263,7 +327,7 @@ internal class LiveTranslator(
         val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (language == "auto") "" else language)
         if (engine == SpeechEnginePolicy.GEMINI) speech.put("geminiKey", credentials.optString("geminiKey"))
         require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
-        return speech.put("mediaTwoPass", twoPass)
+        return speech.put("mediaTwoPass", twoPass).put("mediaKoreanPreview", koreanModel.name)
     }
     fun startMediaCaption(id: String, options: MediaCaptionOptions, credentials: JSONObject = JSONObject()) =
         startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, credentials).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback)
@@ -291,7 +355,7 @@ internal class LiveTranslator(
         if (mediaId != null) {
             mediaFinalCount = 0
             firstMediaSignalAt = -1L
-            firstMediaPartialMs = null; firstMediaFinalMs = null; firstMediaDisplayMs = null
+            firstMediaPartialMs = null; firstMediaFinalMs = null; firstMediaDisplayMs = null; firstMediaTranslationMs = null
         }
         diagnosticPartialSeen = false; diagnosticFinalSeen = false; diagnosticRoundStarted = false
         diagnosticSessionStart = android.os.SystemClock.elapsedRealtime()
@@ -340,6 +404,7 @@ internal class LiveTranslator(
             wasActive = active
             active = false
             mediaSessionId = null
+            mediaCallbackDispatch = null
             generation++; roundEpoch++
             asr?.cancel(); asr = null
         }
@@ -403,22 +468,33 @@ internal class LiveTranslator(
             val round = synchronized(this) {
                 if (!active || token != generation) return
                 resampler = ConversationAudio()
+                val mediaDispatch = if (mediaSessionId != null)
+                    MediaCaptionCallbackDispatch({ action -> main.post { action() } }) else null
+                mediaCallbackDispatch = mediaDispatch
+                // The draft agreement algorithm needs every actual foreign-language
+                // hypothesis. Only plain text / Korean display-only partials collapse.
+                val plainMedia = mediaDispatch != null && !mediaTranslate && autoKoreanSession == null
+                fun deliver(partial: Boolean = false, action: () -> Unit) {
+                    if (mediaDispatch == null) main.post { action() }
+                    else if (partial) mediaDispatch.partial(action)
+                    else mediaDispatch.ordered(action)
+                }
                 val keyword = keywordWakeOptions
                 val next = if (keyword != null) KoreanKeywordRound(context, config, keyword,
                     { text, _, _, _, _ -> main.post { if (epoch == roundEpoch) finished(token, text) } },
                     { message -> main.post { asrEnded(token, epoch, message) } },
                     { message -> main.post { if (epoch == roundEpoch && token == generation && wakeActive) { status = message; changed() } } })
                 else SpeechRounds.create(context, config,
-                    { text, _, _, _, _ -> main.post { if (epoch == roundEpoch) finished(token, text) } },
-                    { message -> main.post { asrEnded(token, epoch, message) } },
-                    { main.post { asrEnded(token, epoch, null) } },
-                    { text -> main.post { if (epoch == roundEpoch) interim(token, text) } })
+                    { text, _, _, _, _ -> deliver { if (epoch == roundEpoch) finished(token, text) } },
+                    { message -> deliver { asrEnded(token, epoch, message) } },
+                    { deliver { asrEnded(token, epoch, null) } },
+                    { text -> deliver(partial = plainMedia) { if (epoch == roundEpoch) interim(token, text) } })
                 if (next is LocalASR && autoKoreanSession != null) {
                     next.detectedSentence = { text, lang ->
-                        main.post { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
+                        deliver { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
                     }
                     next.detectedInterim = { text, lang ->
-                        main.post {
+                        deliver(partial = lang == "ko") {
                             if (epoch == roundEpoch && token == generation && active && autoKoreanSession != null) {
                                 if (text.isNotBlank()) markMediaPartial()
                                 if (lang == "ko") {
@@ -542,7 +618,7 @@ internal class LiveTranslator(
         if (autoDraftLanguage != language) { draftSource.reset(); draftTarget.reset(); autoDraftSubmitted = "" }
         autoDraftLanguage = language
         autoDraftText = current
-        val words = captionWords(current)
+        val words = if (language == "en") current.split(' ').filter { it.isNotEmpty() } else captionWords(current)
         val utterance = latestFinal + 1
         // Do not withdraw a displayed commitment. Before the first draft is
         // displayed, however, a corrected source can safely start agreement
@@ -551,28 +627,32 @@ internal class LiveTranslator(
         val keepsCommitment = words.size >= committed.size && words.subList(0, committed.size) == committed
         if (!keepsCommitment) {
             autoDraftSubmitted = ""
-            if (autoDraftShownFor == utterance) return
+            // Media subtitles are intentionally revisable; do not freeze a shown draft.
+            if (mediaSessionId == null && autoDraftShownFor == utterance) return
             draftSource.reset()
             draftTarget.reset()
         }
         draftSource.push(words)
-        val prefix = draftSource.confirmedText(if (current.any { it.isWhitespace() }) " " else "")
+        val prefix = draftSource.confirmedText(if (language == "en" || current.any { it.isWhitespace() }) " " else "")
         // A hypothesis that rewrote the agreed prefix is not translated against the old one.
         if (!current.startsWith(prefix)) return
-        if (prefix.length < (if (language == "en") 24 else 12) || prefix == autoDraftSubmitted) return
-        if (language == "en" && !CaptionText.hasClauseVerb(prefix) && !prefix.endsWith(",")) return
+        if (prefix == autoDraftSubmitted || !CaptionText.readyMediaDraft(prefix, language)) return
         if (mediaTranslation.submitDraft(id, route, language, prefix) { result ->
                 val sameSession = if (automatic) autoKoreanSession == id else mediaTranslate && mediaSessionId == id && mediaLanguage == route
                 if (!active || token != generation || epoch != roundEpoch || !sameSession ||
                     latestFinal + 1 != utterance || autoDraftLanguage != language ||
                     !autoDraftText.startsWith(prefix) || autoDraftSubmitted != prefix) return@submitDraft
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() } ?: return@submitDraft
-                val previous = draftTarget.display
-                val next = draftTarget.merge(translated)
-                // A conflicting target hypothesis retains the prior display;
-                // do not pair that retained target with a new source prefix.
-                if (next == previous && next != translated.trim()) return@submitDraft
+                // Playback may revise the entire provisional translation; never splice
+                // old words into the new sentence. Ambient policy remains unchanged.
+                val next = if (mediaSessionId != null) translated.trim() else {
+                    val previous = draftTarget.display
+                    val agreed = draftTarget.merge(translated)
+                    if (agreed == previous && agreed != translated.trim()) return@submitDraft
+                    agreed
+                }
                 autoDraftShownFor = utterance
+                markMediaTranslation()
                 emit(if (automatic) "한국어 자막 · 임시" else clip(prefix, SOURCE_LIMIT),
                     clip(next, TARGET_LIMIT), false)
             }) {
@@ -617,6 +697,7 @@ internal class LiveTranslator(
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() }
                 if (translated != null) {
                     mediaRenderedSequence = sequence
+                    markMediaTranslation()
                     emit("한국어 자막", clip(translated, TARGET_LIMIT), true)
                 } else {
                     status = "한국어 번역 실패 · 내장 모델 확인"
@@ -658,6 +739,7 @@ internal class LiveTranslator(
                     emit("번역 실패 · 원문", clip(text, TARGET_LIMIT), true)
                 } else {
                     mediaFinalSource = text; mediaFinalTarget = translated
+                    markMediaTranslation()
                     emit(clip(text, SOURCE_LIMIT), clip(translated, TARGET_LIMIT), true)
                 }
                 status = listening(); changed()

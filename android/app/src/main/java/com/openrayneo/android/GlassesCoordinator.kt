@@ -10,7 +10,7 @@ internal object GlassesCoordinator {
         if (previous.intent == DisplayIntent.NativeNavigation && event !is GlassesEvent.LinkChanged &&
             event !is GlassesEvent.NavigationChanged && event !is GlassesEvent.ExternalPage &&
             event != GlassesEvent.Disconnect && event != GlassesEvent.BeginConnection &&
-            event != GlassesEvent.ReleaseNativeNavigation)
+            event != GlassesEvent.ReleaseNativeNavigation && event != GlassesEvent.NativeNavigationCloseUnconfirmed)
             return GlassesTransition(previous, emptyList())
         var state = previous
         val effects = mutableListOf<GlassesEffect>()
@@ -23,7 +23,7 @@ internal object GlassesCoordinator {
         fun setIntent(intent: DisplayIntent) {
             cancelRestore()
             state = state.copy(intent = intent, revision = state.revision + 1,
-                ownership = DisplayOwnership.APP, nativeHintEnded = false, answerPermit = null, blockedRevision = null, error = null,
+                ownership = DisplayOwnership.APP, nativeHintEnded = false, nativeNavigationClosePending = false, answerPermit = null, blockedRevision = null, error = null,
                 captionMode = intent == DisplayIntent.Translation && state.captionMode,
                 mediaCaptionMode = intent == DisplayIntent.Translation && state.mediaCaptionMode,
                 translation = if (intent == DisplayIntent.Translation) state.translation else TranslationView())
@@ -66,7 +66,7 @@ internal object GlassesCoordinator {
                     // capture page or blank prompt must not reopen on automatic reconnect.
                     val resumeNavigation = state.intent == DisplayIntent.Navigation && state.navigation.enabled
                     state = state.copy(intent = if (resumeNavigation) DisplayIntent.Navigation else DisplayIntent.Idle,
-                        captionMode = false, mediaCaptionMode = false, nativeHintEnded = false, translation = TranslationView(), standby = TranslationView(),
+                        captionMode = false, mediaCaptionMode = false, nativeHintEnded = false, nativeNavigationClosePending = false, translation = TranslationView(), standby = TranslationView(),
                         revision = state.revision + 1, answerPermit = null, blockedRevision = null, error = null)
                 }
                 state = state.copy(link = event.state)
@@ -102,6 +102,19 @@ internal object GlassesCoordinator {
             }
             GlassesEvent.ReleaseNativeNavigation -> if (state.intent == DisplayIntent.NativeNavigation)
                 setIntent(DisplayIntent.Idle)
+            GlassesEvent.NativeNavigationCloseUnconfirmed -> if (state.intent == DisplayIntent.NativeNavigation) {
+                resetSession()
+                setIntent(DisplayIntent.Idle)
+                state = state.copy(ownership = DisplayOwnership.YIELDED, nativeNavigationClosePending = true,
+                    error = "순정 내비 종료 회신 미확인 · 새 길 안내 요청 시 이전 종료 상태 확인")
+            }
+            GlassesEvent.ReselectAfterNativeNavigation -> {
+                // This event is only issued for a fresh explicit request with a matching service close ticket.
+                if (state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+                    state.nativeNavigationClosePending && state.ownership == DisplayOwnership.YIELDED &&
+                    state.intent == DisplayIntent.Idle && state.session == null && !state.navigation.enabled)
+                    setIntent(DisplayIntent.Idle)
+            }
             GlassesEvent.StopNavigation -> {
                 val current = state.intent
                 val next = if (current is DisplayIntent.Answer && current.returnTo == ReturnTarget.NAVIGATION)
@@ -257,7 +270,7 @@ internal object GlassesCoordinator {
             }
             is GlassesEvent.ExternalPage -> {
                 if (state.ownership == DisplayOwnership.YIELDED && state.session == null && state.intent == DisplayIntent.Idle)
-                    return GlassesTransition(state.copy(nativeHintEnded = false), emptyList())
+                    return GlassesTransition(state.copy(nativeHintEnded = false, nativeNavigationClosePending = false), emptyList())
                 resetSession()
                 setIntent(DisplayIntent.Idle)
                 state = state.copy(ownership = DisplayOwnership.YIELDED, error = event.description)

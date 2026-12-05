@@ -71,7 +71,7 @@ internal fun LocalClockScreen(model: AppModel) {
     val duration = minutes.toLongOrNull()?.takeIf { it in 0..1440 }?.let { m ->
         seconds.toLongOrNull()?.takeIf { it in 0..59 }?.let { sec -> (m * 60 + sec) * 1000 }
     }?.takeIf { it in 1000..LocalClockPolicy.MAX_TIMER_MS }
-    var readout by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var readout by remember { mutableStateOf<LocalClockPolicy.Readout?>(null) }
     var timerResult by remember { mutableStateOf("") }
     var watchResult by remember { mutableStateOf("") }
     LaunchedEffect(connected) {
@@ -85,7 +85,8 @@ internal fun LocalClockScreen(model: AppModel) {
         model.attempt {
             val result = model.service().controlLocalClock(LocalClockPolicy.Command(kind, ms))
             when (kind) {
-                LocalClockPolicy.Kind.TIMER_START, LocalClockPolicy.Kind.TIMER_CANCEL, LocalClockPolicy.Kind.TIMER_READ -> timerResult = result
+                LocalClockPolicy.Kind.TIMER_START, LocalClockPolicy.Kind.TIMER_CANCEL, LocalClockPolicy.Kind.TIMER_READ,
+                LocalClockPolicy.Kind.TIMER_PAUSE, LocalClockPolicy.Kind.TIMER_RESUME -> timerResult = result
                 LocalClockPolicy.Kind.WATCH_START, LocalClockPolicy.Kind.WATCH_STOP, LocalClockPolicy.Kind.WATCH_RESET, LocalClockPolicy.Kind.WATCH_READ -> watchResult = result
             }
             readout = model.service().clockReadout()
@@ -151,20 +152,32 @@ internal fun LocalClockScreen(model: AppModel) {
             if (duration == null) Note("분 0~1440, 초 0~59 · 총 1초~24시간으로 입력하세요.")
             if (imeBottom == 0) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ClockReadout(readout?.first)
+                ClockReadout(readout?.timer)
+            }
+            val phase = readout?.timerPhase
+            val action = when (phase) {
+                LocalClockPolicy.TimerPhase.RUNNING -> LocalClockPolicy.Kind.TIMER_PAUSE
+                LocalClockPolicy.TimerPhase.PAUSED -> LocalClockPolicy.Kind.TIMER_RESUME
+                else -> LocalClockPolicy.Kind.TIMER_START
             }
             OpticalQuickPair(first = { modifier ->
-                ToolButton(onClick = { command(LocalClockPolicy.Kind.TIMER_START, duration) },
-                    enabled = connected && duration != null, modifier = modifier) { Text("타이머 시작") }
+                ToolButton(onClick = { command(action, if (action == LocalClockPolicy.Kind.TIMER_START) duration else null) },
+                    enabled = connected && phase != null && (action != LocalClockPolicy.Kind.TIMER_START || duration != null),
+                    modifier = modifier) { Text(when (action) {
+                        LocalClockPolicy.Kind.TIMER_PAUSE -> "일시정지"
+                        LocalClockPolicy.Kind.TIMER_RESUME -> "재개"
+                        else -> "타이머 시작"
+                    }) }
             }, second = { modifier ->
                 ToolOutlinedButton(onClick = { command(LocalClockPolicy.Kind.TIMER_CANCEL) },
-                    enabled = connected, modifier = modifier) { Text("타이머 취소") }
+                    enabled = connected && (phase == LocalClockPolicy.TimerPhase.RUNNING || phase == LocalClockPolicy.TimerPhase.PAUSED),
+                    modifier = modifier) { Text("타이머 취소") }
             })
-            if (timerResult.isNotBlank()) Note(timerResult)
+            if (timerResult.isNotBlank() && phase != LocalClockPolicy.TimerPhase.COMPLETED) Note(timerResult)
         }
         OpticalPanel {
             ClockInstrumentHeading("스톱워치", OpticalCommand.CLOCK)
-            ClockReadout(readout?.second)
+            ClockReadout(readout?.stopwatch)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             OpticalQuickPair(first = { modifier ->
                 ToolButton(onClick = { command(LocalClockPolicy.Kind.WATCH_START) },
@@ -193,5 +206,9 @@ private fun ClockInstrumentHeading(title: String, symbol: OpticalCommand) {
 
 @Composable
 private fun ClockReadout(readout: String?) {
-    Text(readout ?: "휴대폰 실행 상태 미확인", style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"))
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("휴대폰 실행 상태", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(readout ?: "상태 확인 대기", style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"))
+    }
 }

@@ -187,7 +187,7 @@ internal data class NativeHintStart(val sid: String, val source: String, val tar
  * rendering on 1.0.7.11 must be observed, not assumed. */
 internal object NativeSpeechLanguage {
     fun source(config: JSONObject): String {
-        if (SpeechRounds.engine(config) == "stream") return "ko-KR"
+        if (SpeechEnginePolicy.koreanOnly(SpeechRounds.engine(config))) return "ko-KR"
         val hints = SpeechRounds.languageHints(config).split(',').map { it.trim() }
             .filter { it.isNotEmpty() }.distinct()
         return when (hints.singleOrNull()) {

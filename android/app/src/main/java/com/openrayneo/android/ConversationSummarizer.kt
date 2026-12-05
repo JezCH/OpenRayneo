@@ -88,7 +88,7 @@ internal class ConversationSummarizer(
             tokensOf(profile, segments)
         }
         if (plan is SummaryPacking.Plan.TooLarge)
-            throw IllegalStateException("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
+            throw SummaryTooLarge("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
         val chunks = (plan as SummaryPacking.Plan.Ready).chunks
         val decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
             AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, chunks.first()))
@@ -172,11 +172,13 @@ internal class ConversationSummarizer(
      * A record that is summarized *while it grows* must not lose the parts already paid for when a
      * later part meets a free limit, so every part is committed on its own. [coveredThrough] is the
      * boundary this part advances the record's summary to, [segmentIds] and [fingerprint] bind the
-     * words it was written from, and [memories] is the whole memory list the record should hold now
-     * (this record's earlier memories merged with this part's).
+     * words it was written from, [memories] is the whole memory list the record should hold now
+     * (this record's earlier memories merged with this part's), and [part]/[total] say how far this
+     * pass has got, so the screen can show a pass that is moving instead of a silent "정리 중".
      */
     class RunningPart(val text: String, val memories: List<AttributedMemory>, val coveredThrough: Long,
-                      val segmentIds: List<String>, val fingerprint: String)
+                      val segmentIds: List<String>, val fingerprint: String,
+                      val part: Int, val total: Int)
 
     /** What one running-summary pass did: parts that landed, and why it stopped before the end. */
     class RunningOutcome(val written: Int, val total: Int, val stop: SummaryPacing.Reason?, val message: String?) {
@@ -208,7 +210,7 @@ internal class ConversationSummarizer(
         if (tail.empty) return RunningOutcome(written = 0, total = 0, stop = null, message = null)
         val plan = SummaryPacking.plan(tail.segments, budgetFor(profile, SUMMARY_ANSWER_TOKENS)) { segments -> tokensOf(profile, segments) }
         if (plan is SummaryPacking.Plan.TooLarge)
-            throw IllegalStateException("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
+            throw SummaryTooLarge("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
         val chunks = (plan as SummaryPacking.Plan.Ready).chunks
         var decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
             AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, chunks.first()))
@@ -244,7 +246,7 @@ internal class ConversationSummarizer(
                 memories = dedupe(memories + parsed.memories).take(MAX_MEMORIES)
                 val through = record.endTimeOf(segments.last())
                 val landed = commit(RunningPart(text, memories, through, segments.map { it.id },
-                    SummaryCoverage.fingerprint(record, segments)))
+                    SummaryCoverage.fingerprint(record, segments), index + 1, chunks.size))
                 if (!landed) return RunningOutcome(written, chunks.size, null, null)
                 written++
             }
@@ -295,7 +297,7 @@ internal class ConversationSummarizer(
         }
         val plan = DayDigest.pack(sections, budgetFor(profile, DAY_ANSWER_TOKENS)) { part -> tokensOf(profile, part) }
         if (plan is DayDigest.Plan.TooLarge)
-            throw IllegalStateException("기록 하나의 요약이 무료 모델 한 요청의 입력 한도를 넘습니다(기록 ${plan.section.recordId} / ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
+            throw SummaryTooLarge("기록 하나의 요약이 무료 모델 한 요청의 입력 한도를 넘습니다(기록 ${plan.section.recordId} / ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
         val parts = (plan as DayDigest.Plan.Ready).parts
         var decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
             AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, parts.first()))
@@ -325,7 +327,9 @@ internal class ConversationSummarizer(
                 }
             }
         } catch (stopped: RunStopped) {
-            throw IllegalStateException(stopped.message)
+            // The run stopped on its own free-limit pacing; the caller decides whether that is a
+            // spent window or a pause worth retrying ([SummaryRetryLedger.reasonOf]).
+            throw SummaryPacingStop(stopped.reason, stopped.message)
         }
         synchronized(dayProgress) { dayProgress.remove(fingerprint) }
         return mergeDay(records, date, people, parts, written, parts.size)

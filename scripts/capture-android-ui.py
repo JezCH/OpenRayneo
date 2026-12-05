@@ -451,13 +451,18 @@ def check_recovery(root, size, out, case):
         _, root = seek_label(root, "다음 조치", size)
         save_check(out, case + "-recovery", raw)
         assert not matching_nodes(root, "시험 A 시작"), "developer trial expanded by default"
-        node, _ = seek_label(root, "진단 보고서 만들기", size)
+        copy, root = seek_exact_action(root, "통합 복사", size, steps=12)
+        assert copy is not None, "unified copy unavailable"
+        tap_node(copy)
+        _, root = tree()
+        assert not matching_nodes(root, "로그 복사"), "legacy log copy still exposed"
+        node, _ = seek_label(root, "고급 내보내기 및 진단 이력 관리", size)
         tap_node(node)
         _, root = tree()
         _, root = seek_label(root, "진단 보고서 미리보기", size)
         raw, _ = tree()
         save_check(out, case + "-recovery-export", raw)
-        node, _ = seek_label(root, "진단 보고서 접기", size, direction=-1)
+        node, _ = seek_label(root, "고급 내보내기 접기", size, direction=-1)
         tap_node(node)
         _, root = tree()
         assert not matching_nodes(root, "진단 보고서 미리보기"), "report options did not collapse"
@@ -467,7 +472,8 @@ def check_recovery(root, size, out, case):
         _, root = seek_label(root, "시험 A 시작", size)
         raw, _ = tree()
         save_check(out, case + "-recovery-trial", raw)
-        return {"normal_recovery": True, "report_disclosure": True, "trial_disclosure": True}
+        assert not matching_nodes(root, "A/B/C/D 연결 진단 전체 복사"), "legacy trial copy still exposed"
+        return {"normal_recovery": True, "unified_copy_action": True, "report_disclosure": True, "trial_disclosure": True}
     finally:
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
@@ -572,6 +578,8 @@ def check_optical_system(root, size, out, case):
     try:
         _, root = tree()
         _, root = seek_label(root, "현재 시스템 상태", size, steps=24)
+        copy, root = seek_exact_action(root, "통합 복사", size, steps=12)
+        assert copy is not None, "status unified copy unavailable"
         save_check(out, case + "-optical-status-initial", tree()[0])
         for label, suffix, direction in (("전체", "all", -1), ("작동 중", "active", 1),
                                          ("확인 필요", "attention", 1), ("전체", "restored", -1)):

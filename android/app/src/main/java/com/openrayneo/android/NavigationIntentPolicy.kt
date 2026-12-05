@@ -149,10 +149,14 @@ internal object NavigationIntentPolicy {
         Regex("^(.{1,120}?)(?:까지|으로|로|에(?!서))(?:가는|갈)길(?:찾아줘|찾아봐|알려줘|알려|찾아|안내해줘)$"),
         Regex("^(.{1,120}?)${PARTICLE}?(?:데려다|데려|데리고가)(?:줘|주세요|주|가줘|가)$"),
         Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?길을안내(?:해줘|해주세요|해봐|해보세요|해)$"),
+        // v2061: Korean speech can put the walking modifier after 길을.
+        Regex("^(.{1,120}?)(?:까지|으로|로|에(?!서))길을${WALK_MODE}안내(?:해줘|해주세요|해봐|해보세요|해)$"),
         Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?(?:안내)$PLAIN_ASK$"),
         Regex("^(.{1,120}?)${WALK_MODE}(?:안내)$PLAIN_ASK$"),
         // Preserve the observed #272 command shape without broadly accepting a bare "봐".
         Regex("^(.{1,120}?)(?:까지|으로|로)(?:기를안내|길안내)봐$"),
+        // v2049 field command: an explicit walking destination followed by a compound navigation action.
+        Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?(?:길안내|경로안내)(?:내비게이션|네비게이션|내비|네비)(?:를)?(?:활성화해줘|활성화해주세요|실행해줘|실행해주세요|시작해줘|켜줘)$"),
         Regex("^(.{1,120}?)${PARTICLE}?${WALK_MODE}?$HEAD(?:를)?$ASK$")
     )
 
@@ -281,6 +285,7 @@ internal object NavigationIntentPolicy {
         }
         forms.addAll(listOf(
             "도보안내", "도보로안내", "걸어서안내",
+            "길을도보로안내", "길을도보안내", "길을걸어서안내", "길을걸어안내",
             "데려다줘", "데려다주", "데려줘", "데려가줘", "데리고가줘",
             "가는길", "갈길", "가는길찾아", "가는길알려", "가는길안내"
         ))
@@ -296,7 +301,9 @@ internal object NavigationIntentPolicy {
         "길안내", "길 안내", "길을안내", "길을 안내", "길안네", "길안해", "길알려", "길찾", "길 찾",
         "경로안내", "경로 안내", "경로찾", "경로 찾",
         "내비", "네비", "데려다", "데려주", "도보안내", "도보 안내",
-        "걸어서안내", "걸어서 안내", "가는길", "가는 길", "갈길"
+        "걸어서안내", "걸어서 안내", "가는길", "가는 길", "갈길",
+        "길을도보로안내", "길을 도보로 안내", "길을도보안내", "길을 도보 안내",
+        "길을걸어서안내", "길을 걸어서 안내", "길을걸어안내", "길을 걸어 안내"
     )
 }
 
@@ -310,11 +317,17 @@ internal object PhoneNavigationTurn {
     }
 
     fun parse(question: String, allowTools: Boolean, retainHistory: Boolean,
-              hasReferences: Boolean, selectedModel: Boolean): Command? {
+              hasReferences: Boolean, selectedModel: Boolean, hasNavigationContext: Boolean = false): Command? {
         if (!allowTools || !retainHistory || hasReferences || !selectedModel) return null
-        if (NavigationIntentPolicy.isFollowup(question)) return Command.Followup
+        val compact = NavigationIntentPolicy.compact(NavigationIntentPolicy.normalize(question))
+        // Bare confirmations can only read an already accepted request; they never start a route.
+        if (NavigationIntentPolicy.isFollowup(question) || (hasNavigationContext && compact in setOf(
+                "어그래", "그래", "응", "네", "다시길안내해줘"))) return Command.Followup
+        if (hasNavigationContext && compact in setOf("요청처리중인현황을설명해줘", "어디부분에서중단된건지확인해봐",
+                "지금어디까지진행됐어", "처리현황알려줘")) return Command.Status
         NativeDirectNavigationPolicy.explicitRequest(question)?.let { return Command.Start(it) }
-        if (NaverVoiceCommand.control(question) == NaverVoiceCommand.Control.STATUS ||
+        if (compact in setOf("네비연결점검해봐", "내비연결점검해봐", "네비연결점검해줘", "내비연결점검해줘") ||
+            NaverVoiceCommand.control(question) == NaverVoiceCommand.Control.STATUS ||
             NativeStatusQuestion.parseExplicit(question) == NativeStatusQuestion.Kind.NAVIGATION)
             return Command.Status
         return null

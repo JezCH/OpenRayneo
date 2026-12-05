@@ -5,13 +5,7 @@ package com.openrayneo.android
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
@@ -44,37 +38,19 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
     val jumpScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().imePadding()) {
       Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OpticalHeroPanel {
-            Text("음성·기억 설정", style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.semantics { heading() })
-            Note("저장 버튼으로 변경사항을 적용하세요.")
-            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val categories = listOf(
-                    Triple(1, "언어·재생", OpticalCommand.QUESTION),
-                    Triple(0, "음성 모델", OpticalCommand.AMBIENT),
-                    Triple(2, "호출·알림", OpticalCommand.WAKE),
-                    Triple(3, "녹음·화자", OpticalCommand.RECORD),
-                    Triple(4, "기억·개인화", OpticalCommand.HINT),
-                    Triple(5, "요약 모델", OpticalCommand.PROMPTER),
-                )
-                categories.chunked(2).forEach { pair ->
-                    OpticalQuickPair(
-                        first = { modifier -> VoiceCategoryChoice(pair[0].second, pair[0].third,
-                            category == pair[0].first, modifier) {
-                            category = pair[0].first
-                            jumpScope.launch { scroll.scrollTo(0) }
-                        } },
-                        second = { modifier -> VoiceCategoryChoice(pair[1].second, pair[1].third,
-                            category == pair[1].first, modifier) {
-                            category = pair[1].first
-                            jumpScope.launch { scroll.scrollTo(0) }
-                        } },
-                    )
-                }
+        val categories = listOf(1 to "언어·재생", 0 to "음성 모델", 2 to "호출·알림",
+            3 to "녹음·화자", 4 to "기억·개인화", 5 to "요약 모델")
+        FlowRow(Modifier.fillMaxWidth().selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            categories.forEach { (key, label) ->
+                FilterChip(selected = category == key, onClick = {
+                    category = key
+                    jumpScope.launch { scroll.scrollTo(0) }
+                }, label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (category == 1) {
-        SectionLabel("언어 및 음성 재생")
         SectionLabel("휴대폰 음성 질문 언어")
         val phoneLanguage = KoreanLanguage.phoneInput(drafts["phoneSpeechLanguage"].orEmpty())
         KoreanLanguage.phoneInputOptions.forEach { (code, label) ->
@@ -86,7 +62,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 Text(label)
             }
         }
-        Note("휴대폰 마이크 언어 · 오프라인 인식")
+        UiDetails("휴대폰 음성 인식 방식", "휴대폰 마이크 언어 · 오프라인 인식")
         SectionLabel("AI 기본 답변 언어")
         val answerLanguage = KoreanLanguage.answerLanguage(drafts["answerLanguage"].orEmpty())
         KoreanLanguage.answerOptions.forEach { (code, label) ->
@@ -131,7 +107,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(engine == key, { drafts["asrEngine"] = key }); Text(label) }
             }
         }
-        UiDetails("모델 선택 도움말", "기본은 기기 내장 한국어 Zipformer입니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice는 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
+        UiDetails("모델 선택 도움말", "기본은 기기 내장 한국어 Zipformer입니다. 72M·174M은 같은 한국어 음성으로 비교할 수 있는 실험용 내장 모델이며 안경 마이크의 인식 정확도는 아직 검증되지 않았습니다. 선택한 모델만 준비하세요. 두 실험 모델로 한·영 통역을 사용할 때는 별도 내장 Nemotron이 필요합니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice는 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
         SpeechEnginePolicy.replaced(drafts["asrEngine"].orEmpty())?.let {
             Note("저장된 음성 엔진 '$it'은(는) 더 이상 실행되지 않습니다. 중국 클라우드로 음성을 보내던 경로를 없앴기 때문에 기기 내장 한국어 엔진으로 바뀝니다. 저장을 누르면 설정도 정리됩니다.")
         }
@@ -190,12 +166,15 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             val selected = if (on) asrLanguages + code else asrLanguages - code
             drafts["asrLanguage"] = listOf("ko", "en").filter { it in selected }.joinToString(",")
         }
-        Text("인식 언어 힌트")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox("ko" in asrLanguages, { toggleLanguage("ko", it) }); Text("한국어")
-            Checkbox("en" in asrLanguages, { toggleLanguage("en", it) }); Text("영어")
+        if (SpeechEnginePolicy.koreanOnly(engine)) Text("인식 언어 · 한국어 고정")
+        else {
+            Text("인식 언어 힌트")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox("ko" in asrLanguages, { toggleLanguage("ko", it) }); Text("한국어")
+                Checkbox("en" in asrLanguages, { toggleLanguage("en", it) }); Text("영어")
+            }
+            if (asrLanguages.isEmpty()) Note("언어 자동 감지")
         }
-        if (asrLanguages.isEmpty()) Note("언어 자동 감지")
         SectionLabel("안경 순정 자막")
         val dualCaptions = drafts["nativeDualCaptions"] == "true"
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
@@ -351,37 +330,6 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         }, modifier = Modifier.fillMaxWidth()) { Text("변경한 음성·기억 설정 저장") }
         }
       }
-    }
-}
-
-/** Quiet optical selector. Selection and keyboard focus remain distinct;
- * selecting a category never applies its draft or starts a service.
- */
-@Composable
-private fun VoiceCategoryChoice(title: String, glyph: OpticalCommand, selected: Boolean,
-                                modifier: Modifier, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val shape = OpticalControlShape
-    Row(
-        modifier.heightIn(min = 48.dp).clip(shape)
-            .background(if (selected) colors.primaryContainer else colors.surfaceContainerLowest)
-            .border(if (focused) 2.dp else 1.dp,
-                if (focused || selected) colors.primary else colors.outline, shape)
-            .selectable(selected = selected, role = Role.RadioButton,
-                interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        val ink = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
-        OpticalCommandGlyph(glyph, ink, Modifier.size(22.dp))
-        Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
-            color = if (selected) colors.onPrimaryContainer else colors.onSurface)
-        // Non-color selection mark; accessibility uses the parent's selected state.
-        Box(Modifier.size(8.dp).background(if (selected) ink else Color.Transparent,
-            MaterialTheme.shapes.extraSmall).border(1.dp, ink, MaterialTheme.shapes.extraSmall))
     }
 }
 

@@ -42,6 +42,16 @@ internal object NativePhoneGuidance {
         override fun toString() = "GuidanceSnapshot(redacted)"
     }
 
+    /** A fresh observation of unavailable location, NOT a fresh position.
+     * Firmware 1.0.6.11 parser 0x107602C4 accepts gps_signal_weak and signed
+     * unknown (-1) distance/speed/ETA. Reuse the verified active/unknown
+     * enums only; never replay the last maneuver or restamp a real fix.
+     * Physical weak-signal rendering remains a device validation gate. */
+    fun locationUnavailable(nowMs: Long): Snapshot = Snapshot(nowMs,
+        OfflineNativeRoute.VERIFIED_GUIDING_STATE, OfflineNativeRoute.VERIFIED_NO_MANEUVER,
+        OfflineNativeRoute.VERIFIED_NO_MANEUVER, 0, -1, -1, -1, -1,
+        "", "", "GPS 위치 확인 중", true, false)
+
     fun frame(transportSequence: Int, route: NativeRouteScene.Identity, guidanceSequence: Long,
               parameters: NativeNavigationStartup.Parameters, value: Snapshot, nowMs: Long): ByteArray {
         require(transportSequence in 0..65535 && guidanceSequence in 1..0xffffffffL && value.freshAt(nowMs))

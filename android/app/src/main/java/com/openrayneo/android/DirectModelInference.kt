@@ -29,7 +29,14 @@ internal class DirectModelInference(
 
     data class Answer(val text: String, val reportedModel: String?, val usedTools: Boolean = false, val navigationPending: Boolean = false,
                       /** Fixed-vocabulary record of the route that produced this answer. */
-                      val route: String? = null)
+                      val route: String? = null,
+                      // Transient guard for the main-thread delivery boundary, never serialized.
+                      private val memoryCurrent: (() -> Boolean)? = null) {
+        fun verifyMemory(): Answer {
+            memoryCurrent?.let { OrdinaryContextPolicy.requireResponseCurrent(it, usedTools) }
+            return this
+        }
+    }
 
     /** One attempt's result together with the provider that answered and why it was chosen. */
     private data class Routed(val answer: LlmPort.Answer, val profile: AiModelSelection.Profile,
@@ -103,8 +110,12 @@ internal class DirectModelInference(
                 // An answer that did not see part of the context says so; a passive hint is not
                 // reading the user's conversation, so it stays silent.
                 val notice = fitted.notice
-                fun answered(answer: Answer) = if (!explicit || notice == null) answer
-                    else answer.copy(text = answer.text + "\n· " + notice)
+                fun answered(answer: Answer): Answer {
+                    val displayed = if (!explicit || notice == null) answer
+                        else answer.copy(text = answer.text + "\n· " + notice)
+                    return if (automatic == null) displayed else
+                        displayed.copy(memoryCurrent = ::memoryCurrent).verifyMemory()
+                }
                 val allowAlternate = route.allowQuotaFailover &&
                     MemoryConsentPolicy.allowAlternate(data.has("references"), data.has("automaticContext"))
                 val allowedAlternates = if (allowAlternate) alternates else emptyList()
@@ -262,6 +273,7 @@ internal class DirectModelInference(
         try {
             while (round < SelectedModelToolTransport.MAX_ROUNDS) {
                 check(allowed()) { "AI 요청 취소 또는 만료" }
+                OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
                 check(messages.toString().length <= 600_000) { "AI 문맥 길이 초과" }
                 val modelAnswer = if (round == 0) {
                     // Quota failover is allowed only before the first effect: the same turn, one
@@ -273,6 +285,7 @@ internal class DirectModelInference(
                     routed.answer
                 } else callOnce(turnProfile, messages, work, ::sendAllowed)
                 check(allowed()) { "AI 요청 취소 또는 만료" }
+                OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
                 // Count every logical model round, including a plan repair. Provider quota
                 // failover is separately bounded by ModelRouter and FreeModelAdmission.
                 round++
@@ -302,7 +315,8 @@ internal class DirectModelInference(
                 // Only the locally decoded current utterance can grant this narrow exception.
                 // The server strips the internal marker before storing/executing arguments.
                 val localArgs = SelectedToolApproval.authorizedArguments(tool.name, question, args)
-                val cancel = executor(tool.name, localArgs, ::allowed) { value -> result.set(value); latch.countDown() }
+                OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
+                val cancel = executor(tool.name, localArgs, ::sendAllowed) { value -> result.set(value); latch.countDown() }
                 try {
                     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(125)
                     while (!latch.await(200, TimeUnit.MILLISECONDS)) check(allowed() && System.nanoTime() < deadline) {

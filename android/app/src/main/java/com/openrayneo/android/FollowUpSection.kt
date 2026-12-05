@@ -16,7 +16,7 @@ import java.time.ZoneId
 internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
     val decoded = remember(record.derived) { runCatching { FollowUpRecords.rows(record) } }
     SectionLabel("후속 조치 · 검토 후 등록")
-    Note("선택한 기록의 원문 구간만 선택한 AI에 보내 후보를 추출합니다. 후보는 실제 업무나 약속이 아닙니다. 날짜·시간은 직접 입력하며 확인 버튼을 누르기 전에는 안경에 등록하지 않습니다.")
+    Note("직접 만든 후보는 휴대폰에만 저장됩니다. AI 추출은 선택한 원문을 모델에 전송합니다. 안경 등록은 별도 검토·승인이 필요합니다.")
     if (decoded.isFailure) { Note("후속 조치 정보를 읽지 못했습니다. 기존 정보는 유지됩니다."); return }
     val rows = decoded.getOrThrow()
     val pages = (record.segments.size + FollowUpPolicy.PAGE_SIZE - 1) / FollowUpPolicy.PAGE_SIZE
@@ -28,6 +28,13 @@ internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
     val ready = model.state.available && !model.state.conversation.running
     val canExtract = ready && model.aiReady && !record.audioPending && !record.processingPending && !busy && pages > 0
     var confirmExtract by remember(record.id) { mutableStateOf(false) }
+    var manualOpen by remember(record.id, record.revision, page) { mutableStateOf(false) }
+    val pageSources = remember(record.id, record.revision, page) {
+        record.segments.drop(page * FollowUpPolicy.PAGE_SIZE).take(FollowUpPolicy.PAGE_SIZE)
+            .filter { it.text.isNotBlank() }
+    }
+    val canDraft = ready && !model.state.conversation.stopping && !busy && record.endedAt != null &&
+        !record.audioPending && !record.processingPending && record.mode != ConversationMode.ENROLL && pageSources.isNotEmpty()
     val visibleRows = rows.filter { it.status != FollowUpPolicy.Status.DISMISSED }
     val linkReady = ready && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     if (record.transcriptIncomplete) Note("누락된 전사가 있는 기록입니다. 후보가 전체 업무를 포괄하지 않을 수 있습니다.")
@@ -35,7 +42,7 @@ internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
         Text("후속 조치 현황", style = MaterialTheme.typography.titleMedium)
         Note("검토 대기 ${visibleRows.count { it.status == FollowUpPolicy.Status.PENDING }}개 · 기기 확인 ${visibleRows.count { it.status == FollowUpPolicy.Status.CONFIRMED }}개 · 결과 미확인 ${visibleRows.count { it.status == FollowUpPolicy.Status.ATTEMPTED || it.status == FollowUpPolicy.Status.UNKNOWN }}개")
         Note("후보 추출 AI: " + AiModelSelection.label(model.config))
-        if (!model.aiReady) Note("AI 모델 연결을 먼저 확인하세요.")
+        if (!model.aiReady) Note("AI 추출은 연결이 필요합니다. 직접 후보 작성은 가능합니다.")
         if (record.audioPending || record.processingPending) Note("전사 보충이 완료된 뒤 후보를 추출할 수 있습니다.")
     }
     if (pages > 0) {
@@ -45,7 +52,10 @@ internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
             TextButton({ page++ }, enabled = !busy && page + 1 < pages) { Text("다음") }
         }
         ToolButton(onClick = { confirmExtract = true }, enabled = canExtract, modifier = Modifier.fillMaxWidth()) {
-            Text(if (busy) "추출 중…" else "이 구간에서 후보 추출")
+            Text(if (busy) "추출 중…" else "이 구간에서 AI 후보 추출")
+        }
+        ToolButton(onClick = { manualOpen = true }, enabled = canDraft, modifier = Modifier.fillMaxWidth()) {
+            Text("원문에서 직접 후보 작성")
         }
         Note("구간당 원문 최대 20개(각 400자까지), 후보 최대 5개. 긴 발화의 일부는 모델 입력에서 잘릴 수 있습니다. 필요한 구간을 각각 선택하세요.")
     }
@@ -64,6 +74,50 @@ internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
             } catch (error: Exception) { busy = false; message = error.message ?: "후보 추출 실패" }
         }) { Text("동의하고 추출") } },
         dismissButton = { TextButton(onClick = { confirmExtract = false }) { Text("취소") } })
+    if (manualOpen) {
+        var sourceId by remember(record.id, record.revision, page) { mutableStateOf<String?>(null) }
+        var sourceMenu by remember { mutableStateOf(false) }
+        var kind by remember { mutableStateOf(FollowUpPolicy.Kind.TODO) }
+        var draftTitle by remember { mutableStateOf("") }
+        var error by remember { mutableStateOf("") }
+        val selected = pageSources.firstOrNull { it.id == sourceId }
+        AlertDialog(onDismissRequest = { manualOpen = false },
+            title = { Text("후속 조치 직접 작성") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box {
+                        TextButton(onClick = { sourceMenu = true }) {
+                            Text(if (selected == null) "근거 원문 선택" else "다른 원문 선택")
+                        }
+                        DropdownMenu(expanded = sourceMenu, onDismissRequest = { sourceMenu = false },
+                            modifier = Modifier.heightIn(max = 360.dp)) {
+                            pageSources.forEach { segment ->
+                                DropdownMenuItem(text = { Text(segment.text, maxLines = 2) }, onClick = {
+                                    sourceId = segment.id; sourceMenu = false
+                                })
+                            }
+                        }
+                    }
+                    selected?.let { Note("근거 전사: " + it.text) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(kind == FollowUpPolicy.Kind.TODO, { kind = FollowUpPolicy.Kind.TODO }, label = { Text("할 일") })
+                        FilterChip(kind == FollowUpPolicy.Kind.SCHEDULE, { kind = FollowUpPolicy.Kind.SCHEDULE }, label = { Text("일정") })
+                    }
+                    OutlinedTextField(draftTitle, { draftTitle = it }, label = { Text("후보 제목") }, singleLine = true)
+                    Note("AI에 전송하지 않고 후보만 저장합니다. 실제 등록과 일정 시각은 다음 검토에서 확인합니다.")
+                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = { TextButton(enabled = canDraft && selected != null && draftTitle.isNotBlank(), onClick = {
+                try {
+                    val candidate = FollowUpPolicy.Candidate(checkNotNull(selected).id, kind, draftTitle)
+                    val added = model.service().createManualFollowUp(record.id, record.revision, candidate)
+                    message = if (added > 0) "후보 저장 완료 · 아래에서 검토하세요." else "같은 후보가 이미 처리되었거나 저장되어 있습니다."
+                    manualOpen = false
+                } catch (failure: Exception) { error = failure.message ?: "후보 저장 실패" }
+            }) { Text("후보 저장") } },
+            dismissButton = { TextButton(onClick = { manualOpen = false }) { Text("취소") } })
+    }
     for (row in visibleRows) {
         val source = record.segments.firstOrNull { it.id == row.candidate.segmentId }
         val stale = row.item.stale || row.item.sourceRevision != record.revision || source == null
@@ -71,7 +125,7 @@ internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
             Text(row.approved?.title ?: row.candidate.title, style = MaterialTheme.typography.titleSmall)
             Note(if (row.candidate.kind == FollowUpPolicy.Kind.TODO) "할 일 후보" else "일정 후보")
             if (source != null) Note("근거 전사: " + source.text)
-            if (stale) Note("원본이 변경되었습니다. 등록 전 새 후보를 추출하세요.")
+            if (stale) Note("원본이 변경되었습니다. 등록 전 후보를 다시 작성하거나 추출하세요.")
             row.approved?.let { approval ->
                 if (approval.start != null && approval.end != null) Note("승인한 시각: ${Instant.ofEpochSecond(approval.start).atZone(ZoneId.systemDefault())} ~ ${Instant.ofEpochSecond(approval.end).atZone(ZoneId.systemDefault())}")
             }

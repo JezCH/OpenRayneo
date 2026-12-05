@@ -159,7 +159,8 @@ jobs:
       - name: Compile Android variants (no installation APK)
         if: env.DISTRIBUTE_APK != 'true'
         working-directory: android
-        run: ./gradlew :app:compileReleaseKotlin :app:compileValidationKotlin :app:testValidationUnitTest --console=plain
+        # Both variants share the Kotlin daemon; avoid competing IR compilations.
+        run: ./gradlew :app:compileReleaseKotlin :app:compileValidationKotlin :app:testValidationUnitTest --console=plain --max-workers=1
 
       # Fail on incomplete or unavailable model assets before the expensive native build.
       - name: Prepare and verify bundled model inputs
