@@ -155,6 +155,35 @@ internal object OfflineRouteLocation {
                 }.isSuccess) registered.add(listener)
             }
             check(registered.isNotEmpty()) { "위치 갱신 요청 실패" }
+            // Route calculation just acquired a real location, but a new
+            // listener may wait several seconds for its first callback.
+            // Seed from the newest still-valid framework observation once;
+            // never restamp a cached fix or let it replace a newer callback.
+            context.mainExecutor.execute {
+                if (!closed.get() && precise(context)) {
+                    val candidate = providers.mapNotNull { provider ->
+                        if (!enabled(manager, provider)) null else
+                            runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
+                                ?.takeIf { rejection(it, SystemClock.elapsedRealtime()) == null }
+                                ?.let { provider to it }
+                    }.maxByOrNull { it.second.elapsedRealtimeNanos }
+                    if (candidate != null) {
+                        val (provider, location) = candidate
+                        val now = SystemClock.elapsedRealtime()
+                        if (!closed.get() && precise(context) && enabled(manager, provider) &&
+                            rejection(location, now) == null) {
+                            when (stream.accept(provider, location.elapsedRealtimeNanos / 1_000_000L, now)) {
+                                RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
+                                RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location))
+                                RouteLocationPolicy.Stream.Decision.SWITCH -> {
+                                    receive(null)
+                                    receive(toFix(location))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } catch (error: Exception) {
             closed.set(true)
             registered.forEach { runCatching { manager.removeUpdates(it) } }
