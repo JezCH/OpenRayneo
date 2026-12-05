@@ -26,7 +26,11 @@ internal object SelectedToolApproval {
             "핸드폰위치", "폰위치", "위치조회", "위치확인", "위치알려", "내좌표", "현재좌표", "gps좌표",
             "위도경도", "지금어디", "내가어디", "여기가어디", "여기어디", "내가있는곳",
             "currentlocation", "mylocation", "whereami", "mycoordinates").any { q.contains(it) }
-        val nearby = listOf("근처", "주변", "가까운", "인근", "nearby", "nearme", "closest").any { q.contains(it) }
+        // "강남역 근처" does not require the wearer\'s own location. Only a
+        // current-position relative or unqualified leading proximity request does.
+        val nearby = listOf("내근처", "내주변", "지금근처", "여기근처", "이근처", "이주변",
+            "내게가까운", "nearme").any { q.contains(it) } ||
+            listOf("근처", "주변", "가까운", "가장가까운", "인근", "nearby", "closest").any { q.startsWith(it) }
         return (direct && (target || nearby)) ||
             q in setOf("gps조회", "지피에스조회", "현재위치", "현위치", "내위치", "현재좌표", "내좌표", "whereami")
     }
