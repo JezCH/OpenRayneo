@@ -51,6 +51,11 @@ internal class ConversationController(private val context: Context, private val 
     private val worker = Handler(thread.looper)
     private val writerThread = HandlerThread("conversation-audio-store").apply { start() }
     private val writer = Handler(writerThread.looper)
+    // A written summary part is a whole-record commit (serialized, encrypted, written to its file).
+    // On [worker] that work stood between a capture start or the next sentence and the thread that
+    // serves them; a summary of an all-day record pays it once a minute.
+    private val storeThread = HandlerThread("conversation-record-store").apply { start() }
+    private val store = Handler(storeThread.looper)
     private val inference = Executors.newSingleThreadExecutor()
     private val queuedSamples = AtomicInteger()
     private companion object {
@@ -139,7 +144,7 @@ internal class ConversationController(private val context: Context, private val 
     private var activeSummary: Triple<String, String, String>? = null
     // A failed disk commit must not cause automatic paid model calls every
     // maintenance tick. A successful explicit summary retry can resume them.
-    private var summaryWritesBlocked = false
+    @Volatile private var summaryWritesBlocked = false // Also read after a commit on the store thread.
     private val summaryJobs = ArrayDeque<Triple<String, String, String>>()
     // Worker-owned. Why the last attempt at a day's summary did not finish, so the maintenance tick
     // can ask again only when asking could go differently ([SummaryRetryLedger]).
@@ -515,7 +520,8 @@ internal class ConversationController(private val context: Context, private val 
         if (old.mode == ConversationMode.ENROLL) return true
         if (metadataFailed && !finalAttempt) return false
         return try {
-            record = repository.save(old)
+            // Speech only: a summary part written since this copy was taken belongs to the archive.
+            record = repository.saveSpeech(old)
             true
         } catch (_: Exception) {
             metadataFailed = true
@@ -758,7 +764,7 @@ internal class ConversationController(private val context: Context, private val 
         val old = record?.takeIf { it.id == recordId } ?: repository.records.first { it.id == recordId }
         repository.bindSpeakerVoice(old, speakerLabel, person, rememberVoice)
         val revised = old.copy(speakerPeople = old.speakerPeople + (speakerLabel to person.id))
-        repository.save(revised)
+        repository.saveSpeech(revised)
         if (record?.id == recordId) { record = revised; manualSpeakers[speakerLabel] = person.id }
         applyCorrection(mapOf(recordId to old.segments.filter { it.speaker == speakerLabel }.map { it.id }.toSet()), person.id)
     } }
@@ -1055,39 +1061,48 @@ internal class ConversationController(private val context: Context, private val 
         }
     }
 
-    /** Saves one written part on the worker thread and reports whether it landed. */
+    /**
+     * Saves one written part of a running summary and reports whether it landed.
+     *
+     * The pass is waiting for this answer before it asks for the next part, and the write itself —
+     * the whole record serialized, sealed and written to its file — runs on the archive's own thread
+     * so that neither a capture start nor the next recognized sentence waits behind it. What is left
+     * for [worker] is the record's value and the screen, which it learns about afterwards.
+     */
     private fun applyRunningPart(kind: String, id: String, part: ConversationSummarizer.RunningPart): Boolean {
         val latch = CountDownLatch(1)
         var landed = false
-        worker.post {
-            try { landed = saveRunningPart(kind, id, part) }
-            catch (_: Exception) {
+        // A store thread that is already gone cannot take the part; the pass then stops here.
+        if (!store.post {
+            try {
+                // Applied to the record as the archive holds it now: speech captured while the model
+                // was answering is kept, and a part written from words that changed is dropped.
+                val saved = repository.commit(id) { current ->
+                    SummaryPartCommit.apply(current, kind,
+                        SummaryPartCommit.Part(part.text, part.memories, part.coveredThrough, part.segmentIds, part.fingerprint))
+                }
+                landed = saved != null
+                if (saved != null) {
+                    summaryWritesBlocked = false
+                    worker.post { if (!disposed) partLanded(saved.id, kind, part) }
+                }
+            } catch (_: Exception) {
                 summaryWritesBlocked = true
-                publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요"))
+                worker.post { if (!disposed) publish(state.copy(error = "요약 저장 실패 · 자동 요약을 중지했습니다. 저장 상태 확인 후 수동 요약을 다시 시도하세요")) }
             } finally { latch.countDown() }
-        }
+        }) return false
         return latch.await(20, TimeUnit.SECONDS) && landed
     }
 
-    /** Worker thread. A part written from speech that has since changed is dropped, not saved. */
-    private fun saveRunningPart(kind: String, id: String, part: ConversationSummarizer.RunningPart): Boolean {
-        val current = repository.records.firstOrNull { it.id == id } ?: return false
-        if (!SummaryCoverage.bound(current, part.segmentIds, part.fingerprint, part.coveredThrough)) return false
-        val text = if (current.summary.isBlank()) part.text else current.summary.trimEnd() + "\n\n" + part.text
-        val snapshot = RecordSummary(kind, text, recordIds = listOf(id))
-        val updated = current.copy(summary = text, memories = part.memories,
-            summaryStale = !SummaryCoverage.upToDate(current, part.coveredThrough),
-            summaryCoveredThrough = maxOf(current.summaryCoveredThrough, part.coveredThrough),
-            // One running summary per record, replaced where it stands instead of a new copy a minute.
-            summaries = current.summaries.filterNot { it.kind == kind } + snapshot)
-        val saved = repository.save(updated)
-        if (record?.id == id) record = saved
-        summaryWritesBlocked = false
+    /** Worker thread: the record's value and the screen, after a part landed on the store thread. */
+    private fun partLanded(id: String, kind: String, part: ConversationSummarizer.RunningPart) {
+        // A record whose own commit is being retried keeps the copy holding its unsaved speech.
+        if (record?.id == id && !metadataFailed) record = repository.records.firstOrNull { it.id == id } ?: record
         // One line per part, so a pass waiting on a free minute window is visibly moving.
         publish(state.copy(records = repository.records, activeRecord = if (state.running) record else null,
             summaryProgress = SummaryProgress(kind, part.part, part.total)))
-        return true
     }
+
     fun refreshRecords() { worker.post {
         record?.let { active -> record = repository.records.firstOrNull { it.id == active.id } ?: active }
         publish(state.copy(records = repository.records, people = repository.people, activeRecord = if (state.running) record else null))
@@ -1162,6 +1177,8 @@ internal class ConversationController(private val context: Context, private val 
             summarizer.close(); inference.shutdownNow()
         } finally {
             worker.removeCallbacksAndMessages(null)
+            // A part already being written finishes; nothing new is queued for the archive.
+            storeThread.quitSafely()
             writerThread.quitSafely(); thread.quitSafely()
             ownership.release()
         }

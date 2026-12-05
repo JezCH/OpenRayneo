@@ -32,6 +32,22 @@ internal object RecordCommit {
     fun sourceSnapshot(record: ConversationRecord): String =
         record.json().apply { WRITTEN_FROM_SPEECH.forEach(::remove) }.toString()
 
+    /**
+     * [next] with the results written from the speech as [stored] holds them.
+     *
+     * A record is stored as one value, and its speech is committed by the capture while its summary,
+     * its memories and how far that summary has covered are written from the summary's own thread. A
+     * capture copy taken a moment earlier must not put an older summary back, so a speech commit
+     * carries the results as the archive holds them.
+     *
+     * `summaryStale` is only ever raised here: speech moving makes a summary out of date, and only a
+     * summary itself says it is current again.
+     */
+    fun keepingStoredResults(stored: ConversationRecord, next: ConversationRecord): ConversationRecord =
+        next.copy(summary = stored.summary, memories = stored.memories, summaries = stored.summaries,
+            summaryCoveredThrough = stored.summaryCoveredThrough,
+            summaryStale = stored.summaryStale || next.summaryStale)
+
     /** A commit to one record: what is stored, and which days its utterance changes touched. */
     class Plan(val saved: ConversationRecord, val changedDays: Set<String>)
 

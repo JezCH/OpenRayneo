@@ -77,6 +77,31 @@ internal class ConversationRepository(context: Context) {
         }
         return people.first { it.id == target.id }
     }
+    /**
+     * Commits the speech of [record] as it now stands, keeping the results written from that speech
+     * as the archive holds them ([RecordCommit.keepingStoredResults]).
+     *
+     * A record is stored as one value and is committed from more than one place: the capture commits
+     * its speech as sentences arrive, while a running summary writes its summary, its memories and
+     * how far it has covered from its own thread. The copy the capture holds was taken before those
+     * parts landed, so storing it whole would put the older summary back.
+     */
+    @Synchronized fun saveSpeech(record: ConversationRecord): ConversationRecord {
+        val stored = records.firstOrNull { it.id == record.id }
+        return save(if (stored == null) record else RecordCommit.keepingStoredResults(stored, record))
+    }
+    /**
+     * Stores a change to the record as the archive holds it now, under the lock that stores it.
+     *
+     * Reading a record and then storing the copy is only sound while one thread does both. A summary
+     * part is written from a record read a minute earlier while the capture keeps adding speech to
+     * that same record, so [change] is given the current record and returns what to store, or null
+     * when the change no longer applies. Nothing the caller did not name is taken from its copy.
+     */
+    @Synchronized fun commit(recordId: String, change: (ConversationRecord) -> ConversationRecord?): ConversationRecord? {
+        val current = records.firstOrNull { it.id == recordId } ?: return null
+        return change(current)?.let { save(it) }
+    }
     /** The commit's meaning is settled by [RecordCommit]; this only stores it and settles other records. */
     @Synchronized fun save(record: ConversationRecord): ConversationRecord {
         require(record.mode != ConversationMode.ENROLL)
