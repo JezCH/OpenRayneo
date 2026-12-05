@@ -305,6 +305,7 @@ internal class BridgeService : Service() {
             else -> false
         }
     fun cancelKakaoChoice() {
+        if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
         kakaoChoice = null
         nativeRouteVoiceEpoch = null
         nativeRouteFailureNotice = null
@@ -550,6 +551,7 @@ internal class BridgeService : Service() {
         kakaoChoice = null
         nativeRouteFailureNotice = null
         nativeRouteVoiceEpoch = null
+        if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
         nativeVoiceNavigationWake = null; nativeVoiceNavigationEpoch = null
         offlinePreparation = pending
         diagnosticEvent("route-provider", "request=$provider")
@@ -712,6 +714,7 @@ internal class BridgeService : Service() {
     private fun clearPreparedNativeRoute(preserveVoiceHandoff: Boolean = false, preserveRecovery: Boolean = false) {
         if (!preserveRecovery) nativeReconnectRoute = null
         if (!preserveVoiceHandoff) {
+            if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
             nativeVoiceNavigationWake = null; nativeVoiceNavigationEpoch = null; kakaoChoice = null
             nativeRouteVoiceEpoch = null
             nativeRouteFailureNotice = null
@@ -1023,6 +1026,7 @@ internal class BridgeService : Service() {
         main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.WRITE_MS)
     }
     fun cancelNativeStartTest() {
+        if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
         if (phoneNavigationHandoff != null) {
             phoneNavigationHandoff = null
             nativeStartTestStatus = "길 안내 화면 전환 취소"
@@ -1971,7 +1975,7 @@ internal class BridgeService : Service() {
                 conversations.stop()
             } else { voiceAudio.stop(); conversations.voiceRoundBoundary(); conversations.endRound() }
         }, { voiceAudio.accept(it) }, { conversations.voiceActivity(it) }, { conversations.transportError(it) }, ::onLog,
-            { stage -> diagnosticEvent("voice-wire", stage, true) })
+            { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) })
         translator = LiveTranslator(this, main, { source, target, final -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final))) }, ::notifyUI) {
             if (mediaCaptionState.busy) stopMediaCaption(translator.status)
             else if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
@@ -3881,13 +3885,16 @@ internal class BridgeService : Service() {
         val epoch = nativePresetConsentEpoch
         nativeVoiceNavigationEpoch = epoch
         if (nativeRouteWaiting || kakaoChoice != null) nativeRouteVoiceEpoch = epoch
-        return {
+        val allowed = {
             !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
                 state.ownership == DisplayOwnership.APP && (nativeRouteWaiting || kakaoChoice != null ||
                     nativeRouteFailureNotice?.let(::validNativeRouteFailureNotice) == true) &&
                 nativeVoiceNavigationWake == wake && nativeVoiceNavigationEpoch == epoch &&
                 nativePresetConsentEpoch == epoch && voiceTransport.wakeId == wake
         }
+        // Route acceptance, not successful optional answer presentation, owns exit.
+        voiceTransport.armNavigationExit(wake, allowed)
+        return allowed
     }
     private fun deliverExternalVoice(question: String, answer: String, input: JSONObject,
                                      navigationHandoff: (() -> Boolean)? = null,

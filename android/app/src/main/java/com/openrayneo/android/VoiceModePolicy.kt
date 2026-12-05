@@ -137,15 +137,37 @@ internal class RealtimeNavigationTicket(val epoch: String, val deadline: Long) {
 /** One terminal navigation acknowledgement, bound to the actual current wake.
  * Type 11 may arrive twice or not at all; only one exit request is allowed. */
 internal class NativeNavigationExitGate {
-    private var wake: String? = null
-    private var requested = false
-    fun arm(id: String) { wake = id; requested = false }
-    fun reset() { wake = null; requested = false }
-    fun owns(id: String?) = id != null && wake == id
-    fun sent(id: String?) = owns(id) && requested
-    fun take(id: String?): Boolean {
-        if (!owns(id) || requested) return false
-        requested = true
-        return true
+    // Main owns the current attempt. Only its atomic write boundary crosses to the SPP worker.
+    internal class Attempt(val wake: String) {
+        private enum class Phase { ARMED, QUEUED, WRITING, CANCELLED }
+        private val phase = java.util.concurrent.atomic.AtomicReference(Phase.ARMED)
+        fun queue() = phase.compareAndSet(Phase.ARMED, Phase.QUEUED)
+        fun requested(): Boolean = phase.get() in setOf(Phase.QUEUED, Phase.WRITING)
+        fun claimWrite(beforeDeadline: Boolean): Boolean {
+            if (!beforeDeadline) {
+                phase.compareAndSet(Phase.QUEUED, Phase.CANCELLED)
+                return false
+            }
+            return phase.compareAndSet(Phase.QUEUED, Phase.WRITING)
+        }
+        /** False means the writer already claimed it; its peer outcome is not known. */
+        fun cancelBeforeWrite(): Boolean {
+            while (true) {
+                val old = phase.get()
+                if (old == Phase.WRITING) return false
+                if (old == Phase.CANCELLED || phase.compareAndSet(old, Phase.CANCELLED)) return true
+            }
+        }
     }
+    private var attempt: Attempt? = null
+    fun arm(id: String): Attempt {
+        reset()
+        return Attempt(id).also { attempt = it }
+    }
+    fun reset() { attempt?.cancelBeforeWrite(); attempt = null }
+    fun ticket(id: String?): Attempt? = attempt?.takeIf { it.wake == id }
+    fun current(value: Attempt?) = value != null && attempt === value
+    fun owns(id: String?) = ticket(id) != null
+    fun sent(id: String?) = ticket(id)?.requested() == true
+    fun take(id: String?): Boolean = ticket(id)?.queue() == true
 }
