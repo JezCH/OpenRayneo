@@ -63,6 +63,8 @@ class NativeWakeOwnershipTest {
         owned.arrive("w1", 1_000L)
         assertTrue(owned.defer("w1", "record-saving", 1_010L, 5_000L))
         assertEquals("w1", owned.deferred(2_000L))
+        assertEquals("record-saving", owned.deferredReason(2_000L))
+        assertNull("a flow that does not own the blocker must not resume it", owned.deferred(6_000L))
         assertFalse("a deferred wake is not an owned capture yet", owned.owns("w1"))
         assertTrue(owned.capture("w1", 2_500L))
         assertTrue(owned.owns("w1"))
