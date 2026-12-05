@@ -211,7 +211,6 @@ internal class BridgeService : Service() {
     /** Explain the existing admission gates without weakening them. */
     private fun nativeRouteStartWaitReason(route: NativeLiveNavigation.Route?): String = when {
         route == null -> "실제 경로 준비 미확인"
-        route.observation()?.guidance?.freshAt(SystemClock.elapsedRealtime()) != true -> "정확한 경로상 GPS/최신 안내 대기"
         !liveNativeSourceMatches(route) -> "경로 공급자 또는 기존 지도 안내 상태 확인"
         !nativeHostRegisteredForStart() -> "휴대폰 내비 기능 등록 대기"
         !nativeNavCoreReadbackReady -> initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).reason
@@ -223,6 +222,7 @@ internal class BridgeService : Service() {
         deviceSettings.state.initialization.recorder != NativeRecorderState.IDLE -> "안경 녹음 유휴 상태 확인 대기"
         state.ownership != DisplayOwnership.APP || state.session != null || state.intent != DisplayIntent.Idle || navigation.enabled -> "기존 안경 화면/내비 소유권 정리 대기"
         !nativeSessionCanStart -> "다른 기기 작업 종료 대기"
+        route.observation()?.guidance?.freshAt(SystemClock.elapsedRealtime()) != true -> "정확한 경로상 GPS/최신 안내 대기"
         else -> "순정 시작 조건 확인 중"
     }
     private fun liveNativeSourceMatches(route: NativeLiveNavigation.Route): Boolean {
@@ -2380,6 +2380,19 @@ internal class BridgeService : Service() {
             navigationSwitchStatus += " · 휴대폰 지도 실행 · 안경 내비/HUD 미시작"
         notifyUI()
         return navigationSwitchStatus
+    }
+    private fun navigationExecutionStatus(): String {
+        val stage = when {
+            nativeStartProbe?.let { it.readyObserved && !it.closing } == true -> "순정 시작·준비 회신 확인 · 실물 화면 미확인"
+            nativeStartProbe?.closing == true -> "순정 세션 종료 처리 중"
+            nativeStartProbe != null -> "순정 시작 응답 대기"
+            phoneNavigationHandoff != null || realtimeNavigationHandoff != null -> "기존 화면·음성 세션 종료 대기"
+            offlinePreparation != null -> "실제 출발 위치 또는 도보 경로 계산 중"
+            preparedNativeRoute != null || nativeRouteWaiting -> "실제 경로 준비 · 순정 시작 대기"
+            kakaoChoice != null -> "목적지 선택 대기"
+            else -> "현재 실행 또는 대기 중인 순정 내비 없음"
+        }
+        return "$stage · " + nativeNavigationVoiceStatus()
     }
     private fun nativeNavigationVoiceStatus(): String {
         if (state.link.phase != LinkPhase.FULL || state.disconnecting) return "안경 연결을 먼저 확인하세요."
@@ -4618,7 +4631,10 @@ internal class BridgeService : Service() {
     private var phoneNavigationHandoff: PhoneNavigationHandoff? = null
 
     private fun startPhoneNativeNavigation(request: NaverVoiceCommand.Request): String {
-        if (phoneNavigationHandoff != null) return "기존 길 안내 화면 전환 중 · 완료 또는 취소 후 다시 요청하세요."
+        phoneNavigationHandoff?.let { ticket ->
+            return if (ticket.request == request) nativeStartTestStatus
+                else "기존 길 안내 화면 전환 중 · 완료 또는 취소 후 다시 요청하세요."
+        }
         if (nativeRouteWaiting || nativeStartProbe != null || matchingNativeChoice(request) != null)
             return requestNativeNavigation(request)
         if (destroyed || !foreground || state.disconnecting || state.link.phase != LinkPhase.FULL ||
@@ -4706,10 +4722,14 @@ internal class BridgeService : Service() {
         check(source != AnswerSource.COMPUTER_CODEX || (allowTools && retainHistory)) { "PC 작업은 도구와 세션 기록을 사용합니다. 질문 전용은 휴대폰 AI를 선택하세요" }
         if (source == AnswerSource.MOBILE_AGENT) {
             check(!agent.running) { "답변을 기다리거나 먼저 중지하세요" }
+            val previous = phoneNavigationContext?.takeIf {
+                it.epoch == nativePresetConsentEpoch && SystemClock.elapsedRealtime() < it.deadline
+            }
             val local = PhoneNavigationTurn.parse(text, allowTools, retainHistory, references != null,
-                !AiModelSelection.legacy(settings.read()))
-            val previous = phoneNavigationContext
-            phoneNavigationContext = null
+                !AiModelSelection.legacy(settings.read()), hasNavigationContext = previous != null)
+            // Status/confirmation reads must not destroy the accepted navigation context.
+            phoneNavigationContext = if (local == PhoneNavigationTurn.Command.Status ||
+                local == PhoneNavigationTurn.Command.Followup) previous else null
             if (local != null && (local != PhoneNavigationTurn.Command.Followup || previous != null)) {
                 // The explicit phone turn must not reserve an answer display,
                 // which would itself prevent the real native START admission.
@@ -4728,7 +4748,7 @@ internal class BridgeService : Service() {
                             SystemClock.elapsedRealtime() + 120_000L)
                         result
                     }
-                    PhoneNavigationTurn.Command.Status -> nativeNavigationVoiceStatus()
+                    PhoneNavigationTurn.Command.Status -> navigationExecutionStatus()
                     PhoneNavigationTurn.Command.Followup -> phoneNavigationFollowup(checkNotNull(previous))
                 }
                 agent.completeLocal(text, result)
@@ -5160,7 +5180,7 @@ internal class BridgeService : Service() {
                 .put("preciseLocation", checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED)
                 .put("locationAvailable", offlineLocationAvailable())
                 .put("stockRasterSupported", nativeNavCapabilities?.raster != null)
-                .put("readiness", nativeNavigationVoiceStatus())
+                .put("readiness", navigationExecutionStatus())
                 .put("status", if (nativeStartTestPending || kakaoChoice != null ||
                     selectedNativeProvider() != null) nativeStartTestStatus else navigation.status)))
             "native_navigation_start" -> {
@@ -5173,7 +5193,15 @@ internal class BridgeService : Service() {
                 val wasWaiting = nativeRouteWaiting
                 val previousChoice = kakaoChoice
                 val previousProbe = nativeStartProbe
-                val status = requestNativeNavigation(request)
+                val previousHandoff = phoneNavigationHandoff
+                // The approved tool must use the same owned-page handoff as an explicit
+                // phone command. Native wake has its own reply/exit handoff; do not
+                // stop that session from a concurrent phone answer.
+                val phoneAnswer = pendingAnswers[AnswerSource.MOBILE_AGENT] != null && voiceReply == null
+                val status = when {
+                    request != null && (!voiceTransport.nativeActive || phoneAnswer) -> startPhoneNativeNavigation(request)
+                    else -> requestNativeNavigation(request)
+                }
                 val connected = !destroyed && !state.disconnecting && state.link.phase == LinkPhase.FULL
                 val matchingProbe = nativeStartProbe?.takeIf { probe ->
                     connected && !probe.closing &&
@@ -5182,12 +5210,16 @@ internal class BridgeService : Service() {
                 val matchingPending = connected && nativePendingMatchesRequest(request)
                 val currentChoice = kakaoChoice?.takeIf { connected && nativeChoiceMatchesRequest(it, request) }
                 val newChoice = currentChoice != null && currentChoice !== previousChoice
-                val acceptedNewRoute = !wasWaiting && previousProbe == null &&
-                    (matchingPending || newChoice || matchingProbe != null)
+                val matchingHandoff = phoneNavigationHandoff?.takeIf { connected && it.request == request }
+                val acceptedNewRoute = !wasWaiting && previousProbe == null && previousHandoff == null &&
+                    (matchingPending || newChoice || matchingProbe != null || matchingHandoff != null)
+                if (phoneAnswer && request != null && (matchingPending || matchingProbe != null || currentChoice != null || matchingHandoff != null))
+                    phoneNavigationContext = PhoneNavigationContext(request, nativePresetConsentEpoch,
+                        SystemClock.elapsedRealtime() + 120_000L)
                 completion(Result.success(JSONObject()
                     .put("acceptedNewRoute", acceptedNewRoute)
                     .put("started", matchingProbe?.readyObserved == true)
-                    .put("pending", matchingPending || currentChoice != null ||
+                    .put("pending", matchingPending || matchingHandoff != null || currentChoice != null ||
                         matchingProbe?.let { !it.readyObserved } == true)
                     .put("status", status)))
             }

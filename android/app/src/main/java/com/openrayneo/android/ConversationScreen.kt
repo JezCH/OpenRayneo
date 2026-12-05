@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.Alignment
@@ -153,7 +155,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 }
             } else OpticalQuickPair(first = { modifier ->
                 Text("저장된 기록 ${state.records.size}개", modifier = modifier,
-                    style = MaterialTheme.typography.titleLarge)
+                    style = MaterialTheme.typography.titleMedium)
             }, second = { modifier ->
                 ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
                     modifier = modifier) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }
@@ -250,7 +252,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 if (personFilterId != null) TextButton(onClick = { personFilterId = null }) { Text("인물 선택 해제") }
                 TextButton(onClick = { open("voice-profiles") }) { Text("인물 관리") }
             }
-            if (selectedPerson != null) Note("해당 인물이 말한 기록만 표시합니다. 이름 언급은 원문 검색을 이용하세요.")
+            if (selectedPerson != null) UiDetails("인물 검색 범위", "해당 인물이 말한 기록만 표시합니다. 이름 언급은 원문 검색을 이용하세요.")
             else if (personFilterId != null) Note("선택한 인물 정보가 현재 없습니다. 인물 선택을 해제하거나 다시 선택하세요.")
             if (searchActive && chosenTopic == null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(searchAllDates, { searchAllDates = true }, label = { Text("전체 기간") })
@@ -315,20 +317,27 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             return@LazyColumn
         }
         item {
-            SectionLabel("기록 일정")
-            Text(if (monthly) "${date.year}년 ${date.monthValue}월" else "${date.monthValue}월 ${date.dayOfMonth}일",
-                style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(!monthly, { monthly = false }, label = { Text("일별") })
-                FilterChip(monthly, { monthly = true }, label = { Text("월별") })
-                TextButton(onClick = { dateText = LocalDate.now().toString() }) { Text("오늘") }
+            // Date is the actual navigation value, rather than a second heading
+            // followed by two full-width prose buttons.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(onClick = { dateText = (if (monthly) date.minusMonths(1) else date.minusDays(1)).toString() },
+                    modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Outlined.ChevronLeft, if (monthly) "이전 달" else "이전 날")
+                }
+                Text(if (monthly) "${date.year}년 ${date.monthValue}월" else "${date.monthValue}월 ${date.dayOfMonth}일",
+                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                IconButton(onClick = { dateText = (if (monthly) date.plusMonths(1) else date.plusDays(1)).toString() },
+                    modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Outlined.ChevronRight, if (monthly) "다음 달" else "다음 날")
+                }
             }
-            OpticalQuickPair(first = { control ->
-                ToolOutlinedButton(onClick = { dateText = (if (monthly) date.minusMonths(1) else date.minusDays(1)).toString() }, modifier = control) { Text(if (monthly) "이전 달" else "이전 날") }
-            }, second = { control ->
-                ToolOutlinedButton(onClick = { dateText = (if (monthly) date.plusMonths(1) else date.plusDays(1)).toString() }, modifier = control) { Text(if (monthly) "다음 달" else "다음 날") }
-            })
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!monthly, { monthly = false }, label = { Text("일별") }, modifier = Modifier.heightIn(min = 48.dp))
+                FilterChip(monthly, { monthly = true }, label = { Text("월별") }, modifier = Modifier.heightIn(min = 48.dp))
+                TextButton(onClick = { dateText = LocalDate.now().toString() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("오늘") }
+            }
 
         }
         val begin = (if (monthly) date.withDayOfMonth(1) else date).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -345,9 +354,9 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             .groupBy({ it.first }, { it.second })
         val days = (recordsByDay.keys + summariesByDay.keys).sorted()
         item {
-            Text(if (!searchActive) "이 기간의 기록 ${records.size}개" else "검색 결과 ${records.size}개 기록",
+            if (days.isNotEmpty()) Text(if (!searchActive) "기록 ${records.size}개" else "검색 결과 ${records.size}개",
                 style = MaterialTheme.typography.titleSmall)
-            if (days.isEmpty()) Note(if (!searchActive) "이 기간에 기록이 없습니다."
+            else Note(if (!searchActive) "이 기간에 기록이 없습니다."
                 else "일치하는 기록이 없습니다. 검색어, 인물 또는 기간을 바꿔 보세요.")
             if (days.isEmpty() && searchActive) TextButton(onClick = { query = ""; personFilterId = null }) { Text("검색 조건 해제") }
         }
