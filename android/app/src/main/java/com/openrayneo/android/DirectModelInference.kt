@@ -74,7 +74,6 @@ internal class DirectModelInference(
                     val snapshot = JSONObject(value.toString())
                     val reference = OrdinaryContextPolicy.Prepared(Unit) { referenceCurrent(snapshot) }
                     toolReferences.add(reference)
-                    OrdinaryContextPolicy.requireResponseCurrent(::memoryCurrent)
                 }
                 check(data.toString().length <= 400_000 && text.length <= 60_000) { "AI 요청 문맥 길이 초과" }
                 // Deferred tool admission: the catalog decides from this utterance which domain
@@ -345,7 +344,10 @@ internal class DirectModelInference(
                             .put("message", "조회 실패 · 같은 요청 반복 금지. 허용된 대안만 확인하거나 미확인 상태를 알려 주세요.")
                     } else outcome.getOrThrow()
                     usedTools = true
-                    if (tool.name == "memory_reference") trackMemoryReference(value)
+                    if (tool.name == "memory_reference") {
+                        trackMemoryReference(value)
+                        OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
+                    }
                     effectEvidence(tool.name, value)?.let { evidence.add(it) }
                     // Starting native navigation owns the next display. Do not delay the
                     // correlated assistant exit with a second cloud answer.
