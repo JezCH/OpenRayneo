@@ -723,6 +723,10 @@ def type_field(root, size, label, value):
                 x1, y1, x2, y2 = bounds(node)
                 if x2 > x1 and y2-y1 >= int(size.split("x")[0])*.07:
                     tap_node(node)
+                    _, focused = tree()
+                    assert any(n.get("class", "").endswith("EditText") and n.get("focused") == "true"
+                               and any(label in c.get("text", "") or label in c.get("content-desc", "") for c in n.iter())
+                               for n in focused.iter("node")), "target field focus not observed: " + label
                     adb("shell", "input", "text", value)
                     time.sleep(.6)
                     _, focused = tree()
@@ -810,6 +814,13 @@ def check_content_tasks(root, size, out, case):
         _, root = seek_label(root, "OpticalEvent", size)
         save_check(out, case + "-content-schedule-draft", tree()[0])
         return {"todo_draft_retained": True, "schedule_draft_retained": True}
+    except Exception:
+        # Capture the failing workspace before back navigation can hide it.
+        try:
+            save_check(out, case + "-content-failure-before-back", tree()[0])
+        except Exception as capture_error:
+            print("CONTENT_FAILURE_CAPTURE_ERROR " + str(capture_error), flush=True)
+        raise
     finally:
         back_to_root(out, case, "content")
 
