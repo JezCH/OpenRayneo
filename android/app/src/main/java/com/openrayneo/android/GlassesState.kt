@@ -58,6 +58,8 @@ internal data class GlassesState(
     val disconnecting: Boolean = false,
     // A matched terminal native hint close, not generic external page ownership.
     val nativeHintEnded: Boolean = false,
+    // A local 0x20 close timed out; distinct from a generic external page.
+    val nativeNavigationClosePending: Boolean = false,
 ) {
     val displayDescription: String get() = when {
         disconnecting -> "안경 세션 닫는 중"
@@ -103,6 +105,8 @@ internal sealed interface GlassesEvent {
     data object ReselectAfterNativeHint : GlassesEvent
     data object ReserveNativeNavigation : GlassesEvent
     data object ReleaseNativeNavigation : GlassesEvent
+    data object NativeNavigationCloseUnconfirmed : GlassesEvent
+    data object ReselectAfterNativeNavigation : GlassesEvent
     data object PauseDisplay : GlassesEvent
     data object OpenStandby : GlassesEvent
     data object StartTranslation : GlassesEvent
