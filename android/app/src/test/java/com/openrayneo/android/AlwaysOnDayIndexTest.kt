@@ -116,7 +116,7 @@ class AlwaysOnDayIndexTest {
         val index = AlwaysOnDayIndex(dayOf)
         // Corrupt or restored clock: a session that claims years. The span is not enumerated, the
         // record's own speech answers instead.
-        val row = record("r1", 400, 1)
+        val row = record("r1", 400 to 9, 1 to 9)
         val days = index.days(listOf(row))
         assertEquals(listOf(day(400), day(1)).sorted(), days.sorted())
         assertTrue(index.covers(row, day(1)))
