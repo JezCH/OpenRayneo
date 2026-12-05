@@ -187,6 +187,13 @@ internal class BridgeService : Service() {
         var closeReason = ""
     }
     @Volatile private var nativeStartProbe: NativeStartProbe? = null
+    // Retain only the closed session's correlation, not its route or display writes.
+    private class NativeCloseTicket(val session: NativeNavigationStartup.Session,
+        val writeCompleted: Boolean, val epoch: Long) {
+        var peerEnded = false
+        fun permitsExplicitSelection() = writeCompleted || peerEnded
+    }
+    private var nativeCloseTicket: NativeCloseTicket? = null
     // This is an in-memory continuation of an explicitly accepted live route,
     // not a permission to replay a previous device session.
     private class NativeReconnectRoute(val plan: OfflineNativeRoute.RecoveryPlan,
@@ -1162,13 +1169,19 @@ internal class BridgeService : Service() {
             queueNativeRouteFailureNotice(nativeStartTestStatus)
         if (state.intent == DisplayIntent.NativeNavigation) {
             // No implicit competing page when the peer's close is not confirmed.
-            dispatch(if (yield && state.link.phase == LinkPhase.FULL)
-                GlassesEvent.ExternalPage("순정 내비 시험 종료 · 안경 화면을 확인한 뒤 다른 기능을 선택하세요")
-                else GlassesEvent.ReleaseNativeNavigation)
+            if (yield && state.link.phase == LinkPhase.FULL) {
+                nativeCloseTicket = NativeCloseTicket(probe.session, probe.closeWriteCompleted, linkEpoch)
+                dispatch(GlassesEvent.NativeNavigationCloseUnconfirmed)
+                diagnosticEvent("navigation-action", "close pending; written=${probe.closeWriteCompleted}")
+            } else {
+                nativeCloseTicket = null
+                dispatch(GlassesEvent.ReleaseNativeNavigation)
+            }
         }
         notifyUI()
     }
     private fun resetNativeNavigationProbe() {
+        nativeCloseTicket = null
         phoneNavigationHandoff = null
         realtimeNavigationHandoff = null
         nativeStartProbe?.live?.close()
@@ -1326,7 +1339,18 @@ internal class BridgeService : Service() {
             notifyUI()
             return
         }
+        // A late END is evidence only for the exact retired 0x20 session, on the same link.
+        val closeTicket = nativeCloseTicket
+        if (closeTicket != null && closeTicket.epoch == linkEpoch && state.nativeNavigationClosePending &&
+            closeTicket.session.peerEndReason(message) != null) {
+            closeTicket.peerEnded = true
+            diagnosticEvent("navigation-action", "late correlated native END after close timeout")
+            nativeStartTestStatus = "이전 순정 내비 종료 요청 확인 · 새 길 안내 요청 가능"
+            notifyUI()
+            return
+        }
         if (receiveNativeStartTest(message)) return
+        if (message.type == 1) nativeCloseTicket = null // a new peer-owned navigation request supersedes the old claim
         val preset = pendingNativePreset
         if (preset != null) {
             if (message.type in setOf(0x11,0x40)) diagnosticEvent("navigation-preset-reply", NativeNavigationPresets.resultEvidence(message,preset))
@@ -2050,6 +2074,11 @@ internal class BridgeService : Service() {
         try {
             while (events.isNotEmpty()) {
                 val currentEvent = events.removeFirst()
+                if (currentEvent is GlassesEvent.ExternalPage || currentEvent == GlassesEvent.BeginConnection ||
+                    currentEvent == GlassesEvent.Disconnect || currentEvent is GlassesEvent.StartNativeHint ||
+                    currentEvent is GlassesEvent.StartNativeSubtitle ||
+                    (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL))
+                    nativeCloseTicket = null
                 if (phoneNavigationHandoff != null && (currentEvent == GlassesEvent.StopNavigation ||
                     currentEvent == GlassesEvent.Disconnect || currentEvent == GlassesEvent.BeginConnection ||
                     currentEvent is GlassesEvent.ExternalPage || currentEvent is GlassesEvent.StartNativeHint ||
@@ -2127,6 +2156,8 @@ internal class BridgeService : Service() {
                 val transition = GlassesCoordinator.reduce(state, currentEvent)
                 val previous = state
                 state = transition.state
+                if (!state.nativeNavigationClosePending && currentEvent != GlassesEvent.NativeNavigationCloseUnconfirmed)
+                    nativeCloseTicket = null
                 // Retire queued visibility notifications before waiting for a page to close.
                 if (!previous.disconnecting && state.disconnecting) hostVisibilityRevision++
                 if (previous.link.phase != state.link.phase) diagnosticEvent("link-phase", "from=${previous.link.phase.name} to=${state.link.phase.name} recovery=${state.link.reconnectWaiting}")
@@ -2999,6 +3030,7 @@ internal class BridgeService : Service() {
     }
 
     private fun nativeWake() {
+        nativeCloseTicket = null // a fresh firmware wake is competing ownership evidence
         phoneNavigationHandoff = null
         realtimeNavigationHandoff = null
         // Type 1 or ordinary type 11 may create another wake. Neither is
@@ -4797,6 +4829,18 @@ internal class BridgeService : Service() {
         if (state.ownership == DisplayOwnership.YIELDED && state.nativeHintEnded &&
             !conversations.state.running && !conversations.state.stopping && audioOwner == null && voiceTransport.source == null)
             dispatch(GlassesEvent.ReselectAfterNativeHint)
+        val closeTicket = nativeCloseTicket
+        if (state.nativeNavigationClosePending && state.ownership == DisplayOwnership.YIELDED &&
+            closeTicket != null && closeTicket.epoch == linkEpoch && state.intent == DisplayIntent.Idle &&
+            state.session == null && !conversations.state.running && !conversations.state.stopping &&
+            audioOwner == null && voiceTransport.source == null && !agent.running && pendingNativeHint == null) {
+            if (!closeTicket.permitsExplicitSelection())
+                return "이전 순정 내비 종료 전송 미확인 · 안경에서 내비 종료 또는 연결 재설정 후 요청하세요."
+            // Explicit user selection is not an END acknowledgement. A fresh START still
+            // requires all existing admission gates and matching START_REPLY + GLASS_READY.
+            diagnosticEvent("navigation-action", "explicit retry after native close; peerEnded=${closeTicket.peerEnded} written=${closeTicket.writeCompleted}")
+            dispatch(GlassesEvent.ReselectAfterNativeNavigation)
+        }
         if (state.ownership != DisplayOwnership.APP || state.error != null)
             return "안경 화면 소유권 확인 필요 · 기존 화면을 종료하고 다시 요청하세요."
         val page = state.session
