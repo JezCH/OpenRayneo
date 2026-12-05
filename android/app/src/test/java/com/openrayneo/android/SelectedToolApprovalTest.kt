@@ -13,6 +13,32 @@ class SelectedToolApprovalTest {
             assertTrue(SelectedToolApproval.requiresReview(name, true, false))
         }
     }
+    @Test fun explicitGpsAndLocationDependentRequestsRunWithoutApproval() {
+        for (question in listOf("GPS 조회", "GPS 위치 확인해줘", "지피에스 찍어줘",
+            "현재 좌표 알려줘", "위도 경도 보여줘", "현위치", "내 근처 편의점 찾아줘",
+            "가장 가까운 약국 찾아줘", "버거킹 청라점까지 도보로 길 안내 네비를 활성화해줘")) {
+            val args = SelectedToolApproval.authorizedArguments("location_current", question, JSONObject())
+            val authorized = args.optBoolean(SelectedToolApproval.INTERNAL_KEY)
+            assertTrue(question, authorized)
+            assertTrue(question, SelectedToolApproval.canSubmitSelected("location_current", authorized))
+            assertFalse(question, SelectedToolApproval.requiresReview("location_current", true, authorized))
+        }
+    }
+
+    @Test fun unrequestedGpsDoesNotCreateAnApprovalTask() {
+        for (question in listOf("안녕", "강남역 근처 식당 찾아줘", "GPS 조회하지 마",
+            "GPS 조회 방법 설명해줘", "GPS 조회라는 예시", "내 위치 알려줘라고 했어")) {
+            val args = SelectedToolApproval.authorizedArguments("location_current", question,
+                JSONObject().put(SelectedToolApproval.INTERNAL_KEY, true))
+            assertFalse(question, args.has(SelectedToolApproval.INTERNAL_KEY))
+            assertFalse(question, SelectedToolApproval.canSubmitSelected("location_current", false))
+        }
+        assertTrue(SelectedToolApproval.canSubmitSelected("todo_read", false))
+        assertTrue(SelectedToolApproval.requiresReview("todo_read", true, false))
+        assertTrue(SelectedToolApproval.canSubmitSelected("native_navigation_start", false))
+        assertTrue(SelectedToolApproval.requiresReview("native_navigation_start", true, false))
+    }
+
     @Test fun unrelatedOrNegatedRequestsDoNotGrantLocation() {
         for (q in listOf("안녕", "이전 대화 요약", "내 위치 조회하지 마", "현재 위치 알려줘라는 예시", "현재 위치라는 단어", "현재 위치를 설명해줘", "\"현재 위치 알려줘\"라고 말했어")) {
             val args = JSONObject().put(SelectedToolApproval.INTERNAL_KEY, true)
