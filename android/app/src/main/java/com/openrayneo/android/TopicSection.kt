@@ -5,6 +5,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -52,13 +54,26 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
     var editingId by remember { mutableStateOf<String?>(null) }
     var title by remember { mutableStateOf("") }
     var delete by remember { mutableStateOf<TopicPolicy.Topic?>(null) }
+    var choosing by remember { mutableStateOf(false) }
+    // The selected scope must remain visible even with many saved topics.
+    // The menu scrolls independently instead of pushing records below the viewport.
     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(current == null, { select(null) }, label = { Text("날짜별 전체") }, modifier = Modifier.heightIn(min = 48.dp))
-            state.topics.forEach { topic ->
-                FilterChip(current?.id == topic.id, { select(topic.id) }, label = { Text(topic.title) }, modifier = Modifier.heightIn(min = 48.dp))
+        Box(Modifier.weight(1f)) {
+            ToolOutlinedButton(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text(current?.title ?: "날짜별 전체", modifier = Modifier.weight(1f))
+                    Icon(Icons.Outlined.ArrowDropDown, "기록 주제 선택")
+                }
+            }
+            DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false },
+                modifier = Modifier.heightIn(max = 360.dp)) {
+                DropdownMenuItem(text = { Text("날짜별 전체") },
+                    onClick = { select(null); choosing = false })
+                state.topics.forEach { topic ->
+                    DropdownMenuItem(text = { Text(topic.title) },
+                        onClick = { select(topic.id); choosing = false })
+                }
             }
         }
         TextButton(onClick = { editingId = null; title = ""; edit = true },

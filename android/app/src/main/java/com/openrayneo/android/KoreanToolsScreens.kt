@@ -76,7 +76,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
             OpticalStateLine(wakeLabel, when {
                 !s.available -> OpticalStatusTone.NEUTRAL
                 s.wakeActive || s.wakePending || s.alwaysOnResumePending -> OpticalStatusTone.WAITING
-                s.nativeWakeAvailable || capturing -> OpticalStatusTone.ACTIVE
+                s.nativeWakeAvailable || (continuous && capturing) -> OpticalStatusTone.ACTIVE
                 else -> OpticalStatusTone.NEUTRAL
             })
             Text(options.label, style = MaterialTheme.typography.titleLarge)
