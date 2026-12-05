@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun GlassesSettingsScreen(model: AppModel) {
+internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
     val snapshot = model.state.deviceSettings
     val connected = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val editable = connected && snapshot.loaded && !snapshot.busy
@@ -43,7 +43,10 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                     Text(if (snapshot.busy) "기기 응답 대기 중…" else "안경 설정 다시 읽기")
                 }
             } else {
-                Note("현재 안경 설정을 확인할 수 없습니다. 기기 탭에서 연결하세요.")
+                Note("현재 안경 설정을 확인할 수 없습니다.")
+                ToolButton(onClick = connect, modifier = Modifier.fillMaxWidth()) {
+                    Text("안경 연결 확인")
+                }
             }
             if (snapshot.loaded && (!connected || snapshot.readback != DeviceReadback.VERIFIED))
                 OpticalStateLine("이전 보고값 · 현재 기기 상태 미확인", OpticalStatusTone.ACTION)
