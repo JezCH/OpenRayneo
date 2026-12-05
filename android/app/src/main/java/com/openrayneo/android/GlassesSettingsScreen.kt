@@ -171,7 +171,8 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var enabled by remember(current) { mutableStateOf(current) }
                 SettingsSection("안경 AI 자체 활성화") {
                     SettingsToggle("펌웨어 AI 허용", enabled, editable, reported = current) { enabled = it }
-                    Note("공식 앱 없이 기본 호출을 사용하려면 이 기기 스위치와 음성 깨우기, 앱 자동 응답이 모두 필요합니다. 계정 연결이나 실제 호출 성공을 보장하지 않습니다.")
+                    Note("기본 호출 조건: 펌웨어 AI · 음성 깨우기 · 앱 자동 응답")
+                    Note("계정 연결·실제 호출 성공 미확인")
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.assistantEnabled(enabled) } }, enabled = editable && model.recommendedEditable, modifier = Modifier.fillMaxWidth()) { Text("안경 AI 활성화 적용") }
                 }
             }
@@ -186,7 +187,6 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var enabled by remember(current) { mutableStateOf(current) }
                 SettingsSection("대화 끊기") {
                     SettingsToggle("AI가 말하는 중에 말로 끊기", enabled, editable, reported = current) { enabled = it }
-                    Note("AI 답변 중에도 말로 끊고 다음 질문을 할 수 있습니다.")
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.interrupt(enabled) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("대화 끊기 적용") }
                 }
             }
