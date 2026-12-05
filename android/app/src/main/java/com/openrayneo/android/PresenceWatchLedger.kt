@@ -134,3 +134,25 @@ internal class PresenceWatchLedger {
             window.outcome in ALWAYS || window.outcome != lastReportedOutcome || window.windows % PULSE_EVERY == 0
     }
 }
+
+/** A silent filtered scan does not establish absence. Give the Android stack one
+ * bounded passive connection opportunity after two unobserved windows. A short
+ * reconnect cannot replenish this budget; only a stable link or explicit reset can.
+ * Identity/non-connectable rejections are not scan silence. */
+internal class RecoveryScanFallback {
+    private var silent = 0
+    private var used = false
+    val eligible: Boolean get() = !used && silent >= 2
+    fun observe(outcome: String?) {
+        silent = if (outcome in setOf("no-advertisement", "scan-failed", "registration-failed")) (silent + 1).coerceAtMost(2) else 0
+    }
+    fun claim(): Boolean {
+        if (!eligible) return false
+        used = true
+        silent = 0
+        return true
+    }
+    fun connected() { silent = 0 }
+    fun lost(stableMs: Long) { if (stableMs >= 120_000L) reset() else connected() }
+    fun reset() { silent = 0; used = false }
+}
