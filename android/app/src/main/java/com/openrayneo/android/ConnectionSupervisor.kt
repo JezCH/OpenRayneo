@@ -185,7 +185,7 @@ internal class ConnectionSupervisor(
     private fun onWatchWindowElapsed() {
         watchDeadline = null
         if (closed || !watching || automatic || !waiting || target == null) return
-        scanFallback.observe(reportPresenceWindow("window")?.outcome)
+        scanFallback.observe(reportPresenceWindow("window"))
         // Replace the registration instead of trusting one that stopped delivering.
         transport.stopPresenceWatch()
         watching = false
@@ -222,7 +222,7 @@ internal class ConnectionSupervisor(
         if (closed || target == null) return
         clearWatchDeadline()
         val failedWindow = reportPresenceWindow("failed")
-        if (watching) scanFallback.observe(failedWindow?.outcome)
+        if (watching) scanFallback.observe(failedWindow)
         watching = false
         if (bondRemoved()) { stopForRemovedBond(); return }
         history.event("자동 복구 실패", reason)
