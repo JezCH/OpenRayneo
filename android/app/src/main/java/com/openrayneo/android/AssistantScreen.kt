@@ -297,7 +297,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     if (!inputReady && !running) Text(when {
                         !s.available -> "서비스 준비 중 · 초안 유지"
                         !mobile && !model.aiLegacy -> "PC 이력만 확인 가능 · 전송 불가"
-                        !configured -> "연결 설정 필요 · 초안 유지"
+                        !configured -> "초안 유지 · 전송 불가"
                         mobile && !model.aiReady -> "AI 연결 확인 필요 · 초안 유지"
                         !mobile && !s.computerConnected -> "PC 재연결 필요 · 초안 유지"
                         else -> "전송 불가 · 초안 유지"
@@ -459,14 +459,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             else if (!configured)
                 item {
                     OpticalPanel {
-                        Text(if (mobile) "AI 연결 필요" else "컴퓨터 연결 필요", style = MaterialTheme.typography.titleMedium)
+                        // The workspace header already owns the setup state.
                         ToolButton(onClick = { configure(if (mobile) "model" else "computer") },
                             modifier = Modifier.fillMaxWidth()) {
                             Text(if (mobile) "AI 연결 설정" else "컴퓨터 연결 설정")
                         }
-                        if (!compactSetup) {
-                            if (statusDetail.isNotBlank()) Note(statusDetail)
-                        }
+                        if (!compactSetup && statusDetail.isNotBlank()) UiDetails("연결 도움말", statusDetail)
                     }
                 }
             else if (mobile && !model.aiReady && !running)
@@ -506,9 +504,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             if (compactSetup) {
                 item(key = "assistant-composer") { assistantComposer() }
                 item(key = "assistant-setup-detail") {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (statusDetail.isNotBlank()) Note(statusDetail)
-                    }
+                    if (statusDetail.isNotBlank()) UiDetails("연결 도움말", statusDetail)
                 }
             }
             if (AppUpdate.supported && mobile) item(key = "external-hud") {

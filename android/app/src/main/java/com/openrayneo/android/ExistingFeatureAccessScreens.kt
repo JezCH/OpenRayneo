@@ -58,9 +58,13 @@ internal fun LocalClockScreen(model: AppModel) {
     var focusedField by remember { mutableIntStateOf(0) }
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(focusedField, imeBottom) {
-        if (imeBottom > 0) when (focusedField) {
-            1 -> minuteField.bringIntoView()
-            2 -> secondField.bringIntoView()
+        if (imeBottom > 0 && focusedField != 0) {
+            // Wait for the compact header and IME-adjusted viewport to be laid out.
+            withFrameNanos {}
+            when (focusedField) {
+                1 -> minuteField.bringIntoView()
+                2 -> secondField.bringIntoView()
+            }
         }
     }
     val duration = minutes.toLongOrNull()?.takeIf { it in 0..1440 }?.let { m ->
@@ -89,13 +93,14 @@ internal fun LocalClockScreen(model: AppModel) {
     Column(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }
         .imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OpticalStateLine(deviceConnectionStatus(s).label, if (connected) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
-        if (!connected) Note("안경 연결 후 시작할 수 있습니다.")
+        if (imeBottom == 0) {
+            OpticalStateLine(deviceConnectionStatus(s).label, if (connected) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
+            if (!connected) Note("안경 연결 후 시작할 수 있습니다.")
+        }
         OpticalHeroPanel {
+            if (imeBottom == 0) {
             ClockInstrumentHeading("타이머", OpticalCommand.CLOCK)
             // Draft duration is deliberately not presented as a countdown.
-            val minutesValue = minutes.toIntOrNull() ?: 0
-            val secondsValue = seconds.toIntOrNull() ?: 0
             Text("설정할 시간", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -108,10 +113,6 @@ internal fun LocalClockScreen(model: AppModel) {
                 } ?: "—", style = style.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurface)
             }
-            if (duration != null) Note("설정할 시간: ${minutesValue}분 ${secondsValue}초")
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            ClockReadout(readout?.first)
-            SectionLabel("시간 설정")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(1, 3, 5, 10, 25).forEach { preset ->
                     FilterChip(selected = minutes.toIntOrNull() == preset && seconds.toIntOrNull() == 0,
@@ -119,6 +120,9 @@ internal fun LocalClockScreen(model: AppModel) {
                         label = { Text("${preset}분") }, modifier = Modifier.heightIn(min = 48.dp))
                 }
             }
+            }
+            // The fields stay at the same composition position during IME changes.
+            // Presets and the non-editing readout do not consume the editing viewport.
             OpticalQuickPair(first = { modifier ->
                 OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) },
                     modifier.testTag("local-clock-minutes").bringIntoViewRequester(minuteField).onFocusChanged {
@@ -138,6 +142,10 @@ internal fun LocalClockScreen(model: AppModel) {
                     keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }))
             })
             if (duration == null) Note("분 0~1440, 초 0~59 · 총 1초~24시간으로 입력하세요.")
+            if (imeBottom == 0) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ClockReadout(readout?.first)
+            }
             OpticalQuickPair(first = { modifier ->
                 ToolButton(onClick = { command(LocalClockPolicy.Kind.TIMER_START, duration) },
                     enabled = connected && duration != null, modifier = modifier) { Text("타이머 시작") }
@@ -178,9 +186,5 @@ private fun ClockInstrumentHeading(title: String, symbol: OpticalCommand) {
 
 @Composable
 private fun ClockReadout(readout: String?) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("휴대폰 실행 상태", style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(readout ?: "상태 확인 대기", style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"))
-    }
+    Text(readout ?: "휴대폰 실행 상태 미확인", style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"))
 }
