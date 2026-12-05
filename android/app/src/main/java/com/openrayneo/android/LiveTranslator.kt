@@ -14,6 +14,55 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
+ * One main-queue slot for a burst of display-only partials. Finals and
+ * translation agreement evidence are ordered barriers, never conflated.
+ * A barrier seals the preceding slot so later words cannot overtake it.
+ * The poster must enqueue asynchronously (Android Handler on main).
+ */
+internal class MediaCaptionCallbackDispatch(
+    private val post: (() -> Unit) -> Unit,
+    private val nowNanos: () -> Long = System::nanoTime
+) {
+    private class Slot(var action: () -> Unit, var offeredAt: Long)
+    private var pending: Slot? = null
+    private var coalesced = 0L
+    private var lastWaitMs = 0L
+    private var peakWaitMs = 0L
+
+    @Synchronized fun partial(action: () -> Unit) {
+        val at = nowNanos()
+        pending?.let { it.action = action; it.offeredAt = at; coalesced++; return }
+        val slot = Slot(action, at)
+        pending = slot
+        post {
+            val next = synchronized(this) {
+                if (pending === slot) pending = null
+                measure(slot.offeredAt)
+                slot.action
+            }
+            next()
+        }
+    }
+
+    @Synchronized fun ordered(action: () -> Unit) {
+        pending = null
+        val at = nowNanos()
+        post {
+            synchronized(this) { measure(at) }
+            action()
+        }
+    }
+
+    private fun measure(at: Long) {
+        lastWaitMs = (nowNanos() - at).coerceAtLeast(0L) / 1_000_000L
+        peakWaitMs = maxOf(peakWaitMs, lastWaitMs)
+    }
+
+    @Synchronized fun timing(): String =
+        " · main 콜백 대기=${lastWaitMs}ms 최대=${peakWaitMs}ms 중간병합=$coalesced"
+}
+
+/**
  * Korean ↔ English live interpretation on the phone. The glasses prompt page is only the window and
  * microphone: glasses PCM → ASR round (on-device by default, or the Gemini transcription lane) →
  * translation through [TranslationPort].
@@ -75,6 +124,7 @@ internal class LiveTranslator(
     /** A new playback attempt owns its final count from the moment it opens: an earlier
      * attempt's total must not be attributed to it before ASR is even opened. */
     fun resetMediaFinals() { mediaFinalCount = 0 }
+    private var mediaCallbackDispatch: MediaCaptionCallbackDispatch? = null
     @Volatile private var firstMediaSignalAt = -1L
     private var firstMediaPartialMs: Long? = null
     private var firstMediaFinalMs: Long? = null
@@ -88,7 +138,8 @@ internal class LiveTranslator(
         val mt = mediaTranslation.state
         return "첫 비무음 PCM 기준 · engine=${SpeechRounds.engine(config)} ASR 중간=${firstMediaPartialMs ?: -1}ms 확정=${firstMediaFinalMs ?: -1}ms 번역출력=${firstMediaTranslationMs ?: -1}ms 표시요청=${firstMediaDisplayMs ?: -1}ms" +
             (if (mediaTranslate || autoKoreanSession != null) " · MT 대기=${mt.lastQueueMs ?: -1}ms 연산=${mt.lastMs ?: -1}ms 합계=${mt.lastTotalMs ?: -1}ms 생략=${mt.skipped}" else "") +
-            (work?.let { " · ASR 대기=${it.queuedSamples / 16}ms 최대=${it.peakQueuedSamples / 16}ms 처리=${it.processedSamples / 16}ms PCM작업 RTF×1000=${it.rtfPermille ?: -1} 비동기ASR연산=${it.backgroundWorkNanos / 1_000_000}ms" + (it.previewModel?.let { model -> " · 한국어미리보기=$model" } ?: "") } ?: "")
+            (work?.let { " · ASR 대기=${it.queuedSamples / 16}ms 최대=${it.peakQueuedSamples / 16}ms 처리=${it.processedSamples / 16}ms PCM작업 RTF×1000=${it.rtfPermille ?: -1} 비동기ASR연산=${it.backgroundWorkNanos / 1_000_000}ms" + (it.previewModel?.let { model -> " · 한국어미리보기=$model" } ?: "") } ?: "") +
+            (mediaCallbackDispatch?.timing() ?: "")
     }
     private fun mediaElapsed(): Long? = firstMediaSignalAt.takeIf { mediaSessionId != null && it >= 0 }?.let {
         (android.os.SystemClock.elapsedRealtime() - it).coerceAtLeast(0L)
@@ -351,6 +402,7 @@ internal class LiveTranslator(
             wasActive = active
             active = false
             mediaSessionId = null
+            mediaCallbackDispatch = null
             generation++; roundEpoch++
             asr?.cancel(); asr = null
         }
@@ -414,22 +466,33 @@ internal class LiveTranslator(
             val round = synchronized(this) {
                 if (!active || token != generation) return
                 resampler = ConversationAudio()
+                val mediaDispatch = if (mediaSessionId != null)
+                    MediaCaptionCallbackDispatch({ action -> main.post { action() } }) else null
+                mediaCallbackDispatch = mediaDispatch
+                // The draft agreement algorithm needs every actual foreign-language
+                // hypothesis. Only plain text / Korean display-only partials collapse.
+                val plainMedia = mediaDispatch != null && !mediaTranslate && autoKoreanSession == null
+                fun deliver(partial: Boolean = false, action: () -> Unit) {
+                    if (mediaDispatch == null) main.post { action() }
+                    else if (partial) mediaDispatch.partial(action)
+                    else mediaDispatch.ordered(action)
+                }
                 val keyword = keywordWakeOptions
                 val next = if (keyword != null) KoreanKeywordRound(context, config, keyword,
                     { text, _, _, _, _ -> main.post { if (epoch == roundEpoch) finished(token, text) } },
                     { message -> main.post { asrEnded(token, epoch, message) } },
                     { message -> main.post { if (epoch == roundEpoch && token == generation && wakeActive) { status = message; changed() } } })
                 else SpeechRounds.create(context, config,
-                    { text, _, _, _, _ -> main.post { if (epoch == roundEpoch) finished(token, text) } },
-                    { message -> main.post { asrEnded(token, epoch, message) } },
-                    { main.post { asrEnded(token, epoch, null) } },
-                    { text -> main.post { if (epoch == roundEpoch) interim(token, text) } })
+                    { text, _, _, _, _ -> deliver { if (epoch == roundEpoch) finished(token, text) } },
+                    { message -> deliver { asrEnded(token, epoch, message) } },
+                    { deliver { asrEnded(token, epoch, null) } },
+                    { text -> deliver(partial = plainMedia) { if (epoch == roundEpoch) interim(token, text) } })
                 if (next is LocalASR && autoKoreanSession != null) {
                     next.detectedSentence = { text, lang ->
-                        main.post { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
+                        deliver { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
                     }
                     next.detectedInterim = { text, lang ->
-                        main.post {
+                        deliver(partial = lang == "ko") {
                             if (epoch == roundEpoch && token == generation && active && autoKoreanSession != null) {
                                 if (text.isNotBlank()) markMediaPartial()
                                 if (lang == "ko") {

@@ -54,11 +54,28 @@ internal object FollowUpRecords {
             body.getString("title")), FollowUpPolicy.Status.valueOf(body.getString("status")), approval,
             if (body.has("eventId")) body.getLong("eventId") else null)
     }
-    fun propose(repository: ConversationRepository, recordId: String, sourceRevision: Int, page: Int, answer: String): Int {
+    fun propose(repository: ConversationRepository, recordId: String, sourceRevision: Int, page: Int, answer: String): Int =
+        addCandidates(repository, recordId, sourceRevision) { record ->
+            parse(answer, batch(record, page).segments.map { it.id }.toSet())
+        }
+
+    /** Explicit user draft; no model, network, device write, or new persistence format. */
+    fun proposeManual(repository: ConversationRepository, recordId: String, sourceRevision: Int,
+                      candidate: FollowUpPolicy.Candidate): Int =
+        addCandidates(repository, recordId, sourceRevision) { record ->
+            check(record.endedAt != null && !record.audioPending && !record.processingPending &&
+                record.mode != ConversationMode.ENROLL) { "저장 및 전사 처리가 완료된 기록을 사용하세요" }
+            val source = record.segments.firstOrNull { it.id == candidate.segmentId && it.text.isNotBlank() }
+                ?: error("선택한 원문이 없습니다. 다시 확인하세요")
+            FollowUpPolicy.validate(listOf(candidate), setOf(source.id))
+        }
+
+    private fun addCandidates(repository: ConversationRepository, recordId: String, sourceRevision: Int,
+                              candidatesFor: (ConversationRecord) -> List<FollowUpPolicy.Candidate>): Int {
         var added = 0
         repository.mutateFollowUps(recordId, sourceRevision) { record ->
             val old = rows(record).associateBy { it.item.id }.toMutableMap()
-            val candidates = parse(answer, batch(record, page).segments.map { it.id }.toSet())
+            val candidates = candidatesFor(record)
             for (candidate in candidates) {
                 val id = FollowUpPolicy.id(recordId, candidate)
                 val prior = old[id]

@@ -355,13 +355,14 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         }
                         local.message?.let { Note(it) }
                     }
-                    Note(if (sourceLanguage == "auto") "한국어로 판별된 구간에만 선택한 스트리밍 모델을 사용합니다. SenseVoice 자동 언어 감지와 최종 보정은 유지합니다. 모델 자동 다운로드는 하지 않습니다." else "선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 한국어로 고정한 경우 번역 연산 없이 출력합니다.")
+                    UiDetails("모델 처리 방식", if (sourceLanguage == "auto") "한국어로 판별된 구간에만 선택한 스트리밍 모델을 사용합니다. SenseVoice 자동 언어 감지와 최종 보정은 유지합니다. 모델 자동 다운로드는 하지 않습니다." else "선택형 320ms INT8 모델 (kangkyu, Apache-2.0). 실제 갤럭시 지연과 정확도는 비교 필요. 한국어로 고정한 경우 번역 연산 없이 출력합니다.")
                 }
             }
             if ((ambient && output == "korean") || (!ambient && translated)) {
                 if (ambient || sourceLanguage == "auto") Note("한국어는 그대로, 영어·일본어·중국어는 한국어로 자동 번역합니다. SenseVoice와 내장 번역을 사용합니다.")
                 if (!ambient && sourceLanguage == "auto" && !twoPass) {
-                    Note(if (LocalModels.koreanPreviewModels(KoreanMediaModel.valueOf(koreanModel)).any { it.installed(context) }) "한국어 감지 후 스트리밍 중간 자막을 표시하고 SenseVoice로 수정합니다. 최근 한국어 판별을 짧게 재사용하며 언어 변경을 재확인합니다." else "기존 자동 인식 사용 · 한국어 스트리밍 모델이 준비되면 빠른 중간 자막을 사용합니다.")
+                    Note(if (LocalModels.koreanPreviewModels(KoreanMediaModel.valueOf(koreanModel)).any { it.installed(context) }) "한국어 빠른 표시 모델 준비됨" else "기존 자동 인식 사용 · 빠른 표시 모델 미설치")
+                    UiDetails("자동 인식 상세", "한국어 감지 후 스트리밍 중간 자막을 표시하고 SenseVoice로 수정합니다. 최근 한국어 판별을 짧게 재사용하며 언어 변경을 재확인합니다.")
                 }
                 if (!ambient && sourceLanguage == "auto") {
                     CaptionCheckboxRow("고속 2단계 인식 (실험)", twoPass, editable) { twoPass = it }
@@ -372,7 +373,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                             Text(if (local.downloading) "모델 받는 중 ${(local.progress * 100).toInt()}%" else "Nemotron 모델 받기 (${local.size})")
                         }
                         local.message?.let { Note(it) }
-                        Note("한국어 전용 빠른 표시 대신 Nemotron 다국어 중간 인식을 선택합니다. SenseVoice 최종 보정은 유지합니다. 추가 모델 연산으로 느려질 수도 있습니다.")
+                        UiDetails("2단계 인식 상세", "한국어 전용 빠른 표시 대신 Nemotron 다국어 중간 인식을 선택합니다. SenseVoice 최종 보정은 유지합니다. 추가 모델 연산으로 느려질 수도 있습니다.")
                     }
                 }
 

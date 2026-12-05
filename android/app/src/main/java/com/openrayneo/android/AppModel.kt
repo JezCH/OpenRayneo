@@ -182,6 +182,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         hostVisible = visible
         if (!visible) stopOfflineTracking()
         bridge?.setHostVisible(visible)
+        // A paused Activity may have missed many caption updates, including a
+        // connection change. Always read the current service snapshot on return.
+        if (visible) refresh()
     }
     var state by mutableStateOf(CompanionState())
         private set
@@ -752,7 +755,11 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             main.post { result.fold({ notice = "회의 오디오를 선택한 위치로 내보냈습니다" }, { error = it.message ?: "내보내기 실패" }) }
         }
     }
-    private val observer: () -> Unit = { refresh() }
+    // Service state remains authoritative while playback captions run. Avoid
+    // rebuilding the entire phone UI snapshot for every hidden subtitle update.
+    private val observer: () -> Unit = {
+        if (hostVisible || bridge?.mediaCaptionState?.busy != true) refresh()
+    }
     private val connection =
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {

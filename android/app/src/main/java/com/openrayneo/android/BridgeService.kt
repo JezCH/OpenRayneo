@@ -2054,9 +2054,17 @@ internal class BridgeService : Service() {
                     nativeStartTestStatus = "기록 종료 후 내비 요청 취소 · 화면 또는 연결 변경"
                 }
                 val reconnect = nativeReconnectRoute
-                val recoveringLinkEvent = reconnect != null && preparedNativeRoute == null &&
-                    currentEvent is GlassesEvent.LinkChanged &&
-                    (currentEvent.state.phase == LinkPhase.CONNECTING || currentEvent.state.reconnectWaiting)
+                val recoveringLinkEvent = reconnect != null &&
+                    currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL &&
+                    !state.disconnecting && (currentEvent.state.phase == LinkPhase.CONNECTING || currentEvent.state.reconnectWaiting)
+                // A second automatic loss while waiting for fresh post-reconnect GPS
+                // invalidates only the newly prepared route, not the accepted course.
+                // Keep the original deadline and old SID; never replay queued writes.
+                if (recoveringLinkEvent && preparedNativeRoute != null) {
+                    clearPreparedNativeRoute(preserveRecovery = true)
+                    nativeStartTestStatus = "순정 내비 재연결 재시도 · 기존 경로 보존"
+                    diagnosticEvent("navigation-action", "recovery preparation discarded after renewed link loss")
+                }
                 val competingRecoveryEvent = reconnect != null &&
                     (currentEvent is GlassesEvent.StartNativeHint || currentEvent is GlassesEvent.StartNativeSubtitle ||
                         currentEvent == GlassesEvent.StartCaption || currentEvent == GlassesEvent.StartMediaCaption ||
@@ -2087,7 +2095,11 @@ internal class BridgeService : Service() {
                             probe != null && !probe.closing && probe.readyObserved && probe.session.startAccepted &&
                             live != null && live.guidanceWriteCompleted && !live.arrived && live.failure == null) {
                             (live.route as? OfflineNativeRoute)?.recoveryPlan(now)?.let {
-                                NativeReconnectRoute(it, probe.session, now + 180_000L)
+                                // Recovery scans/backoff can exceed three minutes. Retain only
+                                // the accepted course, at most ten minutes and never past
+                                // provider expiry, with every existing consent/cancel gate.
+                                NativeReconnectRoute(it, probe.session, minOf(now + 600_000L,
+                                    it.course.expiresAtElapsedMs ?: Long.MAX_VALUE))
                             }
                         } else null
                         live?.close()
@@ -3262,10 +3274,12 @@ internal class BridgeService : Service() {
         connection.sendNotification(title, body, completion)
         return true
     }
-    fun clockReadout(): Pair<String, String> {
+    fun clockReadout(): LocalClockPolicy.Readout {
         val now = SystemClock.elapsedRealtime()
-        return localClock.execute(LocalClockPolicy.Command(LocalClockPolicy.Kind.TIMER_READ), now) to
-            localClock.execute(LocalClockPolicy.Command(LocalClockPolicy.Kind.WATCH_READ), now)
+        return LocalClockPolicy.Readout(
+            localClock.execute(LocalClockPolicy.Command(LocalClockPolicy.Kind.TIMER_READ), now),
+            localClock.execute(LocalClockPolicy.Command(LocalClockPolicy.Kind.WATCH_READ), now),
+            localClock.timerPhase)
     }
     fun controlLocalClock(command: LocalClockPolicy.Command): String {
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
@@ -5233,6 +5247,13 @@ internal class BridgeService : Service() {
             }
         } catch (error: Exception) { followUpExtraction = null; throw error }
     }
+    /** Phone-only local draft entry; no inference or device command. */
+    fun createManualFollowUp(recordId: String, revision: Int, candidate: FollowUpPolicy.Candidate): Int {
+        check(!destroyed && !migration.state.busy && !conversations.state.running &&
+            !conversations.state.stopping && followUpExtraction == null) { "현재 기록 또는 후보 추출을 먼저 마치세요" }
+        return FollowUpRecords.proposeManual(conversations.repository, recordId, revision, candidate)
+            .also { conversations.refreshRecords() }
+    }
     /** The approval entry point is only called by the phone review UI; never a registered Agent tool. */
     fun approveFollowUp(recordId: String, revision: Int, row: FollowUpRecords.Row,
                         approval: FollowUpPolicy.Approval, completion: (Result<FollowUpPolicy.Status>) -> Unit) {
@@ -5542,6 +5563,7 @@ internal class BridgeService : Service() {
             if(codex.running) add("PC 작업 중")
             if(state.navigation.enabled) add("길 안내")
             if(localClock.timerRunning) add("타이머 실행 중")
+            else if(localClock.timerPhase == LocalClockPolicy.TimerPhase.PAUSED) add("타이머 일시정지")
             if(localClock.watchRunning) add("스톱워치 실행 중")
         }
         val activity = activities.ifEmpty { listOf("대기 중") }.joinToString(" · ")
@@ -5565,7 +5587,7 @@ internal class BridgeService : Service() {
             builder.addAction(Notification.Action.Builder(null, target.label, cancel).build())
         }
         builder.addAction(Notification.Action.Builder(null, "서비스 중지", stop).build())
-        if (localClock.timerRunning) {
+        if (localClock.timerActive) {
             val cancel = PendingIntent.getService(this, 7919, Intent(this, BridgeService::class.java).setAction("CANCEL_LOCAL_TIMER"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             builder.addAction(Notification.Action.Builder(null, "타이머 취소", cancel).build())
         }
