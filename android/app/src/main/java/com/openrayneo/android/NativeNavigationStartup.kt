@@ -133,17 +133,19 @@ internal object NativeNavigationStartup {
             private set
         private var startMismatch = emptyList<String>()
         private var readyMismatch = emptyList<String>()
+        private var startIngress: String? = null
+        private var readyIngress: String? = null
         val startupEvidence: String get() =
             "START_REPLY " + when {
                 startAccepted -> "확인"
                 presetReplySent -> "응답 송신"
                 rejectionCode != null -> "거부($rejectionCode)"
                 incompatibleStartReply -> "규격 불일치(" + startMismatch.joinToString(",") + ")"
-                else -> "미수신"
+                else -> startIngress ?: "미수신"
             } + " / GLASS_READY " + when {
                 glassReady -> "확인"
                 incompatibleReady -> "규격 불일치(" + readyMismatch.joinToString(",") + ")"
-                else -> "미수신"
+                else -> readyIngress ?: "미수신"
             }
 
         /** A device-originated END_REQUEST, including after the local close
@@ -180,7 +182,7 @@ internal object NativeNavigationStartup {
          * the active route and already emitted guidance, not just a SID. */
         private fun receiveFirstHudFrame(message: ProtocolCodec.Message) {
             if (phase != Phase.READY && phase != Phase.SCENE_ACCEPTED) return
-            if (message.version != 1 || message.type != 0x32 || message.mode != 1L ||
+            if (message.version != 1 || message.type != 0x32 || message.mode !in setOf(0L, 1L) ||
                 message.sequence != 0L || message.audio?.isNotEmpty() == true) return
             val text = message.json ?: return
             if (text.length !in 1..8192) return
@@ -238,12 +240,29 @@ internal object NativeNavigationStartup {
             return packet
         }
         private var presetReplySent = false
+        // v2043 field trace: START_REPLY and GLASS_READY arrived on SPP with
+        // PbMsg mode=0, while the older 1.0.6.11 static serializer uses mode=2.
+        // Mode is not the session identity; still require the exact SID and
+        // zero inner sequence, version, type and a bounded JSON-only body.
+        private fun envelopeProblem(message: ProtocolCodec.Message, type: Int): String? = when {
+            message.type != type -> "type"
+            message.version != 1 -> "version"
+            message.sequence != 0L -> "sequence"
+            message.mode !in setOf(0L, 2L) -> "mode"
+            message.audio?.isNotEmpty() == true -> "binary"
+            message.json.orEmpty().length !in 1..8192 -> "json-size"
+            else -> null
+        }
         private fun body(message: ProtocolCodec.Message, type: Int): JSONObject? {
-            if (message.type != type || message.version != 1 || message.sequence != 0L ||
-                message.mode != 2L || message.audio?.isNotEmpty() == true) return null
-            val text = message.json ?: return null
-            if (text.length !in 1..8192) return null
-            return runCatching { JSONObject(text) }.getOrNull()?.takeIf { it.opt("sid") == sid }
+            if (envelopeProblem(message, type) != null) return null
+            return runCatching { JSONObject(checkNotNull(message.json)) }.getOrNull()?.takeIf { it.opt("sid") == sid }
+        }
+        private fun ingressEvidence(message: ProtocolCodec.Message, type: Int): String {
+            val problem = envelopeProblem(message, type)
+            if (problem != null) return "수신·규격 불일치($problem)"
+            val parsed = runCatching { JSONObject(checkNotNull(message.json)) }.getOrNull()
+                ?: return "수신·JSON 오류"
+            return if (parsed.opt("sid") != sid) "수신·세션 불일치" else "수신·본문 검증 대기"
         }
         fun receive(message: ProtocolCodec.Message) {
             if (phase == Phase.NEW || phase == Phase.ENDED) return
@@ -264,9 +283,14 @@ internal object NativeNavigationStartup {
             if (phase == Phase.STARTING) {
                 when (message.type) {
                     2 -> {
+                        if (startAccepted || presetReplySent) return
+                        startIngress = ingressEvidence(message, 2)
                         val reply = body(message, 2) ?: return
-                        val code = reply.opt("code") as? Int ?: return
-                        if (code !in 0..52) return
+                        val code = reply.opt("code") as? Int
+                        if (code == null || code !in 0..52) {
+                            startIngress = "수신·code 오류"
+                            return
+                        }
                         if (code != 0) {
                             // Confirmation or rejection: never auto-confirm.
                             rejectionCode = code
@@ -281,6 +305,8 @@ internal object NativeNavigationStartup {
                         startAccepted = true
                     }
                     4 -> {
+                        if (glassReady) return
+                        readyIngress = ingressEvidence(message, 4)
                         val response = body(message, 4) ?: return
                         val runtime = response.opt("runtime_version") as? String
                         readyMismatch = parameters.mismatchFields(response, reply = false) +
