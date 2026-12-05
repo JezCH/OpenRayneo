@@ -52,20 +52,18 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
     var editingId by remember { mutableStateOf<String?>(null) }
     var title by remember { mutableStateOf("") }
     var delete by remember { mutableStateOf<TopicPolicy.Topic?>(null) }
-    OpticalQuickPair(first = { field ->
-        Column(field, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("주제별 기록", style = MaterialTheme.typography.titleMedium)
-            Note("${state.topics.size}개 주제")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(current == null, { select(null) }, label = { Text("날짜별 전체") }, modifier = Modifier.heightIn(min = 48.dp))
+            state.topics.forEach { topic ->
+                FilterChip(current?.id == topic.id, { select(topic.id) }, label = { Text(topic.title) }, modifier = Modifier.heightIn(min = 48.dp))
+            }
         }
-    }, second = { field ->
-        ToolOutlinedButton(onClick = { editingId = null; title = ""; edit = true },
-            modifier = field, enabled = state.topics.size < TopicPolicy.MAX_TOPICS) { Text("새 주제") }
-    })
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(current == null, { select(null) }, label = { Text("날짜별 전체") })
-        state.topics.forEach { topic ->
-            FilterChip(current?.id == topic.id, { select(topic.id) }, label = { Text(topic.title) })
-        }
+        TextButton(onClick = { editingId = null; title = ""; edit = true },
+            modifier = Modifier.heightIn(min = 48.dp),
+            enabled = state.topics.size < TopicPolicy.MAX_TOPICS) { Text("새 주제") }
     }
     if (current != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { editingId = current.id; title = current.title; edit = true }) { Text("이름 변경") }
