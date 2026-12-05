@@ -393,11 +393,54 @@ class NaverNavigationRegressionTest {
             live.written(end, true, 5010)
             assertTrue(live.arrived)
         } else {
-            // Never continue expired image fragments, even with fresh guidance.
+            // Retire the expired image, never continue its old fragment index.
+            // A replacement must come from a fresh observation with a new frame identity.
             observedAt = 4900
-            assertNull(live.next(8, 5000))
-            assertNotNull(live.failure)
+            val replacement = checkNotNull(live.next(8, 5000))
+            assertEquals(0x35, message(replacement).type)
+            val originalHeader = org.json.JSONObject(message(fragment0).json!!)
+            val replacementHeader = org.json.JSONObject(message(replacement).json!!)
+            assertEquals(originalHeader.getLong("frame_seq") + 1, replacementHeader.getLong("frame_seq"))
+            assertEquals(0, replacementHeader.getInt("fragment_index"))
+            assertEquals(4900L, replacement.observedAtMs)
+            assertNull(live.failure)
             assertFalse(live.arrived)
+            live.written(replacement, true, 5010)
+            observedAt = 5100
+            val current = checkNotNull(live.next(9, 5150))
+            assertEquals(0x34, message(current).type)
+            live.written(current, true, 5160)
+
+            observedAt = 7900
+            val lastReplacement = checkNotNull(live.next(10, 8000))
+            assertEquals(0x35, message(lastReplacement).type)
+            val lastHeader = org.json.JSONObject(message(lastReplacement).json!!)
+            assertEquals(replacementHeader.getLong("frame_seq") + 1, lastHeader.getLong("frame_seq"))
+            assertEquals(0, lastHeader.getInt("fragment_index"))
+            // The socket guard explicitly rejects this queued packet before write.
+            // Budget is now spent; do not loop on stale or uncertain data.
+            assertFalse(live.canWrite(lastReplacement, 10900))
+            live.written(lastReplacement, false, 10900, notSubmitted = true)
+            assertNull(live.failure)
+            assertEquals(NativeRasterTransfer.State.WAITING_VIEW, session.rasterState)
+            observedAt = 10950
+            val after = checkNotNull(live.next(11, 11000))
+            assertEquals(0x34, message(after).type)
+            live.written(after, true, 11010)
+            assertNull(live.next(12, 11020))
+
+            // An authenticated new view request permits a fresh frame, not a replay.
+            session.receive(ProtocolCodec.Message(0x39, request.put("view_generation", 2).toString(), null, 1, 0, 2))
+            val newView = checkNotNull(live.next(13, 11030))
+            assertEquals(0x35, message(newView).type)
+            val newHeader = org.json.JSONObject(message(newView).json!!)
+            assertEquals(2L, newHeader.getLong("view_generation"))
+            assertEquals(1L, newHeader.getLong("frame_seq"))
+            assertEquals(0, newHeader.getInt("fragment_index"))
+            assertNull(live.failure)
+            // A real/ambiguous write failure is still terminal.
+            live.written(newView, false, 11040)
+            assertNotNull(live.failure)
         }
         live.close()
     }

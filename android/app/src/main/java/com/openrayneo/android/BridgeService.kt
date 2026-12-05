@@ -903,9 +903,14 @@ internal class BridgeService : Service() {
             return
         }
         val now = SystemClock.elapsedRealtime()
+        val displayBefore = probe.session.displayEvidence
         val write = runCatching { live.next(navProbeTransportSequence++ and 65535, now) }.getOrElse {
             closeNativeStartTest(probe, "순정 내비 경로 데이터 규격 오류")
             return
+        }
+        if (probe.session.displayEvidence != displayBefore) {
+            nativeStartTestStatus = "순정 내비 · " + probe.session.displayEvidence
+            notifyUI()
         }
         live.failure?.let { failure ->
             val source = live.route as? OfflineNativeRoute
@@ -927,7 +932,13 @@ internal class BridgeService : Service() {
                 // RayneoConnection already posts completion to this main loop.
                 // A second post can lose a completed write behind a due watchdog.
                 if (nativeStartProbe === probe && !probe.closing) {
-                    live.written(write, result.isSuccess, SystemClock.elapsedRealtime())
+                    val before = probe.session.displayEvidence
+                    live.written(write, result.isSuccess, SystemClock.elapsedRealtime(),
+                        notSubmitted = result.exceptionOrNull() is RayneoConnection.WriteNotSubmitted)
+                    if (probe.session.displayEvidence != before) {
+                        nativeStartTestStatus = "순정 내비 · " + probe.session.displayEvidence
+                        notifyUI()
+                    }
                     recordNavigationEvidence()
                     pumpNativeNavigation()
                 }
