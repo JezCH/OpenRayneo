@@ -168,6 +168,9 @@ internal class NativeLiveNavigation(
      * refresh a queued packet's TTL or send a previous route after close. */
     fun canWrite(write: Write, now: Long): Boolean {
         if (closed || failure != null || inFlight !== write || write.observedAtMs < 0L) return false
+        // A newer peer view supersedes queued map fragments and status queries.
+        // This fence cannot recall a socket write that has already started.
+        if (write.raster != null && session.rasterView?.generation != write.raster.generation) return false
         // An already in-flight socket write cannot be recalled, but an unsent
         // queued guidance/map fragment must not cross a location-loss boundary.
         if (write.raster?.statusQuery != true && write.weakLocation != locationRecoveryPending) {
@@ -180,7 +183,8 @@ internal class NativeLiveNavigation(
     fun written(write: Write, success: Boolean, now: Long, notSubmitted: Boolean = false) {
         if (closed || inFlight !== write) return
         inFlight = null
-        if (!success && notSubmitted && (write.retiredForLocation ||
+        val supersededView = write.raster != null && session.rasterView?.generation != write.raster.generation
+        if (!success && notSubmitted && (supersededView || write.retiredForLocation ||
             now - write.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS)) {
             if (write.raster == null) {
                 arrivalSent = false // no arrival was actually submitted
