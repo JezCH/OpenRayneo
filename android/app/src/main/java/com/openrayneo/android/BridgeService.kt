@@ -2054,9 +2054,17 @@ internal class BridgeService : Service() {
                     nativeStartTestStatus = "기록 종료 후 내비 요청 취소 · 화면 또는 연결 변경"
                 }
                 val reconnect = nativeReconnectRoute
-                val recoveringLinkEvent = reconnect != null && preparedNativeRoute == null &&
-                    currentEvent is GlassesEvent.LinkChanged &&
-                    (currentEvent.state.phase == LinkPhase.CONNECTING || currentEvent.state.reconnectWaiting)
+                val recoveringLinkEvent = reconnect != null &&
+                    currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL &&
+                    !state.disconnecting && (currentEvent.state.phase == LinkPhase.CONNECTING || currentEvent.state.reconnectWaiting)
+                // A second automatic loss while waiting for fresh post-reconnect GPS
+                // invalidates only the newly prepared route, not the accepted course.
+                // Keep the original deadline and old SID; never replay queued writes.
+                if (recoveringLinkEvent && preparedNativeRoute != null) {
+                    clearPreparedNativeRoute(preserveRecovery = true)
+                    nativeStartTestStatus = "순정 내비 재연결 재시도 · 기존 경로 보존"
+                    diagnosticEvent("navigation-action", "recovery preparation discarded after renewed link loss")
+                }
                 val competingRecoveryEvent = reconnect != null &&
                     (currentEvent is GlassesEvent.StartNativeHint || currentEvent is GlassesEvent.StartNativeSubtitle ||
                         currentEvent == GlassesEvent.StartCaption || currentEvent == GlassesEvent.StartMediaCaption ||
@@ -2087,7 +2095,11 @@ internal class BridgeService : Service() {
                             probe != null && !probe.closing && probe.readyObserved && probe.session.startAccepted &&
                             live != null && live.guidanceWriteCompleted && !live.arrived && live.failure == null) {
                             (live.route as? OfflineNativeRoute)?.recoveryPlan(now)?.let {
-                                NativeReconnectRoute(it, probe.session, now + 180_000L)
+                                // Recovery scans/backoff can exceed three minutes. Retain only
+                                // the accepted course, at most ten minutes and never past
+                                // provider expiry, with every existing consent/cancel gate.
+                                NativeReconnectRoute(it, probe.session, minOf(now + 600_000L,
+                                    it.course.expiresAtElapsedMs ?: Long.MAX_VALUE))
                             }
                         } else null
                         live?.close()
