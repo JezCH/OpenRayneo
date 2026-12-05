@@ -984,6 +984,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         )
     }
 
+    internal class WriteNotSubmitted : IllegalStateException("SPP 요청이 만료되거나 권한이 변경되어 전송하지 않음")
+
     fun sendFrame(frame: ByteArray, completion: (Result<Unit>) -> Unit) =
         sendFrame(frame, { true }, completion)
 
@@ -993,9 +995,12 @@ internal class RayneoConnection(private val context: Context, private val listen
         val connection = checkNotNull(socket)
         io.execute {
             // Cancellation is not an I/O failure: it must not trigger SPP recovery.
-            if (session != generation || socket !== connection ||
-                !runCatching { beforeWrite() }.getOrDefault(false)) {
-                main.post { completion(Result.failure(IllegalStateException("SPP 요청이 만료되거나 연결·권한이 변경되어 전송하지 않음"))) }
+            if (session != generation || socket !== connection) {
+                main.post { completion(Result.failure(IllegalStateException("SPP 연결이 변경되어 전송하지 않음"))) }
+                return@execute
+            }
+            if (!runCatching { beforeWrite() }.getOrDefault(false)) {
+                main.post { completion(Result.failure(WriteNotSubmitted())) }
                 return@execute
             }
             try {

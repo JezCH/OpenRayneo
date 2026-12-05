@@ -172,6 +172,7 @@ internal object NativeNavigationStartup {
         val displayEvidence: String get() =
             "HUD 첫 프레임 회신 " + (hudFirstFrameMs?.let { "확인(${it}ms)" } ?: "미확인") +
                 " / PNG 저장 회신 " + (if (mapCommitObserved) "확인" else "미확인") +
+                (raster?.recoveryStatus?.let { " / $it" } ?: "") +
                 " / 실물 화면 미확인"
 
         private fun uint(body: JSONObject, key: String): Long? = when (val n = body.opt(key)) {
@@ -215,6 +216,9 @@ internal object NativeNavigationStartup {
         fun submitRaster(request: NativeRasterTransfer.ViewRequest, png: ByteArray): Boolean =
             raster?.submit(request, png) == true
         fun nextRasterWrite(sequence: Int, nowMs: Long) = raster?.nextWrite(sequence, nowMs)
+        fun discardExpiredPartialRaster(): Boolean = raster?.discardExpiredPartial() == true
+        fun discardUnsentRasterFragment(write: NativeRasterTransfer.Write): Boolean =
+            raster?.discardUnsentFragment(write) == true
         fun rasterWritten(write: NativeRasterTransfer.Write, success: Boolean, nowMs: Long) {
             raster?.written(write, success, nowMs)
         }
