@@ -77,52 +77,17 @@ internal class ConversationRepository(context: Context) {
         }
         return people.first { it.id == target.id }
     }
-    private fun sourceJSON(record: ConversationRecord) = record.json().apply {
-        listOf("revision", "changeSequence", "derived").forEach(::remove)
-    }.toString()
-    /** A new sentence today must not invalidate unchanged historical days of
-     * an ongoing recording. Compare the actual segment and its assigned day. */
-    private fun changedSummaryDays(old: ConversationRecord?, next: ConversationRecord): Set<String> {
-        val zone = java.time.ZoneId.systemDefault()
-        fun day(record: ConversationRecord, segment: SpeechSegment) =
-            java.time.Instant.ofEpochMilli(record.timeOf(segment)).atZone(zone).toLocalDate().toString()
-        val previous = old?.segments.orEmpty().associateBy { it.id }.toMutableMap()
-        val changed = mutableSetOf<String>()
-        for (segment in next.segments) {
-            val before = previous.remove(segment.id)
-            if (old == null || before == null) {
-                changed += day(next, segment)
-            } else if (old.transcriptIncomplete != next.transcriptIncomplete ||
-                before.json().toString() != segment.json().toString()) {
-                // The summary input includes the recording's completeness flag.
-                changed += day(old, before)
-                changed += day(next, segment)
-            } else if (old.timeOf(before) != next.timeOf(segment)) {
-                val oldDay = day(old, before)
-                val nextDay = day(next, segment)
-                if (oldDay != nextDay) {
-                    changed += oldDay
-                    changed += nextDay
-                }
-            }
-        }
-        if (old != null) previous.values.forEach { changed += day(old, it) }
-        return changed
-    }
+    /** The commit's meaning is settled by [RecordCommit]; this only stores it and settles other records. */
     @Synchronized fun save(record: ConversationRecord): ConversationRecord {
         require(record.mode != ConversationMode.ENROLL)
         val old = records.firstOrNull { it.id == record.id }
-        val sourceChanged = old == null || sourceJSON(old) != sourceJSON(record)
-        val version = if (sourceChanged) (old?.revision ?: 0) + 1 else old!!.revision
-        val derived = (old?.derived.orEmpty() + record.derived).groupBy { it.id }.values.map { entries -> entries.maxBy { it.revision } }
-            .map { if (it.sourceRevision != version) it.copy(stale = true) else it }
-        val changedDays = changedSummaryDays(old, record)
-        val saved = record.copy(revision = version, changeSequence = ++sequence, derived = derived,
-            summaries = record.summaries.map { if (it.kind == "day_end" && it.day in changedDays) it.copy(stale = true) else it })
+        val plan = RecordCommit.plan(old, record, sequence + 1)
+        val saved = plan.saved
         write("session-" + saved.id, saved.json())
+        sequence = saved.changeSequence
         records = (records.filter { it.id != saved.id } + saved).sortedByDescending { it.createdAt }
-        if (changedDays.isNotEmpty()) records.filter { row -> row.id != saved.id && row.summaries.any { it.kind == "day_end" && it.day in changedDays && !it.stale } }.forEach { row ->
-            save(row.copy(summaries = row.summaries.map { if (it.kind == "day_end" && it.day in changedDays) it.copy(stale = true) else it }))
+        if (plan.changedDays.isNotEmpty()) records.filter { row -> row.id != saved.id && row.summaries.any { it.kind == "day_end" && it.day in plan.changedDays && !it.stale } }.forEach { row ->
+            save(row.copy(summaries = row.summaries.map { if (it.kind == "day_end" && it.day in plan.changedDays) it.copy(stale = true) else it }))
         }
         return saved
     }
