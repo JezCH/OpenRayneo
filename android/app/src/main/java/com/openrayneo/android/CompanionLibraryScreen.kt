@@ -153,6 +153,9 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
     var replacement by remember { mutableStateOf<Triple<String?, String, String>?>(null) }
     val speed = draft.playback.speed
     val smartFollow = draft.playback.smartFollow
+    val savedPosition = remember(saved, text, smartFollow) {
+        if (smartFollow && saved?.optString("text") == text) TeleprompterLibrary.resumePosition(saved) else null
+    }
     var search by rememberSaveable { mutableStateOf("") }
     val linked = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val query = search.trim()
@@ -309,12 +312,25 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             }
         }, enabled = scriptReady && dirty && model.state.available && !state.busy && state.active == null,
             modifier = Modifier.fillMaxWidth()) { Text("원고·재생 설정 저장") }
-        if (state.active != null) Note("새 재생 요청은 현재 재생을 종료하고 선택한 원고를 전송합니다.")
+        if (state.active != null) Note("현재 재생을 종료한 뒤 다른 원고를 시작하세요.")
         Note("전송 시 현재 표시와 음성 수신을 중지한 뒤 안경으로 전송합니다. 원고는 공식 클라우드를 사용하지 않습니다.")
-        ToolButton(onClick = { model.attempt { model.service().startTeleprompter(title.trim(), text, speed, draft.documentId(), smartFollow) { result ->
-            result.onFailure { model.notice = it.message ?: "프롬프터 시작 실패" }
-        } } },
-            enabled = title.isNotBlank() && text.isNotBlank() && !state.busy && !state.smartFollow && (!smartFollow || state.active == null) && linked, modifier = Modifier.fillMaxWidth()) { Text(if (smartFollow) "저장 후 음성 따라 읽기" else "저장 후 안경에서 재생") }
+        val canPlay = scriptReady && !state.busy && !state.smartFollow && state.active == null && linked
+        fun playFrom(resumeSaved: Boolean) {
+            model.attempt {
+                model.service().startTeleprompter(title.trim(), text, speed, draft.documentId(), smartFollow, resumeSaved) { result ->
+                    result.onFailure { model.notice = it.message ?: "프롬프터 시작 실패" }
+                }
+            }
+        }
+        ToolButton(onClick = { playFrom(false) }, enabled = canPlay, modifier = Modifier.fillMaxWidth()) {
+            Text(if (smartFollow && savedPosition != null) "처음부터 음성 따라 읽기" else if (smartFollow) "저장 후 음성 따라 읽기" else "저장 후 안경에서 재생")
+        }
+        if (savedPosition != null) {
+            ToolOutlinedButton(onClick = { playFrom(true) }, enabled = canPlay, modifier = Modifier.fillMaxWidth()) {
+                Text("마지막 확인 위치에서 이어 읽기")
+            }
+            UiDetails("읽기 위치 안내", "휴대폰에서 일시정지한 뒤 안경이 응답한 위치만 저장합니다. 원고 본문을 변경하면 이전 위치는 무효화됩니다. 연결이 끊어지거나 종료된 순간의 정확한 위치는 보장하지 않습니다.")
+        }
         if (!linked) Note("재생하려면 안경을 연결하세요.")
         }
       }

@@ -2827,11 +2827,18 @@ internal class BridgeService : Service() {
             startForegroundService(Intent(this, BridgeService::class.java))
         } else { resetAgentProbe(); agentServer.stop() }
     }
-    fun startTeleprompter(title: String, text: String, speed: Int, documentId: String? = null, smartFollow: Boolean = false, completion: (Result<JSONObject>) -> Unit) {
+    fun startTeleprompter(title: String, text: String, speed: Int, documentId: String? = null, smartFollow: Boolean = false,
+                         resumeSaved: Boolean = false, completion: (Result<JSONObject>) -> Unit) {
         check(!translator.active && !mediaCaptionState.busy) { "실시간 번역·자막을 먼저 종료하세요" }
         check(state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
         requirePrompterFree()
         check(!voiceTransport.nativeActive) { "안경 기본 음성 대화를 먼저 종료하세요" }
+        if (resumeSaved) {
+            val saved = teleprompter.state.documents.firstOrNull { it.optString("did") == documentId }
+            check(smartFollow && saved?.optString("text") == text && TeleprompterLibrary.resumePosition(saved) != null) {
+                "현재 원고의 확인된 읽기 위치가 없습니다"
+            }
+        }
         if (smartFollow) {
             val cfg = settings.read()
             TeleprompterFollow.validate(this, cfg, text)
@@ -2842,7 +2849,7 @@ internal class BridgeService : Service() {
             }
             cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
             val id = teleprompter.save(title, text, documentId ?: java.util.UUID.randomUUID().toString(), TeleprompterPlaybackPreferences(speed, smartFollow))
-            teleprompter.start(id, speed, completion, cfg)
+            teleprompter.start(id, speed, completion, cfg, resumeSaved)
             return
         }
         cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
