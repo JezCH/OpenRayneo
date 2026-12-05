@@ -3274,10 +3274,12 @@ internal class BridgeService : Service() {
         connection.sendNotification(title, body, completion)
         return true
     }
-    fun clockReadout(): Pair<String, String> {
+    fun clockReadout(): LocalClockPolicy.Readout {
         val now = SystemClock.elapsedRealtime()
-        return localClock.execute(LocalClockPolicy.Command(LocalClockPolicy.Kind.TIMER_READ), now) to
-            localClock.execute(LocalClockPolicy.Command(LocalClockPolicy.Kind.WATCH_READ), now)
+        return LocalClockPolicy.Readout(
+            localClock.execute(LocalClockPolicy.Command(LocalClockPolicy.Kind.TIMER_READ), now),
+            localClock.execute(LocalClockPolicy.Command(LocalClockPolicy.Kind.WATCH_READ), now),
+            localClock.timerPhase)
     }
     fun controlLocalClock(command: LocalClockPolicy.Command): String {
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
@@ -5561,6 +5563,7 @@ internal class BridgeService : Service() {
             if(codex.running) add("PC 작업 중")
             if(state.navigation.enabled) add("길 안내")
             if(localClock.timerRunning) add("타이머 실행 중")
+            else if(localClock.timerPhase == LocalClockPolicy.TimerPhase.PAUSED) add("타이머 일시정지")
             if(localClock.watchRunning) add("스톱워치 실행 중")
         }
         val activity = activities.ifEmpty { listOf("대기 중") }.joinToString(" · ")
@@ -5584,7 +5587,7 @@ internal class BridgeService : Service() {
             builder.addAction(Notification.Action.Builder(null, target.label, cancel).build())
         }
         builder.addAction(Notification.Action.Builder(null, "서비스 중지", stop).build())
-        if (localClock.timerRunning) {
+        if (localClock.timerActive) {
             val cancel = PendingIntent.getService(this, 7919, Intent(this, BridgeService::class.java).setAction("CANCEL_LOCAL_TIMER"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             builder.addAction(Notification.Action.Builder(null, "타이머 취소", cancel).build())
         }
