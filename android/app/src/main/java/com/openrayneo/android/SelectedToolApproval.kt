@@ -16,7 +16,7 @@ internal object SelectedToolApproval {
     private fun compact(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
         .lowercase(java.util.Locale.ROOT).filterNot(Char::isWhitespace)
     /** A requested location read is not arbitrary external code execution. The
-     * current explicit turn authorizes a single built-in lookup, including the
+     * current explicit turn authorizes a built-in lookup, including the
      * position needed for a walking route or nearby search. No historical text,
      * passive hint, quoted example or refusal can grant it. */
     private fun requestsLocation(q: String): Boolean {
@@ -31,7 +31,11 @@ internal object SelectedToolApproval {
         val nearby = listOf("내근처", "내주변", "지금근처", "여기근처", "이근처", "이주변",
             "내게가까운", "nearme").any { q.contains(it) } ||
             listOf("근처", "주변", "가까운", "가장가까운", "인근", "nearby", "closest").any { q.startsWith(it) }
-        return (direct && (target || nearby)) ||
+        // Current-position weather questions may need the same built-in read.
+        // A named city does not grant the wearer\'s location.
+        val currentWeather = q in setOf("오늘날씨", "지금날씨", "현재날씨") ||
+            listOf("오늘날씨", "지금날씨", "현재날씨", "우리동네날씨").any { q.startsWith(it) } && direct
+        return (direct && (target || nearby)) || currentWeather ||
             q in setOf("gps조회", "지피에스조회", "현재위치", "현위치", "내위치", "현재좌표", "내좌표", "whereami")
     }
 
