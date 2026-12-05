@@ -2841,7 +2841,7 @@ internal class BridgeService : Service() {
                 "다른 표시·음성 기능 및 현재 작업을 먼저 종료하세요"
             }
             cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
-            val id = teleprompter.save(title, text, documentId ?: java.util.UUID.randomUUID().toString())
+            val id = teleprompter.save(title, text, documentId ?: java.util.UUID.randomUUID().toString(), TeleprompterPlaybackPreferences(speed, smartFollow))
             teleprompter.start(id, speed, completion, cfg)
             return
         }
@@ -2869,7 +2869,7 @@ internal class BridgeService : Service() {
                 if (state.session == null && !conversations.state.running && !conversations.state.stopping &&
                     voiceTransport.source == null && audioOwner == null) {
                     try {
-                        val id = teleprompter.save(title, text, documentId ?: java.util.UUID.randomUUID().toString())
+                        val id = teleprompter.save(title, text, documentId ?: java.util.UUID.randomUUID().toString(), TeleprompterPlaybackPreferences(speed, smartFollow))
                         // No gap between releasing the transition and the library acquiring its busy state.
                         prompterLaunchPending = false
                         requests.withPermission(allowed) { teleprompter.start(id, speed, completion) }

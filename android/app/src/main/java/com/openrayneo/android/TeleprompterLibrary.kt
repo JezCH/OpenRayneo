@@ -35,11 +35,19 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             requests.perform({ send(8, JSONObject().put("action", 1).put("did", id).put("pageOffset", page).put("highLightOffset", highlight)) }, complete)
         }
     }, { notice, offset, total -> state = state.copy(followStatus = notice, followOffset = offset, followTotal = total); changed() })
-    fun save(title: String, text: String, id: String = UUID.randomUUID().toString()): String {
+    companion object {
+        fun playbackPreferences(document: JSONObject?): TeleprompterPlaybackPreferences {
+            val stored = document?.optJSONObject("playback")
+            return TeleprompterPlaybackPreferences.fromStored(stored?.opt("speed"), stored?.opt("smartFollow"))
+        }
+    }
+    fun save(title: String, text: String, id: String = UUID.randomUUID().toString(),
+             playback: TeleprompterPlaybackPreferences? = null): String {
         require(title.isNotBlank() && text.isNotBlank()); require(id.matches(Regex("[A-Za-z0-9-]{1,80}")))
         val existing = state.documents.firstOrNull { it.getString("did") == id }
         val document = (existing?.let { JSONObject(it.toString()) } ?: JSONObject().put("pinned", false))
             .put("did", id).put("title", title).put("text", text).put("updated", System.currentTimeMillis())
+        if (playback != null) document.put("playback", JSONObject().put("speed", playback.speed).put("smartFollow", playback.smartFollow))
         saveDocument(document)
         return id
     }
