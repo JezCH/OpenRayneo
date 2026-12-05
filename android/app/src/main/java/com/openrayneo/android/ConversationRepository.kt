@@ -39,6 +39,9 @@ internal class ConversationRepository(context: Context) {
         private set
 
     private var sequence = (records.map { it.changeSequence } + people.map { it.changeSequence }).maxOrNull() ?: 0L
+    // The speech of each record as it was stored, so a commit reads the record once instead of
+    // writing its thousands of utterances out again to learn whether any of them moved.
+    private val storedSpeech = StoredSpeech()
     init {
         // Older encrypted records keep their IDs/audio references and join the first full sync.
         people.filter { it.changeSequence == 0L }.forEach { savePerson(it) }
@@ -50,7 +53,7 @@ internal class ConversationRepository(context: Context) {
         val updated = person.copy(revision = (old?.revision ?: 0) + 1, changeSequence = ++nextSequence)
         val nextPeople = people.filter { it.id != person.id }.map { if (person.self && it.self) it.copy(self = false,
             revision = it.revision + 1, changeSequence = ++nextSequence) else it } + updated
-        write("people", JSONObject().put("people", JSONArray(nextPeople.map { it.json() })))
+        write("people", JSONObject().put("people", JSONArray(nextPeople.map { it.json() })).toString())
         // Failed encryption or storage must not publish an uncommitted identity.
         sequence = nextSequence
         people = nextPeople
@@ -106,9 +109,11 @@ internal class ConversationRepository(context: Context) {
     @Synchronized fun save(record: ConversationRecord): ConversationRecord {
         require(record.mode != ConversationMode.ENROLL)
         val old = records.firstOrNull { it.id == record.id }
-        val plan = RecordCommit.plan(old, record, sequence + 1)
+        val plan = RecordCommit.plan(old, record, sequence + 1, old?.let(storedSpeech::of))
         val saved = plan.saved
-        write("session-" + saved.id, saved.json())
+        // The plan built the stored value while it read the speech, so the record is written once.
+        write("session-" + saved.id, plan.stored)
+        storedSpeech.remember(saved, plan.speech)
         sequence = saved.changeSequence
         records = (records.filter { it.id != saved.id } + saved).sortedByDescending { it.createdAt }
         if (plan.changedDays.isNotEmpty()) records.filter { row -> row.id != saved.id && row.summaries.any { it.kind == "day_end" && it.day in plan.changedDays && !it.stale } }.forEach { row ->
@@ -150,7 +155,7 @@ internal class ConversationRepository(context: Context) {
             updated.all { it.id.startsWith(FollowUpPolicy.PREFIX) && it.recordId == old.id && it.kind == "note" && it.agent == "local-followup" })
         val saved = old.copy(derived = old.derived.filterNot { it.id.startsWith(FollowUpPolicy.PREFIX) } +
             updated.map { it.copy(stale = it.stale || it.sourceRevision != old.revision) }, changeSequence = ++sequence)
-        write("session-" + saved.id, saved.json())
+        write("session-" + saved.id, saved.json().toString())
         records = records.map { if (it.id == saved.id) saved else it }
     }
     @Synchronized fun applyDerived(item: RecordDerived): Boolean {
@@ -160,7 +165,7 @@ internal class ConversationRepository(context: Context) {
         if (old.derived.any { it.id == item.id && it.revision >= item.revision }) return true
         val updated = item.copy(stale = item.stale || item.sourceRevision != old.revision)
         val saved = old.copy(derived = old.derived.filter { it.id != item.id } + updated, changeSequence = ++sequence)
-        write("session-" + saved.id, saved.json())
+        write("session-" + saved.id, saved.json().toString())
         records = records.map { if (it.id == saved.id) saved else it }
         return true
     }
@@ -181,7 +186,7 @@ internal class ConversationRepository(context: Context) {
         val next = person.copy(samples = emptyList(), contactUri = null,
             self = person.self && people.none { it.self }, changeSequence = sequence + 1)
         val updated = people + next
-        write("people", JSONObject().put("people", JSONArray(updated.map { it.json() })))
+        write("people", JSONObject().put("people", JSONArray(updated.map { it.json() })).toString())
         sequence++; people = updated
         return true
     }
@@ -190,7 +195,7 @@ internal class ConversationRepository(context: Context) {
             record.endedAt != null && !record.audioPending && !record.processingPending)
         if (records.any { it.id == record.id }) return false
         val saved = record.copy(changeSequence = sequence + 1, speakerSamples = emptyMap())
-        write("session-" + saved.id, saved.json())
+        write("session-" + saved.id, saved.json().toString())
         sequence++; records = (records + saved).sortedByDescending { it.createdAt }
         return true
     }
@@ -216,7 +221,7 @@ internal class ConversationRepository(context: Context) {
         // current relay's outbox or treat a skipped write as a commit.
         check(outboxLoad === owner) { "이전 AI 작업 대기열 세션이 종료되었습니다" }
         check(!owner.recovery.writeBlocked) { "읽지 못한 AI 작업 대기열은 덮어쓰지 않습니다" }
-        write("agent-outbox", JSONObject().put("items", items))
+        write("agent-outbox", JSONObject().put("items", items).toString())
     }
     @Synchronized private fun read(name: String): JSONObject? {
         val file = AtomicFile(File(folder, "$name.enc"))
@@ -229,11 +234,12 @@ internal class ConversationRepository(context: Context) {
         catch (error: java.security.InvalidKeyException) { throw ArchiveKeyUnavailableException(error) }
         return JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
     }
-    private fun write(name: String, data: JSONObject) {
+    /** [json] is the whole value of the file: one record, one people list, one outbox. */
+    private fun write(name: String, json: String) {
         if (recovery.keyUnavailable) throw ArchiveKeyUnavailableException()
         check(name !in recovery.unreadable) { "읽지 못한 기록의 원본 파일은 덮어쓰지 않습니다" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keyForWrite()) }
-        val bytes = cipher.iv + cipher.doFinal(data.toString().toByteArray(Charsets.UTF_8))
+        val bytes = cipher.iv + cipher.doFinal(json.toByteArray(Charsets.UTF_8))
         val file = AtomicFile(File(folder, "$name.enc"))
         val stream = file.startWrite()
         try { stream.write(bytes); file.finishWrite(stream) }
