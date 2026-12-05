@@ -25,7 +25,8 @@ internal class NativeRasterTransfer(
     enum class State { WAITING_VIEW, WAITING_IMAGE, SENDING, AWAITING_COMMIT, QUERYING, COMMITTED, FAILED, CLOSED }
     var state = State.WAITING_VIEW
         private set
-    var viewRequest: ViewRequest? = null
+    // Published to the transport worker solely for the pre-write view fence.
+    @Volatile var viewRequest: ViewRequest? = null
         private set
     private var nextFrameSequence = 1L
     private var encoded: NativeRasterFrame.Encoded? = null
@@ -246,14 +247,16 @@ internal class NativeRasterTransfer(
     }
 
     /** The transport explicitly confirms that this packet never reached
-     * OutputStream.write. This is not an I/O failure or uncertain delivery. */
+     * OutputStream.write. A superseded view retires its fragment OR query.
+     * For the current view only an unsent fragment can be replaced.
+     * This is not an I/O failure or uncertain delivery. */
     fun discardUnsentFragment(write: Write): Boolean {
-        if (blockedTransport || outstanding !== write || write.statusQuery) return false
+        if (blockedTransport || outstanding !== write) return false
         if (write.generation != viewRequest?.generation) {
             outstanding = null
-            return true // a newer peer view already retired this frame
+            return true // a newer peer view already retired this frame/query
         }
-        if (state !in setOf(State.SENDING, State.AWAITING_COMMIT)) return false
+        if (write.statusQuery || state !in setOf(State.SENDING, State.AWAITING_COMMIT)) return false
         outstanding = null
         abandonFrame()
         return true
