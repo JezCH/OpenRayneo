@@ -39,7 +39,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     data class Review(val id: String, val name: String, val arguments: String, val expiresAt: Long)
     data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long,
         val kind: AiWorkQueuePolicy.Kind = AiWorkQueuePolicy.Kind.HISTORY, val canCancelRemaining: Boolean = false,
-        val origin: String = "기기 도구")
+        val origin: String = "기기 도구",
+        /** When this row leaves the list, as the receipt book computes it; no end = a live task. */
+        val expiresAt: Long = Long.MAX_VALUE)
     private data class Task(val name: String, val args: JSONObject, val approval: Boolean,
         /** The id the caller was answered with; equal to [receiptId] whenever the call is recorded. */
         val id: String = UUID.randomUUID().toString(), val createdAt: Long = System.currentTimeMillis(),
@@ -101,17 +103,15 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         // merely because more recent completed calls were made.
         val durable = taskReceipts.rows(Int.MAX_VALUE).filter { row -> tasks.values.none { it.id == row.id || it.receiptId == row.id } }
             .map { row ->
-                val unresolved = row.screen in setOf(TaskReceiptBook.Screen.SUBMITTED, TaskReceiptBook.Screen.WORKING,
-                    TaskReceiptBook.Screen.NEEDS_INPUT, TaskReceiptBook.Screen.APPROVAL_REQUIRED)
+                val unresolved = AiReceiptKind.unresolved(row.screen)
                 // A completed start-call receipt cannot prove or track the later navigation session.
                 // Keep the receipt in history, not in the active/review queue indefinitely.
                 val navigationReceipt = row.name == "native_navigation_start" &&
                     row.screen == TaskReceiptBook.Screen.COMPLETED
-                val kind = if (!navigationReceipt && (unresolved || row.screen == TaskReceiptBook.Screen.OUTCOME_UNKNOWN || row.needsAttention))
-                    AiWorkQueuePolicy.Kind.ATTENTION else AiWorkQueuePolicy.Kind.HISTORY
+                val kind = AiReceiptKind.toolRow(row.screen, row.name, row.needsAttention)
                 Receipt(row.id, row.name, if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인" else statusOf(row.screen),
                     if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
-                    else row.detail, row.createdAt, kind)
+                    else row.detail, row.createdAt, kind, expiresAt = row.expiresAt)
             }
         // Read the separate relay book too, without exposing its fingerprint,
         // question, result, or an unverified per-task remote cancel action.
@@ -135,10 +135,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 else -> ""
             }
             Receipt(row.taskId, "외부 Agent 요청", status, detail, row.createdAt,
-                if (attention) AiWorkQueuePolicy.Kind.ATTENTION else AiWorkQueuePolicy.Kind.HISTORY,
-                origin = "외부 Agent")
+                AiReceiptKind.relayRow(execution), origin = "외부 Agent",
+                expiresAt = TaskReceiptBook.expiresAt(row))
         }
-        return AiWorkQueuePolicy.visible(live + durable + relay, { it.kind }, { it.createdAt })
+        return AiWorkQueuePolicy.visible(live + durable + relay, { it.kind }, { it.createdAt },
+            { it.expiresAt })
     }
     private fun statusOf(screen: TaskReceiptBook.Screen) = when (screen) {
         TaskReceiptBook.Screen.SUBMITTED -> "접수"

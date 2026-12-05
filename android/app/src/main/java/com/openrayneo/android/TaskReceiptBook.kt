@@ -350,6 +350,17 @@ internal class TaskReceiptBook(
         fun daysLeft(expiresAt: Long, now: Long): Int =
             if (expiresAt <= 0L) 0 else ((expiresAt - now + DAY_MS - 1) / DAY_MS).coerceAtLeast(0L).toInt()
 
+        /** Whole days a receipt is kept, as the receipt list states the window. */
+        val retentionDays: Int get() = (RETENTION_MS / DAY_MS).toInt()
+
+        /**
+         * What the whole receipt list says about its own reach: how far back it goes, that the
+         * end is pruning rather than a count, and that an unchecked result is never retried by
+         * the app on its own. Fixed wording in one place, like [retentionLine].
+         */
+        fun retentionNotice(): String = "지난 ${retentionDays}일 동안의 작업 기록입니다 · " +
+            "${retentionDays}일이 지난 기록은 목록에서 정리됩니다 · 결과 미확인 작업은 자동으로 다시 실행하지 않습니다"
+
         /**
          * What the receipt list says about when this row will be gone, or empty when there is no
          * end to state. Fixed wording: it is the app's promise, not a server message.
