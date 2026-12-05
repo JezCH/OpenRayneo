@@ -5233,6 +5233,13 @@ internal class BridgeService : Service() {
             }
         } catch (error: Exception) { followUpExtraction = null; throw error }
     }
+    /** Phone-only local draft entry; no inference or device command. */
+    fun createManualFollowUp(recordId: String, revision: Int, candidate: FollowUpPolicy.Candidate): Int {
+        check(!destroyed && !migration.state.busy && !conversations.state.running &&
+            !conversations.state.stopping && followUpExtraction == null) { "현재 기록 또는 후보 추출을 먼저 마치세요" }
+        return FollowUpRecords.proposeManual(conversations.repository, recordId, revision, candidate)
+            .also { conversations.refreshRecords() }
+    }
     /** The approval entry point is only called by the phone review UI; never a registered Agent tool. */
     fun approveFollowUp(recordId: String, revision: Int, row: FollowUpRecords.Row,
                         approval: FollowUpPolicy.Approval, completion: (Result<FollowUpPolicy.Status>) -> Unit) {
