@@ -40,7 +40,9 @@ internal object MemoryReferenceSearch {
                 MemoryReferencePolicy.Source(row.id, row.revision, segment.id, row.timeOf(segment), row.endTimeOf(segment),
                     segment.text, segment.personId, segment.stable, segment.mixed, segment.identityBasis, segment.timeBasis, row.transcriptIncomplete)
             } }
-        return AutomaticMemoryPolicy.related(query, MemoryReferencePolicy.MAX_RESULTS, sources)
+        val scope = MemoryTimeScope.resolve(query, System.currentTimeMillis())
+        return AutomaticMemoryPolicy.related(scope?.query ?: query, MemoryReferencePolicy.MAX_RESULTS,
+            if (scope == null) sources else sources.filter { scope.contains(it.start, it.end) })
     }
     fun automatic(question: String, options: AutomaticMemoryPolicy.Options, now: Long, records: List<ConversationRecord>): MemoryReferencePolicy.Result {
         val sources = records.asSequence().filter { it.endedAt != null && !it.processingPending && !it.audioPending && it.mode != ConversationMode.ENROLL }
