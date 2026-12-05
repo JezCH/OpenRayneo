@@ -24,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
@@ -168,16 +167,10 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     }
     // The draft selection is not a live session. Present it only while idle.
     // An active session always uses observed service state, not these controls.
-    val selectedOutput = when (output) {
-        "original" -> "원문 자막"
-        "translated" -> "한영 양방향 통역"
-        else -> "한국어 자막 · 자동 번역"
-    }
     Column(Modifier.fillMaxSize().imePadding()) {
     LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "caption-session") { OpticalHeroPanel {
-            Text("실시간 자막", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (active) {
                 Text(if (capture.busy) "휴대폰 재생음 자막" else s.realtimeCaptionLabel, style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.semantics { heading() })
@@ -189,8 +182,10 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     SystemStatusPolicy.Phase.BLOCKED -> OpticalStatusTone.ACTION
                     else -> OpticalStatusTone.NEUTRAL
                 })
-                Note(deviceConnectionStatus(s).label)
-                if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
+                if (!linked) {
+                    Note(deviceConnectionStatus(s).label)
+                    ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
+                }
                 val native = s.glasses.session?.nativeSubtitle
                 if (capture.busy) Note("휴대폰 앱에서 시작 · 내부 재생음 전용")
                 else if (native?.phoneOriginated == false) {
@@ -200,34 +195,29 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 Note(if (capture.busy) capture.detail else if (s.captionActive) s.captionStatus else s.translationStatus)
                 Note(s.glasses.displayDescription + " · 실제 안경 표시 별도 확인")
                 if (!capture.busy) Note("음성 수신: " + s.glasses.audio.detail)
-                Note("변경하려면 자막 중지")
             } else {
-                Text(if (ambient) "주변 대화" else "휴대폰 재생음", style = MaterialTheme.typography.headlineSmall,
+                Text("음성 입력", style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.semantics { heading() })
-                OpticalQuickPair(
-                    first = { modifier -> CaptionSignal(
-                        title = "선택 입력",
-                        value = if (ambient) "안경 마이크" else "유튜브·게임·영상·음악",
-                        glyph = if (ambient) OpticalCommand.AMBIENT else OpticalCommand.VIDEO,
-                        modifier = modifier,
-                    ) },
-                    second = { modifier -> CaptionSignal(
-                        title = "선택 출력",
-                        value = selectedOutput,
-                        glyph = if (output == "translated") OpticalCommand.INTERPRET else OpticalCommand.CAPTION,
-                        modifier = modifier,
-                    ) },
-                )
-                Note(deviceConnectionStatus(s).label)
-                if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
+                Column(Modifier.selectableGroup()) {
+                    listOf("ambient" to "주변 대화 · 안경 마이크", "media" to "휴대폰 재생음 · 영상·게임·음악").forEach { (key, label) ->
+                        CaptionRadioRow(label, inputKey == key, editable) {
+                            input = key; if (key != "ambient" && output == "translated") output = "korean"
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("자막 출력", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() })
+                Column(Modifier.selectableGroup()) {
+                    (listOf("korean" to "한국어 자막 · 자동 번역", "original" to "원문 자막") + if (ambient) listOf("translated" to "한영 양방향 번역") else emptyList()).forEach { (key, label) ->
+                        CaptionRadioRow(label, output == key, editable) { output = key }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 if (capture.phase == MediaCapturePhase.ERROR) Text("최근 미디어 종료: " + capture.detail,
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 problem?.let { Text("시작 조건: " + it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium) }
-                ToolButton(onClick = { if (request is RealtimeCaptionRequest.Media) prepareAndBegin(request) else confirm = request },
-                    enabled = editable && linked && problem == null, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (mt.preparing) "자막 준비 중…" else startLabel)
-                }
-                Note("휴대폰에서 시작")
+                if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
                 if (!ambient) {
                     SectionLabel("재생음 수집 방식")
                     Column(Modifier.selectableGroup()) {
@@ -251,6 +241,10 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     if (shellStatus == ShizukuPlayback.Status.OFFLINE) Note("Shizuku 미준비 · 위에서 Android 시스템 승인 방식을 선택하거나 Shizuku를 시작하세요. 자동 전환하지 않습니다.")
                 }
                 Note("주변 대화·재생음 동시 수집 미지원")
+                ToolButton(onClick = { if (request is RealtimeCaptionRequest.Media) prepareAndBegin(request) else confirm = request },
+                    enabled = editable && linked && problem == null, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (mt.preparing) "자막 준비 중…" else startLabel)
+                }
             }
         } }
         if (active) item(key = "caption-active-preview") {
@@ -292,25 +286,6 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                         Note(mt.detail + " · 생략 ${mt.skipped}문장")
                         Note("최근 확정 번역 · 대기 ${mt.lastQueueMs ?: "대기"} ms · 연산 ${mt.lastMs ?: "대기"} ms · 합계 ${mt.lastTotalMs ?: "대기"} ms (HUD 표시 시간 제외)")
                     }
-        } }
-        if (!active) item(key = "caption-mode") { OpticalPanel {
-            Text("음성 입력", style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.semantics { heading() })
-            Column(Modifier.selectableGroup()) {
-                listOf("ambient" to "주변 대화 · 안경 마이크", "media" to "휴대폰 재생음 · 영상·게임·음악").forEach { (key, label) ->
-                    CaptionRadioRow(label, inputKey == key, editable) {
-                        input = key; if (key != "ambient" && output == "translated") output = "korean"
-                    }
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("자막 출력", style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.semantics { heading() })
-            Column(Modifier.selectableGroup()) {
-                (listOf("korean" to "한국어 자막 · 자동 번역", "original" to "원문 자막") + if (ambient) listOf("translated" to "한영 양방향 번역") else emptyList()).forEach { (key, label) ->
-                    CaptionRadioRow(label, output == key, editable) { output = key }
-                }
-            }
         } }
         if (!active) item(key = "caption-configuration") {
           Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -461,28 +436,6 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             confirmButton = { TextButton(onClick = { confirm = null; prepareAndBegin(item) },
                 enabled = !active && linked && problem == null && item == request) { Text("동의하고 시작") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("취소") } })
-    }
-}
-
-/** Draft signal path only; no signal or output is asserted to be live. */
-@Composable
-private fun CaptionSignal(title: String, value: String, glyph: OpticalCommand, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
-    Row(modifier.clip(OpticalControlShape).background(colors.surfaceContainerHigh)
-        .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OpticalCommandGlyph(glyph, colors.primary, Modifier.size(24.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                androidx.compose.ui.text.buildAnnotatedString {
-                    withStyle(androidx.compose.ui.text.SpanStyle(color = colors.onSurfaceVariant,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Normal)) { append("$title: ") }
-                    append(value)
-                },
-                style = MaterialTheme.typography.titleSmall,
-            )
-        }
     }
 }
 
