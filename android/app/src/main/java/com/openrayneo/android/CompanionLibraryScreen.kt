@@ -125,11 +125,12 @@ internal class TeleprompterDraft {
         private set
     var title by mutableStateOf("")
     var text by mutableStateOf("")
+    var playback by mutableStateOf(TeleprompterPlaybackPreferences())
     private var newId: String? = null
 
     fun documentId(): String = selected ?: newId ?: java.util.UUID.randomUUID().toString().also { newId = it }
-    fun reset(id: String? = null, name: String = "", body: String = "") {
-        selected = id; newId = null; title = name; text = body
+    fun reset(id: String? = null, name: String = "", body: String = "", preferences: TeleprompterPlaybackPreferences = TeleprompterPlaybackPreferences()) {
+        selected = id; newId = null; title = name; text = body; playback = preferences
     }
     fun saved(id: String) { selected = id; newId = null }
     fun currentId(): String? = selected ?: newId
@@ -147,10 +148,11 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         state.documents.firstOrNull { it.optString("did") == id }?.optString("title")?.takeIf { it.isNotBlank() }
     }
     val dirty = if (saved == null) title.isNotBlank() || text.isNotBlank()
-        else title.trim() != saved.optString("title") || text != saved.optString("text")
+        else title.trim() != saved.optString("title") || text != saved.optString("text") ||
+            draft.playback != TeleprompterLibrary.playbackPreferences(saved)
     var replacement by remember { mutableStateOf<Triple<String?, String, String>?>(null) }
-    var speed by rememberSaveable { mutableIntStateOf(2) }
-    var smartFollow by rememberSaveable { mutableStateOf(false) }
+    val speed = draft.playback.speed
+    val smartFollow = draft.playback.smartFollow
     var search by rememberSaveable { mutableStateOf("") }
     val linked = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val query = search.trim()
@@ -160,7 +162,7 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
     var fullPreview by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
     fun openDocument(id: String?, name: String, body: String) {
-        draft.reset(id, name, body)
+        draft.reset(id, name, body, TeleprompterLibrary.playbackPreferences(state.documents.firstOrNull { it.optString("did") == id }))
         fullPreview = false
         workspace = if (id == null) "edit" else "play"
     }
@@ -256,7 +258,7 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         Note(if (dirty) "저장하지 않은 편집 내용 · 앱 종료 전 저장하세요." else if (saved != null) "저장된 원고와 일치합니다." else "원고는 휴대폰에 저장됩니다.")
         OutlinedTextField(title, { draft.title = it }, Modifier.fillMaxWidth(), label = { Text("원고 제목") }, singleLine = true)
         OutlinedTextField(text, { draft.text = it }, Modifier.fillMaxWidth(), label = { Text("본문") }, minLines = 6, maxLines = 16)
-        ToolButton(onClick = { model.attempt { draft.saved(model.service().teleprompter.save(title.trim(), text, draft.documentId())); model.notice = "원고가 휴대폰에 저장됨" } },
+        ToolButton(onClick = { model.attempt { draft.saved(model.service().teleprompter.save(title.trim(), text, draft.documentId(), draft.playback)); model.notice = "원고가 휴대폰에 저장됨" } },
             enabled = scriptReady && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("원고 저장") }
         ToolOutlinedButton(onClick = { workspace = "play" }, enabled = scriptReady, modifier = Modifier.fillMaxWidth()) { Text("재생 방식 선택") }
         }
@@ -284,9 +286,9 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         }
         SectionLabel("재생 방식")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!smartFollow, { smartFollow = false }, enabled = !state.busy && state.active == null,
+            FilterChip(!smartFollow, { draft.playback = draft.playback.copy(smartFollow = false) }, enabled = !state.busy && state.active == null,
                 label = { Text("고정 속도") }, modifier = Modifier.heightIn(min = 48.dp))
-            FilterChip(smartFollow, { smartFollow = true }, enabled = !state.busy && state.active == null,
+            FilterChip(smartFollow, { draft.playback = draft.playback.copy(smartFollow = true) }, enabled = !state.busy && state.active == null,
                 label = { Text("음성 따라 읽기 · 실험") }, modifier = Modifier.heightIn(min = 48.dp))
         }
         if (smartFollow) {
@@ -294,12 +296,19 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             UiDetails("음성 따라 읽기 상세", "설치된 기기 내장 ASR을 선택해야 합니다. 원고와 음성은 외부 AI로 보내지 않으며 음성 기록을 저장하지 않습니다. 다른 화면과 녹음 기능을 먼저 종료하세요. 읽은 내용에 맞춰 원고 위치를 전송합니다. 실패 또는 오디오 중단 시 멈추며 일시정지 후 재개할 수 있습니다. 한국어 전사 정확도와 안경 줄바꿈은 실기기 확인이 필요합니다.")
         } else {
             Text("스크롤 속도 $speed / 10", style = MaterialTheme.typography.titleSmall)
-            Slider(speed.toFloat(), { speed = it.toInt() }, valueRange = 1f..10f, steps = 8)
+            Slider(speed.toFloat(), { draft.playback = draft.playback.copy(speed = it.toInt()) }, valueRange = 1f..10f, steps = 8, enabled = !state.busy && state.active == null)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Note("느리게")
                 Note("빠르게")
             }
         }
+        ToolOutlinedButton(onClick = {
+            model.attempt {
+                draft.saved(model.service().teleprompter.save(title.trim(), text, draft.documentId(), draft.playback))
+                model.notice = "원고와 재생 설정을 휴대폰에 저장했습니다"
+            }
+        }, enabled = scriptReady && dirty && model.state.available && !state.busy && state.active == null,
+            modifier = Modifier.fillMaxWidth()) { Text("원고·재생 설정 저장") }
         if (state.active != null) Note("새 재생 요청은 현재 재생을 종료하고 선택한 원고를 전송합니다.")
         Note("전송 시 현재 표시와 음성 수신을 중지한 뒤 안경으로 전송합니다. 원고는 공식 클라우드를 사용하지 않습니다.")
         ToolButton(onClick = { model.attempt { model.service().startTeleprompter(title.trim(), text, speed, draft.documentId(), smartFollow) { result ->
