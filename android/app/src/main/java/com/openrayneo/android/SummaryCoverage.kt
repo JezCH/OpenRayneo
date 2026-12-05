@@ -47,6 +47,20 @@ internal object SummaryCoverage {
         record.segments.none { record.timeOf(it) >= through }
 
     /**
+     * Whether any speech is still past the recorded boundary, answered without ordering the speech.
+     *
+     * [tail] orders the whole record to build the list a pass reads; the maintenance tick asks only
+     * whether there is anything left to read, and asked it for every finished record every fifteen
+     * seconds. On three months of recordings that was a full sort of the archive per tick, on the
+     * thread a capture start waits behind, so the question has its own answer that allocates nothing.
+     * A boundary of zero is the first pass, which reads the whole record.
+     */
+    fun owes(record: ConversationRecord): Boolean {
+        val from = record.summaryCoveredThrough
+        return if (from <= 0L) record.segments.isNotEmpty() else record.segments.any { record.timeOf(it) >= from }
+    }
+
+    /**
      * Exactly what a model answer was written from: the utterance identity and the words and speaker
      * it showed. A commit is dropped when this no longer matches the record.
      */
