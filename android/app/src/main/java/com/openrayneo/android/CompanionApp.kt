@@ -153,7 +153,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                     else Text("검증 앱에서만 사용할 수 있습니다.")
                 "local-clock" -> LocalClockScreen(model)
                 "about-you" -> PersonalizationScreen()
-                "diagnostics" -> DiagnosticsScreen(model, actions)
+                "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
                 "voice-settings", "voice-asr" -> VoiceSettingsScreen(model, actions, initialCategory = if (route == "voice-asr") 0 else 1) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model)

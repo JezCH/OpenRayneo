@@ -297,7 +297,7 @@ internal fun SettingsScreen(
             SettingsRow("홈 화면 및 콘텐츠", "위젯, 할 일, 일정 및 날씨", Icons.Outlined.Dashboard) { open("content") }
             SettingsRow("프롬프터 원고함", "", Icons.Outlined.Description) { open("teleprompter") }
 
-            SettingsRow("기기 및 진단", "연결 로그, 테스트 알림 및 오디오 복구", Icons.Outlined.Tune) { open("diagnostics") }
+            SettingsRow("기기 및 진단", "통합 복사, 연결 문제 해결 및 복구", Icons.Outlined.Tune) { open("diagnostics") }
         }
         SectionLabel("휴대폰 권한")
         SettingsGroup {
@@ -504,8 +504,7 @@ internal fun ConfigurationScreen(model: AppModel, mobile: Boolean, importConfig:
 }
 
 @Composable
-internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
-    val context = LocalContext.current
+internal fun DiagnosticsScreen(model: AppModel, actions: UiActions, phoneInput: String? = null) {
     val s = model.state
     var bleOnly by rememberSaveable { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
@@ -521,6 +520,9 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         OpticalPanel {
+            Text("문제 진단", style = MaterialTheme.typography.titleMedium)
+            UnifiedDiagnosticCopyButton(model, phoneInput)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("현재 연결 상태", style = MaterialTheme.typography.titleMedium)
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.titleMedium)
             Note(if (s.available) "통신: " + s.glasses.link.detail else "서비스 상태 미확인")
@@ -561,7 +563,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
             OfficialAppConnectionControls()
         }
         ToolOutlinedButton(onClick = { showExport = !showExport }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (showExport) "진단 보고서 접기" else "진단 보고서 만들기 · 복사/저장")
+            Text(if (showExport) "고급 내보내기 접기" else "고급 내보내기 및 진단 이력 관리")
         }
         // Keep export drafts, launcher and confirmation composed across disclosure.
         DiagnosticExportPanel(model, visible = showExport)
@@ -636,12 +638,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                     }) { Text(label) }
                 }
             }
-            if (showTrials || activeTrial != null) TextButton(onClick = {
-                context.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("연결 진단", if (s.available)
-                        model.service().linkDiagnosticReport() else model.diagnosticReport(false, false)))
-                model.notice = "연결 진단 복사됨"
-            }) { Text("A/B/C/D 연결 진단 전체 복사") }
+            Note("비교 시험 결과는 상단 통합 복사에 자동 포함됩니다.")
         }
         ContentCard {
             Text("통신 세부 정보", style = MaterialTheme.typography.titleMedium)
@@ -680,30 +677,34 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions) {
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            SectionLabel("연결 로그")
-            TextButton(
-                onClick = {
-                    context
-                        .getSystemService(ClipboardManager::class.java)
-                        .setPrimaryClip(
-                            ClipData.newPlainText("OpenRayneo", s.logs.joinToString("\n"))
-                        )
-                    model.notice = "로그가 복사됨"
-                }
-            ) {
-                Text("로그 복사")
-            }
-        }
+        SectionLabel("연결 로그 · 고급 확인")
         TextButton(onClick = { showLogs = !showLogs }) {
             Text(if (showLogs) "연결 로그 접기" else "연결 로그 보기 · ${s.logs.size}개")
         }
         if (showLogs) OpticalPanel { Note(s.logs.joinToString("\n").ifBlank { "연결 로그 없음" }) }
     }
+}
+
+@Composable
+internal fun UnifiedDiagnosticCopyButton(model: AppModel, phoneInput: String? = null) {
+    val context = LocalContext.current
+    ToolButton(onClick = {
+        model.attempt {
+            val report = unifiedDiagnosticReport(model, phoneInput)
+            check(report.toByteArray(Charsets.UTF_8).size <= 180_000) { "통합 보고서 크기 제한 초과" }
+            val clip = ClipData.newPlainText("OpenRayneo unified status", report)
+            clip.description.extras = android.os.PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+            model.notice = "통합 상태 복사 완료 · ChatGPT에 붙여넣으세요"
+        }
+    }, modifier = Modifier.fillMaxWidth()) {
+        Icon(Icons.Outlined.ContentCopy, contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Text("통합 복사")
+    }
+    Note("현재 상태·최근 진단·연결 비교 결과를 한 번에 복사합니다. 대화 원문과 민감한 로그는 제외합니다.")
 }
 
 // User explicitly previews the exact export. No automatic transfer, storage
@@ -727,8 +728,8 @@ private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
         }
     }
     if (visible) ContentCard {
-        Text("전체 기능 진단 내보내기", style = MaterialTheme.typography.titleMedium)
-        Note("문제를 재현한 뒤 보고서를 만들면 연결·순정 내비·라이프로그·실시간 자막·실시간 답변의 단계와 최근 최대 400개 진단 이력이 포함됩니다. 기본 보고서는 음성 원문, 위치, 인증 정보 없이 생성됩니다.")
+        Text("고급 진단 파일 내보내기", style = MaterialTheme.typography.titleMedium)
+        Note("일반 문제 전달에는 상단 통합 복사만 사용하세요. 추가 원문이나 전체 이력이 필요한 경우에만 파일을 저장합니다.")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(includeDetails, { includeDetails = it })
             Text("현재 오류 메시지와 기존 앱 로그 포함")
@@ -737,7 +738,7 @@ private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
             Checkbox(includeAi, { includeAi = it })
             Text("기존 AI 지시·답변 원문 포함")
         }
-        Note("선택 항목에는 개인 정보가 있을 수 있으므로 미리보기를 확인한 뒤 직접 저장하거나 복사하세요. 기존 로그의 오류 내용에 민감 정보가 남아 있을 수 있습니다. 기록하지 않도록 설정한 질문과 원본 녹음은 새로 저장하지 않습니다.")
+        Note("선택 항목에는 개인 정보가 있을 수 있으므로 미리보기를 확인한 뒤 직접 저장하세요. 기존 로그의 오류 내용에 민감 정보가 남아 있을 수 있습니다. 기록하지 않도록 설정한 질문과 원본 녹음은 새로 저장하지 않습니다.")
         ToolButton(onClick = {
             model.attempt { preview = model.diagnosticReport(includeDetails, includeAi) }
         }) { Text("진단 보고서 미리보기") }
@@ -761,17 +762,7 @@ private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
                 pendingFile = report
                 launcher.launch("OpenRayneo-diagnostics-${System.currentTimeMillis()}.txt")
             }) { Text("파일 저장") } },
-            dismissButton = {
-                Row {
-                    val clipboardSafe = remember(report) { report.toByteArray(Charsets.UTF_8).size <= 180_000 }
-                    TextButton(enabled = clipboardSafe, onClick = {
-                        model.attempt {
-                            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("OpenRayneo diagnostics", report))
-                            model.notice = "진단 보고서 복사됨"; preview = null
-                        }
-                    }) { Text(if (clipboardSafe) "복사" else "파일 저장 필요") }
-                    TextButton(onClick = { preview = null }) { Text("닫기") }
-                }
-            })
+            dismissButton = { TextButton(onClick = { preview = null }) { Text("닫기") } }
+        )
     }
 }
