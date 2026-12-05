@@ -164,6 +164,7 @@ internal object AutomaticMemoryPolicy {
     fun search(question: String, options: Options, now: Long, records: Sequence<MemoryReferencePolicy.Source>): MemoryReferencePolicy.Result {
         val from = (now - options.days * 86_400_000L).coerceAtLeast(0)
         val scope = MemoryTimeScope.resolve(question, now)
+        if (scope == null && MemoryTimeScope.hasLeadingDate(question)) return MemoryReferencePolicy.Result(emptyList(), false)
         return related(scope?.query ?: question, options.limit, records.filter {
             it.start >= from && it.end <= now && it.end > it.start &&
                 it.stable && !it.mixed && !it.incomplete && (scope == null || scope.contains(it.start, it.end))
