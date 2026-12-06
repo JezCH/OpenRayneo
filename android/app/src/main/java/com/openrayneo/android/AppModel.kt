@@ -1022,7 +1022,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 updated.optString("wakeFollowSeconds", "12").toIntOrNull() ?: 0)
             check(!state.wakeActive && !state.wakePending) { "호출을 중지한 후 설정을 변경하세요" }
         }
-        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", "nativeDualCaptions").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
+        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", "nativeDualCaptions", DialogueHintPolicy.KEY).forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
         values[SpeechEnginePolicy.NATIVE_ENGINE_KEY]?.let {
             require(it.isBlank() || SpeechEnginePolicy.nativeOverride(it) != null) { "안경 AI 호출용 한국어 모델을 선택하세요" }
         }
@@ -1076,7 +1076,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
         if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
-        if (old.optString("fastRealtimeHints") != updated.optString("fastRealtimeHints")) bridge?.cancelRealtimeStream()
+        if (listOf("fastRealtimeHints", DialogueHintPolicy.KEY, "answerMaxChars", "answerLanguage").any {
+                old.optString(it) != updated.optString(it)
+            }) bridge?.cancelRealtimeStream()
         if (listOf("audioRetention", "asrEngine").any { old.optString(it) != updated.optString(it) }) bridge?.cancelAlwaysOnRecovery()
         if (mobileChanged) phoneHistory = emptyList()
         if (computerChanged) {
@@ -1114,7 +1116,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     companion object {
         val configurationKeys = listOf("modelUrl", "modelName", "modelKey", "mobileAgentBackend", "localAgentPort", "codexUrl", "codexCwd", "codexToken",
-            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel",
+            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", DialogueHintPolicy.KEY, "audioChannel",
             "speakerThreshold", "voiceRoutingPrompt", "memoryPrompt", "memoryAutoSummary", "answerClearSeconds", "answerMaxChars", "saveMeetingAudio", "audioRetention", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     }
 

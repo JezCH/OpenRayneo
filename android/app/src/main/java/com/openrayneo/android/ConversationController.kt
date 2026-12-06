@@ -17,7 +17,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 internal data class VoiceRequest(val text: String, val context: String, val source: ConversationSource,
     val wakeId: String? = null, val forceDsh: Boolean = true, val recordId: String? = null, val sourceRevision: Int = 1, val backfill: Boolean = false,
-    val hintContext: JSONObject? = null, val lastSpeechAt: Long = 0L, val segmentIds: List<String> = emptyList()) {
+    val hintContext: JSONObject? = null, val lastSpeechAt: Long = 0L, val segmentIds: List<String> = emptyList(),
+    val dialogueHintEligible: Boolean = false) {
     // Main-thread request disposition, read by the worker after the posted callback returns.
     var retainInAgentContext = true
 }
@@ -608,9 +609,18 @@ internal class ConversationController(private val context: Context, private val 
         val payload = modePolicy.input(source, input, repository.people, previous, previousReply).put("recordId", record?.id).put("recordRevision", record?.revision)
         val questionText = if (source == ConversationSource.NATIVE) NativeSpeechEndpoint.questionText(input, record?.id)
             else input.joinToString(" ") { it.text }
+        val dialogueEligible = source == ConversationSource.REALTIME &&
+            DialogueHintPolicy.eligible(record?.channelPolicy == SpeakerChannelPolicy.DUAL_SELF,
+                input.sortedWith(compareBy({ it.endMS }, { it.beginMS }, { it.sourceChannel })).map { segment ->
+                    DialogueHintPolicy.Segment(segment.sourceChannel, segment.mixed,
+                        segment.identityBasis == "channel1_default_self" ||
+                            repository.people.any { it.id == segment.personId && it.self },
+                        segment.processingMode == "live")
+                })
         val voice = VoiceRequest(questionText, modePolicy.agentPrompt + "\n" + payload, source, input.lastOrNull()?.roundId,
             true, record?.id, record?.revision ?: 1, input.any { it.processingMode == "backfill" },
-            payload, input.maxOf { it.timelineEndAt.takeIf { time -> time > 0L } ?: it.receivedAt }, input.map { it.id })
+            payload, input.maxOf { it.timelineEndAt.takeIf { time -> time > 0L } ?: it.receivedAt }, input.map { it.id },
+            dialogueHintEligible = dialogueEligible)
         dispatching = true; val ids = input.map { it.id }.toSet(); pendingAgent.removeAll { it.id in ids }
         main.post {
             val accepted = if (!disposed && token == generation && contextGeneration == agentContextGeneration) request(voice) else null

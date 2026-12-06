@@ -8,7 +8,7 @@ internal object FeatureDefaults {
         "ttsOutput" to "headphones", "asrKeepLoaded" to "true", "nativeDualCaptions" to "false",
         "memorySuggestOnSend" to "true", "memorySuggestionDays" to "30",
         "memorySuggestionLimit" to "3", "memoryAutoSummary" to "false",
-        "audioRetention" to "transcript_only"
+        "audioRetention" to "transcript_only", DialogueHintPolicy.KEY to "false"
     )
     /** Requires explicit confirmation. Existing explicit boolean values, even false, win. Legacy blank booleans are unset. */
     val recommended = mapOf(

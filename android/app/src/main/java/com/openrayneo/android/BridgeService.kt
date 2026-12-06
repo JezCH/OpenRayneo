@@ -4292,11 +4292,18 @@ internal class BridgeService : Service() {
         val limit = if (maxChars > 0) "\n[안경 표시] 답변은 ${maxChars}자 이내. 더 필요하면 요약하고, 자세히 요청받을 때만 이어서 말한다." else ""
         // All passive realtime hints are transient and tool-free. Fast mode only changes preview delivery.
         if (request.source == ConversationSource.REALTIME && !request.backfill) {
-            val stream = cfg.optBoolean("fastRealtimeHints")
+            val dialogue = cfg.optBoolean(DialogueHintPolicy.KEY)
+            val stream = !dialogue && cfg.optBoolean("fastRealtimeHints")
             val payload = request.hintContext
+            if (dialogue && !request.dialogueHintEligible) {
+                // Keep committed wearer speech as existing context, but never
+                // start a new inference for it or for mixed/mono/backfill audio.
+                return true
+            }
             val lifetime = ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt)
             if (payload == null || lifetime == 0L || request.recordId.isNullOrBlank()) return true
             input.put("realtimeHint", true).put("streamHint", stream).put("voiceContext", payload)
+                .put(DialogueHintPolicy.KEY, dialogue).put("dialogueBudget", DialogueHintPolicy.budget(maxChars))
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
             if (!isRealtimeStreamCurrent(input, requireCurrentRequest = false) ||
                 !passiveInputGate.accept("REALTIME", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime())) {
@@ -4309,7 +4316,9 @@ internal class BridgeService : Service() {
             input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
             if (!isRealtimeStreamCurrent(input)) { request.retainInAgentContext = false; return true }
             diagnosticEvent("hint-action", "realtime request submitted")
-            realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(conversations.modePolicy.proactiveHintPrompt + limit, settings.read().optString("answerLanguage")),
+            val instruction = if (dialogue) DialogueHintPolicy.prompt(input.getInt("dialogueBudget"))
+                else conversations.modePolicy.proactiveHintPrompt + limit
+            realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(instruction, cfg.optString("answerLanguage")),
                 kind = "hint", input = input, hintLifetimeMs = lifetime, preview = if (stream) ({ text: String ->
                     if (isRealtimeStreamCurrent(input)) {
                         realtimePreviewRequest = input.optLong("realtimeRequest")
@@ -4558,7 +4567,8 @@ internal class BridgeService : Service() {
             (!requireCurrentRequest || (input.optLong("realtimeRequest") == latestRealtimeRequest &&
                 input.optLong("displayRevision", -1) == state.revision)) &&
             ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline")) > 0L &&
-            input.optBoolean("streamHint") == settings.read().optBoolean("fastRealtimeHints")
+            input.optBoolean(DialogueHintPolicy.KEY) == settings.read().optBoolean(DialogueHintPolicy.KEY) &&
+            input.optBoolean("streamHint") == (!input.optBoolean(DialogueHintPolicy.KEY) && settings.read().optBoolean("fastRealtimeHints"))
     }
     fun cancelRealtimeStream() {
         val id = realtimeStreamId
@@ -4583,13 +4593,15 @@ internal class BridgeService : Service() {
         }
         realtimeStreamId = null
         val answer = result.getOrNull()?.trim().orEmpty()
-        val displayText = HintStreamPolicy.preview(answer.take(HintStreamPolicy.MAX_CHARS).trimEnd())
+        val dialogue = input.optBoolean(DialogueHintPolicy.KEY)
+        val displayText = if (dialogue) DialogueHintPolicy.card(answer, input.optInt("dialogueBudget"))
+            else HintStreamPolicy.preview(answer.take(HintStreamPolicy.MAX_CHARS).trimEnd())
         diagnosticEvent("hint-result", "displayEligible=${displayText != null} pass=${answer == "[PASS]"}")
         if (displayText != null) {
             conversations.repository.applyDerived(RecordDerived(id = input.getString("derivedId"), recordId = input.getString("recordId"),
-                sourceRevision = input.optInt("sourceRevision", 1), kind = "analysis", text = answer, agent = "phone-local-agent"))
+                sourceRevision = input.optInt("sourceRevision", 1), kind = "analysis", text = if (dialogue) displayText else answer, agent = "phone-local-agent"))
             conversations.refreshRecords()
-            dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", displayText)))
+            dispatch(GlassesEvent.StandbyText(TranslationView(if (dialogue) "대화 대응 · 제안" else "AI 힌트", displayText)))
         } else if (realtimePreviewRequest == sequence) {
             dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", if (result.isFailure) "응답 미완료" else "듣는 중")))
         }

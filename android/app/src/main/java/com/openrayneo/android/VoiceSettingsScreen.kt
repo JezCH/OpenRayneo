@@ -28,7 +28,7 @@ import org.json.JSONObject
 @Composable
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", DialogueHintPolicy.KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     var error by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableIntStateOf(initialCategory) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
@@ -254,11 +254,18 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Text("음성 깨우기에서 종일 기록 시작 허용")
         }
         Note("예: 안경 종일 기록 시작해줘 / 안경 종일 기록 중지해줘. 시작은 이 허용을 저장한 후 음성 대화를 90초 안에 정상 종료해야 적용됩니다. 기존 기록 마무리 후에 시작하며, 음성 명령은 착용자 인증을 보장하지 않습니다. 주변 참여자의 동의 및 장소 보안 규칙을 확인하세요. 중지 명령은 깨우기 때문에 잠시 멈춘 종일 기록의 재개를 취소합니다. 이 명령으로 시작한 기록은 재연결 자동 복구나 재부팅 후 자동 시작을 허용하지 않습니다.")
+        SectionLabel("실시간 힌트 방식")
+        val dialogueHints = drafts[DialogueHintPolicy.KEY] == "true"
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            OpticalRadioRow(selected = !dialogueHints, onClick = { drafts[DialogueHintPolicy.KEY] = "false" }, label = "일반 AI 힌트")
+            OpticalRadioRow(selected = dialogueHints, onClick = { drafts[DialogueHintPolicy.KEY] = "true" }, label = "대화 대응 · 확인점과 두 가지 답변 제안")
+        }
+        if (dialogueHints) Note("실시간 듣기의 바깥 마이크 발화만 기존 선택 AI로 분석합니다. 상대방의 의도는 확정하지 않으며 자동 발언·실행은 없습니다. 완성된 제안만 표시합니다. 종일 기록·일반 질문은 그대로입니다.")
         val fastRealtimeHints = drafts["fastRealtimeHints"] == "true"
-        OpticalCheckRow(checked = fastRealtimeHints, onCheckedChange = { drafts["fastRealtimeHints"] = it.toString() }) {
+        OpticalCheckRow(checked = fastRealtimeHints && !dialogueHints, enabled = !dialogueHints, onCheckedChange = { drafts["fastRealtimeHints"] = it.toString() }) {
             Text("실시간 힌트 화면: 빠른 스트리밍 (도구 없는 답변)")
         }
-        Note(if (fastRealtimeHints) "작성 중에도 표시" else "완성된 답변만 표시")
+        Note(if (fastRealtimeHints && !dialogueHints) "작성 중에도 표시" else "완성된 답변만 표시")
         UiDetails("실시간 힌트 상세", "실시간 힌트는 켜짐/꺼짐 모두 도구 없는 질문 경로입니다. 선택하면 작성 중에도 갱신하고, 끄면 최종 힌트만 표시합니다. 새 발화·화면 전환·만료 시 이전 요청을 중단합니다. 기억 조회·실시간 검색·업무 실행은 일반 Agent 화면 또는 직접 깨우기를 사용하세요. 이전 플러그인은 최종 답변만 표시할 수 있습니다.")
         }
         if (category == 3) {
