@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeSpeechEndpointTest {
+    @Test fun streamingBlankEndpointWaitsWhileSpeechIsActive() {
+        assertFalse(NativeSpeechEndpoint.streamBoundary(true, true, 3L * 16_000))
+        assertTrue(NativeSpeechEndpoint.streamBoundary(true, false, 3L * 16_000))
+        assertFalse(NativeSpeechEndpoint.streamBoundary(false, false, 3L * 16_000))
+    }
+    @Test fun streamingSpeechGuardPreservesModelLengthLimit() {
+        assertFalse(NativeSpeechEndpoint.streamBoundary(true, true, 15L * 16_000 - 1))
+        assertTrue(NativeSpeechEndpoint.streamBoundary(true, true, 15L * 16_000))
+        assertFalse(NativeSpeechEndpoint.streamBoundary(false, true, 15L * 16_000))
+    }
     @Test fun forcedSentenceFinalDuringSpeechDoesNotDispatch() {
         val d = NativeSpeechEndpoint.decide(14000,1000,13000,false,0,true,2000,15000)
         assertEquals(61000L,d.readyAt); assertFalse(d.expired)
