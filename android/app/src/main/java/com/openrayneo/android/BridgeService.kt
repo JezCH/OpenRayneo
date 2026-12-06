@@ -2302,6 +2302,9 @@ internal class BridgeService : Service() {
                 // the current inference/preview until an eligible new request replaces it.
                 if (!handled && !ambientWakeBusy() && source == ConversationSource.REALTIME && conversationOwnsDisplay &&
                     realtimeStreamId == null && realtimePreviewRequest == 0L) {
+                    // The new transcript owns this content; an old suggestion's
+                    // expiration must not clear it later.
+                    realtimeCoachRevision = -1L
                     dispatch(GlassesEvent.StandbyText(TranslationView(LiveTranslator.clip(segment.text, 80), "듣는 중 · 답이 필요하면 여기에 표시됩니다")))
                 }
             }, ::onConversationStopped)
@@ -4299,6 +4302,18 @@ internal class BridgeService : Service() {
             val payload = request.hintContext
             val lifetime = ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt)
             if (payload == null || lifetime == 0L || request.recordId.isNullOrBlank()) return true
+            if (coach) {
+                val rows = payload.optJSONArray("segments")
+                val latest = rows?.optJSONObject(rows.length() - 1)
+                val eligible = coachLimit >= 16 && rows != null && rows.length() > 0 && latest != null &&
+                    !latest.optBoolean("is_self") && latest.optString("speaker") != "본인(채널1 기본값)" &&
+                    (0 until rows.length()).all { rows.optJSONObject(it)?.optBoolean("mixed") == false }
+                if (!eligible) {
+                    request.retainInAgentContext = false
+                    cancelRealtimeStream()
+                    return true
+                }
+            }
             input.put("realtimeHint", true).put("streamHint", stream).put("voiceContext", payload)
                 .put("replyCoach", coach).put("replyCoachLimit", coachLimit)
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
