@@ -43,6 +43,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     openMemory: (MemoryAttachmentTrace.Source) -> Unit, configure: (String) -> Unit) {
     var mobile by rememberSaveable { mutableStateOf(true) }
     var executeTask by remember(model.aiLegacy) { mutableStateOf(false) }
+    var directQuestionOnly by remember(model.aiLegacy) { mutableStateOf(false) }
     var memoryQuestion by remember { mutableStateOf(false) }
     var autoMemory by remember { mutableStateOf(false) }
     var continuityDialog by remember { mutableStateOf(false) }
@@ -81,7 +82,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // A legacy durable task remains a separate execution; only a model question
     // contends for the shared interactive slot. Preserve the draft in either case.
     val interactiveBlocked = interactive != null && (!model.aiLegacy || !executeTask)
-    val inputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running && !interactiveBlocked
+    val phoneQuestionOnly = mobile && (if (model.aiLegacy) !executeTask else directQuestionOnly)
+    val toolCaptureBlocked = !phoneQuestionOnly && s.assistantToolBlock.isNotBlank()
+    val inputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running && !interactiveBlocked && !toolCaptureBlocked
     val stopCurrent: () -> Unit = {
         model.attempt {
             val target = interactive?.takeIf { !running || !it.fromVoice }
@@ -304,15 +307,24 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 val modeControl: @Composable () -> Unit = {
-                    if (mobile && model.aiLegacy) Box {
+                    if (mobile) Box {
                         TextButton(onClick = { showModeMenu = true }, enabled = !running) {
-                            Text(if (executeTask) "업무 실행 ▾" else "일반 대화 ▾")
+                            Text(if (model.aiLegacy) {
+                                if (executeTask) "업무 실행 ▾" else "일반 대화 ▾"
+                            } else if (directQuestionOnly) "질문 전용 ▾" else "도구 사용 가능 ▾")
                         }
                         DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
-                            DropdownMenuItem(text = { Text("일반 대화 · 도구 사용 안 함") },
-                                onClick = { executeTask = false; showModeMenu = false }, enabled = !running)
-                            DropdownMenuItem(text = { Text("업무 실행 · 쓰기 작업 승인 필요") },
-                                onClick = { executeTask = true; showModeMenu = false }, enabled = !running)
+                            if (model.aiLegacy) {
+                                DropdownMenuItem(text = { Text("일반 대화 · 도구 사용 안 함") },
+                                    onClick = { executeTask = false; showModeMenu = false }, enabled = !running)
+                                DropdownMenuItem(text = { Text("업무 실행 · 쓰기 작업 승인 필요") },
+                                    onClick = { executeTask = true; showModeMenu = false }, enabled = !running)
+                            } else {
+                                DropdownMenuItem(text = { Text("도구 사용 가능 · 쓰기 작업 승인 필요") },
+                                    onClick = { directQuestionOnly = false; showModeMenu = false }, enabled = !running)
+                                DropdownMenuItem(text = { Text("질문 전용 · 앱 도구 사용 안 함") },
+                                    onClick = { directQuestionOnly = true; showModeMenu = false }, enabled = !running)
+                            }
                         }
                     }
                 }
@@ -322,13 +334,14 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         !mobile && !model.aiLegacy -> "PC 이력만 확인 가능 · 전송 불가"
                         !configured -> "초안 유지 · 전송 불가"
                         interactiveBlocked -> "EDITH가 다른 질문에 응답 중 · 초안 유지"
+                        toolCaptureBlocked -> s.assistantToolBlock + if (mobile) " · 또는 질문 전용 선택" else ""
                         mobile && !model.aiReady -> "AI 연결 확인 필요 · 초안 유지"
                         !mobile && !s.computerConnected -> "PC 재연결 필요 · 초안 유지"
                         else -> "전송 불가 · 초안 유지"
                     }, modifier = field, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    if (mobile && model.aiLegacy && !inputReady && !running && maxWidth >= 300.dp &&
+                    if (mobile && !inputReady && !running && maxWidth >= 300.dp &&
                         androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -379,7 +392,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         FilledIconButton(
                             onClick = {
                                 followLatest = true
-                                model.send(source, executeTask = mobile && executeTask)
+                                model.send(source, executeTask = mobile && executeTask, questionOnly = phoneQuestionOnly)
                                 // A rejected request leaves the original draft and execution choice intact.
                                 if (mobile && model.phoneDraft.isBlank()) executeTask = false
                             },
@@ -425,7 +438,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     OrdinaryContextButton()
                 }
                 if (!keyboardVisible || executeTask) Text(
-                    if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · 필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "기존 PC 작업 · 전송 불가",
+                    if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "기존 PC 작업 · 전송 불가",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (mobile && s.chatContinuityError.isNotBlank() && !keyboardVisible) Note(s.chatContinuityError)
             }

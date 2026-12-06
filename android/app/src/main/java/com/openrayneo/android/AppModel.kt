@@ -69,6 +69,7 @@ internal data class CompanionState(
     val phoneRunning: Boolean = false,
     val voiceAiPending: Boolean = false,
     val assistantQuestion: AssistantQuestionState? = null,
+    val assistantToolBlock: String = "",
     val phoneStatus: String = "모델을 설정하면 대화를 시작할 수 있습니다",
     val computerQuestion: String = "",
     val computerAnswer: String = "",
@@ -898,6 +899,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 phoneRunning = s.agent.running,
                 voiceAiPending = s.voiceAiPending,
                 assistantQuestion = s.assistantQuestion,
+                assistantToolBlock = s.assistantToolBlock,
                 phoneStatus = s.agent.status,
                 computerQuestion = s.codex.question,
                 computerAnswer = s.codex.answer,
@@ -1079,7 +1081,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             "speakerThreshold", "voiceRoutingPrompt", "memoryPrompt", "memoryAutoSummary", "answerClearSeconds", "answerMaxChars", "saveMeetingAudio", "audioRetention", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     }
 
-    fun send(source: AnswerSource, executeTask: Boolean = false) = attempt {
+    fun send(source: AnswerSource, executeTask: Boolean = false, questionOnly: Boolean = false) = attempt {
         val mobile = source == AnswerSource.MOBILE_AGENT
         val text = (if (mobile) phoneDraft else computerDraft).trim()
         require(text.isNotBlank()) { "먼저 질문을 입력하세요" }
@@ -1087,7 +1089,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             if (mobile) ChatRecord(state.phoneQuestion, state.phoneAnswer)
             else ChatRecord(state.computerQuestion, state.computerAnswer)
         val oldWasEphemeral = state.phoneEphemeral
-        service().submitAnswer(source, text, allowTools = !mobile || executeTask || !aiLegacy)
+        service().submitAnswer(source, text, allowTools = !mobile || (!questionOnly && (executeTask || !aiLegacy)))
         if (mobile) {
             if (old.question.isNotBlank() && !oldWasEphemeral) phoneHistory = (phoneHistory + old).takeLast(30)
             phoneDraft = ""
