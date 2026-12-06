@@ -5,17 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
@@ -180,7 +170,8 @@ internal fun AppUpdateScreen(model: AppModel) {
             Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodyMedium)
             Note("동일 서명 · 기록 및 설정 유지")
         }
-        if (job != null || AppUpdateInstall.stage != null || updates.downloading) {
+        if (job != null || AppUpdateInstall.stage != null || updates.downloading ||
+            AppUpdateInstall.confirmation != null || AppUpdateInstall.canCancel) {
             OpticalPanel {
                 Text("업데이트 진행 상태", style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.semantics { heading() })
@@ -191,35 +182,26 @@ internal fun AppUpdateScreen(model: AppModel) {
                     if (updates.downloadStatus.isNotBlank()) Text(updates.downloadStatus, style = MaterialTheme.typography.bodySmall)
                 } else if (AppUpdateInstall.stage != null) {
                     UpdateStage(AppUpdateInstall.view)
-                } else {
+                } else if (job != null) {
                     OpticalStateLine(status.ifBlank { "설치 준비 중" }, OpticalStatusTone.WAITING)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else {
+                    OpticalStateLine("설치 요청 상태 확인", OpticalStatusTone.WAITING)
                 }
                 Note("Android 설치 중에는 남은 시간을 확인할 수 없습니다.")
+                if (updates.downloading) ToolOutlinedButton(onClick = { pendingInstall = null; updates.cancelDownload() }, modifier = Modifier.fillMaxWidth()) { Text("다운로드 취소") }
+                if (job != null) ToolOutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.fillMaxWidth()) { Text("설치 준비 취소") }
+                AppUpdateInstall.confirmation?.let { confirm ->
+                    ToolButton(onClick = {
+                        if (idle()) runCatching { AppUpdateInstall.launchConfirmation(context, confirm) }
+                            .onFailure { status = "설치 확인 화면을 열 수 없습니다. 설치 요청을 취소하고 다시 시도하세요." }
+                    }, enabled = !busy && idle(), modifier = Modifier.fillMaxWidth()) { Text("Android 설치 확인") }
+                }
+                if (AppUpdateInstall.canCancel && !busy)
+                    ToolOutlinedButton(onClick = { AppUpdateInstall.cancel(app) }, modifier = Modifier.fillMaxWidth()) { Text("설치 요청 취소") }
             }
         }
         SectionLabel("업데이트 확인")
-        Note("검증 채널")
-        TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JezCH/OpenRayneo/actions/workflows/android-apk.yml"))) }.onFailure { status = "빌드 목록을 열 수 없습니다" } }) { Text("별도 검증 빌드 목록 열기") }
-        val automaticEnabled = !busy && AppUpdateInstall.sessionId == null
-        val autoInteraction = remember { MutableInteractionSource() }
-        val autoFocused by autoInteraction.collectIsFocusedAsState()
-        val autoPressed by autoInteraction.collectIsPressedAsState()
-        val colors = MaterialTheme.colorScheme
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
-            .background(if (automaticEnabled && autoPressed) colors.surfaceContainerHighest else colors.surfaceContainerLow)
-            .then(if (autoFocused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
-            .toggleable(value = updates.automatic, enabled = automaticEnabled, role = Role.Switch,
-                interactionSource = autoInteraction, indication = LocalIndication.current,
-                onValueChange = updates::changeAutomatic)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("자동 업데이트 확인", style = MaterialTheme.typography.titleSmall)
-                Note("앱 실행·복귀 시, 6시간 간격")
-            }
-            Switch(checked = updates.automatic, onCheckedChange = null, enabled = automaticEnabled)
-        }
         Note("최근 성공: " + updates.lastCheckedLabel())
         OpticalPanel {
             Text(updates.summary, style = MaterialTheme.typography.titleMedium)
@@ -292,17 +274,7 @@ internal fun AppUpdateScreen(model: AppModel) {
             Text(item.notes.ifBlank { "배포 변경사항 없음" })
             }
         }
-        if (updates.downloading) TextButton(onClick = { pendingInstall = null; updates.cancelDownload() }) { Text("다운로드 취소") }
-        if (job != null) TextButton(onClick = { job?.cancel() }) { Text("설치 준비 취소") }
-        if (updates.downloadStatus.isNotBlank()) Text(updates.downloadStatus)
-        AppUpdateInstall.confirmation?.let { confirm ->
-            ToolButton(onClick = {
-                if (idle()) runCatching { AppUpdateInstall.launchConfirmation(context, confirm) }
-                    .onFailure { status = "설치 확인 화면을 열 수 없습니다. 설치 요청을 취소하고 다시 시도하세요." }
-            }, enabled = !busy && idle(), modifier = Modifier.fillMaxWidth()) { Text("Android 설치 확인") }
-        }
-        if (AppUpdateInstall.canCancel && !busy)
-            TextButton(onClick = { AppUpdateInstall.cancel(app) }) { Text("설치 요청 취소") }
+        if (!updates.downloading && updates.downloadStatus.isNotBlank()) Text(updates.downloadStatus)
         if (!idle()) {
             val s = model.state
             val blockers = buildList {
@@ -332,6 +304,19 @@ internal fun AppUpdateScreen(model: AppModel) {
                 Note("진행 중인 다른 작업을 먼저 종료한 뒤 다시 시도하세요.")
             }
         }
+        SectionLabel("업데이트 설정")
+        val automaticEnabled = !busy && AppUpdateInstall.sessionId == null
+        Surface(modifier = Modifier.fillMaxWidth(), shape = OpticalControlShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface) {
+            OpticalSwitchRow(checked = updates.automatic, enabled = automaticEnabled,
+                onCheckedChange = updates::changeAutomatic) {
+                Text("자동 업데이트 확인", style = MaterialTheme.typography.titleSmall)
+                Note("앱 실행·복귀 시, 6시간 간격")
+            }
+        }
+        Note("검증 채널")
+        TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JezCH/OpenRayneo/actions/workflows/android-apk.yml"))) }.onFailure { status = "빌드 목록을 열 수 없습니다" } }) { Text("별도 검증 빌드 목록 열기") }
         ToolOutlinedButton(onClick = { technicalDetails = !technicalDetails }, modifier = Modifier.fillMaxWidth()) {
             Text(if (technicalDetails) "설치 인증서 접기" else "설치 인증서 SHA-256 보기")
         }
@@ -341,7 +326,7 @@ internal fun AppUpdateScreen(model: AppModel) {
                 Text("설치 인증서 SHA-256: " + signer, style = MaterialTheme.typography.bodySmall)
             }
         }
-        Text("검증된 배포는 Android의 자체 업데이트로 설치되어 추가 확인 창이 뜨지 않습니다. 플랫폼·Galaxy 보안 정책이 승인을 요구하면 확인 버튼이 나타나고, 설치가 막히면 기존 앱이 그대로 유지됩니다.",
+        Text("검증된 배포는 동일 서명 업데이트로 설치합니다. Android·Galaxy 보안 정책에 따라 설치 승인이 필요할 수 있습니다. 설치가 막히면 기존 앱이 그대로 유지됩니다.",
             style = MaterialTheme.typography.bodySmall)
     }
 }
