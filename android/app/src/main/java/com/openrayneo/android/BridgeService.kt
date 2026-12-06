@@ -4295,16 +4295,19 @@ internal class BridgeService : Service() {
             val dialogue = cfg.optBoolean(DialogueHintPolicy.KEY)
             val stream = !dialogue && cfg.optBoolean("fastRealtimeHints")
             val payload = request.hintContext
-            if (dialogue && !request.dialogueHintEligible) {
-                // Keep committed wearer speech as existing context, but never
-                // start a new inference for it or for mixed/mono/backfill audio.
-                return true
-            }
             val lifetime = ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt)
             if (payload == null || lifetime == 0L || request.recordId.isNullOrBlank()) return true
             input.put("realtimeHint", true).put("streamHint", stream).put("voiceContext", payload)
                 .put(DialogueHintPolicy.KEY, dialogue).put("dialogueBudget", DialogueHintPolicy.budget(maxChars))
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
+            if (dialogue && !request.dialogueHintEligible) {
+                // A new committed wearer reply invalidates the old advice, even
+                // though it must not launch another inference. Never carry mixed
+                // or mono input forward as advice context.
+                if (isRealtimeStreamCurrent(input, requireCurrentRequest = false)) cancelRealtimeStream()
+                request.retainInAgentContext = request.dialogueContextEligible
+                return true
+            }
             if (!isRealtimeStreamCurrent(input, requireCurrentRequest = false) ||
                 !passiveInputGate.accept("REALTIME", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime())) {
                 request.retainInAgentContext = false; return true
@@ -4574,10 +4577,11 @@ internal class BridgeService : Service() {
         val id = realtimeStreamId
         val preview = realtimePreviewRequest != 0L
         val ownsPreview = preview && realtimePreviewRevision == state.revision
+        val ownsDialogue = state.standby.source == "대화 대응 · 제안"
         realtimeStreamId = null; realtimePreviewRequest = 0L; realtimePreviewRevision = -1L
         if (id != null || preview) latestRealtimeRequest = ++nextAnswer
         if (id != null) agent.harness.cancelRequest(id)
-        if (ownsPreview && !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+        if ((ownsPreview || ownsDialogue) && !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
             state.intent == DisplayIntent.PromptStandby && state.ownership == DisplayOwnership.APP && conversationOwnsDisplay)
             dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", "듣는 중")))
     }
@@ -4602,6 +4606,18 @@ internal class BridgeService : Service() {
                 sourceRevision = input.optInt("sourceRevision", 1), kind = "analysis", text = if (dialogue) displayText else answer, agent = "phone-local-agent"))
             conversations.refreshRecords()
             dispatch(GlassesEvent.StandbyText(TranslationView(if (dialogue) "대화 대응 · 제안" else "AI 힌트", displayText)))
+            if (dialogue) {
+                val revision = state.revision
+                val session = state.session?.id
+                val view = state.standby
+                main.postDelayed({
+                    if (!destroyed && latestRealtimeRequest == sequence && state.revision == revision &&
+                        state.session?.id == session && state.standby == view &&
+                        state.intent == DisplayIntent.PromptStandby && state.ownership == DisplayOwnership.APP &&
+                        state.link.phase == LinkPhase.FULL && !state.disconnecting && conversationOwnsDisplay)
+                        dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", "듣는 중")))
+                }, minOf(15_000L, ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline"))).coerceAtLeast(1L))
+            }
         } else if (realtimePreviewRequest == sequence) {
             dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", if (result.isFailure) "응답 미완료" else "듣는 중")))
         }
