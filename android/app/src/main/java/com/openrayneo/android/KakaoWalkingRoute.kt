@@ -158,7 +158,7 @@ internal object KakaoWalkingRoute {
     /** The address API has no POI id. Local row IDs are scoped to the existing
      * expiring candidate session; the actual returned coordinate is retained.
      * Null means a verified empty response, not a parse or network failure. */
-    internal fun selectAddressDestination(raw: String, destination: String, start: NaverWalkingCourse.Point): Candidate? {
+    internal fun selectAddressDestination(raw: String, destination: String, start: NaverWalkingCourse.Point, requireChoice: Boolean = false): Candidate? {
         val root = JSONObject(raw)
         val docs = root.getJSONArray("documents")
         if (docs.length() > 10) fail("주소 검색 응답 범위 오류")
@@ -184,7 +184,7 @@ internal object KakaoWalkingRoute {
                     distance(start, target).roundToInt())
             }.getOrNull()
         }
-        if (complete && docs.length() == 1 && places.size == 1) {
+        if (!requireChoice && complete && docs.length() == 1 && places.size == 1) {
             val only = places.single()
             fun canonical(value: String) = value.filterNot(Char::isWhitespace)
             if (canonical(destination) in setOf(canonical(only.name), canonical(only.address))) return only
@@ -193,13 +193,13 @@ internal object KakaoWalkingRoute {
         fail("주소 좌표를 확인할 수 없습니다. 정확한 주소 또는 좌표를 입력하세요.")
     }
 
-    private fun resolve(key: String, destination: String, start: NaverWalkingCourse.Point): NaverWalkingCourse.Point {
+    private fun resolve(key: String, destination: String, start: NaverWalkingCourse.Point, requireChoice: Boolean): NaverWalkingCourse.Point {
         runCatching { OfflineWalkingRoute.coordinate(destination) }.getOrNull()?.let { return it }
         fun search(keyword: String): String = query(key, "v2/local/search/keyword.json", mapOf("query" to keyword,
             "x" to start.longitude.toString(), "y" to start.latitude.toString(), "size" to "15", "sort" to "distance"))
         if (Regex("""(?:로|길|동|리|가)\s+\d""").containsMatchIn(destination)) {
             val raw = query(key, "v2/local/search/address.json", mapOf("query" to destination, "size" to "10"))
-            selectAddressDestination(raw, destination, start)?.let { return it.point }
+            selectAddressDestination(raw, destination, start, requireChoice)?.let { return it.point }
             // Only a well-formed, complete zero-result address search permits
             // one keyword search of the SAME input. Even a singleton requires
             // explicit selection. No fallback on API errors or partial results.
@@ -211,7 +211,7 @@ internal object KakaoWalkingRoute {
         // Even a singleton broadened result needs explicit selection.
         val primary = if (proximity) fallbackKeyword(destination) ?: destination else destination
         return try {
-            selectKeywordDestination(search(primary), destination, requireChoice = primary != destination).point
+            selectKeywordDestination(search(primary), destination, requireChoice = requireChoice || primary != destination).point
         } catch (empty: NoKeywordResults) {
             val fallback = fallbackKeyword(primary)?.takeIf { it != primary } ?: throw empty
             if (Thread.currentThread().isInterrupted) throw empty
@@ -221,8 +221,8 @@ internal object KakaoWalkingRoute {
         }
     }
 
-    fun calculate(key: String, start: NaverWalkingCourse.Point, destination: String): OfflineWalkingRoute.Route {
-        return calculateTo(key, start, resolve(key, destination, start))
+    fun calculate(key: String, start: NaverWalkingCourse.Point, destination: String, requireChoice: Boolean = false): OfflineWalkingRoute.Route {
+        return calculateTo(key, start, resolve(key, destination, start, requireChoice))
     }
     fun calculateTo(key: String, start: NaverWalkingCourse.Point, end: NaverWalkingCourse.Point): OfflineWalkingRoute.Route {
         if (distance(start,end) !in 10.0..50_000.0) fail("도보 경로 요청 범위 10m~50km")
