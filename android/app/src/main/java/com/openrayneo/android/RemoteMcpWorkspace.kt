@@ -17,9 +17,13 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
                      val busy: Boolean = false, val status: String = "외부 MCP 미연결")
     var state by mutableStateOf(State()); private set
     private data class Grant(val id: String, val profile: AiModelSelection.Profile, val names: Set<String>)
-    private var grant: Grant? = null
+    @Volatile private var grant: Grant? = null
     private var offered: Pair<String, String>? = null // offer ID, grant ID; main-thread only.
     var aiTools by mutableStateOf(emptySet<String>()); private set
+    fun aiToolsFor(profile: AiModelSelection.Profile?): Set<String> {
+        val current = aiTools
+        return if (grant?.profile == profile) current else emptySet()
+    }
 
     fun setAiTool(name: String, enabled: Boolean, profile: AiModelSelection.Profile?) {
         check(!state.busy && owns(state.id) && state.tools.any { it.name == name }) { "현재 MCP 도구를 확인하세요." }

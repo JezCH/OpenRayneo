@@ -56,7 +56,7 @@ internal class DirectModelInference(
             val result = runCatching {
                 check(!work.cancelled && valid()) { "모델 요청 만료" }
                 val external = RemoteMcpTurn.request(text)
-                if (external != null && input?.optString("purpose") == "explicit_question" &&
+                if (external != null && input != null && input.optString("purpose") == "explicit_question" &&
                     input.optString("source") in setOf("", "NATIVE") && !input.optBoolean("backfill")) {
                     check(toolExecutor != null && !input.has("references")) { "외부 MCP는 명시적 도구 사용이 허용된 대화에서만 실행하세요." }
                     return@runCatching runRemoteMcp(profile, external, work, valid, toolExecutor)

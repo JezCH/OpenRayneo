@@ -10,7 +10,7 @@ import org.json.JSONObject
 internal object RemoteMcpTurn {
     const val OFFER = "remote_mcp_offer"
     const val CALL = "remote_mcp_call"
-    private val prefix = Regex("^(?:외부\\s*)?(?:MCP|엠씨피)(?:로|를\\s*이용해(?:서)?)?\\s+(.+)$", RegexOption.IGNORE_CASE)
+    private val prefix = Regex("^(?:외부\\s*)?(?:MCP|엠씨피)(?:\\s*로|\\s*를\\s*이용해(?:서)?)\\s*(.+)$", RegexOption.IGNORE_CASE)
     fun request(text: String): String? {
         val clean = text.trim()
         if (clean.length > 2000 || clean.any { it.isISOControl() }) return null
