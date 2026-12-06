@@ -1672,7 +1672,9 @@ internal class BridgeService : Service() {
     private val proactiveHintGate = ProactiveHintPolicy.DisplayGate()
     private val passiveInputGate = ProactiveHintPolicy.InputGate()
     private val memoryReferenceWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private val pendingAnswers = mutableMapOf<AnswerSource, AnswerPermit>()
+    // AI execution is independent of the optional HUD delivery grant.
+    private data class PendingAnswer(val ref: AnswerRef, val permit: AnswerPermit?)
+    private val pendingAnswers = mutableMapOf<AnswerSource, PendingAnswer>()
     private data class VoiceDelivery(val ref: AnswerRef, val source: ConversationSource, val wakeId: String?)
     private var voiceReply: VoiceDelivery? = null
     private var conversationOwnsDisplay = false
@@ -4961,8 +4963,13 @@ internal class BridgeService : Service() {
 
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
-        check(!translator.active || !translator.captionOnly) { "실시간 자막을 먼저 종료하세요" }
-        check(!teleprompter.state.smartFollow) { "따라 읽기 프롬프터를 먼저 종료하세요" }
+        // Tool-capable and PC commands retain the existing capture restrictions.
+        // A question-only phone request needs neither the glasses microphone nor its page.
+        val phoneQuestionOnly = source == AnswerSource.MOBILE_AGENT && !allowTools
+        if (!phoneQuestionOnly) {
+            check(!translator.active || !translator.captionOnly) { "실시간 자막을 먼저 종료하세요" }
+            check(!teleprompter.state.smartFollow) { "따라 읽기 프롬프터를 먼저 종료하세요" }
+        }
         check(references == null || (source == AnswerSource.MOBILE_AGENT && !allowTools && !retainHistory && memoryAllowed != null)) { "기억 첨부는 현재 동의가 있는 휴대폰 질문 전용에서만 지원합니다" }
         check(source != AnswerSource.COMPUTER_CODEX || (allowTools && retainHistory)) { "PC 작업은 도구와 세션 기록을 사용합니다. 질문 전용은 휴대폰 AI를 선택하세요" }
         if (source == AnswerSource.MOBILE_AGENT) {
@@ -5013,10 +5020,17 @@ internal class BridgeService : Service() {
             }
             AnswerSource.COMPUTER_CODEX -> check(codex.connected && !codex.running) { "컴퓨터를 연결하고 현재 작업이 끝날 때까지 기다리세요" }
         }
-        autoClearFor = null; cancelScheduledAnswerClear()
         val ref = AnswerRef(source, ++nextAnswer)
-        dispatch(GlassesEvent.AnswerRequested(ref))
-        pendingAnswers[source] = checkNotNull(state.answerPermit)
+        // Reserving a page is itself a competing navigation/recovery event. Avoid it
+        // entirely when the HUD is unavailable; do not require a permit to run AI.
+        val permit = if (hudAnswerAvailable() && state.link.phase == LinkPhase.FULL &&
+            !state.disconnecting && state.ownership == DisplayOwnership.APP &&
+            state.intent != DisplayIntent.NativeNavigation && nativeReconnectRoute == null) {
+            autoClearFor = null; cancelScheduledAnswerClear()
+            dispatch(GlassesEvent.AnswerRequested(ref))
+            state.answerPermit?.takeIf { it.ref == ref }
+        } else null
+        pendingAnswers[source] = PendingAnswer(ref, permit)
         if (source == AnswerSource.MOBILE_AGENT) voiceReply = null
         try {
             when (source) {
@@ -5024,7 +5038,9 @@ internal class BridgeService : Service() {
                 AnswerSource.COMPUTER_CODEX -> codex.submit(text)
             }
         } catch (error: Exception) {
-            pendingAnswers.remove(source); dispatch(GlassesEvent.CancelAnswer(source)); throw error
+            pendingAnswers.remove(source)
+            if (permit != null && state.answerPermit == permit) dispatch(GlassesEvent.CancelAnswer(source))
+            throw error
         }
     }
     private fun ordinaryContextProvider(question: String, wearable: Boolean): OrdinaryContextPolicy.Turn<JSONObject>? {
@@ -5150,8 +5166,9 @@ internal class BridgeService : Service() {
         }
     }
     private fun invalidateAnswer(source: AnswerSource) {
-        pendingAnswers.remove(source)
-        dispatch(GlassesEvent.CancelAnswer(source))
+        val pending = pendingAnswers.remove(source)
+        if (pending?.permit != null && state.answerPermit == pending.permit)
+            dispatch(GlassesEvent.CancelAnswer(source))
     }
     private fun nativeIdentity(reset: Boolean = false): JSONObject {
         val config = settings.editStored { current ->
@@ -5188,11 +5205,12 @@ internal class BridgeService : Service() {
     }
     private fun completed(source: AnswerSource, question: String, text: String) {
         diagnosticEvent("ai-result", "source=$source nonempty=${text.isNotBlank()}")
-        val permit = pendingAnswers.remove(source) ?: return
-        val delivery = voiceReply?.takeIf { it.ref == permit.ref }
+        val pending = pendingAnswers.remove(source) ?: return
+        val permit = pending.permit
+        val delivery = voiceReply?.takeIf { it.ref == pending.ref }
         if (text.isBlank()) {
             if (delivery != null) voiceReply = null
-            if (state.answerPermit == permit) dispatch(GlassesEvent.CancelAnswer(source))
+            if (permit != null && state.answerPermit == permit) dispatch(GlassesEvent.CancelAnswer(source))
             return
         }
         if (delivery != null) {
@@ -5210,9 +5228,11 @@ internal class BridgeService : Service() {
             }
         }
         if (text.isNotBlank()) {
-            if (!hudAnswerAvailable()) {
-                if (state.answerPermit == permit) dispatch(GlassesEvent.CancelAnswer(source))
-                return // The phone retains the result; do not steal a recording or external page.
+            // An absent or revoked grant never prevents a phone result and never
+            // acquires a different page at completion (including after reconnect).
+            if (permit == null || state.answerPermit != permit || !hudAnswerAvailable()) {
+                if (permit != null && state.answerPermit == permit) dispatch(GlassesEvent.CancelAnswer(source))
+                return
             }
             autoClearFor = permit.ref; cancelScheduledAnswerClear()
             dispatch(GlassesEvent.AnswerCompleted(AnswerContent(permit.ref, question, text), permit))
