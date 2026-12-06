@@ -416,8 +416,13 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             attention.forEach { (label, phase) ->
-                Text(label, style = MaterialTheme.typography.labelMedium,
-                    color = if (label == "녹음 중" || label == "마이크 입력 중") MaterialTheme.colorScheme.error else statusColor(phase))
+                val labelStyle = MaterialTheme.typography.labelMedium
+                val ink = if (label == "녹음 중" || label == "마이크 입력 중") MaterialTheme.colorScheme.error else statusColor(phase)
+                val markerTop = ((with(LocalDensity.current) { labelStyle.lineHeight.toDp() } - 10.dp) / 2).coerceAtLeast(0.dp)
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    OpticalStatusMarker(statusTone(phase), ink, Modifier.padding(top = markerTop))
+                    Text(label, style = labelStyle, color = ink, modifier = Modifier.weight(1f, fill = false))
+                }
             }
         }
     }
