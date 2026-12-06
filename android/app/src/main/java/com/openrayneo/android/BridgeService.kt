@@ -1103,8 +1103,11 @@ internal class BridgeService : Service() {
                 val replacement = probe.reroute
                 probe.reroute = null
                 finishNativeStartTest(probe, probe.closeReason +
-                    " · 안경 END_REQUEST 확인($reason) · 실제 화면 종료/지도 미검증", false)
-                if (replacement != null && OfflineNativeRoute.mayRestartAfterEnd(reason,
+                    " · 안경 END_REQUEST 확인($reason) · 실제 화면 종료/지도 미검증", false, peerEndConfirmed = true)
+                if (replacement != null && voiceTransport.peerVoiceOpen) {
+                    nativeStartTestStatus = "재탐색 취소 · 안경 AI 종료 회신 대기"
+                    notifyUI()
+                } else if (replacement != null && OfflineNativeRoute.mayRestartAfterEnd(reason,
                     replacement.epoch == nativePresetConsentEpoch,
                     !destroyed && !state.disconnecting && state.link.phase == LinkPhase.FULL) &&
                     offlineProviderAvailable(replacement.provider)) {
@@ -1134,7 +1137,7 @@ internal class BridgeService : Service() {
                 closeNativeStartTest(probe, "시작 거부/확인 요구(${probe.session.rejectionCode}) · 자동 승인하지 않음")
             NativeNavigationStartup.Session.Phase.ENDED ->
                 finishNativeStartTest(probe, "안경 종료 요청 확인" +
-                    if (probe.live == null) " · 지도/길 안내 미시험" else "", false)
+                    if (probe.live == null) " · 지도/길 안내 미시험" else "", false, peerEndConfirmed = true)
             NativeNavigationStartup.Session.Phase.STARTING -> {
                 val after = probe.session.startupEvidence
                 if (before != after) {
@@ -1212,7 +1215,8 @@ internal class BridgeService : Service() {
         }, 5_000L)
         notifyUI()
     }
-    private fun finishNativeStartTest(probe: NativeStartProbe, status: String, yield: Boolean) {
+    private fun finishNativeStartTest(probe: NativeStartProbe, status: String, yield: Boolean,
+                                      peerEndConfirmed: Boolean = false) {
         if (nativeStartProbe !== probe) return
         // Latch what this session proved before its evidence is released with the probe (A07).
         recordNavigationEvidence()
@@ -1222,13 +1226,18 @@ internal class BridgeService : Service() {
         if (probe.live != null && !probe.readyObserved)
             queueNativeRouteFailureNotice(nativeStartTestStatus)
         if (state.intent == DisplayIntent.NativeNavigation) {
-            // No implicit competing page when the peer's close is not confirmed.
-            if (yield && state.link.phase == LinkPhase.FULL) {
+            // A genuine END may arrive before the close timeout, while a
+            // different peer voice page remains open. Apply the same retirement
+            // contract as the late-END path, without claiming the new page.
+            val waitingForVoice = peerEndConfirmed && voiceTransport.peerVoiceOpen
+            if ((yield || waitingForVoice) && state.link.phase == LinkPhase.FULL) {
                 nativeCloseTicket = NativeCloseTicket(probe.session, probe.closeWriteCompleted, linkEpoch).also {
+                    it.peerEnded = peerEndConfirmed
                     if (probe.competingWakeDuringClose || voiceTransport.peerVoiceOpen) it.voiceWake()
                 }
-                dispatch(GlassesEvent.NativeNavigationCloseUnconfirmed)
-                diagnosticEvent("navigation-action", "close pending; written=${probe.closeWriteCompleted}")
+                dispatch(if (waitingForVoice) GlassesEvent.NativeNavigationCloseWaitingForVoice
+                    else GlassesEvent.NativeNavigationCloseUnconfirmed)
+                diagnosticEvent("navigation-action", "close pending; written=${probe.closeWriteCompleted} peerEnded=$peerEndConfirmed")
             } else {
                 nativeCloseTicket = null
                 dispatch(GlassesEvent.ReleaseNativeNavigation)
@@ -1415,6 +1424,7 @@ internal class BridgeService : Service() {
             closeTicket.peerEnded = true
             diagnosticEvent("navigation-action", "late correlated native END after close timeout")
             nativeStartTestStatus = "이전 순정 내비 종료 회신 확인"
+            if (voiceTransport.peerVoiceOpen) dispatch(GlassesEvent.NativeNavigationCloseWaitingForVoice)
             releaseConfirmedNativeClose()
             notifyUI()
             return
@@ -2189,8 +2199,8 @@ internal class BridgeService : Service() {
                     currentEvent is GlassesEvent.ExternalPage || currentEvent is GlassesEvent.StartNativeHint ||
                     currentEvent is GlassesEvent.StartNativeSubtitle || currentEvent == GlassesEvent.StartCaption ||
                     currentEvent == GlassesEvent.StartMediaCaption || currentEvent == GlassesEvent.StartTranslation ||
-                    currentEvent == GlassesEvent.OpenStandby || currentEvent is GlassesEvent.SelectNavigation ||
-                    currentEvent is GlassesEvent.RevealAnswer || currentEvent is GlassesEvent.AnswerRequested ||
+                    currentEvent == GlassesEvent.OpenStandby || currentEvent == GlassesEvent.PreparePrompter ||
+                    currentEvent is GlassesEvent.SelectNavigation || currentEvent is GlassesEvent.RevealAnswer || currentEvent is GlassesEvent.AnswerRequested ||
                     (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL)))
                     phoneNavigationHandoff = null
                 if (realtimeNavigationHandoff != null &&
@@ -2216,11 +2226,11 @@ internal class BridgeService : Service() {
                     (currentEvent is GlassesEvent.StartNativeHint || currentEvent is GlassesEvent.StartNativeSubtitle ||
                         currentEvent == GlassesEvent.StartCaption || currentEvent == GlassesEvent.StartMediaCaption ||
                         currentEvent == GlassesEvent.StartTranslation || currentEvent == GlassesEvent.OpenStandby ||
-                        currentEvent is GlassesEvent.SelectNavigation || currentEvent is GlassesEvent.RevealAnswer ||
+                        currentEvent == GlassesEvent.PreparePrompter || currentEvent is GlassesEvent.SelectNavigation || currentEvent is GlassesEvent.RevealAnswer ||
                         currentEvent is GlassesEvent.AnswerRequested || currentEvent == GlassesEvent.ClearDisplay)
                 if (nativeRouteWaiting &&
                     (competingRecoveryEvent || currentEvent == GlassesEvent.StopNavigation || currentEvent == GlassesEvent.PauseDisplay ||
-                        currentEvent == GlassesEvent.Disconnect || currentEvent == GlassesEvent.BeginConnection ||
+                        currentEvent == GlassesEvent.PreparePrompter || currentEvent == GlassesEvent.Disconnect || currentEvent == GlassesEvent.BeginConnection ||
                         currentEvent is GlassesEvent.ExternalPage ||
                         (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL && !recoveringLinkEvent))) {
                     cancelNativeStartTest()
@@ -2988,7 +2998,8 @@ internal class BridgeService : Service() {
         check(!translator.active && !mediaCaptionState.busy) { "실시간 번역·자막을 먼저 종료하세요" }
         check(state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
         requirePrompterFree()
-        check(!voiceTransport.nativeActive) { "안경 기본 음성 대화를 먼저 종료하세요" }
+        check(!voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen) { "안경 기본 음성 대화를 먼저 종료하세요" }
+        check(!state.nativeNavigationClosePending) { "이전 순정 내비 종료 회신을 확인한 후 프롬프터를 시작하세요" }
         if (resumeSaved) {
             val saved = teleprompter.state.documents.firstOrNull { it.optString("did") == documentId }
             check(smartFollow && saved?.optString("text") == text && TeleprompterLibrary.resumePosition(saved) != null) {
@@ -3012,7 +3023,7 @@ internal class BridgeService : Service() {
         resetAmbientWake(); cancelRealtimeStream()
         val token = ++prompterLaunchGeneration
         prompterLaunchPending = true
-        conversationOwnsDisplay = false; conversations.stop(); dispatch(GlassesEvent.PauseDisplay)
+        conversationOwnsDisplay = false; conversations.stop(); dispatch(GlassesEvent.PreparePrompter)
         val allowed = requests.permission()
         val deadline = SystemClock.elapsedRealtime() + 2_500
         fun fail(message: String) {
@@ -3026,6 +3037,7 @@ internal class BridgeService : Service() {
                     fail("프롬프터 전환 취소 또는 연결 변경"); return
                 }
                 if (state.intent != DisplayIntent.Idle || translator.active || voiceTransport.nativeActive ||
+                    voiceTransport.peerVoiceOpen || state.ownership != DisplayOwnership.APP || state.nativeNavigationClosePending ||
                     teleprompter.state.active != null || teleprompter.state.busy) {
                     fail("다른 화면 또는 음성 기능이 시작되었습니다. 다시 시도하세요"); return
                 }
