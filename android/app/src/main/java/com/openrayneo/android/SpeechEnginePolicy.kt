@@ -51,6 +51,13 @@ internal object SpeechEnginePolicy {
         return JSONObject(config.toString()).put("asrEngine", selected).put("asrLanguage", "ko")
     }
 
+    /** Only a new native capture is subject to readiness; an existing native session
+     * continues on its own captured model. This must run before a recording handoff. */
+    fun blocksNativeStart(saved: String, existingNative: Boolean, ready: (String) -> Boolean): Boolean {
+        val selected = nativeOverride(saved) ?: return false
+        return !existingNative && !ready(selected)
+    }
+
     /** A blank setting is Korean streaming, a runnable saved engine is kept, anything else is Korean. */
     fun engine(saved: String): String {
         val trimmed = saved.trim()
