@@ -176,4 +176,19 @@ class NavigationIntentPolicyTest {
         assertTrue(NavigationIntentPolicy.isVaguePlace("여기"))
         assertFalse(NavigationIntentPolicy.isVaguePlace("강남역"))
     }
+
+    @Test fun phoneNavigationFollowupsAreContextBoundAndDoNotCreateAStart() {
+        fun parse(text: String, hasContext: Boolean = true, tools: Boolean = true) =
+            PhoneNavigationTurn.parse(text, tools, true, false, true, hasContext)
+        assertTrue(parse("노브랜드버거 청라점으로 길안내해줘") is PhoneNavigationTurn.Command.Start)
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안되는거야"))
+        assertEquals(PhoneNavigationTurn.Command.Confirm, parse("어 그래"))
+        assertEquals(PhoneNavigationTurn.Command.Followup, parse("다시 해줘"))
+        assertNull(parse("왜 안되는거야", hasContext = false))
+        assertNull(parse("어 그래", hasContext = false))
+        assertNull(parse("어 그래", tools = false))
+        assertNull(parse("아니", hasContext = true))
+        assertNull(parse("네이버 지도 사용법 알려줘", hasContext = true))
+        assertNull(PhoneNavigationTurn.parse("어 그래", true, true, true, true, true))
+    }
 }

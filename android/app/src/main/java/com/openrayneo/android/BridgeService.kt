@@ -409,7 +409,12 @@ internal class BridgeService : Service() {
         "${index+1}번 ${place.name.take(30)}" + (if (address.isNotBlank()) " · $address" else "") +
             (place.distanceMeters?.let { " · ${it}m" } ?: "")
     }.joinToString("\n", postfix = if (choice.nativePromptWake != null)
-        "\n번호나 정확한 장소명을 말씀하세요." else "\n목적지 이름과 주소를 확인하고 후보를 선택하세요.")
+        "\n번호나 정확한 장소명을 말씀하세요." else "\n선택하려면 '2번 목적지 선택'처럼 말하세요.")
+    private fun phoneKakaoChoiceText(choice: KakaoChoice): String = choice.places.mapIndexed { index, place ->
+        "${index + 1}. ${place.name}" + if (place.address.isNotBlank()) " · ${place.address}" else ""
+    }.joinToString("\n", postfix = if (choice.places.size == 1)
+        "\n이 목적지로 도보 안내할까요? 맞으면 '네' 또는 후보를 선택하세요."
+        else "\n안내할 목적지를 선택하세요.")
     private fun pollKakaoChoice() {
         val choice = kakaoChoice ?: return
         if (!validKakaoChoice(choice)) {
@@ -5244,7 +5249,7 @@ internal class BridgeService : Service() {
             nativeStartProbe?.live?.route?.let { nativeRouteMatchesRequest(it, context.request) } == true
         if (choice != null) {
             context.tracking = true
-            context.lastStatus = kakaoChoiceText(choice)
+            context.lastStatus = phoneKakaoChoiceText(choice)
         } else {
             context.presentedCandidateToken = null
             val competing = phoneNavigationHandoff != null || nativeRouteWaiting || nativeStartProbe != null ||
@@ -5253,10 +5258,15 @@ internal class BridgeService : Service() {
             context.tracking = active
         }
     }
-    val phoneNavigationLiveAnswer: String?
+    private val phoneNavigationLiveAnswer: String?
         get() = phoneNavigationContext?.takeIf {
             it.localQuestion == agent.question && agent.status == "휴대폰 직접 실행 결과"
         }?.lastStatus
+    val phoneNavigationPending: Boolean
+        get() = phoneNavigationContext?.let {
+            it.localQuestion == agent.question && agent.status == "휴대폰 직접 실행 결과" && it.tracking
+        } == true
+
 
 
     // Explicit phone command owns only this bounded transition, never an external page.
@@ -5358,7 +5368,7 @@ internal class BridgeService : Service() {
                 context.presentedCandidateToken = null
                 return chooseKakaoCandidate(choice.token, single.id)
             }
-            return kakaoChoiceText(choice)
+            return phoneKakaoChoiceText(choice)
         }
         refreshPhoneNavigationContext()
         return context.lastStatus ?: "이전 목적지의 활성 길 안내 요청이 없습니다."
@@ -6101,6 +6111,7 @@ internal class BridgeService : Service() {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { notifyUI() }; return }
         if (initialized && !destroyed) {
             refreshPhoneNavigationContext()
+            phoneNavigationLiveAnswer?.let { agent.updateLocalAnswer(it) }
             collectFeatureDiagnostics()
             updateNotification()
             observers.toList().forEach { it() }

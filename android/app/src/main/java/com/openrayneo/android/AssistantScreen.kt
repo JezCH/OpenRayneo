@@ -620,6 +620,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                             Note(if (pendingHere > 0) "사용자 확인 대기" else status.ifBlank { "요청 처리 중" })
                         }
+                    } else if (mobile && s.phoneNavigationPending) {
+                        if (s.phoneNavigationCandidateToken.isBlank()) Note("길 안내 작업 진행 중 · 실제 시작 확인 대기")
                     } else if (answer.isNotBlank()) {
                         if (status.isNotBlank()) Note(status)
                         // One response work surface; HUD remains an explicit user action.
