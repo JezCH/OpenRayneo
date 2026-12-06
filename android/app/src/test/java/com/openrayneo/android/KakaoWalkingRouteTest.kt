@@ -52,6 +52,28 @@ class KakaoWalkingRouteTest {
         assertEquals(NaverVoiceCommand.Control.STATUS, NaverVoiceCommand.control("네비 연결 확인해봐"))
         assertNull(NaverVoiceCommand.control("네비 연결 확인하지 마"))
     }
+    @Test fun aSingleFuzzyResultStillNeedsConfirmationButSpacingDoesNot() {
+        val raw = """{"meta":{"is_end":true},"documents":[
+          {"id":"1","place_name":"버거킹 청라점","road_address_name":"청라로 10","x":"127.1","y":"37.4"}]}"""
+        val correction = assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(raw, "어거킹총아점")
+        }
+        assertEquals("1", correction.candidates.single().id)
+        assertEquals("버거킹 청라점", correction.candidates.single().name)
+        assertEquals("1", KakaoWalkingRoute.selectKeywordDestination(raw, "버거킹청라점").id)
+        assertEquals("1", KakaoWalkingRoute.selectKeywordDestination(raw, "청라로10").id)
+        assertEquals("1", KakaoWalkingRoute.selectKeywordDestination(raw,
+            java.text.Normalizer.normalize("버거킹 청라점", java.text.Normalizer.Form.NFD)).id)
+        assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(raw, "버거킹 청라점", requireChoice = true)
+        }
+        assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(raw.replace("\"is_end\":true", "\"is_end\":false"), "버거킹청라점")
+        }
+        assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(raw, "버거킹 청라점!")
+        }
+    }
     @Test fun boundedKeywordFallbackPreservesBrandAndRequiresRealCandidateChoice() {
         assertEquals("버거킹 청라", KakaoWalkingRoute.fallbackKeyword("버거킹 청라점"))
         assertEquals("버거킹", KakaoWalkingRoute.fallbackKeyword("가장 가까운 버거킹"))
