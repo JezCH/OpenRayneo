@@ -220,7 +220,7 @@ internal object NavigationIntentPolicy {
         }.trim()
         if (!Regex("(?:으로|로|까지)$").containsMatchIn(body)) return null
         val request = NativeDirectNavigationPolicy.explicitRequest("$body 길 안내해줘") ?: return null
-        if (compact(request.destination) == compact(failedDestination)) return null
+        if (compact(request.destination) in setOf(compact(failedDestination), "집", "회사")) return null
         return request
     }
 
