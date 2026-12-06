@@ -19,6 +19,10 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -39,11 +43,36 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+
+/** One optical search surface; queries remain caller-owned and update as typed. */
+@Composable
+internal fun OpticalSearchField(value: String, onValueChange: (String) -> Unit, label: String) {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    OutlinedTextField(value, onValueChange, modifier = Modifier.fillMaxWidth(),
+        label = { Text(label) }, singleLine = true, shape = OpticalControlShape,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); keyboard?.hide() }),
+        leadingIcon = { Icon(Icons.Outlined.Search, null) },
+        trailingIcon = { if (value.isNotEmpty()) IconButton(onClick = { onValueChange("") }) {
+            Icon(Icons.Outlined.Clear, "검색어 지우기")
+        } },
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+        ),
+    )
+}
 
 /** Opaque information plane; no glow behind functional text. */
 @Composable
@@ -563,16 +592,17 @@ internal fun OpticalArchiveEntry(onClick: () -> Unit, content: @Composable Colum
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
     val colors = MaterialTheme.colorScheme
+    val compact = LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        shape = MaterialTheme.shapes.small,
-        color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLowest,
+        shape = OpticalControlShape,
+        color = opticalPressFill(pressed, colors.surfaceContainerLowest, colors.surfaceContainerHigh),
         contentColor = colors.onSurface,
         border = if (focused) BorderStroke(2.dp, colors.primary) else null,
         interactionSource = interaction) {
         Column {
-            Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(end = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), content = content)
-                if (LocalDensity.current.fontScale <= 1.3f)
+                if (!compact)
                     Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp))
             }
