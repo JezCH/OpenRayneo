@@ -92,6 +92,9 @@ internal sealed interface PageSignal {
     data object Settling : PageSignal
     data class Written(val content: PageContent) : PageSignal
     data class Failed(val message: String) : PageSignal
+    /** Matching, accepted 0x13 subtitle SID ended with the peer's reason 1.
+     * Releases the local lease; it is not proof of a physically idle HUD. */
+    data object PeerSubtitleClosed : PageSignal
     data class Ended(val message: String, val nativeHintClosed: Boolean = false) : PageSignal
     data class Closed(val error: String? = null) : PageSignal
 }
