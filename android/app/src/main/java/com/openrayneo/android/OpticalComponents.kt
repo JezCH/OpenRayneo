@@ -267,7 +267,7 @@ internal fun OpticalSignature(modifier: Modifier = Modifier) {
  * negative-space core. Same geometry at every size; the expressive variant
  * has a stationary material gradient, not a sensor or activity indicator.
  */
-private fun DrawScope.drawEdithPrism(ink: Color, fraction: Float = 1f, highlight: Color? = null) {
+internal fun DrawScope.drawEdithPrism(ink: Color, fraction: Float = 1f, highlight: Color? = null) {
     val u = size.minDimension * fraction / 100f
     if (u <= 0f) return
     val c = center

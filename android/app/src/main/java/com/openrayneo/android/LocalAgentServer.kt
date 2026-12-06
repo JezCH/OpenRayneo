@@ -464,6 +464,25 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     when {
                         path.substringBefore('?').startsWith("/v1/records") || path.startsWith("/v1/conversations/") || path.startsWith("/v1/conversations?") ->
                             recordAPI(request[0], path, body) ?: JSONObject().put("error", "해당 기록 엔드포인트가 없음").also { code = 404 }
+                        path == "/v1/mcp" -> {
+                            // Same explicitly enabled loopback listener, Bearer, Origin rejection,
+                            // and main-thread task approval/receipt path as the existing Agent API.
+                            val reply = LocalMcpTools.handle(request[0], headers["mcp-protocol-version"], body,
+                                submit = { name, args -> submitTool(name, args) },
+                                lookup = { id ->
+                                    val live = tasks[id]
+                                    if (live != null) {
+                                        if (live.state == "completed" || live.state == "failed") handedOver = live.receiptId
+                                        taskJSON(live)
+                                    } else {
+                                        val row = taskReceipts.row(id) ?: error("작업이 없거나 만료됨")
+                                        if (row.state in ANSWERED_STATES) handedOver = id
+                                        receiptJSON(row)
+                                    }
+                                })
+                            code = reply.status
+                            reply.body ?: JSONObject()
+                        }
                         request[0] == "GET" && path == "/v1/status" -> status()
                         request[0] == "GET" && path == "/v1/tools" -> JSONObject().put("tools", CompanionTools.definitions())
                         request[0] == "GET" && path == "/v1/conversations" -> JSONObject().put("items", records())
@@ -504,9 +523,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 }
             }
         } catch (error: Exception) { code = 400; JSONObject().put("error", error.message ?: "요청이 완료되지 않음") }
-        val bytes = response.toString().toByteArray(Charsets.UTF_8)
+        val bytes = if (code == 202) byteArrayOf() else response.toString().toByteArray(Charsets.UTF_8)
         try { connection.getOutputStream().apply {
-            write("HTTP/1.1 $code ${if (code == 200) "OK" else "Error"}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII)); write(bytes); flush()
+            val reason = when (code) { 200 -> "OK"; 202 -> "Accepted"; 405 -> "Method Not Allowed"; else -> "Error" }
+            val allow = if (code == 405) "Allow: POST\r\n" else ""
+            write("HTTP/1.1 $code $reason\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n${allow}\r\n".toByteArray(Charsets.US_ASCII)); write(bytes); flush()
             // The answer left the app: the delivery axis can now say the caller has it.
             handedOver?.let { taskReceipts.noteDelivered(it) }
         } } catch (_: java.io.IOException) { /* Client closed its own request: nothing was delivered. */ }

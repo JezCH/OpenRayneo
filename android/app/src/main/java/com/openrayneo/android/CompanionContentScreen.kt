@@ -108,24 +108,24 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
         if (editable && device != null) deleteReview = ContentDeleteReview(page, row.getLong("eventID"), row.optString("title"), row.toString(), device)
     }
     replaceDraft?.let { next ->
-        AlertDialog(onDismissRequest = { replaceDraft = null },
+        OpticalDecisionDialog(onDismissRequest = { replaceDraft = null },
             title = { Text("저장하지 않은 편집 내용") },
             text = { Text(if (draft.unresolved) "이전 요청의 결과가 아직 확인되지 않았습니다. 먼저 기기 목록을 읽어 중복 여부를 확인하세요. 현재 입력을 닫아도 이미 전송한 요청은 취소되지 않습니다."
                 else "현재 입력을 버리고 다른 항목을 편집할까요? 저장된 안경 콘텐츠는 삭제하지 않습니다.") },
-            confirmButton = { TextButton(enabled = !state.busy, onClick = { setDraft(next); replaceDraft = null; showEditor(true); editRequest++ }) { Text("편집 종료") } },
-            dismissButton = { TextButton(onClick = { replaceDraft = null }) { Text("계속 편집") } })
+            confirmButton = { OpticalDialogConfirm(enabled = !state.busy, destructive = true, onClick = { setDraft(next); replaceDraft = null; showEditor(true); editRequest++ }) { Text("편집 종료") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { replaceDraft = null }) { Text("계속 편집") } })
     }
     deleteReview?.let { review ->
         val current = (if (review.page == 1) state.todos else state.schedules).firstOrNull { it.optLong("eventID") == review.id }
         val valid = editable && page == review.page && device == review.device && current?.toString() == review.row
-        AlertDialog(onDismissRequest = { deleteReview = null },
+        OpticalDecisionDialog(onDismissRequest = { deleteReview = null },
             title = { Text(if (review.page == 1) "할 일을 삭제할까요?" else "일정을 삭제할까요?") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(review.title)
+                Text(review.title, style = opticalReadingStyle())
                 Note("현재 연결된 안경에 삭제 요청을 보냅니다. 재조회 결과를 확인하세요.")
-                if (!valid) Note("기기 또는 항목 상태가 변경되었습니다. 취소 후 목록에서 다시 선택하세요.")
+                if (!valid) OpticalStateLine("기기 또는 항목 상태가 변경되었습니다. 취소 후 목록에서 다시 선택하세요.", OpticalStatusTone.ACTION)
             } },
-            confirmButton = { TextButton(enabled = valid, onClick = {
+            confirmButton = { OpticalDialogConfirm(enabled = valid, destructive = true, onClick = {
                 deleteReview = null
                 model.attempt {
                     check(model.service().authenticatedNavigationDevice == review.device) { "안경 연결이 변경되었습니다" }
@@ -142,7 +142,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                     }
                 }
             }) { Text("삭제 요청") } },
-            dismissButton = { TextButton(onClick = { deleteReview = null }) { Text("취소") } })
+            dismissButton = { OpticalDialogDismiss(onClick = { deleteReview = null }) { Text("취소") } })
     }
     // Retrying a submission uses the same mutation ID and same payload.
     // Only a verified readback clears the unresolved state automatically.
@@ -206,7 +206,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             }
         }
     }
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         OpticalPanel {
             SectionLabel("안경 콘텐츠 상태")
             OpticalStateLine(deviceConnectionStatus(model.state).label, when {
@@ -218,14 +218,16 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             ToolButton(onClick = { model.attempt { model.service().content.refresh() } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text(if (state.busy) "기기 응답 대기 중…" else "안경 콘텐츠 다시 읽기") }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("레이아웃", "할 일", "일정", "날씨").forEachIndexed { i, name ->
                 val pending = (i == 1 && drafts.todo.unresolved) || (i == 2 && drafts.schedule.unresolved)
                 val dirty = (i == 1 && drafts.todo.dirty) || (i == 2 && drafts.schedule.dirty)
                 FilterChip(page == i, {
                     if (page != i) { focusManager.clearFocus(); focusedField = 0 }
                     page = i; replaceDraft = null; deleteReview = null
-                }, label = { Text(name + if (pending) " · 확인 대기" else if (dirty) " · 편집 중" else "") }, modifier = Modifier.heightIn(min = 48.dp))
+                }, label = { Text(name + if (pending) " · 확인 대기" else if (dirty) " · 편집 중" else "") },
+                    modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
             }
         }
         when (page) {
