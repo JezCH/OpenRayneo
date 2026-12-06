@@ -3339,6 +3339,8 @@ internal class BridgeService : Service() {
             it.phoneRetrySuspended = true
             it.presentedCandidateToken = null
         }
+        nativeRetryTaskAtWake = phoneNavigationContext
+        nativeRetryWakeId = voiceTransport.wakeId
         nativeRouteRecordDrain = null
         if (nativeChatDetached) cancelNativeChat()
         // A new voice turn revokes the old write-only retry permission, not
@@ -3863,13 +3865,16 @@ internal class BridgeService : Service() {
                         return true
                     }
                     val isRetry = sharedCommand == PhoneNavigationTurn.Command.Retry
-                    val owned = nativeRetryOwnsWake(wake)
+                    val owned = nativeRetryOwnsWake(wake, sharedTask)
                     val scopeAdmitted = isRetry && owned && retryScopeAdmitted(sharedTask, true)
                     val answer = if (isRetry) retryPhoneNavigation(sharedTask, nativeRetryWake = wake)
                         else phoneNavigationFollowup(sharedTask)
                     // Only a current explicit retry of this same task can claim
                     // its voice exit; unrelated or status-only turns cannot.
                     val handoff = if (scopeAdmitted && nativeRouteWaiting &&
+                        phoneNavigationContext === sharedTask && phoneNavigationHandoff == null &&
+                        realtimeNavigationHandoff == null && nativeReconnectRoute == null &&
+                        queuedNativePeerSid == null && offlinePreparation?.peerSid == null &&
                         nativePendingMatchesRequest(sharedTask.request)) armNativeNavigationExit(wake) else null
                     input.put("derivedId", java.util.UUID.randomUUID().toString())
                     deliverExternalVoice(request.text, answer, input, handoff)
@@ -5337,6 +5342,8 @@ internal class BridgeService : Service() {
         var followupDeadline: Long = deadline, var nativeFollowupAllowed: Boolean = true,
         var phoneRetrySuspended: Boolean = false)
     private var phoneNavigationContext: PhoneNavigationContext? = null
+    private var nativeRetryTaskAtWake: PhoneNavigationContext? = null
+    private var nativeRetryWakeId: String? = null
 
     // Only in-memory equality checks, never export provider credentials or preset values.
     private fun phoneRetrySettings(request: NaverVoiceCommand.Request): List<Any?>? = runCatching {
@@ -5354,6 +5361,8 @@ internal class BridgeService : Service() {
 
     private fun revokePhoneNavigationRetry() {
         phoneNavigationContext?.retryScope = null
+        nativeRetryTaskAtWake = null
+        nativeRetryWakeId = null
     }
 
     private fun currentPhoneNavigationChoice(): KakaoChoice? {
@@ -5610,8 +5619,9 @@ internal class BridgeService : Service() {
         return context.lastStatus ?: "이전 목적지의 활성 길 안내 요청이 없습니다."
     }
 
-    private fun nativeRetryOwnsWake(wake: String): Boolean =
-        !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+    private fun nativeRetryOwnsWake(wake: String, context: PhoneNavigationContext): Boolean =
+        nativeRetryWakeId == wake && nativeRetryTaskAtWake === context &&
+            phoneNavigationContext === context && !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
             state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Idle &&
             state.session == null && !state.nativeNavigationClosePending &&
             wake == voiceTransport.wakeId && voiceTransport.nativeActive && voiceTransport.peerVoiceOpen &&
@@ -5629,7 +5639,7 @@ internal class BridgeService : Service() {
 
     private fun retryPhoneNavigation(context: PhoneNavigationContext, nativeRetryWake: String? = null): String {
         refreshPhoneNavigationContext()
-        if (nativeRetryWake != null && !nativeRetryOwnsWake(nativeRetryWake))
+        if (nativeRetryWake != null && !nativeRetryOwnsWake(nativeRetryWake, context))
             return "현재 안경 음성 요청의 소유권 또는 다른 기능 상태를 확인할 수 없어 재시도하지 않았습니다."
         matchingNativeChoice(context.request)?.let { return phoneKakaoChoiceText(it) }
         val matchingActive = phoneNavigationHandoff?.let { it.request == context.request &&
