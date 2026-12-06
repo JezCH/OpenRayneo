@@ -62,7 +62,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val suggestMemory = model.config.optBoolean("memorySuggestOnSend")
     val s = model.state
     val pcConfigured = listOf("codexUrl", "codexToken").all { model.config.optString(it).isNotBlank() }
-    val pcAccessible = model.aiLegacy || pcConfigured || s.computerConnected || s.computerRunning || s.approvals.isNotEmpty() ||
+    val pcAccessible = model.aiLegacy || model.aiConfigured || pcConfigured || s.computerConnected || s.computerRunning || s.approvals.isNotEmpty() ||
         model.computerHistory.isNotEmpty() || s.computerQuestion.isNotBlank() || model.computerDraft.isNotBlank()
     LaunchedEffect(pcAccessible) { if (!pcAccessible) mobile = true }
     val source = if (mobile) AnswerSource.MOBILE_AGENT else AnswerSource.COMPUTER_CODEX
@@ -125,8 +125,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
         else -> status
     }
     val destinationLabel = if (!mobile) "컴퓨터 Codex" else if (model.aiLegacy) "로컬 Agent" else AiModelSelection.label(model.config)
-    // Non-legacy AI has no selectable PC execution path. Preserve the selector
-    // whenever an existing PC task, conversation or approval needs access.
+    // Selected AI owns new delegation requests. The PC tab configures the
+    // worker and exposes its actual results without opening a second composer.
     val showSourceSelector = pcAccessible || !mobile
     // Search locally after a pause in typing; cancellation prevents stale recommendations.
     var suggestionCount by remember { mutableIntStateOf(0) }
