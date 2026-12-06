@@ -109,8 +109,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // Existing conversations and approvals retain their original reading order.
     val compactSetup = scrollWorkspace && !configured && (mobile || model.aiLegacy) &&
         !running && question.isBlank() && history.isEmpty() && sharedTurns.isEmpty() && !hasWorkQueue
-    val phase = opticalAiPhase(s.available, pendingHere > 0, assistantBusy, inputReady, answer.isNotBlank())
+    val navigationPending = mobile && s.phoneNavigationPending
+    val phase = opticalAiPhase(s.available, pendingHere > 0 ||
+        (navigationPending && s.phoneNavigationCandidateToken.isNotBlank()),
+        assistantBusy || navigationPending, inputReady, answer.isNotBlank())
     val statusDetail = when {
+        navigationPending -> if (s.phoneNavigationCandidateToken.isNotBlank()) "목적지 확인 대기" else "길 안내 실행 중"
         interactive?.fromVoice == true && !running -> "EDITH · 안경 음성 질문 응답 중"
         mobile && configured && question.isBlank() && !running -> model.aiStatus
         else -> status

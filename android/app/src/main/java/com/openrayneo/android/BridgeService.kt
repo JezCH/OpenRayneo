@@ -5211,7 +5211,7 @@ internal class BridgeService : Service() {
     // Short-lived task state, independent of optional shared/long-term memory.
     // The original user request, not model prose, owns the candidate consent.
     private data class PhoneNavigationContext(val request: NaverVoiceCommand.Request,
-        val epoch: String, val deadline: Long, var localQuestion: String? = null,
+        val epoch: String, var deadline: Long, var localQuestion: String? = null,
         var lastStatus: String? = null, var tracking: Boolean = false,
         var presentedCandidateToken: String? = null)
     private var phoneNavigationContext: PhoneNavigationContext? = null
@@ -5249,6 +5249,8 @@ internal class BridgeService : Service() {
             nativeStartProbe?.live?.route?.let { nativeRouteMatchesRequest(it, context.request) } == true
         if (choice != null) {
             context.tracking = true
+            // The provider starts the selection window after lookup, not at GPS start.
+            context.deadline = maxOf(context.deadline, choice.deadline)
             context.lastStatus = phoneKakaoChoiceText(choice)
         } else {
             context.presentedCandidateToken = null
@@ -5263,8 +5265,12 @@ internal class BridgeService : Service() {
             it.localQuestion == agent.question && agent.status == "휴대폰 직접 실행 결과"
         }?.lastStatus
     val phoneNavigationPending: Boolean
-        get() = phoneNavigationContext?.let {
-            it.localQuestion == agent.question && agent.status == "휴대폰 직접 실행 결과" && it.tracking
+        get() = phoneNavigationContext?.let { context ->
+            context.localQuestion == agent.question && agent.status == "휴대폰 직접 실행 결과" &&
+                context.tracking && (nativeStartProbe?.let { probe ->
+                    probe.live?.route?.let { nativeRouteMatchesRequest(it, context.request) } == true &&
+                        probe.readyObserved && !probe.closing
+                } != true)
         } == true
 
 
@@ -5359,12 +5365,13 @@ internal class BridgeService : Service() {
     }
 
     private fun phoneNavigationFollowup(context: PhoneNavigationContext, confirm: Boolean = false): String {
-        if (context.epoch != nativePresetConsentEpoch || SystemClock.elapsedRealtime() >= context.deadline ||
+        if (context.epoch != nativePresetConsentEpoch ||
             destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL)
-            return "이전 길 안내 요청이 만료되었거나 연결이 변경되었습니다. 새 요청이 필요합니다."
+            return "연결 변경 · 이전 길 안내 요청을 계속할 수 없습니다."
         matchingNativeChoice(context.request)?.let { choice ->
             val single = choice.places.singleOrNull()
-            if (confirm && single != null && context.presentedCandidateToken == choice.token) {
+            if (confirm && SystemClock.elapsedRealtime() < context.deadline &&
+                single != null && context.presentedCandidateToken == choice.token) {
                 context.presentedCandidateToken = null
                 return chooseKakaoCandidate(choice.token, single.id)
             }
@@ -5388,9 +5395,9 @@ internal class BridgeService : Service() {
         if (source == AnswerSource.MOBILE_AGENT) {
             check(!agent.running) { "답변을 기다리거나 먼저 중지하세요" }
             clearNativeRouteCorrection()
-            val previous = phoneNavigationContext?.takeIf {
-                it.epoch == nativePresetConsentEpoch && SystemClock.elapsedRealtime() < it.deadline
-            }
+            // The old action can still explain its last result after selection expires.
+            // Only the live provider token and its own expiry can authorize a selection.
+            val previous = phoneNavigationContext
             val local = PhoneNavigationTurn.parse(text, allowTools, retainHistory, references != null,
                 !AiModelSelection.legacy(settings.read()), hasNavigationContext = previous != null)
             // Status/confirmation reads must not destroy the accepted navigation context.
