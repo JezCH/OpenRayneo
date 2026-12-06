@@ -2341,8 +2341,10 @@ internal class BridgeService : Service() {
                     currentEvent == GlassesEvent.StartMediaCaption || currentEvent == GlassesEvent.StartTranslation ||
                     currentEvent == GlassesEvent.OpenStandby || currentEvent == GlassesEvent.PreparePrompter ||
                     currentEvent is GlassesEvent.SelectNavigation || currentEvent is GlassesEvent.RevealAnswer || currentEvent is GlassesEvent.AnswerRequested ||
-                    (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL)))
+                    (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL))) {
                     phoneNavigationHandoff = null
+                    nativeStartTestStatus = "길 안내 화면 전환 취소 · 화면 또는 연결 변경"
+                }
                 if (realtimeNavigationHandoff != null &&
                     (currentEvent == GlassesEvent.StopNavigation || currentEvent == GlassesEvent.Disconnect ||
                         currentEvent == GlassesEvent.BeginConnection || currentEvent is GlassesEvent.ExternalPage ||
@@ -2594,7 +2596,7 @@ internal class BridgeService : Service() {
         when (effect) {
             is GlassesEffect.StartPage -> display.start(effect.session)
             is GlassesEffect.UpdatePage -> display.update(effect.id, effect.content)
-            is GlassesEffect.ClosePage -> display.stop(effect.id, awaitNativeHintClose = phoneNavigationHandoff?.pageId == effect.id)
+            is GlassesEffect.ClosePage -> display.stop(effect.id, awaitNavigationClose = phoneNavigationHandoff?.pageId == effect.id)
             GlassesEffect.ResetPage -> display.reset()
             is GlassesEffect.StartAudio -> { audioOwner = effect.id; audio.start(effect.channels) }
             GlassesEffect.StopAudio -> { audioOwner = null; audio.stop() }
@@ -5357,6 +5359,20 @@ internal class BridgeService : Service() {
             notifyUI()
             return nativeStartTestStatus
         }
+        if (page != null && NavigationEntryPolicy.canReleasePassivePrompt(state,
+                captureBusy = conversations.state.running || conversations.state.stopping ||
+                    voiceTransport.source != null || voiceTransport.nativeActive || voiceTransport.peerVoiceOpen)) {
+            // Only the app's own passive prompt. Its page audio is stopped by the
+            // coordinator, not by stopping an unrelated user recording.
+            val ticket = PhoneNavigationHandoff(request, nativePresetConsentEpoch, provider, page.id,
+                SystemClock.elapsedRealtime() + 40_000L)
+            phoneNavigationHandoff = ticket
+            nativeStartTestStatus = "기존 AI 화면 종료 회신 확인 후 길 안내 시작"
+            diagnosticEvent("navigation-action", "phone passive prompt handoff requested")
+            dispatch(GlassesEvent.PauseDisplay)
+            notifyUI()
+            return nativeStartTestStatus
+        }
         if (state.intent != DisplayIntent.Idle || page != null || conversations.state.running ||
             conversations.state.stopping || audioOwner != null || voiceTransport.source != null)
             return "기존 안경 화면 또는 음성 기능을 종료한 후 다시 요청하세요."
@@ -5376,7 +5392,13 @@ internal class BridgeService : Service() {
             nativeRouteWaiting || nativeStartProbe != null || kakaoChoice != null
         if (invalid || SystemClock.elapsedRealtime() >= ticket.deadline) {
             phoneNavigationHandoff = null
-            nativeStartTestStatus = "길 안내 전환 실패 · 기존 화면/기록 종료 확인 필요"
+            nativeStartTestStatus = "길 안내 전환 실패 · " + (state.error ?: when {
+                state.ownership != DisplayOwnership.APP -> "안경 화면 소유권 변경"
+                state.session != null -> "기존 화면 종료 회신 미확인"
+                conversations.state.running || conversations.state.stopping -> "기록 저장 또는 종료 미완료"
+                voiceTransport.nativeActive || voiceTransport.peerVoiceOpen -> "안경 AI 종료 회신 미확인"
+                else -> "연결·공급자 또는 다른 기능 상태 변경"
+            })
             diagnosticEvent("navigation-action", "phone hint handoff refused or expired")
             notifyUI()
             return

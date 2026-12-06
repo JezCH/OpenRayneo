@@ -357,13 +357,14 @@ internal class GlassesDisplay(
         }
     }
 
-    fun stop(token: Long, awaitNativeHintClose: Boolean = false) {
+    fun stop(token: Long, awaitNavigationClose: Boolean = false) {
         val active = session; val id = sid
-        if (active == null || active.id != token || id == null || (awaitNativeHintClose && active.nativeHint == null)) {
-            signal(token, PageSignal.Closed(if (awaitNativeHintClose) "기존 힌트 SID 종료 미확인" else null)); return
+        if (active == null || active.id != token || id == null ||
+            (awaitNavigationClose && (active.mode != PageMode.PROMPT || active.nativeSubtitle != null))) {
+            signal(token, PageSignal.Closed(if (awaitNavigationClose) "기존 AI 화면 SID 종료 미확인" else null)); return
         }
         if (closingNativePage) return
-        if (active.nativeSubtitle != null || (awaitNativeHintClose && active.nativeHint != null)) {
+        if (active.nativeSubtitle != null || awaitNavigationClose) {
             // Invalidate old asynchronous writes immediately, but keep the SID
             // for receive(). The coordinator already owns a bounded close timer.
             // Its timeout resets this executor and blocks automatic continuation.

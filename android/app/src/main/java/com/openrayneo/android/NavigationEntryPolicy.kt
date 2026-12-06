@@ -16,6 +16,22 @@ internal object NavigationEntryPolicy {
 
     data class Consent(val key: String, val title: String, val snapshot: Snapshot)
 
+    /** An explicit route request may release an app-owned passive AI prompt,
+     * but never a recording, caption, native voice page or unknown external page.
+     * The caller still has to wait for the matching peer close and all START gates. */
+    fun canReleasePassivePrompt(state: GlassesState, captureBusy: Boolean): Boolean {
+        val page = state.session ?: return false
+        if (captureBusy || state.ownership != DisplayOwnership.APP || state.error != null ||
+            state.link.phase != LinkPhase.FULL || state.disconnecting || state.nativeNavigationClosePending ||
+            state.navigation.enabled || page.mode != PageMode.PROMPT || page.nativeSubtitle != null ||
+            page.phase == PagePhase.CLOSING) return false
+        return when (val intent = state.intent) {
+            DisplayIntent.PromptStandby, DisplayIntent.BlankPrompt -> true
+            is DisplayIntent.Answer -> intent.returnTo != ReturnTarget.NAVIGATION
+            else -> false
+        }
+    }
+
     fun matches(consent: Consent, current: Snapshot): Boolean {
         val previous = consent.snapshot
         return previous.needsConsent && current.needsConsent &&
