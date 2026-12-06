@@ -3234,7 +3234,10 @@ internal class BridgeService : Service() {
         }
         // An explicit stop remains a stop, including during automatic recovery.
         if (nativeChatRequest != null) cancelNativeChat()
-        cancelPhoneNavigationHandoff()
+        if (phoneNavigationHandoff != null) {
+            cancelPhoneNavigationHandoff()
+            nativeStartTestStatus = "길 안내 화면 전환 취소 · 사용자 음성 중지"
+        }
         realtimeNavigationHandoff = null
         cancelNavigationSwitch()
         resetAmbientWake()
@@ -3328,7 +3331,10 @@ internal class BridgeService : Service() {
         // the retired navigation SID needed to recognize a later genuine END.
         nativeCloseTicket?.voiceWake()
         nativeStartProbe?.takeIf { it.closing }?.competingWakeDuringClose = true
-        cancelPhoneNavigationHandoff()
+        if (phoneNavigationHandoff != null) {
+            cancelPhoneNavigationHandoff()
+            nativeStartTestStatus = "길 안내 화면 전환 취소 · 새로운 안경 AI 호출"
+        }
         realtimeNavigationHandoff = null
         // Type 1 or ordinary type 11 may create another wake. Neither is
         // navigation cancellation consent. Retire only the old exit ticket;
@@ -5359,7 +5365,7 @@ internal class BridgeService : Service() {
                 wake == null)
                 return "안경 AI 종료 회신 대기 · 현재 음성 질문 또는 화면의 소유 상태를 확인할 수 없습니다."
             val ticket = PhoneNavigationHandoff(request, nativePresetConsentEpoch, provider, null,
-                SystemClock.elapsedRealtime() + 55_000L, wake, conversations.activityGeneration)
+                SystemClock.elapsedRealtime() + 60_000L, wake, conversations.activityGeneration)
             phoneNavigationHandoff = ticket
             if (!voiceTransport.armNavigationExit(wake) { phoneNativeExitStillOwned(ticket) }) {
                 cancelPhoneNavigationHandoff()
@@ -5430,7 +5436,8 @@ internal class BridgeService : Service() {
         val ticket = phoneNavigationHandoff ?: return
         val nativeVoiceWaiting = voiceTransport.nativeActive || voiceTransport.peerVoiceOpen
         val nativeVoiceConflict = if (ticket.nativeWake == null) nativeVoiceWaiting
-            else if (nativeVoiceWaiting) !phoneNativeExitStillOwned(ticket)
+            else if (nativeVoiceWaiting) !phoneNativeExitStillOwned(ticket) ||
+                SystemClock.elapsedRealtime() >= ticket.deadline - 40_000L
             else voiceTransport.wakeId != ticket.nativeWake ||
                 (conversations.state.running && !conversations.state.stopping &&
                     (conversations.state.source != ConversationSource.NATIVE ||
@@ -5449,8 +5456,8 @@ internal class BridgeService : Service() {
             nativeStartTestStatus = "길 안내 전환 실패 · " + (state.error ?: when {
                 state.ownership != DisplayOwnership.APP -> "안경 화면 소유권 변경"
                 state.session != null -> "기존 화면 종료 회신 미확인"
-                conversations.state.running || conversations.state.stopping -> "기록 저장 또는 종료 미완료"
                 voiceTransport.nativeActive || voiceTransport.peerVoiceOpen -> "안경 AI 종료 회신 미확인"
+                conversations.state.running || conversations.state.stopping -> "기록 저장 또는 종료 미완료"
                 else -> "연결·공급자 또는 다른 기능 상태 변경"
             })
             diagnosticEvent("navigation-action", "phone hint handoff refused or expired")
