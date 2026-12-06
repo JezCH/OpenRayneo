@@ -52,6 +52,27 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val receiptId: String? = null,
         val ownerAllowed: () -> Boolean = { true }, val completion: ((Result<JSONObject>) -> Unit)? = null)
     private val tasks = linkedMapOf<String, Task>() // Main-thread owned.
+    val remoteMcp = RemoteMcpWorkspace(main, changed)
+
+    /** The manual MCP workspace is intentionally not a model/HTTP-callable tool yet. */
+    fun submitRemoteMcp(tool: String, arguments: JSONObject): JSONObject {
+        check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
+        val args = remoteMcp.proposal(tool, arguments)
+        val connection = args.getString("connection_id")
+        return submitTool(RemoteMcpWorkspace.TASK, args, ownerAllowed = { remoteMcp.owns(connection) })
+            .also { remoteMcp.rememberTask(it.getString("id")) }
+    }
+    fun remoteMcpTask(): JSONObject? {
+        val id = remoteMcp.taskId
+        if (id.isBlank()) return null
+        return tasks[id]?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::taskJSON)
+            ?: taskReceipts.row(id)?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::receiptJSON)
+    }
+    fun disconnectRemoteMcp() {
+        tasks.values.filter { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }
+            .forEach { end(it, "외부 MCP 연결 종료") }
+        remoteMcp.disconnect()
+    }
     private val reviewMs = 40_000L
     private val taskMs = 120_000L
     val reviews: List<Review> get() = tasks.values.filter { it.state == "running" && it.phase == SelectedWorkAuthority.AWAITING_APPROVAL &&
@@ -159,6 +180,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         task.cancelled = true; task.state = "cancelled"
         task.phase = if (executing) "outcome_unknown" else "not_executed"
         task.error = reason + if (executing) " · 이미 실행된 변경은 취소되지 않을 수 있습니다. 재조회하세요." else " · 실행하지 않았습니다."
+        if (executing && task.name == RemoteMcpWorkspace.TASK) remoteMcp.cancel(task.args.optString("request_id"))
         task.receiptId?.let { taskReceipts.ended(it, executed = executing) }
         changed()
         task.completion?.invoke(Result.failure(IllegalStateException(task.error ?: "업무 요청 취소")))
@@ -253,7 +275,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         // while the phone slept, or a receipt that already finished, stops here.
         val refused = task.receiptId?.let { taskReceipts.started(it) }
         if (refused != null) { task.phase = "not_executed"; end(task, "승인이 만료되었거나 이미 종료된 요청"); return }
-        try { execute(task.name, JSONObject(task.args.toString()), allowed, ::finish) }
+        try {
+            if (task.name == RemoteMcpWorkspace.TASK) remoteMcp.execute(JSONObject(task.args.toString()), allowed, ::finish)
+            else execute(task.name, JSONObject(task.args.toString()), allowed, ::finish)
+        }
         catch (error: Exception) { finish(Result.failure(error)) }
     }
     private fun canonical(value: Any?): String = ToolTaskReceipts.canonical(value)
@@ -424,6 +449,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         main.removeCallbacks(pollExpiry)
         clients.forEach { it.close() }; clients.clear()
         cancelOutstanding("Agent 연결 종료 또는 토큰 변경"); tasks.clear()
+        remoteMcp.disconnect()
         state = AgentServerState(); changed()
     }
     fun rotate() { stop(); settings.editStored { it.remove("localAgentToken") }; start() }
@@ -546,7 +572,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private fun taskJSON(task: Task) = JSONObject().put("id", task.id).put("state", task.state)
         .put("phase", task.phase).put("result", task.result).put("error", task.error)
         .apply { if (task.phase == SelectedWorkAuthority.AWAITING_APPROVAL) put("approvalRequired", true).put("approvalExpiresAt", task.createdAt + reviewMs) }
-    fun close() { stop(false); network.shutdownNow() }
+    fun close() { stop(false); remoteMcp.close(); network.shutdownNow() }
 
     private companion object {
         /** The four states in which a receipt is an answer to the caller rather than an interim note. */
