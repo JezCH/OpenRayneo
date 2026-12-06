@@ -60,16 +60,16 @@ internal fun ModelSelectionScreen(model: AppModel) {
         .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalHeroPanel {
-            Text("현재 선택한 모델", style = MaterialTheme.typography.labelLarge)
+            Text("현재 선택한 모델", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(AiModelSelection.label(config), style = MaterialTheme.typography.headlineSmall)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             // Use the actual model status, not a simulated readiness lamp.
             Text(selectedAiStatus(model).label, style = MaterialTheme.typography.titleSmall)
-            AiModelSelection.direct(config)?.let { Note("선택 모델: " + it.model) }
+            AiModelSelection.direct(config)?.let { Text(it.model, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             Note(model.aiStatus)
             Note(if (model.aiLegacy) "기존 DSH Go·요약 연결 · PC Codex 호환"
                 else "질문·요약·온라인 번역·앱 도구에 적용")
-            TextButton(onClick = { showScope = !showScope }) {
+            TextButton(onClick = { showScope = !showScope }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) {
                 Text(if (showScope) "모델 적용 범위 접기" else "모델 적용 범위 보기")
             }
             if (showScope) {
@@ -134,7 +134,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 modifier = Modifier.fillMaxWidth()) {
                 Text(if (gpt?.configured != true) "GPT 연결 설정" else if (selected == AiModelSelection.GPT) "선택됨" else "GPT 선택")
             }
-            if (gpt?.configured == true) TextButton(onClick = { edit(gpt.id) }, enabled = model.aiSwitchAllowed) { Text("GPT 연결 수정") }
+            if (gpt?.configured == true) TextButton(onClick = { edit(gpt.id) }, enabled = model.aiSwitchAllowed, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("GPT 연결 수정") }
         }
         SectionLabel("추가 API 모델")
         profiles.filter { it.id != AiModelSelection.GPT && it.id != AiModelSelection.CHATGPT_PLAN }.forEach { profile ->
@@ -144,7 +144,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 ToolButton(onClick = { pending = profile }, enabled = model.aiSwitchAllowed && profile.configured && selected != profile.id, modifier = Modifier.fillMaxWidth()) {
                     Text(if (selected == profile.id) "선택됨" else "이 모델 선택")
                 }
-                TextButton(onClick = { edit(profile.id) }, enabled = model.aiSwitchAllowed) { Text("연결 수정") }
+                TextButton(onClick = { edit(profile.id) }, enabled = model.aiSwitchAllowed, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("연결 수정") }
             }
         }
         ToolOutlinedButton(onClick = { edit("custom-" + java.util.UUID.randomUUID()) }, enabled = model.aiSwitchAllowed && profiles.size < 32) { Text("다른 AI 모델 추가") }
@@ -166,7 +166,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
     }
     editId?.let { id ->
         val candidate = AiModelSelection.Profile(id, label.trim(), url.trim(), name.trim(), key.trim())
-        AlertDialog(onDismissRequest = { editId = null; key = "" },
+        OpticalDecisionDialog(onDismissRequest = { editId = null; key = "" },
             title = { Text(if (id == AiModelSelection.GPT) "GPT 연결" else "AI 모델 추가·수정") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -179,29 +179,29 @@ internal fun ModelSelectionScreen(model: AppModel) {
                     Note("키는 휴대폰에 암호화 저장합니다. 원격 서비스는 HTTPS, 휴대폰 로컬 서버만 HTTP를 허용합니다. 저장 시 연결 테스트나 결제가 자동 실행되지는 않습니다.")
                 }
             },
-            confirmButton = { TextButton(enabled = candidate.label.isNotBlank() && candidate.configured && model.aiSwitchAllowed,
+            confirmButton = { OpticalDialogConfirm(enabled = candidate.label.isNotBlank() && candidate.configured && model.aiSwitchAllowed,
                 onClick = { pending = candidate; editId = null; key = "" }) { Text("저장하고 선택") } },
-            dismissButton = { TextButton(onClick = { editId = null; key = "" }) { Text("취소") } })
+            dismissButton = { OpticalDialogDismiss(onClick = { editId = null; key = "" }) { Text("취소") } })
     }
     pending?.let { profile ->
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text(profile.label + "로 변경") },
+        OpticalDecisionDialog(onDismissRequest = { pending = null }, title = { Text(profile.label + "로 변경") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("모델: " + profile.model, style = MaterialTheme.typography.titleSmall)
                     Text(if (profile.id == AiModelSelection.CHATGPT_PLAN) "이후 승인한 AI 요청은 ChatGPT 구독 사용량을 소비할 수 있습니다. 일반 채팅방·기억은 공유되지 않으며 별도 유료 API로 자동 전환하지 않습니다. 기존 기록과 자동 녹음 설정은 유지합니다." else "이후 앱에서 승인하여 사용하는 AI 기능의 질문·전사·참조 자료가 선택한 서비스에 전달될 수 있고 이용료가 발생할 수 있습니다. 무료 한도에 걸리면 저장한 다른 무료 모델로도 전달될 수 있으며, 유료 모델로는 전환하지 않습니다. 기존 기록은 유지되며 자동 녹음이나 자동 AI 요청은 켜지지 않습니다.")
                 }
             },
-            confirmButton = { TextButton(onClick = { pending = null; model.selectAiModel(profile.id, profile) }, enabled = model.aiSwitchAllowed) { Text("동의하고 선택") } },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("취소") } })
+            confirmButton = { OpticalDialogConfirm(onClick = { pending = null; model.selectAiModel(profile.id, profile) }, enabled = model.aiSwitchAllowed) { Text("동의하고 선택") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { pending = null }) { Text("취소") } })
     }
-    if (revoke) AlertDialog(onDismissRequest = { revoke = false }, title = { Text("ChatGPT 구독 연결 해제") },
+    if (revoke) OpticalDecisionDialog(onDismissRequest = { revoke = false }, title = { Text("ChatGPT 구독 연결 해제") },
         text = { Text("이 앱의 구독 인증을 종료합니다. ChatGPT 구독이나 기존 기록은 삭제하지 않습니다. 선택된 구독 모델은 재로그인 또는 다른 모델 선택 전까지 사용할 수 없습니다.") },
-        confirmButton = { TextButton(onClick = { revoke = false; model.disconnectSubscription() }, enabled = model.aiSwitchAllowed) { Text("연결 해제") } },
-        dismissButton = { TextButton(onClick = { revoke = false }) { Text("취소") } })
-    if (legacy) AlertDialog(onDismissRequest = { legacy = false }, title = { Text("기존 연결 방식으로 변경") },
+        confirmButton = { OpticalDialogConfirm(onClick = { revoke = false; model.disconnectSubscription() }, enabled = model.aiSwitchAllowed, destructive = true) { Text("연결 해제") } },
+        dismissButton = { OpticalDialogDismiss(onClick = { revoke = false }) { Text("취소") } })
+    if (legacy) OpticalDecisionDialog(onDismissRequest = { legacy = false }, title = { Text("기존 연결 방식으로 변경") },
         text = { Text("저장된 기존 DSH Go 및 요약 모델 설정을 사용합니다. 두 경로가 동일한 모델이라는 보장은 없습니다.") },
-        confirmButton = { TextButton(onClick = { legacy = false; model.selectAiModel(AiModelSelection.LEGACY) }, enabled = model.aiSwitchAllowed) { Text("변경") } },
-        dismissButton = { TextButton(onClick = { legacy = false }) { Text("취소") } })
+        confirmButton = { OpticalDialogConfirm(onClick = { legacy = false; model.selectAiModel(AiModelSelection.LEGACY) }, enabled = model.aiSwitchAllowed) { Text("변경") } },
+        dismissButton = { OpticalDialogDismiss(onClick = { legacy = false }) { Text("취소") } })
 }
 
 /** A single instrument selector: browsing is not authentication or model selection. */
@@ -233,9 +233,10 @@ private fun ModelCategorySegment(title: String, selected: Boolean, modifier: Mod
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
     val boundary = if (focused || selected) colors.primary else colors.outline
+    val face = opticalPressFill(pressed, if (selected) colors.surfaceContainerHigh else colors.surfaceContainerLowest, colors.surfaceContainerHighest)
     Column(
         modifier.heightIn(min = 56.dp).clip(OpticalControlShape)
-            .background(if (pressed || selected) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
+            .background(face)
             .border(if (focused) 2.dp else 1.dp, boundary, OpticalControlShape)
             .selectable(selected = selected, interactionSource = interaction,
                 indication = androidx.compose.foundation.LocalIndication.current, role = Role.Tab, onClick = click)

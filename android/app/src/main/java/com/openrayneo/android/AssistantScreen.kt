@@ -29,6 +29,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -109,8 +112,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // Existing conversations and approvals retain their original reading order.
     val compactSetup = scrollWorkspace && !configured && (mobile || model.aiLegacy) &&
         !running && question.isBlank() && history.isEmpty() && sharedTurns.isEmpty() && !hasWorkQueue
-    val phase = opticalAiPhase(s.available, pendingHere > 0, assistantBusy, inputReady, answer.isNotBlank())
+    val navigationPending = mobile && s.phoneNavigationPending
+    val phase = opticalAiPhase(s.available, pendingHere > 0 ||
+        (navigationPending && s.phoneNavigationCandidateToken.isNotBlank()),
+        assistantBusy || navigationPending, inputReady, answer.isNotBlank())
     val statusDetail = when {
+        navigationPending -> if (s.phoneNavigationCandidateToken.isNotBlank()) "목적지 확인 대기" else "길 안내 실행 중"
         interactive?.fromVoice == true && !running -> "EDITH · 안경 음성 질문 응답 중"
         mobile && configured && question.isBlank() && !running -> model.aiStatus
         else -> status
@@ -222,7 +229,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val assistantHeader: @Composable () -> Unit = {
         Column {
         if (showSourceSelector && !keyboardVisible) SingleChoiceSegmentedButtonRow(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
         ) {
             SegmentedButton(
                 mobile,
@@ -232,7 +239,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     bottomStart = 8.dp,
                 ),
             ) {
-                Text(if (s.agentReviews.isNotEmpty()) "AI · 승인 대기" else if (s.phoneRunning || s.assistantQuestion != null) "AI · 처리 중" else "AI 비서")
+                Text(if (s.agentReviews.isNotEmpty()) "AI · 승인 대기" else if (s.phoneRunning || s.assistantQuestion != null) "AI · 처리 중" else "EDITH")
             }
             SegmentedButton(
                 !mobile,
@@ -249,19 +256,27 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (keyboardVisible) 0.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             if (keyboardVisible) {
                 Text(destinationLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-            } else OpticalAiStatus(phase, if (scrollWorkspace || !configured) "" else statusDetail, Modifier.weight(1f))
-            if (assistantBusy) IconButton(onClick = stopCurrent) {
+            } else Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // The home identity carries into the AI workspace without claiming
+                // a shared backend or adding height to the constrained composer.
+                if (mobile && !showSourceSelector && !scrollWorkspace) Text("EDITH",
+                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp),
+                    color = MaterialTheme.colorScheme.primary)
+                OpticalAiStatus(phase, if (scrollWorkspace || !configured) "" else statusDetail)
+            }
+            if (assistantBusy) IconButton(onClick = stopCurrent, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Outlined.Stop, "현재 AI 요청 취소")
             }
             if (!keyboardVisible) IconButton(
                 onClick = { if (mobile && s.chatContinuity.turns.isNotEmpty()) confirmNewChat = true else model.newConversation(source) },
                 enabled = s.available && !assistantBusy && (mobile || configured),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(Icons.Outlined.AddComment, "새 대화")
             }
@@ -460,10 +475,13 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             if (showWorkQueue) {
                 item(key = "assistant-work-queue") {
                     OpticalPanel {
-                        Text("AI 작업", style = MaterialTheme.typography.titleMedium)
+                        Text("AI 작업", style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.semantics { heading() })
+                        if (pendingTotal > 0) OpticalStateLine(
+                            "확인 대기: AI ${s.agentReviews.size}건 · PC ${s.approvals.size}건", OpticalStatusTone.ACTION)
+                        if (activeTools > 0) OpticalStateLine("도구 실행 ${activeTools}건", OpticalStatusTone.ACTIVE)
+                        if (unresolvedTools > 0) OpticalStateLine("대기·재확인 ${unresolvedTools}건", OpticalStatusTone.WAITING)
                         Note("승인·취소는 선택한 요청에만 적용됩니다.")
-                        if (pendingTotal > 0) Note("확인 대기: AI ${s.agentReviews.size}건 · PC ${s.approvals.size}건")
-                        if (activeTools > 0 || unresolvedTools > 0) Note("도구 실행 ${activeTools}건 · 대기·재확인 ${unresolvedTools}건")
                     }
                 }
                 s.agentReviews.forEach { review ->
@@ -585,6 +603,29 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     if (!currentInShared) ConversationTurn(question, answer)
                     else Text("최근 휴대폰 답변 사용", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (mobile && s.phoneNavigationCandidateToken.isNotBlank() &&
+                        s.phoneNavigationCandidateToken == s.kakaoCandidateToken && s.kakaoCandidates.isNotEmpty()) {
+                        val token = s.phoneNavigationCandidateToken
+                        LaunchedEffect(token) { model.service().markPhoneNavigationCandidatePresented(token) }
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (s.kakaoCandidates.size == 1) "이 목적지로 도보 안내할까요?" else "어느 목적지로 안내할까요?",
+                                style = MaterialTheme.typography.titleSmall)
+                            s.kakaoCandidates.forEachIndexed { index, candidate ->
+                                ToolOutlinedButton(onClick = { model.attempt {
+                                    model.service().chooseKakaoCandidate(token, candidate.id)
+                                } }, modifier = Modifier.fillMaxWidth()) {
+                                    Column {
+                                        Text("${index + 1}. ${candidate.name}")
+                                        if (candidate.address.isNotBlank()) Text(candidate.address, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                            TextButton(onClick = { model.attempt { model.service().cancelPhoneNavigationChoice(token) } }) {
+                                Text("목적지 선택 취소")
+                            }
+                        }
+                    }
                     if (mobile) s.phoneMemoryAttachment?.let { trace ->
                         MemoryAttachmentPanel(trace, s, openMemory)
                     }
@@ -597,6 +638,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                             Note(if (pendingHere > 0) "사용자 확인 대기" else status.ifBlank { "요청 처리 중" })
                         }
+                    } else if (mobile && s.phoneNavigationPending) {
+                        if (s.phoneNavigationCandidateToken.isBlank()) Note("길 안내 작업 진행 중 · 실제 시작 확인 대기")
                     } else if (answer.isNotBlank()) {
                         if (status.isNotBlank()) Note(status)
                         // One response work surface; HUD remains an explicit user action.
@@ -802,8 +845,12 @@ private fun ConversationTurn(question: String, answer: String) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    OpticalFrameGlyph(1, MaterialTheme.colorScheme.primary, Modifier.size(22.dp))
-                    Text("AI 답변", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    // A static brand mark identifies the reading surface, not
+                    // inference, a particular provider, or external task success.
+                    OpticalSignature(Modifier.size(24.dp))
+                    Text("AI 답변", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.semantics { heading() })
                     HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
                 }
                 SelectionContainer {
@@ -836,18 +883,19 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
     val attention = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
     val history = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.HISTORY }
     item(key = "agent-receipts") {
-        ContentCard {
-            Text("작업 기록", style = MaterialTheme.typography.titleMedium)
+        OpticalPanel {
+            Text("작업 기록", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() })
             Note("결과 미확인 작업은 자동 재실행하지 않습니다.")
             if (active.isNotEmpty()) {
-                Text("실행 중 ${active.size}건", fontWeight = FontWeight.Medium)
+                OpticalStateLine("실행 중 ${active.size}건", OpticalStatusTone.ACTIVE)
                 Note("남은 실행 취소는 이미 실행된 변경을 되돌리지 않습니다.")
             }
         }
     }
     active.forEach { receipt ->
         item(key = "receipt:${receipt.origin}:${receipt.id}") {
-            ContentCard {
+            OpticalPanel {
                 AgentReceiptLine(receipt)
                 if (receipt.canCancelRemaining) ToolOutlinedButton(onClick = {
                     model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) }
@@ -862,7 +910,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
             }
         }
         (if (attentionExpanded) attention else emptyList()).forEach { receipt ->
-            item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+            item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt) } }
         }
     }
     if (history.isNotEmpty()) {
@@ -877,7 +925,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
             // place the user sees it is also the one place the end of that window is stated.
             item(key = "receipt-history-notice") { Note(TaskReceiptBook.retentionNotice()) }
             history.forEach { receipt ->
-                item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+                item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt) } }
             }
         }
     }
@@ -885,22 +933,45 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
 
 @Composable
 private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt) {
-    Text(SelectedToolApproval.label(receipt.name) + " · " + receipt.status, fontWeight = FontWeight.Medium)
-    Note(receipt.origin + " · " + java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(receipt.createdAt)))
-    if (receipt.detail.isNotBlank()) Note(receipt.detail)
+    // Queue grouping is not proof of successful execution. History stays
+    // neutral even for completed receipts; preserve the authoritative status.
+    val tone = when (receipt.kind) {
+        AiWorkQueuePolicy.Kind.ACTIVE -> OpticalStatusTone.ACTIVE
+        AiWorkQueuePolicy.Kind.ATTENTION -> OpticalStatusTone.WAITING
+        AiWorkQueuePolicy.Kind.HISTORY -> OpticalStatusTone.NEUTRAL
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OpticalStateLine(receipt.status, tone)
+        Text(SelectedToolApproval.label(receipt.name), style = MaterialTheme.typography.titleMedium)
+        Text(receipt.origin + " · " + java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(receipt.createdAt)),
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (receipt.detail.isNotBlank()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SelectionContainer { Text(receipt.detail, style = MaterialTheme.typography.bodyMedium) }
+        }
+    }
 }
 
 @Composable
 private fun AgentWriteReviewCard(model: AppModel, review: LocalAgentServer.Review) {
-    Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+    Surface(modifier = Modifier.fillMaxWidth(), shape = OpticalFrameShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow, contentColor = MaterialTheme.colorScheme.onSurface,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary)) {
       Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalStateLine("승인 대기", OpticalStatusTone.ACTION)
-        Text("작업 실행 확인", style = MaterialTheme.typography.titleLarge)
+        Text("작업 실행 확인", style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.semantics { heading() })
         Note("요청 내용을 확인하세요. 휴대폰에서 승인해야 실행합니다. 거절하거나 40초 이내 승인하지 않으면 실행하지 않습니다.")
         Text(SelectedToolApproval.label(review.name), fontWeight = FontWeight.Medium)
-        SelectionContainer { Text(review.arguments, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+        Surface(modifier = Modifier.fillMaxWidth(), shape = OpticalControlShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            contentColor = MaterialTheme.colorScheme.onSurface) {
+            SelectionContainer {
+                Text(review.arguments, modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+            }
+        }
         Text("승인 기한", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(review.expiresAt)),
             style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))

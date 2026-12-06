@@ -6,7 +6,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
@@ -49,7 +51,7 @@ private data class ContentDeleteReview(val page: Int, val id: Long, val title: S
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
-internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts, initialPage: Int = 0, locationPermission: () -> Unit) {
+internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts, initialPage: Int = 0, locationPermission: () -> Unit, phoneInputActive: Boolean = false) {
     val state = model.state.content
     val connected = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val editable = connected && !state.busy
@@ -106,24 +108,24 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
         if (editable && device != null) deleteReview = ContentDeleteReview(page, row.getLong("eventID"), row.optString("title"), row.toString(), device)
     }
     replaceDraft?.let { next ->
-        AlertDialog(onDismissRequest = { replaceDraft = null },
+        OpticalDecisionDialog(onDismissRequest = { replaceDraft = null },
             title = { Text("저장하지 않은 편집 내용") },
             text = { Text(if (draft.unresolved) "이전 요청의 결과가 아직 확인되지 않았습니다. 먼저 기기 목록을 읽어 중복 여부를 확인하세요. 현재 입력을 닫아도 이미 전송한 요청은 취소되지 않습니다."
                 else "현재 입력을 버리고 다른 항목을 편집할까요? 저장된 안경 콘텐츠는 삭제하지 않습니다.") },
-            confirmButton = { TextButton(enabled = !state.busy, onClick = { setDraft(next); replaceDraft = null; showEditor(true); editRequest++ }) { Text("편집 종료") } },
-            dismissButton = { TextButton(onClick = { replaceDraft = null }) { Text("계속 편집") } })
+            confirmButton = { OpticalDialogConfirm(enabled = !state.busy, destructive = true, onClick = { setDraft(next); replaceDraft = null; showEditor(true); editRequest++ }) { Text("편집 종료") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { replaceDraft = null }) { Text("계속 편집") } })
     }
     deleteReview?.let { review ->
         val current = (if (review.page == 1) state.todos else state.schedules).firstOrNull { it.optLong("eventID") == review.id }
         val valid = editable && page == review.page && device == review.device && current?.toString() == review.row
-        AlertDialog(onDismissRequest = { deleteReview = null },
+        OpticalDecisionDialog(onDismissRequest = { deleteReview = null },
             title = { Text(if (review.page == 1) "할 일을 삭제할까요?" else "일정을 삭제할까요?") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(review.title)
+                Text(review.title, style = opticalReadingStyle())
                 Note("현재 연결된 안경에 삭제 요청을 보냅니다. 재조회 결과를 확인하세요.")
-                if (!valid) Note("기기 또는 항목 상태가 변경되었습니다. 취소 후 목록에서 다시 선택하세요.")
+                if (!valid) OpticalStateLine("기기 또는 항목 상태가 변경되었습니다. 취소 후 목록에서 다시 선택하세요.", OpticalStatusTone.ACTION)
             } },
-            confirmButton = { TextButton(enabled = valid, onClick = {
+            confirmButton = { OpticalDialogConfirm(enabled = valid, destructive = true, onClick = {
                 deleteReview = null
                 model.attempt {
                     check(model.service().authenticatedNavigationDevice == review.device) { "안경 연결이 변경되었습니다" }
@@ -140,7 +142,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                     }
                 }
             }) { Text("삭제 요청") } },
-            dismissButton = { TextButton(onClick = { deleteReview = null }) { Text("취소") } })
+            dismissButton = { OpticalDialogDismiss(onClick = { deleteReview = null }) { Text("취소") } })
     }
     // Retrying a submission uses the same mutation ID and same payload.
     // Only a verified readback clears the unresolved state automatically.
@@ -204,7 +206,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             }
         }
     }
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         OpticalPanel {
             SectionLabel("안경 콘텐츠 상태")
             OpticalStateLine(deviceConnectionStatus(model.state).label, when {
@@ -216,14 +218,16 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             ToolButton(onClick = { model.attempt { model.service().content.refresh() } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text(if (state.busy) "기기 응답 대기 중…" else "안경 콘텐츠 다시 읽기") }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("레이아웃", "할 일", "일정", "날씨").forEachIndexed { i, name ->
                 val pending = (i == 1 && drafts.todo.unresolved) || (i == 2 && drafts.schedule.unresolved)
                 val dirty = (i == 1 && drafts.todo.dirty) || (i == 2 && drafts.schedule.dirty)
                 FilterChip(page == i, {
                     if (page != i) { focusManager.clearFocus(); focusedField = 0 }
                     page = i; replaceDraft = null; deleteReview = null
-                }, label = { Text(name + if (pending) " · 확인 대기" else if (dirty) " · 편집 중" else "") }, modifier = Modifier.heightIn(min = 48.dp))
+                }, label = { Text(name + if (pending) " · 확인 대기" else if (dirty) " · 편집 중" else "") },
+                    modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
             }
         }
         when (page) {
@@ -232,6 +236,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 // Keep the editing surface independent from the list. Unknown outcomes
                 // retain the list because readback is part of recovery.
                 if (!todoEditor || draft.unresolved) {
+                    if (AppUpdate.supported) TodoHudPanel(model, device, editable, phoneInputActive)
                     SectionLabel("할 일 목록 · ${state.todos.size}개")
                     ToolOutlinedButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("새 할 일 작성") }
                     if (!draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
@@ -427,28 +432,65 @@ private fun DashboardLayoutEditor(model: AppModel) {
     val state = model.state.content
     val config = state.dashboard
     if (config == null) { Note("안경 콘텐츠를 읽은 뒤 홈 스타일과 위젯 순서를 설정할 수 있습니다."); return }
-    var mode by remember(config.toString()) { mutableIntStateOf(config.optInt("simple_mode")) }
-    var widgets by remember(config.toString()) { mutableStateOf(config.optJSONArray("widgets").ints()) }
+    val reportedMode = config.optInt("simple_mode")
+    val reportedWidgets = config.optJSONArray("widgets").ints()
+    var mode by remember(config.toString()) { mutableIntStateOf(reportedMode) }
+    var widgets by remember(config.toString()) { mutableStateOf(reportedWidgets) }
     val names = mapOf(1 to "날씨", 2 to "할 일", 3 to "일정", 4 to "주식", 5 to "메일", 6 to "세계 시계")
+    val styles = listOf("표준", "간결", "대각 분할")
     val enabled = !state.busy && model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
-    SectionLabel("홈 스타일")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("표준", "간결", "대각 분할").forEachIndexed { index, title -> FilterChip(mode == index, { mode = index }, label = { Text(title) }) }
+    val changed = mode != reportedMode || widgets != reportedWidgets
+    fun widgetName(id: Int) = names[id] ?: "기기 위젯$id"
+    OpticalHeroPanel {
+        Text("홈 레이아웃 편집", style = MaterialTheme.typography.titleMedium)
+        OpticalStateLine(if (changed) "편집값 · 최근 읽은 설정과 다름" else "최근 읽은 설정과 동일 · 실제 표시 미확인",
+            if (changed) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
+        Note("최근 읽은 스타일: " + if (!config.has("simple_mode") || config.isNull("simple_mode")) "미확인" else (styles.getOrNull(reportedMode) ?: "기기 값 $reportedMode"))
+        if (changed) {
+            Note("최근 읽은 순서: " + if (config.optJSONArray("widgets") == null) "미확인" else reportedWidgets.joinToString(" → ") { widgetName(it) }.ifBlank { "없음" })
+            ToolOutlinedButton(onClick = { mode = reportedMode; widgets = reportedWidgets },
+                enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("최근 읽은 설정으로 되돌리기") }
+        }
     }
-    SectionLabel("위젯 순서")
-    widgets.forEachIndexed { index, id ->
-        OpticalPanel {
-            Text("${index + 1}. " + (names[id] ?: "기기 위젯$id"), style = MaterialTheme.typography.titleSmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { widgets = widgets.toMutableList().apply { add(index - 1, removeAt(index)) } }, enabled = index > 0) { Text("위로") }
-            TextButton(onClick = { widgets = widgets.toMutableList().apply { add(index + 1, removeAt(index)) } }, enabled = index < widgets.lastIndex) { Text("아래로") }
-            TextButton(onClick = { widgets = widgets.filter { it != id } }, enabled = widgets.size > 1) { Text("제거") }
+    SectionLabel("홈 스타일")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        styles.forEachIndexed { index, title -> FilterChip(mode == index, { mode = index }, label = { Text(title) },
+            modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) }
+    }
+    SectionLabel("위젯 순서 · ${widgets.size}개")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        widgets.forEachIndexed { index, id ->
+            val name = widgetName(id)
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text((index + 1).toString().padStart(2, '0'),
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { widgets = widgets.toMutableList().apply { add(index - 1, removeAt(index)) } },
+                        enabled = index > 0, shape = OpticalControlShape,
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "$name ${index + 1}번 위로" }) { Text("위로") }
+                    TextButton(onClick = { widgets = widgets.toMutableList().apply { add(index + 1, removeAt(index)) } },
+                        enabled = index < widgets.lastIndex, shape = OpticalControlShape,
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "$name ${index + 1}번 아래로" }) { Text("아래로") }
+                    TextButton(onClick = { widgets = widgets.filter { it != id } }, enabled = widgets.size > 1,
+                        shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp)
+                            .semantics { contentDescription = "$name ${index + 1}번 제거" }) { Text("제거") }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(1,2,3,6).filter { it !in widgets }.forEach { id ->
-            TextButton(onClick = { widgets = widgets + id }, enabled = widgets.size < 5) { Text("추가: ${names[id]}") }
+    val availableWidgets = listOf(1,2,3,6).filter { it !in widgets }
+    if (availableWidgets.isNotEmpty()) {
+        SectionLabel("위젯 추가")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            availableWidgets.forEach { id ->
+                TextButton(onClick = { widgets = widgets + id }, enabled = widgets.size < 5,
+                    shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp)) { Text("추가: ${names[id]}") }
+            }
         }
     }
     UiDetails("위젯 데이터 상세", "날씨는 휴대폰 현재 위치로 채웁니다. 세계 시계는 휴대폰의 현재 시간대를 사용합니다. 기존 주식·메일 위젯은 유지되며 데이터 소스는 원래 설정을 따릅니다.")
@@ -458,5 +500,5 @@ private fun DashboardLayoutEditor(model: AppModel) {
         content.runWithResult({ content.layout(mode, widgets) }) { result ->
             if (addedWeather && result.getOrNull()?.optBoolean("readBack") == true) content.syncWeather(home = false)
         }
-    } }, enabled = enabled) { Text("홈 레이아웃 적용") }
+    } }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("홈 레이아웃 적용") }
 }

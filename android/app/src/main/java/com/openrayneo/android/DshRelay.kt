@@ -189,7 +189,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             "선택 모델은 현재 대화 기반 앱 도구를 지원합니다. 별도 외부 Agent 작업은 기존 연결 방식에서 실행하세요."
         }
         require(input?.optString("purpose") != "navigation_recovery" ||
-            (useDirect && kind == "hint" && hintLifetimeMs > 0L && toolPermission == null &&
+            (useDirect && profile != null && (profile.id == AiModelSelection.CHATGPT_PLAN ||
+                SelectedModelTransport.routeOf(profile).kind == FreeModelAdmission.Kind.FREE) &&
+                kind == "hint" && hintLifetimeMs > 0L && toolPermission == null &&
                 automaticContext == null && memoryAllowed == null &&
                 input?.keys()?.asSequence()?.toSet() == setOf("purpose"))) {
             "목적지 복구는 선택된 AI의 일회성 조회 제안만 허용합니다"

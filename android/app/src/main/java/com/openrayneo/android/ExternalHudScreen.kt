@@ -108,17 +108,17 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
         } else {
             ToolOutlinedButton(onClick = { previewRequested = false }, enabled = !transfer.busy,
                 modifier = Modifier.fillMaxWidth()) { Text("텍스트 편집") }
-            OpticalPanel {
+            OpticalHeroPanel {
                 Text("${page + 1} / ${pages.size} 페이지",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                Surface(shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    contentColor = MaterialTheme.colorScheme.onSurface) {
-                    Text(pages[page], style = opticalReadingStyle(),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp))
-                }
                 Note("휴대폰 미리보기 · 안경 실표시 미확인")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(pages[page], style = opticalReadingStyle(),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OpticalQuickPair(
                     first = { modifier -> ToolOutlinedButton(onClick = { previous() },
                         enabled = !transfer.busy && page > 0, modifier = modifier.heightIn(min = 48.dp)) { Text("이전 페이지") } },
@@ -129,8 +129,9 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
                     Text(if (transfer.busy) "전송 중…" else if (transfer.page == page && transfer.phase != ExternalHudTransfer.Phase.IDLE) "이 페이지 다시 전송" else "이 페이지 안경에 표시")
                 }
                 if (incoming != null) Note("공유받은 텍스트를 사용하거나 취소한 뒤 전송하세요.")
-                if (transfer.phase != ExternalHudTransfer.Phase.IDLE) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+            if (transfer.phase != ExternalHudTransfer.Phase.IDLE) {
+                OpticalPanel {
                     Text("최근 전송 결과", style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.semantics { heading() })
                     OpticalStateLine("페이지 ${transfer.page + 1} · " + transfer.label,
@@ -141,16 +142,16 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
                         }, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     if (transfer.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                // Scope arming to the reviewed draft and current connection eligibility.
-                // A new shared text, edit or lost readiness requires explicit reactivation.
-                ScopedHudKeyControls(
-                    scopeKey = listOf(draft, incoming, problem), mode = HudKeyMode.PAGES,
-                    eligible = incoming == null && problem == null, busy = transfer.busy,
-                    canShow = canSend, hasPrevious = page > 0, hasNext = page < pages.lastIndex,
-                    previous = { previous() }, next = { next() }, show = { send() },
-                )
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            // Scope arming to the reviewed draft and current connection eligibility.
+            // A new shared text, edit or lost readiness requires explicit reactivation.
+            ScopedHudKeyControls(
+                scopeKey = listOf(draft, incoming, problem), mode = HudKeyMode.PAGES,
+                eligible = incoming == null && problem == null, busy = transfer.busy,
+                canShow = canSend, hasPrevious = page > 0, hasNext = page < pages.lastIndex,
+                previous = { previous() }, next = { next() }, show = { send() },
+            )
         }
         Note("공유받은 내용은 직접 확인하고 전송하세요. 장기 기억에는 저장하지 않습니다.")
         UiDetails("텍스트 표시 방식", "제어문자는 공백으로 표시하고 공백뿐인 페이지는 생략합니다. 링크·첨부 파일 열기, 추가 AI 요청 및 자동 페이지 전환은 하지 않습니다.")

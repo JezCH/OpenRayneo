@@ -23,7 +23,6 @@ import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -35,6 +34,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -46,7 +48,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -147,14 +148,12 @@ internal fun OpticalCheckRow(
     val pressed by interaction.collectIsPressedAsState()
     val shape = OpticalControlShape
     val colors = MaterialTheme.colorScheme
+    val idle = if (checked) colors.surfaceContainerHigh else Color.Transparent
+    val face = opticalPressFill(enabled && pressed, idle, colors.surfaceContainerHighest)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .clip(shape)
-            .background(when {
-                enabled && pressed -> colors.surfaceContainerHighest
-                checked -> colors.surfaceContainerHigh
-                else -> Color.Transparent
-            })
+            .background(if (enabled) face else idle)
             .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox,
                 interactionSource = interaction, indication = LocalIndication.current,
@@ -237,13 +236,11 @@ internal fun OpticalRadioRow(
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
     val colors = MaterialTheme.colorScheme
+    val idle = if (selected) colors.surfaceContainerHigh else Color.Transparent
+    val face = opticalPressFill(enabled && pressed, idle, colors.surfaceContainerHighest)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
-            .background(when {
-                enabled && pressed -> colors.surfaceContainerHighest
-                selected -> colors.surfaceContainerHigh
-                else -> Color.Transparent
-            })
+            .background(if (enabled) face else idle)
             .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton,
                 interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
@@ -259,12 +256,40 @@ internal fun OpticalRadioRow(
 /** Static original brand artwork, not an indication of AI inference or device readiness. */
 @Composable
 internal fun OpticalSignature(modifier: Modifier = Modifier) {
-    val dark = MaterialTheme.colorScheme.background.luminance() < .5f
-    Image(
-        painter = painterResource(if (dark) R.drawable.refraction_dark else R.drawable.refraction_light),
-        contentDescription = null,
-        modifier = modifier,
-    )
+    val ink = MaterialTheme.colorScheme.primary
+    val highlight = MaterialTheme.colorScheme.onSurface
+    Canvas(modifier) {
+        drawEdithPrism(ink, highlight = highlight)
+    }
+}
+
+/** Original EDITH prism: three separated, solid optical blades around a
+ * negative-space core. Same geometry at every size; the expressive variant
+ * has a stationary material gradient, not a sensor or activity indicator.
+ */
+internal fun DrawScope.drawEdithPrism(ink: Color, fraction: Float = 1f, highlight: Color? = null) {
+    val u = size.minDimension * fraction / 100f
+    if (u <= 0f) return
+    val c = center
+    fun p(x: Float, y: Float) = Offset(c.x + (x-50f)*u, c.y + (y-50f)*u)
+    val blade = Path().apply {
+        val a = p(50f,8f); moveTo(a.x,a.y)
+        val b = p(83f,27f); lineTo(b.x,b.y)
+        val d = p(83f,42f); lineTo(d.x,d.y)
+        val e = p(70f,34f); lineTo(e.x,e.y)
+        val f = p(50f,22f); lineTo(f.x,f.y)
+        val g = p(36f,30f); lineTo(g.x,g.y)
+        val h = p(23f,23f); lineTo(h.x,h.y)
+        close()
+    }
+    val material = highlight?.let {
+        Brush.linearGradient(listOf(it, ink, ink.copy(alpha = .82f)), start = p(36f,9f), end = p(83f,42f))
+    }
+    for (angle in listOf(0f, 120f, 240f)) {
+        rotate(angle, pivot = c) {
+            if (material == null) drawPath(blade, ink) else drawPath(blade, brush = material)
+        }
+    }
 }
 
 @Composable
@@ -311,7 +336,7 @@ internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector
     val pressed by interaction.collectIsPressedAsState()
     Surface(onClick = click, modifier = modifier.heightIn(min = 64.dp),
         shape = OpticalControlShape,
-        color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
+        color = opticalPressFill(pressed, colors.surfaceContainerLow, colors.surfaceContainerHigh),
         border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline),
         interactionSource = interaction) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -345,25 +370,27 @@ internal fun OpticalCommandBank(
     val slots = listOf(first, second, third, fourth)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
+        // A machined instrument plane, not another rounded floating card.
+        // Keep distinct visible cell separators and the full focus/press edges.
+        shape = OpticalFrameShape,
         color = colors.surfaceContainerLow,
         contentColor = colors.onSurface,
         border = BorderStroke(1.dp, colors.outline),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f
-            Column {
+            Column(Modifier.padding(vertical = 3.dp)) {
                 if (stacked) {
                     slots.forEachIndexed { index, slot ->
-                        if (index > 0) HorizontalDivider(color = colors.outline)
+                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outline)
                         slot(Modifier.fillMaxWidth())
                     }
                 } else {
                     for (index in listOf(0, 2)) {
-                        if (index > 0) HorizontalDivider(color = colors.outline)
+                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outline)
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                             slots[index](Modifier.weight(1f).fillMaxHeight())
-                            Box(Modifier.width(1.dp).fillMaxHeight().background(colors.outline))
+                            Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 8.dp).background(colors.outline))
                             slots[index + 1](Modifier.weight(1f).fillMaxHeight())
                         }
                     }
@@ -384,22 +411,38 @@ internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalC
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = if (banked) androidx.compose.ui.graphics.RectangleShape else MaterialTheme.shapes.small
+    val shape = if (banked) androidx.compose.ui.graphics.RectangleShape else OpticalControlShape
+    val face = opticalPressFill(pressed, colors.surfaceContainerLow, colors.surfaceContainerHigh)
     // The bank supplies the idle boundary; each command retains its own press and focus edge. A press/focus is a local interaction,
     // never a claim that a glass/remote service has completed the action.
     Surface(modifier = modifier.heightIn(min = 64.dp).clip(shape)
         .clickable(interactionSource = interaction, indication = LocalIndication.current,
             role = Role.Button, onClick = click),
-        shape = shape, color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
+        shape = shape, color = face,
         contentColor = colors.onSurface,
         border = if (focused || pressed || !banked)
             BorderStroke(if (focused) 2.dp else 1.dp, if (focused || pressed) colors.primary else colors.outline)
         else null) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
-                OpticalCommandGlyph(symbol, colors.primary, Modifier.size(24.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = if (banked) Alignment.Top else Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // The optical symbol shares a precision datum with the first title
+            // line. The two small corner marks appear only on real input focus
+            // or press, never as idle progress/telemetry.
+            val glyphInk = colors.primary
+            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                if (focused || pressed) Canvas(Modifier.matchParentSize()) {
+                    val inset = 1.dp.toPx()
+                    val rail = 5.dp.toPx()
+                    val stroke = 1.dp.toPx()
+                    drawLine(glyphInk, Offset(inset, inset + rail), Offset(inset, inset), stroke)
+                    drawLine(glyphInk, Offset(inset, inset), Offset(inset + rail, inset), stroke)
+                    drawLine(glyphInk, Offset(size.width - inset - rail, size.height - inset),
+                        Offset(size.width - inset, size.height - inset), stroke)
+                    drawLine(glyphInk, Offset(size.width - inset, size.height - inset),
+                        Offset(size.width - inset, size.height - inset - rail), stroke)
+                }
+                OpticalCommandGlyph(symbol, glyphInk, Modifier.size(24.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
@@ -420,7 +463,7 @@ internal fun OpticalRecoveryLink(title: String, detail: String, onClick: () -> U
     Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
         .clickable(interactionSource = interaction, indication = LocalIndication.current,
             role = Role.Button, onClick = onClick),
-        shape = shape, color = if (pressed) colors.surfaceContainerHigh else colors.background,
+        shape = shape, color = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh),
         contentColor = colors.onSurface,
         border = if (focused) BorderStroke(2.dp, colors.primary) else null) {
         Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
@@ -710,9 +753,9 @@ internal fun opticalAiPhase(
 }
 
 /**
- * A small faceted optical mark: a single 180ms alignment change on observed
- * request-state changes, never a looping thinking animation or a progress percentage.
- * Compose respects the system animation duration scale. Text changes immediately.
+ * A single optical instrument with six distinct interior states. The outline
+ * is an identity anchor, not telemetry. Only a real request moves the facets
+ * once; no rotating scanner, simulated thinking or inferred progress.
  */
 @Composable
 internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modifier) {
@@ -726,65 +769,59 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
         OpticalAiPhase.REQUEST, OpticalAiPhase.RESPONSE -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val edgeInk = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier.size(32.dp)) {
-        val stroke = 1.75.dp.toPx()
-        val r = size.minDimension * .35f
-        val c = center
-        val a = if (phase == OpticalAiPhase.REQUEST || phase == OpticalAiPhase.READY) alignment else 0f
+        val u = size.minDimension / 100f
+        val origin = Offset(center.x - 50*u, center.y - 50*u)
+        val stroke = 1.5.dp.toPx()
+        fun p(x: Float, y: Float) = Offset(origin.x + x*u, origin.y + y*u)
+        fun rail(ink: Color, vararg points: Pair<Float, Float>) {
+            val path = Path().apply {
+                moveTo(p(points.first().first, points.first().second).x, p(points.first().first, points.first().second).y)
+                points.drop(1).forEach { (x,y) -> lineTo(p(x,y).x,p(x,y).y) }
+            }
+            drawPath(path, ink, style = Stroke(stroke, cap = StrokeCap.Butt))
+        }
+        // The same split, cut-corner optical boundary in every phase.
+        // Stronger rails on an observed request/approval are categorical only.
+        val edge = when (phase) {
+            OpticalAiPhase.REQUEST, OpticalAiPhase.APPROVAL -> color
+            else -> edgeInk
+        }
+        rail(edge, 42f to 9f, 22f to 9f, 9f to 22f, 9f to 78f, 22f to 91f, 42f to 91f)
+        rail(edge, 58f to 9f, 78f to 9f, 91f to 22f, 91f to 78f, 78f to 91f, 58f to 91f)
         when (phase) {
             OpticalAiPhase.APPROVAL -> {
-                val points = listOf(Offset(c.x, c.y-r), Offset(c.x+r,c.y), Offset(c.x,c.y+r), Offset(c.x-r,c.y))
-                points.indices.forEach { i -> drawLine(color, points[i], points[(i+1)%4], stroke, StrokeCap.Round) }
-                drawCircle(color, stroke, c)
+                rail(color, 50f to 25f, 75f to 50f, 50f to 75f, 25f to 50f, 50f to 25f)
+                drawLine(color, p(50f,39f), p(50f,50f), stroke, StrokeCap.Round)
+                drawCircle(color, stroke*.65f, p(50f,60f))
             }
             OpticalAiPhase.RESPONSE -> {
-                drawLine(color, Offset(c.x-r,c.y-r*.45f), Offset(c.x+r,c.y-r*.45f), stroke, StrokeCap.Round)
-                drawLine(color, Offset(c.x-r,c.y+r*.45f), Offset(c.x+r*.35f,c.y+r*.45f), stroke, StrokeCap.Round)
+                // Completed answer exists, not proof of external task success.
+                rail(color, 27f to 35f, 73f to 35f)
+                rail(color, 27f to 50f, 65f to 50f)
+                rail(color, 27f to 65f, 53f to 65f)
             }
             OpticalAiPhase.UNAVAILABLE -> {
-                // Crossed optical boundary: no observed service state.
-                val points = listOf(Offset(c.x,c.y-r), Offset(c.x+r,c.y),
-                    Offset(c.x,c.y+r), Offset(c.x-r,c.y))
-                points.indices.forEach { i -> drawLine(color,points[i],points[(i+1)%4],stroke,StrokeCap.Round) }
-                drawLine(color,Offset(c.x-r*.35f,c.y+r*.35f),Offset(c.x+r*.35f,c.y-r*.35f),stroke,StrokeCap.Round)
+                rail(color, 29f to 50f, 71f to 50f)
+                rail(color, 61f to 30f, 39f to 70f)
             }
             OpticalAiPhase.SETUP -> {
-                // Two interrupted adjustment rails: distinct from unavailable and approval.
-                for ((dy, dx) in listOf(-.42f to -.28f, .42f to .28f)) {
-                    val y = c.y + r*dy
-                    val x = c.x + r*dx
-                    val gap = r*.34f
-                    drawLine(color, Offset(c.x-r,y), Offset(x-gap,y), stroke, StrokeCap.Round)
-                    drawLine(color, Offset(x+gap,y), Offset(c.x+r,y), stroke, StrokeCap.Round)
-                    drawCircle(color, r*.13f, Offset(x,y), style = Stroke(stroke))
+                // Two independent adjustment rails; distinct from approval.
+                for ((y,x) in listOf(37f to 42f, 63f to 58f)) {
+                    rail(color, 25f to y, (x-8f) to y)
+                    rail(color, (x+8f) to y, 75f to y)
+                    drawCircle(color, 4*u, p(x,y), style = Stroke(stroke))
                 }
             }
             OpticalAiPhase.READY, OpticalAiPhase.REQUEST -> {
-                // Keep the brand facets. On an observed request only, add a
-                // static focus aperture and settle the facets inward once.
-                // Neither geometry nor motion represents a progress percentage.
+                // Same original EDITH prism as the expressive workspace mark.
+                // Only an observed request changes its finite optical scale.
+                drawEdithPrism(color, fraction = .72f - .12f*alignment)
                 if (phase == OpticalAiPhase.REQUEST) {
-                    val edge = size.minDimension*.40f
-                    val arm = size.minDimension*.12f
-                    for (sx in listOf(-1f,1f)) for (sy in listOf(-1f,1f)) {
-                        val corner = Offset(c.x+sx*edge,c.y+sy*edge)
-                        drawLine(color, corner, Offset(corner.x-sx*arm,corner.y), stroke, StrokeCap.Round)
-                        drawLine(color, corner, Offset(corner.x,corner.y-sy*arm), stroke, StrokeCap.Round)
-                    }
+                    rail(color, 46f to 9f, 54f to 9f)
+                    rail(color, 46f to 91f, 54f to 91f)
                 }
-                val u = size.minDimension * (.76f - .16f*a) / 100f
-                val origin = Offset(c.x-50*u,c.y-50*u)
-                val shift = (1f-a) * 2f
-                fun facet(points: List<Pair<Int,Int>>, dy: Float) {
-                    val path = Path().apply {
-                        moveTo(origin.x+points.first().first*u, origin.y+(points.first().second+dy)*u)
-                        points.drop(1).forEach { (x,y) -> lineTo(origin.x+x*u, origin.y+(y+dy)*u) }
-                        close()
-                    }
-                    drawPath(path,color)
-                }
-                facet(listOf(8 to 34,49 to 6,91 to 29,71 to 44,49 to 31,28 to 46,28 to 63,8 to 51),-shift)
-                facet(listOf(92 to 66,51 to 94,9 to 71,29 to 56,51 to 69,72 to 54,72 to 37,92 to 49),shift)
             }
         }
     }

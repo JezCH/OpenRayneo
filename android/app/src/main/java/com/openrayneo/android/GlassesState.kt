@@ -63,7 +63,7 @@ internal data class GlassesState(
 ) {
     val displayDescription: String get() = when {
         disconnecting -> "안경 세션 닫는 중"
-        ownership == DisplayOwnership.YIELDED -> "안경 표시를 양보했습니다. 재개할 기능을 선택하세요"
+        ownership == DisplayOwnership.YIELDED -> error ?: "안경 표시를 양보했습니다. 재개할 기능을 선택하세요"
         error != null -> error
         session?.phase == PagePhase.CLOSING -> "이전 페이지 닫는 중"
         link.phase == LinkPhase.BLE_ONLY -> "BLE 진단 연결 전용, 표시나 음성 수신은 시작하지 않음"
@@ -92,7 +92,12 @@ internal sealed interface PageSignal {
     data object Settling : PageSignal
     data class Written(val content: PageContent) : PageSignal
     data class Failed(val message: String) : PageSignal
-    data class Ended(val message: String, val nativeHintClosed: Boolean = false) : PageSignal
+    /** Matching, accepted 0x13 subtitle SID ended with the peer's reason 1.
+     * Releases the local lease; it is not proof of a physically idle HUD. */
+    data object PeerSubtitleClosed : PageSignal
+    /** A null message is a confirmed normal peer close, not an error.
+     * Ownership is still yielded; only explicit existing admission may recover it. */
+    data class Ended(val message: String?, val nativeHintClosed: Boolean = false) : PageSignal
     data class Closed(val error: String? = null) : PageSignal
 }
 internal sealed interface GlassesEvent {
@@ -106,8 +111,12 @@ internal sealed interface GlassesEvent {
     data object ReserveNativeNavigation : GlassesEvent
     data object ReleaseNativeNavigation : GlassesEvent
     data object NativeNavigationCloseUnconfirmed : GlassesEvent
+    data object NativeNavigationCloseWaitingForVoice : GlassesEvent
+    data object NativeNavigationPeerClosed : GlassesEvent
     data object ReselectAfterNativeNavigation : GlassesEvent
     data object PauseDisplay : GlassesEvent
+    /** Explicit document selection, not a generic display cleanup. */
+    data object PreparePrompter : GlassesEvent
     data object OpenStandby : GlassesEvent
     data object StartTranslation : GlassesEvent
     data class StartNativeSubtitle(val request: NativeSubtitleStart, val media: Boolean = false) : GlassesEvent

@@ -14,6 +14,36 @@ class NaverNavigationRegressionTest {
         assertFalse(ticket.valid(ticket, "other-link", 1L))
     }
 
+    @Test fun onlyPassiveOwnedPromptMayBeReleasedForNavigation() {
+        val page = PageSession(7L, PageMode.PROMPT, PagePhase.READY, PageContent("answer", "text"))
+        val state = GlassesState(link = LinkState(LinkPhase.FULL), session = page,
+            intent = DisplayIntent.Answer(AnswerRef(AnswerSource.MOBILE_AGENT, 1L), ReturnTarget.IDLE))
+        assertTrue(NavigationEntryPolicy.canReleasePassivePrompt(state, false))
+        assertTrue(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(intent = DisplayIntent.PromptStandby), false))
+        assertTrue(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(intent = DisplayIntent.BlankPrompt), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state, true))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(ownership = DisplayOwnership.YIELDED), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(session = null), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(session = page.copy(phase = PagePhase.CLOSING)), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(intent = DisplayIntent.Translation), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(nativeNavigationClosePending = true), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(intent =
+            DisplayIntent.Answer(AnswerRef(AnswerSource.MOBILE_AGENT, 1L), ReturnTarget.NAVIGATION)), false))
+    }
+
+    @Test fun nativeReplyHandoffNeedsOwnedCompletedTurnAndNoCompetingPage() {
+        val idle = GlassesState(link = LinkState(LinkPhase.FULL))
+        val p = NavigationEntryPolicy
+        assertTrue(p.canReleaseNativeReply(idle, true, true))
+        assertFalse(p.canReleaseNativeReply(idle, false, true))
+        assertFalse(p.canReleaseNativeReply(idle, true, false))
+        assertFalse(p.canReleaseNativeReply(idle.copy(ownership = DisplayOwnership.YIELDED), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(nativeNavigationClosePending = true), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(disconnecting = true), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(intent = DisplayIntent.PromptStandby), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(link = LinkState(LinkPhase.DISCONNECTED)), true, true))
+    }
+
     @Test fun routePreparationDeadlineCoversSequentialProviderStages() {
         val timing = NativeRoutePreparationTiming
         val brouter = timing.GPS_WAIT_MS + timing.BIND_WAIT_MS + timing.BROUTER_SECONDS * 1000L

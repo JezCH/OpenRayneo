@@ -113,7 +113,10 @@ internal object OfflineRouteLocation {
     }
 
     @SuppressLint("MissingPermission")
-    fun watch(context: Context, diagnostic: (String) -> Unit = {}, receive: (OfflineRouteProgress.Fix?) -> Unit): AutoCloseable {
+    // A provider switch delivers its real fix atomically with the reset flag.
+    // Null means actual invalidation, not a temporary step in a healthy switch.
+    fun watch(context: Context, diagnostic: (String) -> Unit = {},
+              receive: (OfflineRouteProgress.Fix?, Boolean) -> Unit): AutoCloseable {
         check(precise(context)) { "정확한 위치 권한이 필요합니다." }
         val manager = checkNotNull(context.getSystemService(LocationManager::class.java))
         val providers = enabledProviders(manager)
@@ -130,7 +133,7 @@ internal object OfflineRouteLocation {
                         if (!precise(context) || !enabled(manager, provider)) {
                             if (stream.invalidate(provider)) {
                                 diagnostic("gps-source-invalid provider=$provider reason=permission-or-disabled")
-                                receive(null)
+                                receive(null, false)
                             }
                             return
                         }
@@ -140,24 +143,23 @@ internal object OfflineRouteLocation {
                         if (reason != null) {
                             if (stream.invalidate(provider, stamp)) {
                                 diagnostic("gps-source-invalid provider=$provider reason=$reason")
-                                receive(null)
+                                receive(null, false)
                             }
                             return
                         }
                         when (stream.accept(provider, stamp, now)) {
                             RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
-                            RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location))
+                            RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location), false)
                             RouteLocationPolicy.Stream.Decision.SWITCH -> {
                                 diagnostic("gps-source-switch provider=$provider")
-                                receive(null) // Never carry terminal/anchor evidence across sources.
-                                receive(toFix(location))
+                                receive(toFix(location), true) // Reset terminal/anchor evidence atomically.
                             }
                         }
                     }
                     override fun onProviderDisabled(providerName: String) {
                         if (!closed.get() && stream.invalidate(provider)) {
                             diagnostic("gps-source-invalid provider=$provider reason=disabled")
-                            receive(null)
+                            receive(null, false)
                         }
                     }
                 }
@@ -189,10 +191,10 @@ internal object OfflineRouteLocation {
                             rejection(location, now) == null) {
                             when (stream.accept(provider, location.elapsedRealtimeNanos / 1_000_000L, now)) {
                                 RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
-                                RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location))
+                                RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location), false)
                                 RouteLocationPolicy.Stream.Decision.SWITCH -> {
-                                    receive(null)
-                                    receive(toFix(location))
+                                    diagnostic("gps-source-switch provider=$provider")
+                                    receive(toFix(location), true)
                                 }
                             }
                         }

@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 private data class HomeActivityAction(
     val title: String,
@@ -137,29 +138,26 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "current-activity") {
             OpticalHeroPanel {
+                // Identity is a static optical mark; activity is the actual policy
+                // label. Keep the action independent from both, including ready idle.
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    // Use the approved-for-development sample hierarchy on
-                    // connection/recovery states: clear activity + artwork, then
-                    // an independent full-width action. Only ordinary ready-to-
-                    // record idle may compress to one row.
-                    val compactIdle = primaryAction == null && activity == "대기 중" &&
-                        dailyEntry.kind == SystemStatusPolicy.HomeEntryKind.CONSENT &&
-                        maxWidth >= 300.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f
-                    if (compactIdle) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
+                    val artSize = if (maxWidth >= 300.dp) 76.dp else 64.dp
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("현재 활동", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(activity, style = MaterialTheme.typography.titleLarge)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("EDITH", style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 2.sp),
+                                color = MaterialTheme.colorScheme.primary)
+                            Text("현재 활동", style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(activity, style = MaterialTheme.typography.headlineSmall,
+                                modifier = Modifier.semantics { heading() })
                         }
-                        OpticalSignature(Modifier.size(48.dp))
-                        ToolButton(onClick = runPrimary, enabled = primaryEnabled,
-                            modifier = Modifier.weight(1.35f)) { Text(primaryLabel) }
-                    } else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OpticalActivityHeader(activity)
-                        ToolButton(onClick = runPrimary, enabled = primaryEnabled,
-                            modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
+                        if (wide) OpticalSignature(Modifier.size(artSize))
                     }
                 }
+                ToolButton(onClick = runPrimary, enabled = primaryEnabled,
+                    modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
                 if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -194,7 +192,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item(key = "core-launch-heading") {
             Text("바로 사용", style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
+                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
         }
         item(key = "core-launch-bank") {
             OpticalCommandBank(first = { tileModifier ->
@@ -212,7 +210,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             })
         }
         item(key = "caption-launch-heading") {
-            SectionLabel("실시간 자막 · 휴대폰에서 시작")
+            Text("실시간 자막 · 휴대폰에서 시작", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp).semantics { heading() })
         }
         item(key = "caption-launch-bank") {
             OpticalCommandBank(first = { tileModifier ->
@@ -243,31 +242,31 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 if (!c.modelReady) Note("기록 엔진 초기화 대기")
             }
         }
-        item {
+        item(key = "home-system-channels") {
+            val ai = selectedAiStatus(model)
+            val connection = deviceConnectionStatus(s)
             OpticalPanel {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text("AI 연결", style = MaterialTheme.typography.labelLarge)
-                        Note(selectedAiStatus(model).label)
-                        if (!model.aiLegacy && model.aiConfigured) Note(model.aiStatus)
-                    }
-                    TextButton(onClick = { open(if (model.aiLegacy) "agent-api" else "model") }) { Text("관리") }
+                Text("시스템 연결", style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.semantics { heading() })
+                HomeStatusChannel("AI 연결", "관리",
+                    onClick = { open(if (model.aiLegacy) "agent-api" else "model") }) {
+                    OpticalStateLine(ai.label, statusTone(ai.phase))
+                    if (!model.aiLegacy && model.aiConfigured && model.aiStatus != ai.label) Note(model.aiStatus)
                 }
-            }
-        }
-        item {
-            ContentCard {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Outlined.Visibility, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(model.deviceName, style = MaterialTheme.typography.titleMedium)
-                        Note(if (linked) "통신 연결 · " + s.deviceSettings.readback.label else s.glasses.link.detail)
-                        if (!linked) s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
-                        if (linked && s.deviceSettings.loaded && s.deviceSettings.readback == DeviceReadback.VERIFIED) s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 }?.let { Note("배터리 $it%") }
-                    }
-                    TextButton(onClick = { if (model.state.hasFullLink || model.state.linkRecoveryInProgress) navigate(4) else connect() }) { Text(if (linked || s.linkRecoveryInProgress) "관리" else "연결") }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HomeStatusChannel(model.deviceName, if (linked || s.linkRecoveryInProgress) "관리" else "연결",
+                    onClick = { if (model.state.hasFullLink || model.state.linkRecoveryInProgress) navigate(4) else connect() }) {
+                    OpticalStateLine(connection.label, statusTone(connection.phase))
+                    if (linked) Note("통신 연결 · " + s.deviceSettings.readback.label)
+                    else if (s.glasses.link.detail.isNotBlank() && s.glasses.link.detail != connection.label) Note(s.glasses.link.detail)
+                    if (!linked) s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
+                    if (linked && s.deviceSettings.loaded && s.deviceSettings.readback == DeviceReadback.VERIFIED)
+                        s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 }?.let {
+                            Text("배터리 $it%", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+                        }
                 }
-                if (s.glasses.link.reconnectWaiting) TextButton(onClick = { model.attempt { model.service().disconnect() } }, enabled = s.available) { Text("자동 재연결 중지") }
+                if (s.glasses.link.reconnectWaiting) TextButton(onClick = { model.attempt { model.service().disconnect() } },
+                    enabled = s.available, modifier = Modifier.heightIn(min = 48.dp)) { Text("자동 재연결 중지") }
             }
         }
         item { FeatureLink("모든 도구", "자막 · 프롬프터 · 길 안내 · 일정", Icons.Outlined.Dashboard) { navigate(3) } }
@@ -281,14 +280,12 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item {
             ContentCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("집중 모드", style = MaterialTheme.typography.titleMedium)
-                        Note("기록은 유지하고 자동 힌트와 일부 알림을 제한")
-                    }
-                    Switch(checked = s.focusMode, enabled = linked && s.available, onCheckedChange = { enabled ->
+                OpticalSwitchRow(checked = s.focusMode, enabled = linked && s.available,
+                    onCheckedChange = { enabled ->
                         model.attempt { model.service().applyFocusCommand(if (enabled) FocusPolicy.Command.FOCUS_ON else FocusPolicy.Command.FOCUS_OFF) }
-                    })
+                    }) {
+                    Text("집중 모드", style = MaterialTheme.typography.titleMedium)
+                    Note("기록은 유지하고 자동 힌트와 일부 알림을 제한")
                 }
             }
         }
@@ -302,30 +299,53 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
     }
     requested?.let { mode ->
-        AlertDialog(onDismissRequest = { requested = null },
+        OpticalDecisionDialog(onDismissRequest = { requested = null },
             title = { Text(mode.title + " 기록을 시작할까요?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("안경 마이크의 대화를 인식하고 기록합니다. 현재 보존 설정에 따라 원본 음성이 저장될 수 있으며, 설정된 AI 서비스에 전사가 전달될 수 있습니다. 참여자 동의와 장소 보안 규칙을 확인하세요.")
-                    if (mode == ConversationMode.DAILY) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(resume, { resume = it })
+                    if (mode == ConversationMode.DAILY) OpticalCheckRow(checked = resume, onCheckedChange = { resume = it }) {
                         Text("이번 기록만 같은 안경 재연결 시 자동 재개 (서비스 종료 전까지)")
                     }
                 }
             },
-            confirmButton = { TextButton(enabled = linked && c.modelReady && model.speechConfigured && !recordingBlocked,
+            confirmButton = { OpticalDialogConfirm(enabled = linked && c.modelReady && model.speechConfigured && !recordingBlocked,
                 onClick = {
                     requested = null
                     model.attempt { model.service().startConversation(mode, ConversationSource.ALWAYS_ON, resumeOnReconnect = mode == ConversationMode.DAILY && resume) }
                 }) { Text("동의하고 시작") } },
-            dismissButton = { TextButton(onClick = { requested = null }) { Text("취소") } })
+            dismissButton = { OpticalDialogDismiss(onClick = { requested = null }) { Text("취소") } })
     }
-    if (hintRequested) AlertDialog(onDismissRequest = { hintRequested = false },
+    if (hintRequested) OpticalDecisionDialog(onDismissRequest = { hintRequested = false },
         title = { Text("실시간 힌트를 시작할까요?") },
         text = { Text("안경 음성을 인식하고 일상 기록을 시작합니다. 현재 발화는 연결된 AI 모델에 전송될 수 있으며 이용량이나 요금이 발생할 수 있습니다. 참여자 동의와 보안 규칙을 확인하세요.") },
-        confirmButton = { TextButton(enabled = linked && c.modelReady && model.speechConfigured && model.aiConfigured && model.aiReady && !recordingBlocked,
+        confirmButton = { OpticalDialogConfirm(enabled = linked && c.modelReady && model.speechConfigured && model.aiConfigured && model.aiReady && !recordingBlocked,
             onClick = { hintRequested = false; model.attempt { model.service().startRealtimeHint() } }) { Text("동의하고 시작") } },
-        dismissButton = { TextButton(onClick = { hintRequested = false }) { Text("취소") } })
+        dismissButton = { OpticalDialogDismiss(onClick = { hintRequested = false }) { Text("취소") } })
+}
+
+/** Two real system channels share a quiet instrument plane. Reflow
+ * controls rather than compressing device names and diagnostic text. */
+@Composable
+private fun HomeStatusChannel(title: String, action: String, onClick: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 260.dp || LocalDensity.current.fontScale > 1.3f
+        val summary: @Composable (Modifier) -> Unit = { modifier ->
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.labelLarge)
+                content()
+            }
+        }
+        if (compact) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            summary(Modifier.fillMaxWidth())
+            TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(action) }
+        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            summary(Modifier.weight(1f))
+            TextButton(onClick = onClick, modifier = Modifier.heightIn(min = 48.dp)) { Text(action) }
+        }
+    }
 }
 
 private data class ToolDestination(
@@ -349,18 +369,19 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
         Text(title, style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
-        destinations.forEach { destination ->
+        destinations.forEachIndexed { index, destination ->
             key(destination.title) {
                 val colors = MaterialTheme.colorScheme
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
                 val pressed by interaction.collectIsPressedAsState()
+                val face = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh)
                 Surface(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
                         .clip(OpticalControlShape)
                         .clickable(interactionSource = interaction, indication = LocalIndication.current,
                             role = androidx.compose.ui.semantics.Role.Button, onClick = destination.open),
-                    color = if (pressed) colors.surfaceContainerHigh else colors.background,
+                    color = face,
                     shape = OpticalControlShape,
                     border = if (focused || pressed) BorderStroke(if (focused) 2.dp else 1.dp, colors.primary) else null,
                 ) {
@@ -381,8 +402,9 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
                             modifier = Modifier.size(20.dp))
                     }
                 }
-                HorizontalDivider(Modifier.padding(start = horizontalInset + iconWidth + rowGap, end = horizontalInset),
-                    color = colors.outlineVariant)
+                if (index < destinations.lastIndex)
+                    HorizontalDivider(Modifier.padding(start = horizontalInset + iconWidth + rowGap, end = horizontalInset),
+                        color = colors.outlineVariant)
             }
         }
     }
@@ -491,18 +513,35 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(model.deviceName, style = MaterialTheme.typography.headlineSmall)
-                            Text(connection.label, style = MaterialTheme.typography.labelLarge,
-                                color = if (connection.phase == SystemStatusPolicy.Phase.ERROR) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(battery?.let { "${it}%" } ?: "배터리 미확인", style = if (battery != null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleSmall)
-                            if (battery != null) Text("기기 보고값", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OpticalStateLine(connection.label, statusTone(connection.phase))
                         }
                         if (showArt)
                             GlassesArtwork(Modifier.width(128.dp).height(78.dp), MaterialTheme.colorScheme.primary)
                     }
                 }
+                // A dedicated instrument readout: the percentage and scale are
+                // driven by the same verified device report. Never draw an empty
+                // gauge for a missing report (it could be mistaken for 0%).
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 if (battery != null) {
-                    LinearProgressIndicator(progress = { battery / 100f }, modifier = Modifier.fillMaxWidth())
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("배터리", style = MaterialTheme.typography.titleSmall)
+                                Text("기기 보고값", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("${battery}%", style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"))
+                        }
+                        LinearProgressIndicator(progress = { battery / 100f },
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest)
+                    }
+                } else {
+                    Text("배터리 미확인", style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // Keep the actual device readback boundary next to the battery;
                 // transport diagnostics are secondary to the connection action.
