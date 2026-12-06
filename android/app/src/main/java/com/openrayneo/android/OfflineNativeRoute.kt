@@ -164,6 +164,9 @@ internal class OfflineNativeRoute(
     override val observationEpoch: Long get() = revision
     private var lastSeenAt = -1L
     private var locationInvalid = true
+    // A fresh fix may be valid but have no defensible position on the course.
+    // Keep this separate from provider loss, matcher work and encoding failure.
+    private var matchIssue: OfflineRouteProgress.MatchIssue? = null
     private var terminal = false
     init {
         try {
@@ -176,6 +179,7 @@ internal class OfflineNativeRoute(
                         // Retire old matcher/render work before publishing a new source.
                         // A valid replacement fix is not itself a GPS-loss observation.
                         locationInvalid = true
+                        matchIssue = null
                         ++revision
                         terminalTracker.reset()
                         recoveryArrivalPending = false
@@ -216,7 +220,7 @@ internal class OfflineNativeRoute(
         worker.execute {
             val result = runCatching {
                 val assessment = matcher.assess(fix, SystemClock.elapsedRealtime(), previous)
-                diagnostic(if (assessment.progress != null) "gps-route-matched" else if (assessment.confidentlyOffRoute) "gps-off-route-candidate" else "gps-route-match-unavailable")
+                diagnostic(if (assessment.progress != null) "gps-route-matched" else if (assessment.confidentlyOffRoute) "gps-off-route-candidate" else "gps-route-match-unavailable reason=${assessment.matchIssue?.name ?: \"UNKNOWN\"}")
                 val guidance = assessment.progress?.let { snapshot(it, wire, fix.speedMpsX100) }
                 if (assessment.progress != null && guidance == null) diagnostic("guidance-encoding-rejected")
                 assessment to guidance
@@ -254,6 +258,17 @@ internal class OfflineNativeRoute(
                             ?.let { NativeLiveNavigation.Observation(it, null, null) }
                     }
                     val guidance = current?.guidance
+                    val nextIssue = assessment.matchIssue?.takeIf {
+                        decision == null && it.recoverable && result != null &&
+                            fix.observedAtMs <= now && now - fix.observedAtMs < NativePhoneGuidance.VALID_FOR_MS
+                    }
+                    if (matchIssue != nextIssue) {
+                        diagnostic("gps-route-recovery reason=${nextIssue?.name ?: "CLEARED"}")
+                        // Fence any not-yet-submitted measured guidance/map or
+                        // recovery status at the loss/reacquisition boundary.
+                        if ((matchIssue == null) != (nextIssue == null)) ++revision
+                        matchIssue = nextIssue
+                    }
                     if (guidance == null || guidance.arrival) {
                         invalidateRender()
                     } else {
@@ -318,10 +333,14 @@ internal class OfflineNativeRoute(
 
     override fun weakLocationStatus(now: Long): NativePhoneGuidance.Snapshot? {
         if (closed || terminal || failureReason != null || !course.usableAt(now)) return null
-        // Distinguish no usable GPS from a fresh fix whose route match/render
-        // is still pending. A renderer failure is not weak GPS.
+        // No valid fix and an explicitly unresolved route match both mean
+        // guidance is unavailable, but a pending matcher or renderer alone
+        // must not masquerade as either condition.
         if (!locationInvalid && lastSeenAt >= 0 && now >= lastSeenAt &&
-            now - lastSeenAt < NativePhoneGuidance.VALID_FOR_MS) return null
+            now - lastSeenAt < NativePhoneGuidance.VALID_FOR_MS) {
+            return if (matchIssue != null) NativePhoneGuidance.locationUnavailable(now, routeMatchUncertain = true)
+                else null
+        }
         return NativePhoneGuidance.locationUnavailable(now)
     }
 
