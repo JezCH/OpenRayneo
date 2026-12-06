@@ -44,6 +44,13 @@ internal object NativeSpeechEndpoint {
         }
     }
 
+    /** The native streaming models already have a 15-second rule3 endpoint.
+     * Preserve that bound even if VAD remains active. Otherwise corroborate a
+     * model blank-run endpoint with the existing speech detector before reset.
+     * This is a sentence boundary only, never permission to execute a turn. */
+    fun streamBoundary(modelEndpoint: Boolean, speaking: Boolean, segmentFrames: Long): Boolean =
+        modelEndpoint && (!speaking || segmentFrames >= 15L * 16_000L)
+
     data class Decision(val readyAt: Long, val expired: Boolean)
     fun decide(now: Long, start: Long, change: Long, partial: Boolean, partialAt: Long,
                speaking: Boolean, speechAt: Long, finalHold: Long,
