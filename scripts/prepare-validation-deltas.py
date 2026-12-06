@@ -135,9 +135,13 @@ def main(directory, tools):
                 patches.append(result)
     seen = {p["baseVersionCode"] for p in patches}
     # Private artifact lookup is unnecessary when all public patches are ready.
-    # Keep the existing fallback, bounded to the most recent three attempts.
+    # Preserve the previous private candidate window, but do not start another
+    # optional download after the preparation budget has already elapsed.
     if len(patches) < LIMIT:
-        for source in discover(artifact_baselines, code)[:LIMIT]:
+        for source in discover(artifact_baselines, code):
+            if time.monotonic() - started >= 180:
+                print("::warning::Private delta fallback budget exhausted; full APK retained.", flush=True)
+                break
             result = build_delta(source, directory, tools, current, target, seen)
             if result is not None:
                 patches.append(result)
@@ -153,10 +157,13 @@ def main(directory, tools):
     if len(patches) < LIMIT:
         print(f"::warning::Only {len(patches)} verified deltas; full APK remains available.", flush=True)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(summary, "a", encoding="utf-8") as report:
-            report.write(f"### Validation delta performance\n- Elapsed: {elapsed:.1f}s (investigate above 120s)\n"
-                         f"- Workers: {workers}; verified patches: {len(patches)}/{LIMIT}\n"
-                         f"- APK bytes: {current['apkSize']}\n")
+        try:
+            with open(summary, "a", encoding="utf-8") as report:
+                report.write(f"### Validation delta performance\n- Elapsed: {elapsed:.1f}s (investigate above 120s)\n"
+                             f"- Workers: {workers}; verified patches: {len(patches)}/{LIMIT}\n"
+                             f"- APK bytes: {current['apkSize']}\n")
+        except OSError as e:
+            print(f"::warning::Unable to write performance summary: {type(e).__name__}", flush=True)
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]), Path(sys.argv[2]))
