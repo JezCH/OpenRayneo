@@ -74,6 +74,16 @@ class KakaoWalkingRouteTest {
             KakaoWalkingRoute.selectKeywordDestination(raw, "버거킹 청라점!")
         }
     }
+    @Test fun onlyCompleteEmptySearchHasCorrectionFailureType() {
+        val empty = """{"meta":{"is_end":true},"documents":[]}"""
+        assertThrows(KakaoWalkingRoute.NoKeywordResults::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(empty, "어거킹총아점")
+        }
+        val partial = assertThrows(KakaoWalkingRoute.Failure::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(empty.replace("true", "false"), "어거킹총아점")
+        }
+        assertFalse(partial is KakaoWalkingRoute.NoKeywordResults)
+    }
     @Test fun boundedKeywordFallbackPreservesBrandAndRequiresRealCandidateChoice() {
         assertEquals("버거킹 청라", KakaoWalkingRoute.fallbackKeyword("버거킹 청라점"))
         assertEquals("버거킹", KakaoWalkingRoute.fallbackKeyword("가장 가까운 버거킹"))
