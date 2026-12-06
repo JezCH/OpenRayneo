@@ -1466,7 +1466,7 @@ internal class BridgeService : Service() {
     val navigation get() = NavigationFeed
     lateinit var agent: MobileAgent; private set
     lateinit var chatContinuity: ChatContinuity; private set
-    val chatContinuityBusy get() = agent.running || nativeChatRequest != null
+    val chatContinuityBusy get() = agent.running || voiceAiPending || agent.harness.hasInteractiveQuestion()
     val voiceAiPending get() = nativeChatRequest != null || ambientWakeRequest != null || wakeRequest != null
     fun configureChatContinuity(enabled: Boolean) {
         check(!chatContinuityBusy) { "현재 AI 질문을 마친 뒤 변경하세요" }
@@ -3784,7 +3784,11 @@ internal class BridgeService : Service() {
                     notifyUI()
                 }
                 notifyUI()
-            } catch (error: Exception) { nativeChatRequest = null; respond("AI 요청 전송 실패"); notifyUI() }
+            } catch (error: Exception) {
+                nativeChatRequest = null
+                respond(if (error is AssistantQuestionBusy) error.message.orEmpty() else "AI 요청 전송 실패")
+                notifyUI()
+            }
             return true
         }
         try {
@@ -3840,7 +3844,11 @@ internal class BridgeService : Service() {
                 notifyUI()
             }
             notifyUI()
-        } catch (error: Exception) { nativeChatRequest = null; respond("AI 질문 전송 실패"); notifyUI() }
+        } catch (error: Exception) {
+            nativeChatRequest = null
+            respond(if (error is AssistantQuestionBusy) error.message.orEmpty() else "AI 질문 전송 실패")
+            notifyUI()
+        }
         return true
     }
     private fun isRealtimeStreamCurrent(input: JSONObject, requireCurrentRequest: Boolean = true): Boolean {
@@ -4648,7 +4656,10 @@ internal class BridgeService : Service() {
                     ambientDialogue.remember(dialogueKey, question, reply, SystemClock.elapsedRealtime())
                 answer(reply ?: "AI 응답 실패 또는 만료")
             }
-        } } catch (error: Exception) { ambientWakeRequest = null; answer("AI 질문 전송 실패") }
+        } } catch (error: Exception) {
+            ambientWakeRequest = null
+            answer(if (error is AssistantQuestionBusy) error.message.orEmpty() else "AI 질문 전송 실패")
+        }
         return true
     }
     private fun handleKoreanWake(question: String, allowAI: Boolean) {
@@ -4715,6 +4726,11 @@ internal class BridgeService : Service() {
             runCatching { sendCompanionNotification("한국어 호출", local, FocusPolicy.Output.DIRECT_ANSWER) }
             notifyUI(); return
         }
+        if (allowAI && aiConfigured() && agent.harness.hasInteractiveQuestion()) {
+            wakeResult = AssistantQuestionBusy().message.orEmpty()
+            runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
+            notifyUI(); return
+        }
         if (!allowAI || !aiConfigured() || agent.running || codex.running) {
             wakeResult = "지원되는 로컬 명령이 아니거나 AI 질문이 허용되지 않았습니다."; notifyUI(); return
         }
@@ -4737,7 +4753,11 @@ internal class BridgeService : Service() {
                 }
                 notifyUI()
             }
-        } catch (error: Exception) { wakeRequest = null; wakeResult = "AI 질문 실패"; notifyUI() }
+        } catch (error: Exception) {
+            wakeRequest = null
+            wakeResult = if (error is AssistantQuestionBusy) error.message.orEmpty() else "AI 질문 실패"
+            notifyUI()
+        }
     }
     fun sendKoreanGlyphSample(text: String) {
         check(text.isNotBlank() && text.length <= 60)
@@ -4976,7 +4996,13 @@ internal class BridgeService : Service() {
             "선택 모델과 별도의 Codex 실행은 기존 연결 모드에서만 가능합니다"
         }
         when (source) {
-            AnswerSource.MOBILE_AGENT -> check(!agent.running) { "답변을 기다리거나 먼저 중지하세요" }
+            AnswerSource.MOBILE_AGENT -> {
+                check(!agent.running) { "답변을 기다리거나 먼저 중지하세요" }
+                // Deterministic local commands above do not need the model slot.
+                // Do not reserve or invalidate a HUD answer for a refused model question.
+                if (!allowTools || !AiModelSelection.legacy(settings.read()))
+                    agent.harness.requireInteractiveQuestionAvailable()
+            }
             AnswerSource.COMPUTER_CODEX -> check(codex.connected && !codex.running) { "컴퓨터를 연결하고 현재 작업이 끝날 때까지 기다리세요" }
         }
         autoClearFor = null; cancelScheduledAnswerClear()

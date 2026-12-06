@@ -91,7 +91,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
                     { error -> status = error.message?.take(180) ?: "AI 요청을 완료하지 못했습니다. 연결 상태와 서비스 설정을 확인하세요"; changed(); finalAnswer(text, "") })
             }
         } } catch (error: Exception) {
-            requestId = null; running = false; status = "AI 요청을 시작하지 못했습니다"; changed(); throw error
+            requestId = null; running = false; status = if (error is AssistantQuestionBusy) error.message.orEmpty() else "AI 요청을 시작하지 못했습니다"; changed(); throw error
         }
     }
     /** A verified local command is an explicit phone turn, not a model answer or reusable memory.
