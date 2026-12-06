@@ -14,6 +14,8 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
     val context = LocalContext.current.applicationContext
     var snapshot by remember { mutableStateOf(PhoneMediaSession.snapshot(context)) }
     var notice by remember { mutableStateOf("") }
+    var lrc by remember { mutableStateOf("") }
+    val prompter = model.state.teleprompter
     var refreshAfterWrite by remember { mutableIntStateOf(0) }
     fun refresh() { snapshot = PhoneMediaSession.snapshot(context) }
     LaunchedEffect(model.notificationAllowed, model.state.notificationConnected) { refresh() }
@@ -84,6 +86,37 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                 }
                 if (snapshot.selected != null) ToolOutlinedButton(onClick = { PhoneMediaSession.clear(); notice = ""; refresh() },
                     modifier = Modifier.fillMaxWidth()) { Text("음성 및 휴대폰 제어 연결 해제") }
+            }
+        }
+        item {
+            OpticalPanel {
+                SectionLabel("가사 HUD")
+                if (prompter.timedLyrics) {
+                    OpticalStateLine(prompter.followStatus.ifBlank { prompter.notice }, OpticalStatusTone.WAITING)
+                    ToolOutlinedButton(onClick = {
+                        model.attempt { model.service().stopTimedLyrics { result ->
+                            result.onFailure { notice = it.message ?: "가사 종료 미확인" }
+                        } }
+                    }, enabled = model.state.available && !prompter.busy && prompter.active != null,
+                        modifier = Modifier.fillMaxWidth()) { Text("가사 표시 중지") }
+                } else {
+                    Text(item?.label() ?: "가사를 연결할 현재 곡 선택", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(lrc, { lrc = it.take(65_536) }, label = { Text("보유한 LRC 가사 붙여넣기") },
+                        placeholder = { Text("[00:01.50] 첫 줄\n[00:05.20] 다음 줄") },
+                        minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth())
+                    ToolButton(onClick = {
+                        val track = item ?: return@ToolButton
+                        model.attempt {
+                            model.service().startTimedLyrics(track, lrc) { result ->
+                                notice = result.fold({ "가사 원고 시작 응답 · 실제 렌즈 미확인" }, { it.message ?: "가사 시작 실패" })
+                            }
+                        }
+                    }, enabled = item != null && lrc.isNotBlank() && model.state.available && model.state.glasses.link.phase == LinkPhase.FULL &&
+                        !model.state.glasses.disconnecting && prompter.active == null && !prompter.busy,
+                        modifier = Modifier.fillMaxWidth()) { Text("가사 원고 저장 및 안경 동기화") }
+                }
+                if (notice.isNotBlank()) Note(notice)
+                UiDetails("동기화 범위", "사용 권한이 있는 LRC를 붙여넣고 현재 곡과 맞는지 확인하세요. 원고는 기존 휴대폰·안경 프롬프터 자료에 저장됩니다. 선택 세션과 동일 곡의 재생 시간으로만 위치를 전송하고, 곡 변경·연결 종료·전송 실패 시 자동 재시작하지 않습니다. 온라인 가사 검색·번역은 제공하지 않습니다. 실제 렌즈 표시는 별도 확인해야 합니다.")
             }
         }
         item {

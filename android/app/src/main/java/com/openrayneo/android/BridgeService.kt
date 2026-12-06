@@ -1981,7 +1981,7 @@ internal class BridgeService : Service() {
     private var prompterLaunchPending = false
     private var prompterLaunchGeneration = 0L
     private val prompterReserved: Boolean get() = prompterLaunchPending || teleprompter.state.active != null ||
-        teleprompter.state.busy || teleprompter.state.smartFollow
+        teleprompter.state.busy || teleprompter.state.smartFollow || teleprompter.state.timedLyrics
     private fun requirePrompterFree() {
         check(nativeStartProbe == null) { "순정 내비 시작 시험을 먼저 종료하세요" }
         check(!prompterReserved) { "프롬프터 재생·전송·전환을 먼저 종료하세요" }
@@ -3239,6 +3239,49 @@ internal class BridgeService : Service() {
             startForegroundService(Intent(this, BridgeService::class.java))
         } else { resetAgentProbe(); agentServer.stop() }
     }
+    /** Explicit user-provided lyrics, bound to one currently selected player/track.
+     * A competing display is never stopped just to acquire the lyric display. */
+    private fun timedLyricsDisplayAllowed(epoch: Long): Boolean =
+        !destroyed && foreground && epoch == linkEpoch && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Idle && state.session == null &&
+            !state.nativeNavigationClosePending && !state.navigation.enabled && nativeStartProbe == null && !nativeRouteWaiting &&
+            !prompterLaunchPending && !conversations.state.running && !conversations.state.stopping && voiceTransport.source == null &&
+            !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen && audioOwner == null && !translator.active &&
+            !mediaCaptionState.busy && !migration.state.busy && !agent.running && !codex.running
+
+    fun startTimedLyrics(track: PhoneMediaSession.Track, raw: String, completion: (Result<JSONObject>) -> Unit) {
+        requirePrompterFree()
+        requireNativeRecorderFree()
+        val epoch = linkEpoch
+        check(timedLyricsDisplayAllowed(epoch)) { "안경 연결 및 다른 화면·음성 작업을 먼저 확인하세요." }
+        check(track.title.isNotBlank() && (track.mediaId.isNotBlank() || track.artist.isNotBlank())) { "현재 곡을 식별할 정보가 부족합니다." }
+        val timeline = TimedLyrics.parse(raw)
+        val inherited = requests.permission()
+        val allowed = { timedLyricsDisplayAllowed(epoch) && inherited() }
+        val position = {
+            PhoneMediaSession.snapshot(this).current?.takeIf {
+                it.token == track.token && it.mediaId == track.mediaId && it.title == track.title &&
+                    it.artist == track.artist && it.duration == track.duration &&
+                    it.playback in setOf(android.media.session.PlaybackState.STATE_PLAYING,
+                        android.media.session.PlaybackState.STATE_PAUSED, android.media.session.PlaybackState.STATE_BUFFERING) &&
+                    it.position >= 0L && (it.duration < 0L || it.position < it.duration)
+            }?.position
+        }
+        check(position() != null) { "선택한 곡 또는 재생 시간이 변경되었습니다. 다시 확인하세요." }
+        teleprompter.startTimed("가사 · " + track.title, timeline, position, allowed, completion)
+    }
+
+    fun stopTimedLyrics(completion: (Result<JSONObject>) -> Unit) {
+        val epoch = linkEpoch
+        val id = teleprompter.state.active
+        check(teleprompter.state.timedLyrics && id != null && !teleprompter.state.busy &&
+            timedLyricsDisplayAllowed(epoch)) { "현재 가사 원고의 연결 및 표시 권한을 확인하세요." }
+        requests.withPermission({ timedLyricsDisplayAllowed(epoch) && teleprompter.state.timedLyrics &&
+            (teleprompter.state.active == id || teleprompter.state.active == null) }) {
+            teleprompter.control("stop", completion)
+        }
+    }
+
     fun startTeleprompter(title: String, text: String, speed: Int, documentId: String? = null, smartFollow: Boolean = false,
                          resumeSaved: Boolean = false, completion: (Result<JSONObject>) -> Unit) {
         check(!translator.active && !mediaCaptionState.busy) { "실시간 번역·자막을 먼저 종료하세요" }
