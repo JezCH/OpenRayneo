@@ -202,16 +202,6 @@ internal fun AppUpdateScreen(model: AppModel) {
             }
         }
         SectionLabel("업데이트 확인")
-        Note("검증 채널")
-        TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JezCH/OpenRayneo/actions/workflows/android-apk.yml"))) }.onFailure { status = "빌드 목록을 열 수 없습니다" } }) { Text("별도 검증 빌드 목록 열기") }
-        val automaticEnabled = !busy && AppUpdateInstall.sessionId == null
-        OpticalPanel {
-            OpticalSwitchRow(checked = updates.automatic, enabled = automaticEnabled,
-                onCheckedChange = updates::changeAutomatic) {
-                Text("자동 업데이트 확인", style = MaterialTheme.typography.titleSmall)
-                Note("앱 실행·복귀 시, 6시간 간격")
-            }
-        }
         Note("최근 성공: " + updates.lastCheckedLabel())
         OpticalPanel {
             Text(updates.summary, style = MaterialTheme.typography.titleMedium)
@@ -314,6 +304,19 @@ internal fun AppUpdateScreen(model: AppModel) {
                 Note("진행 중인 다른 작업을 먼저 종료한 뒤 다시 시도하세요.")
             }
         }
+        SectionLabel("업데이트 설정")
+        val automaticEnabled = !busy && AppUpdateInstall.sessionId == null
+        Surface(modifier = Modifier.fillMaxWidth(), shape = OpticalControlShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface) {
+            OpticalSwitchRow(checked = updates.automatic, enabled = automaticEnabled,
+                onCheckedChange = updates::changeAutomatic) {
+                Text("자동 업데이트 확인", style = MaterialTheme.typography.titleSmall)
+                Note("앱 실행·복귀 시, 6시간 간격")
+            }
+        }
+        Note("검증 채널")
+        TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JezCH/OpenRayneo/actions/workflows/android-apk.yml"))) }.onFailure { status = "빌드 목록을 열 수 없습니다" } }) { Text("별도 검증 빌드 목록 열기") }
         ToolOutlinedButton(onClick = { technicalDetails = !technicalDetails }, modifier = Modifier.fillMaxWidth()) {
             Text(if (technicalDetails) "설치 인증서 접기" else "설치 인증서 SHA-256 보기")
         }
