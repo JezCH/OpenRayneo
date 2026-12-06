@@ -518,16 +518,17 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         lastPreviewFix=-1L
         offlineRerouteStatus=""
         try {
-            offlineWatch=OfflineRouteLocation.watch(context) { fix ->
+            offlineWatch=OfflineRouteLocation.watch(context) { fix, sourceChanged ->
                 if(ticket==offlineTrackingGeneration && offlineTracking && hostVisible) {
-                    if(fix==null) {
+                    if(fix==null || sourceChanged) {
                         ++fixRevision
                         latestFix=null
                         previewAnchor=null
                         previewTerminal.reset()
                         offlineProgress=null
                         offlineLiveMini=null
-                    } else if(fix.observedAtMs>lastPreviewFix) {
+                    }
+                    if(fix!=null && fix.observedAtMs>lastPreviewFix) {
                         lastPreviewFix=fix.observedAtMs
                         latestFix=fix
                         offlineWalkingRoute?.let { processOfflineFix(it,ticket) }
