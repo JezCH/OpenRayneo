@@ -1129,9 +1129,12 @@ internal class StreamASR(private val context: Context, private val source: Local
             if (ended) return@execute
             attempt {
                 prepare()
-                denoiser?.let { accept(it.flush().samples) }
+                // An explicit native turn must drain the same decoder state through
+                // inputFinished(). A synthetic tail is not another live sentence boundary.
+                val terminalDrain = nativeActivity != null && !mediaPlayback
+                denoiser?.let { accept(it.flush().samples, terminalDrain) }
                 // Trailing silence lets the last frames through the encoder before input ends.
-                accept(FloatArray(TAIL))
+                accept(FloatArray(TAIL), terminalDrain)
                 val current = checkNotNull(stream); val model = checkNotNull(recognizer)
                 current.inputFinished()
                 while (model.isReady(current)) model.decode(current)
@@ -1186,7 +1189,7 @@ internal class StreamASR(private val context: Context, private val source: Local
         }
     }
 
-    private fun accept(samples: FloatArray) {
+    private fun accept(samples: FloatArray, terminalDrain: Boolean = false) {
         if (samples.isEmpty()) return
         observeVoice(samples)
         val current = checkNotNull(stream); val model = checkNotNull(recognizer)
@@ -1194,6 +1197,12 @@ internal class StreamASR(private val context: Context, private val source: Local
         rememberOverlap(samples)
         var decoded = false
         while (model.isReady(current)) { model.decode(current); decoded = true }
+        // Do not publish a late interim or reset before the final inputFinished decode.
+        // Ordinary queued source PCM still follows the live policy, even after finish() is queued.
+        if (terminalDrain) {
+            if (!nativeSpeaking && nativeActivityPublished) { nativeActivityPublished = false; nativeActivity?.invoke(false) }
+            return
+        }
         // No new decoded frame means no new result/endpoint for these transducers.
         // Avoid JNI result conversion and repeated endpoint queries per playback PCM read.
         if (mediaPlayback && nativeActivity == null && !decoded) return
@@ -1205,8 +1214,15 @@ internal class StreamASR(private val context: Context, private val source: Local
             partial = text; interim?.invoke(text)
         }
         val hinted = model.isEndpoint(current)
-        // Dictation keeps the model's own endpoint; captions add the 3-fold judgment.
-        if (if (endpointing) endpoint.decide(fed, hinted, text) != null else hinted) {
+        // Explicit native speech shares the caption VAD evidence, but not playback
+        // overlap, learned pauses, or synthetic sentence endings. A blank-token
+        // run alone must not reset the decoder while the wearer is still speaking.
+        val boundary = when {
+            endpointing -> endpoint.decide(fed, hinted, text) != null
+            nativeActivity != null -> NativeSpeechEndpoint.streamBoundary(hinted, nativeSpeaking, fed - sentenceStart)
+            else -> hinted
+        }
+        if (boundary) {
             val emitted = close(text, result.ysProbs, result.tokens.size)
             startNextSegment(model, current, emitted)
         }
