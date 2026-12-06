@@ -109,6 +109,7 @@ internal sealed interface GlassesEvent {
     data object ReserveNativeNavigation : GlassesEvent
     data object ReleaseNativeNavigation : GlassesEvent
     data object NativeNavigationCloseUnconfirmed : GlassesEvent
+    data object NativeNavigationPeerClosed : GlassesEvent
     data object ReselectAfterNativeNavigation : GlassesEvent
     data object PauseDisplay : GlassesEvent
     data object OpenStandby : GlassesEvent

@@ -108,8 +108,9 @@ internal object GlassesCoordinator {
                 state = state.copy(ownership = DisplayOwnership.YIELDED, nativeNavigationClosePending = true,
                     error = "순정 내비 종료 회신 미확인 · 새 길 안내 요청 시 이전 종료 상태 확인")
             }
-            GlassesEvent.ReselectAfterNativeNavigation -> {
-                // This event is only issued for a fresh explicit request with a matching service close ticket.
+            GlassesEvent.NativeNavigationPeerClosed, GlassesEvent.ReselectAfterNativeNavigation -> {
+                // The service supplies either matching peer END evidence or a fresh explicit
+                // request under the existing bounded retry policy. Neither starts a page.
                 if (state.link.phase == LinkPhase.FULL && !state.disconnecting &&
                     state.nativeNavigationClosePending && state.ownership == DisplayOwnership.YIELDED &&
                     state.intent == DisplayIntent.Idle && state.session == null && !state.navigation.enabled)
