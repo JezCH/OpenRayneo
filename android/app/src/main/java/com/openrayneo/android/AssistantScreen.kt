@@ -589,13 +589,33 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 }
             }
             if (sharedAvailable) item(key = "shared-dialogue-view") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { showPhoneSession = false; followLatest = true }, enabled = !sharedView) {
-                        Text("EDITH 공유 대화 · ${s.chatContinuity.turns.size}턴")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("대화 범위", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val sharedLabel = "EDITH 공유 대화 · ${s.chatContinuity.turns.size}턴"
+                    val phoneLabel = "휴대폰 세션 전체 기록"
+                    val selectShared: () -> Unit = {
+                        if (!sharedView) { showPhoneSession = false; followLatest = true }
                     }
-                    TextButton(onClick = { showPhoneSession = true; followLatest = true }, enabled = sharedView) {
-                        Text("휴대폰 세션 전체 기록")
+                    val selectPhone: () -> Unit = {
+                        if (sharedView) { showPhoneSession = true; followLatest = true }
+                    }
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        if (maxWidth < 320.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f) {
+                            Column {
+                                OpticalRadioRow(sharedView, selectShared, sharedLabel)
+                                OpticalRadioRow(!sharedView, selectPhone, phoneLabel)
+                            }
+                        } else SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            SegmentedButton(sharedView, selectShared,
+                                CutCornerShape(topStart = 8.dp, bottomStart = 8.dp)) {
+                                Text(sharedLabel, style = MaterialTheme.typography.labelMedium)
+                            }
+                            SegmentedButton(!sharedView, selectPhone,
+                                CutCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)) {
+                                Text(phoneLabel, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
                 if (sharedView) {
@@ -607,23 +627,23 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             sharedTurns.forEach { turn ->
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(if (turn.source == "glasses") "안경" else "휴대폰",
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        ConversationTurn(turn.question, turn.answer)
+                        ConversationTurn(turn.question, turn.answer,
+                            origin = if (turn.source == "glasses") "안경" else "휴대폰")
                         // The current phone turn already has full-length response actions below.
                         // Other retained turns use their exact object, not agent.answer.
                         if (turn !== s.phoneSharedTurn) {
                             val context = LocalContext.current
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = {
+                                ToolOutlinedButton(onClick = {
                                     model.attempt { model.service().revealSharedAnswer(turn) }
                                 }, enabled = s.glasses.link.phase == LinkPhase.FULL &&
                                     s.glasses.intent != DisplayIntent.NativeNavigation) { Text("안경에 표시") }
                                 TextButton(onClick = {
                                     model.attempt { model.service().speakSharedAnswer(turn) }
-                                }, enabled = !s.speechPlaying && !s.conversation.running &&
+                                }, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp),
+                                    enabled = !s.speechPlaying && !s.conversation.running &&
                                     !s.translationActive && !s.nativeWakeAvailable && !s.teleprompter.smartFollow) { Text("한국어로 듣기") }
-                                TextButton(onClick = {
+                                TextButton(shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp), onClick = {
                                     model.attempt {
                                         val selected = model.service().sharedAnswer(turn)
                                         context.getSystemService(ClipboardManager::class.java)
@@ -863,10 +883,10 @@ private fun AgentProbeCard(model: AppModel) {
 }
 
 @Composable
-private fun ConversationTurn(question: String, answer: String) {
+private fun ConversationTurn(question: String, answer: String, origin: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("질문", style = MaterialTheme.typography.labelMedium,
+            Text(origin?.let { "$it · 질문" } ?: "질문", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.End))
             Surface(
@@ -874,7 +894,7 @@ private fun ConversationTurn(question: String, answer: String) {
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 // A small directional corner identifies the question without
                 // enclosing the long AI answer in another heavy card.
-                shape = RoundedCornerShape(topStart = 14.dp, topEnd = 6.dp, bottomStart = 14.dp, bottomEnd = 14.dp),
+                shape = CutCornerShape(topStart = 10.dp, topEnd = 4.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
                 SelectionContainer {
