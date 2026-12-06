@@ -177,13 +177,19 @@ internal class CompanionContent(private val context: Context, private val reques
         } else state = state.copy(schedules = rows)
         return rows
     }
-    fun todo(action: String, args: JSONObject): JSONObject {
+    fun todo(action: String, args: JSONObject, reviewed: TodoHudItem? = null): JSONObject {
         val key = "mutation:" + device() + ":" + args.optString("request_id").ifBlank { UUID.randomUUID().toString() }
         local.getString(key, null)?.let { saved ->
             val old = JSONObject(saved); return JSONObject().put("eventID", old.getLong("id")).put("duplicate", true)
                 .put("items", JSONArray(events(1))).put("readBack", false).put("message", "같은 요청이 이미 전송되었습니다. 재조회 결과로 확인하세요. 중복 변경은 없습니다")
         }
         val before = events(1)
+        if (reviewed != null) {
+            check(action == "update" && args.optLong("event_id", -1) == reviewed.id &&
+                args.optBoolean("completed") && before.any { TodoHudItem.pending(it) == reviewed }) {
+                "검토한 할 일이 변경되었습니다. 목록을 다시 읽으세요."
+            }
+        }
         val old = cachedTodos().firstOrNull { it.getLong("eventID") == args.optLong("event_id", -1) }
         val now = System.currentTimeMillis()
         val id = if (action == "add") {

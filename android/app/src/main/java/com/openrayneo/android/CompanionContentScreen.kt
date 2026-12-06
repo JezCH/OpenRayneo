@@ -51,7 +51,7 @@ private data class ContentDeleteReview(val page: Int, val id: Long, val title: S
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
-internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts, initialPage: Int = 0, locationPermission: () -> Unit) {
+internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts, initialPage: Int = 0, locationPermission: () -> Unit, phoneInputActive: Boolean = false) {
     val state = model.state.content
     val connected = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val editable = connected && !state.busy
@@ -234,6 +234,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 // Keep the editing surface independent from the list. Unknown outcomes
                 // retain the list because readback is part of recovery.
                 if (!todoEditor || draft.unresolved) {
+                    if (AppUpdate.supported) TodoHudPanel(model, device, editable, phoneInputActive)
                     SectionLabel("할 일 목록 · ${state.todos.size}개")
                     ToolOutlinedButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("새 할 일 작성") }
                     if (!draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
