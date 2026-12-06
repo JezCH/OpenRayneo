@@ -106,6 +106,7 @@ internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boole
 @Composable
 internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val enlarged = LocalDensity.current.fontScale > 1.3f
     Column(Modifier.fillMaxWidth().background(colors.background)
         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
         HorizontalDivider(color = colors.outlineVariant)
@@ -117,15 +118,13 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                 val focused by interaction.collectIsFocusedAsState()
                 val pressed by interaction.collectIsPressedAsState()
                 val shape = RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp)
+                val idle = if (active) colors.surfaceContainerLow else Color.Transparent
+                val face = opticalPressFill(pressed, idle, colors.surfaceContainerHigh)
                 // The shallow selected plane is distinct from a press or keyboard focus.
                 // Do not change the destination, selection semantics, or tab hit area.
                 Column(Modifier.weight(1f).heightIn(min = 60.dp)
                     .clip(shape)
-                    .background(when {
-                        pressed -> colors.surfaceContainerHigh
-                        active -> colors.surfaceContainerLow
-                        else -> Color.Transparent
-                    })
+                    .background(face)
                     .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
                     .selectable(selected = active, onClick = { select(index) }, role = Role.Tab,
                         interactionSource = interaction, indication = LocalIndication.current),
@@ -137,17 +136,18 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                         if (index == 1 && pending > 0) Badge { Text(pending.toString()) }
                     }) {
                         Box(
-                            Modifier.padding(top = 3.dp).size(width = 42.dp, height = 30.dp),
+                            Modifier.padding(top = if (enlarged) 1.dp else 3.dp)
+                                .size(width = 42.dp, height = if (enlarged) 24.dp else 30.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             // Filled mark carries more visual weight than line glyphs.
-                            // Keep the same 42x30 layout slot and full tab hit target.
+                            // Keep the 42dp slot width and full tab hit target.
                             OpticalFrameGlyph(index, ink, Modifier.size(if (index == 0) 21.dp else 24.dp))
                         }
                     }
                     Text(label, color = ink, style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier.padding(bottom = 6.dp))
+                        modifier = Modifier.padding(bottom = if (enlarged) 4.dp else 6.dp))
                 }
             }
         }
