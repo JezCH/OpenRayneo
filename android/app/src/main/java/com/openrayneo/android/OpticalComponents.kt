@@ -75,14 +75,17 @@ internal fun OpticalSearchField(value: String, onValueChange: (String) -> Unit, 
     )
 }
 
-/** Opaque information plane; no glow behind functional text. */
+/** Quiet secondary information plane. Its asymmetric edge echoes the
+ * primary aperture without repeating the focal rails or competing with text.
+ */
 @Composable
 internal fun OpticalPanel(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
+        shape = OpticalFrameShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f)),
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
