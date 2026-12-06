@@ -2,6 +2,10 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -26,9 +30,17 @@ internal fun RemoteMcpPanel(model: AppModel) {
     val approval = task?.optString("phase") == SelectedWorkAuthority.AWAITING_APPROVAL
     val selected = state.tools.firstOrNull { it.name == toolName }
 
-    OpticalPanel {
-        SectionLabel("외부 MCP 도구")
-        Text(state.status, style = MaterialTheme.typography.titleMedium)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OpticalHeroPanel {
+            Text("외부 MCP 도구", style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() })
+            OpticalStateLine(state.status,
+                if (state.busy) OpticalStatusTone.WAITING else OpticalStatusTone.NEUTRAL)
+            if (state.id.isNotEmpty()) {
+                SelectionContainer { Text(state.endpoint, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+        OpticalPanel {
         if (state.id.isEmpty()) {
             OutlinedTextField(address, { address = it.take(2048) }, label = { Text("MCP 서버 전체 주소") },
                 placeholder = { Text("https://server.example/mcp") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -39,7 +51,6 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 model.attempt { workspace.connect(address, token); token = "" }
             }, enabled = address.isNotBlank() && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
         } else {
-            Text(state.endpoint, style = MaterialTheme.typography.bodySmall)
             if (state.tools.isNotEmpty()) {
                 Box {
                     ToolOutlinedButton(onClick = { menu = true }, enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) {
@@ -58,10 +69,9 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 val profile = AiModelSelection.direct(model.config)
                 val allowedTools = workspace.aiToolsFor(profile)
                 val enabledForAi = tool.name in allowedTools
-                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text("선택 AI에 이 도구 허용", modifier = Modifier.weight(1f))
-                    Switch(checked = enabledForAi, enabled = !state.busy && !taskRunning && (profile != null || enabledForAi),
-                        onCheckedChange = { value -> model.attempt { workspace.setAiTool(tool.name, value, profile) } })
+                OpticalSwitchRow(checked = enabledForAi, enabled = !state.busy && !taskRunning && (profile != null || enabledForAi),
+                    onCheckedChange = { value -> model.attempt { workspace.setAiTool(tool.name, value, profile) } }) {
+                    Text("선택 AI에 이 도구 허용")
                 }
                 Note("대상 AI: ${profile?.let { it.label + " · " + it.model } ?: "모델 설정 필요"}")
                 Note("허용한 도구 ${allowedTools.size}/4개 · 현재 연결 및 선택 AI에만 유효. 명시 요청 \"외부 MCP로 …\" 시 도구 이름·설명·입력 규격을 선택 AI에 보냅니다. 매번 실행 승인 필요. 응답은 모델에 자동 전송하지 않습니다.")
@@ -76,16 +86,23 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 Text(if (taskRunning) "연결 및 남은 작업 중지" else "외부 MCP 연결 종료")
             }
         }
+        }
         task?.let { row ->
+            OpticalHeroPanel {
             val id = row.optString("id")
             val review = reviews.firstOrNull { it.id == id }
             if (approval && review != null) {
-                Text("승인 대기", style = MaterialTheme.typography.titleMedium)
-                Text(review.arguments, style = MaterialTheme.typography.bodySmall)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ToolOutlinedButton(onClick = { model.attempt { agent.review(id, false) } }, modifier = Modifier.weight(1f)) { Text("거절") }
-                    ToolButton(onClick = { model.attempt { agent.review(id, true) } }, modifier = Modifier.weight(1f)) { Text("승인 및 실행") }
+                OpticalStateLine("승인 대기", OpticalStatusTone.ACTION)
+                Text("승인 대상 및 요청 인자", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() })
+                SelectionContainer {
+                    Text(review.arguments, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
                 }
+                Note("아래 승인은 표시된 요청에만 적용됩니다. 외부 변경·결제 가능성을 확인하세요.")
+                OpticalQuickPair(
+                    first = { modifier -> ToolOutlinedButton(onClick = { model.attempt { agent.review(id, false) } }, modifier = modifier) { Text("거절") } },
+                    second = { modifier -> ToolButton(onClick = { model.attempt { agent.review(id, true) } }, modifier = modifier) { Text("승인 및 실행") } }
+                )
             } else {
                 val result = row.optJSONObject("result")
                 val remote = result?.optJSONObject("remoteResponse")
@@ -97,15 +114,24 @@ internal fun RemoteMcpPanel(model: AppModel) {
                     remote != null -> "서버 응답 수신 · 실제 효과 미확인"
                     else -> receipts.firstOrNull { it.id == id }?.status ?: "작업 결과 확인 필요"
                 }
-                Text(label, style = MaterialTheme.typography.titleMedium)
+                OpticalStateLine(label, when {
+                    row.optString("phase") == "outcome_unknown" -> OpticalStatusTone.WAITING
+                    row.optString("phase") == "not_executed" -> OpticalStatusTone.NEUTRAL
+                    taskRunning -> OpticalStatusTone.ACTIVE
+                    result?.optBoolean("remoteToolError") == true -> OpticalStatusTone.ERROR
+                    else -> OpticalStatusTone.NEUTRAL
+                })
                 if (remote != null) {
                     val text = remote.toString(2)
-                    Text(text.take(8192), style = MaterialTheme.typography.bodySmall)
+                    SelectionContainer {
+                        Text(text.take(8192), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+                    }
                     if (text.length > 8192) Note("응답이 길어 화면에는 처음 8,192자만 표시합니다.")
                 }
                 if (taskRunning && !approval) ToolOutlinedButton(onClick = {
                     model.attempt { agent.cancelReviewExecution(id) }
                 }) { Text("남은 실행 중지") }
+            }
             }
         }
     }

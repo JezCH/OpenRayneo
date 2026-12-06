@@ -108,7 +108,8 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                 // Only stop this owned document, under the existing display/transport fence.
                 haltTimed("선택 곡 또는 재생 정보 변경 · 가사 종료 요청")
                 runCatching {
-                    requests.withPermission({ session.allowed() && state.active == session.id && state.timedLyrics }) {
+                    requests.withPermission({ session.allowed() && session.generation == followGeneration && state.timedLyrics &&
+                        (state.active == session.id || state.active == null) }) {
                         control("stop") { result ->
                             if (result.getOrNull()?.optBoolean("readBack") != true)
                                 timedNote("가사 종료 미확인 · 프롬프터 상태 확인")
@@ -139,8 +140,13 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                                 state = state.copy(followOffset = cue.byteOffset, followStatus = "가사 위치 전송 · 실제 렌즈 미확인")
                                 changed()
                             } else {
-                                // Uncertain writes are not replayed. A user can stop and restart.
-                                haltTimed("가사 위치 전송 미확인 · 중지 후 다시 시작")
+                                // A newer cue may replace an expired one, never retry the same
+                                // uncertain write. Pause/resume is an explicit user action.
+                                val latest = session.position()?.let { session.timeline.cueAt(it).byteOffset }
+                                if (timedCurrent(session) && latest != null && latest != cue.byteOffset) {
+                                    session.lastOffset = cue.byteOffset
+                                    timedNote("이전 가사 위치 미확인 · 최신 위치만 반영")
+                                } else haltTimed("가사 위치 전송 미확인 · 중지 후 다시 시작")
                             }
                         }
                     }
@@ -213,8 +219,9 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         val action = body.optInt("action")
         return when (message.type) {
             2, 3 -> action == 2 && (did == current.active || (current.busy && did == startingDocument))
-            4, 5, 6, 8 -> action == 2 && did == current.active ||
-                message.type in setOf(4, 5, 6) && action == 1 && (current.smartFollow || current.timedLyrics) && did == current.active
+            5, 8 -> action == 2 && did == current.active ||
+                message.type == 5 && action == 1 && (current.smartFollow || current.timedLyrics) && did == current.active
+            4, 6 -> current.timedLyrics && action in setOf(1, 2) && did == current.active
             else -> false
         }
     }

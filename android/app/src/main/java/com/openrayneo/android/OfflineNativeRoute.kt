@@ -160,7 +160,8 @@ internal class OfflineNativeRoute(
     private var latest: OfflineRouteProgress.Fix? = null
     private var current: NativeLiveNavigation.Observation? = null
     private var progressAnchor: OfflineRouteProgress.Anchor? = null
-    private var revision = 0L
+    @Volatile private var revision = 0L
+    override val observationEpoch: Long get() = revision
     private var lastSeenAt = -1L
     private var locationInvalid = true
     private var terminal = false
