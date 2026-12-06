@@ -2379,6 +2379,7 @@ internal class BridgeService : Service() {
                             previous.session?.id == currentEvent.id && previous.mediaCaptionMode &&
                             state.session == null && state.intent == DisplayIntent.Idle && state.error == null &&
                             state.link.phase == LinkPhase.FULL && !state.disconnecting
+                        if (normalPeerClose) mediaCaptionState = mediaCaptionState.copy(peerCloseRequested = true)
                         stopMediaCaption(if (normalPeerClose) null else state.error ?: state.link.lastFailure ?: "안경 표시 또는 연결 변경으로 미디어 자막 종료: " + state.link.detail)
                     }
                 } else if (state.intent == DisplayIntent.Translation && (state.link.phase != LinkPhase.FULL || state.ownership != DisplayOwnership.APP ||
