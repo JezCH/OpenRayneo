@@ -277,6 +277,50 @@ internal class BridgeService : Service() {
     // Route consent survives ordinary assistant round boundaries. The wake
     // ticket above owns only the exit packet, never the route itself.
     private var nativeRouteVoiceEpoch: String? = null
+    // The route may already be ready while its originating native record is
+    // still saving. Only a real peer exit earns this bounded drain allowance.
+    private data class NativeRouteRecordDrain(val epoch: String, val wake: String,
+        val recordGeneration: Int, val deadline: Long) {
+        fun effectiveDeadline(base: Long, currentEpoch: String, currentWake: String?,
+                              currentGeneration: Int, eligible: Boolean): Long =
+            if (eligible && epoch == currentEpoch && wake == currentWake &&
+                recordGeneration == currentGeneration) maxOf(base, deadline) else base
+    }
+    private var nativeRouteRecordDrain: NativeRouteRecordDrain? = null
+
+    private fun nativeRouteStartDeadline(): Long =
+        nativeRouteRecordDrain?.effectiveDeadline(queuedNativeDeadline, nativePresetConsentEpoch,
+            nativeVoiceNavigationWake, conversations.activityGeneration,
+            nativeRouteVoiceEpoch == nativePresetConsentEpoch &&
+                nativeVoiceNavigationEpoch == nativePresetConsentEpoch &&
+                queuedNativePeerSid == null && nativeReconnectRoute == null &&
+                state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+                !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen)
+            ?: queuedNativeDeadline
+
+    private fun noteNativeRouteRecordDrain(now: Long) {
+        val wake = voiceTransport.wakeId ?: return
+        val epoch = nativePresetConsentEpoch
+        val active = conversations.state
+        if (nativeRouteRecordDrain != null || destroyed || !foreground || state.disconnecting ||
+            state.link.phase != LinkPhase.FULL || nativeRouteVoiceEpoch != epoch ||
+            nativeVoiceNavigationEpoch != epoch || nativeVoiceNavigationWake != wake ||
+            !wakeOwnership.owns(wake) || !active.running || active.stopping ||
+            active.source != ConversationSource.NATIVE || active.activeRecord == null ||
+            voiceTransport.source != ConversationSource.NATIVE ||
+            voiceTransport.nativeActive || voiceTransport.peerVoiceOpen || nativeReconnectRoute != null) return
+        val pending = offlinePreparation
+        val validRequest = if (pending != null)
+            pending.peerSid == null && pending.epoch == epoch && now < pending.deadline
+        else queuedNativeDestination != null && preparedNativeRoute != null &&
+            queuedNativePeerSid == null && now < queuedNativeDeadline
+        if (!validRequest) return
+        // Same bounded budget as existing phone/realtime record handoffs:
+        // 30s ASR drain plus writer/metadata finalization, not a new retry.
+        nativeRouteRecordDrain = NativeRouteRecordDrain(epoch, wake,
+            conversations.activityGeneration, now + 40_000L)
+    }
+
     private data class NativeRouteFailureNotice(val epoch: String, val message: String, val deadline: Long)
     private var nativeRouteFailureNotice: NativeRouteFailureNotice? = null
     // A verified empty provider search is not an accepted destination. Keep only
@@ -304,6 +348,7 @@ internal class BridgeService : Service() {
 
     private fun queueNativeRouteFailureNotice(message: String) {
         val epoch = nativeRouteVoiceEpoch ?: return
+        nativeRouteRecordDrain = null
         nativeRouteVoiceEpoch = null
         if (epoch != nativePresetConsentEpoch || destroyed ||
             state.disconnecting || state.link.phase != LinkPhase.FULL) return
@@ -350,6 +395,7 @@ internal class BridgeService : Service() {
             else -> false
         }
     fun cancelKakaoChoice() {
+        nativeRouteRecordDrain = null
         clearNativeRouteCorrection()
         if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
         kakaoChoice = null
@@ -601,6 +647,7 @@ internal class BridgeService : Service() {
         kakaoChoice = null
         nativeRouteFailureNotice = null
         nativeRouteVoiceEpoch = null
+        nativeRouteRecordDrain = null
         if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
         nativeVoiceNavigationWake = null; nativeVoiceNavigationEpoch = null
         offlinePreparation = pending
@@ -775,6 +822,7 @@ internal class BridgeService : Service() {
         clearNativeRouteCorrection()
         if (!preserveRecovery) nativeReconnectRoute = null
         if (!preserveVoiceHandoff) {
+            nativeRouteRecordDrain = null
             if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
             nativeVoiceNavigationWake = null; nativeVoiceNavigationEpoch = null; kakaoChoice = null
             nativeRouteVoiceEpoch = null
@@ -830,6 +878,7 @@ internal class BridgeService : Service() {
         queuedNativeDestination = null
         queuedNativePeerSid = null
         nativeStartProbe = probe
+        nativeRouteRecordDrain = null
         if (recovery != null) {
             nativeReconnectRoute = null
             diagnosticEvent("navigation-action", "recovery new START; original course, new fix and SID")
@@ -927,7 +976,7 @@ internal class BridgeService : Service() {
         }
         val destination = queuedNativeDestination
         if (destination != null) {
-            if (SystemClock.elapsedRealtime() >= queuedNativeDeadline) {
+            if (SystemClock.elapsedRealtime() >= nativeRouteStartDeadline()) {
                 val sid = queuedNativePeerSid
                 val reason = nativeRouteStartWaitReason(preparedNativeRoute)
                 clearPreparedNativeRoute(preserveVoiceHandoff = true)
@@ -1087,6 +1136,7 @@ internal class BridgeService : Service() {
         main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.WRITE_MS)
     }
     fun cancelNativeStartTest() {
+        nativeRouteRecordDrain = null
         clearNativeRouteCorrection()
         if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
         if (phoneNavigationHandoff != null) {
@@ -2139,6 +2189,7 @@ internal class BridgeService : Service() {
         }, { ended ->
             if (ended) {
                 val wakeNow = SystemClock.elapsedRealtime()
+                noteNativeRouteRecordDrain(wakeNow)
                 wakeOwnership.peerExit()
                 diagnosticEvent("native-gate", wakeOwnership.line(wakeNow))
                 cancelNativeChat()
@@ -2793,7 +2844,7 @@ internal class BridgeService : Service() {
             (request == null || (!request.naverRequested &&
                 request.mode in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED) &&
                 preparing.destination == request.destination))
-        return queuedNativeDestination != null && SystemClock.elapsedRealtime() < queuedNativeDeadline &&
+        return queuedNativeDestination != null && SystemClock.elapsedRealtime() < nativeRouteStartDeadline() &&
             preparedNativeRoute?.let { liveNativeSourceMatches(it) && nativeRouteMatchesRequest(it, request) } == true
     }
 
@@ -3149,6 +3200,7 @@ internal class BridgeService : Service() {
         if (pending) { updateNotification(); notifyUI() }
     }
     fun stopConversation() {
+        nativeRouteRecordDrain = null
         // A pending capture is also a user-requested session, even before it starts.
         if (wakeOwnership.deferred(SystemClock.elapsedRealtime()) != null && voiceTransport.source == null) {
             wakeOwnership.peerExit("user-stop")
@@ -3244,6 +3296,7 @@ internal class BridgeService : Service() {
     }
 
     private fun nativeWake() {
+        nativeRouteRecordDrain = null
         if (nativeChatDetached) cancelNativeChat()
         // A new voice turn revokes the old write-only retry permission, not
         // the retired navigation SID needed to recognize a later genuine END.
