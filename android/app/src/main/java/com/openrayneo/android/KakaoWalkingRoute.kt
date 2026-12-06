@@ -221,6 +221,17 @@ internal object KakaoWalkingRoute {
         }
     }
 
+    /** One read-only keyword lookup for a model-proposed spelling correction.
+     * Even an exact singleton is presented for selection; never calculates a route. */
+    fun correctionCandidates(key: String, start: NaverWalkingCourse.Point, destination: String): List<Candidate> {
+        val raw = query(key, "v2/local/search/keyword.json", mapOf("query" to destination,
+            "x" to start.longitude.toString(), "y" to start.latitude.toString(), "size" to "15", "sort" to "distance"))
+        return try {
+            selectKeywordDestination(raw, destination, requireChoice = true)
+            emptyList()
+        } catch (choice: ChoiceRequired) { choice.candidates }
+    }
+
     fun calculate(key: String, start: NaverWalkingCourse.Point, destination: String, requireChoice: Boolean = false): OfflineWalkingRoute.Route {
         return calculateTo(key, start, resolve(key, destination, start, requireChoice))
     }
@@ -375,5 +386,40 @@ internal object KakaoCandidateVoicePolicy {
         val ordinal = Regex("^(첫|두|세|네|다섯)번째(?:목적지(?:를)?선택(?:해줘|해주세요)?|로(?:가자|안내해줘|길안내해줘|안내해주세요|길안내해주세요))$")
             .matchEntire(text)?.groupValues?.get(1) ?: return null
         return listOf("첫","두","세","네","다섯").indexOf(ordinal).plus(1)
+    }
+}
+
+
+/** An AI spelling proposal is only a bounded lookup hint, never execution authority.
+ * Preserve the original utterance and reject unrelated destinations before searching. */
+internal object KoreanPoiCorrection {
+    private fun canonical(value: String): String? {
+        val text = java.text.Normalizer.normalize(value.trim(), java.text.Normalizer.Form.NFC)
+            .replace(Regex("[ \\t]+"), " ")
+        return text.takeIf { it.length in 2..48 && it.matches(Regex("[가-힣]+(?: [가-힣]+)*")) &&
+            it.filterNot(Char::isWhitespace).length >= 2 && it !in setOf("집", "회사") }
+    }
+    fun eligible(original: String): Boolean = canonical(original) != null
+
+    fun proposal(original: String, raw: String): String? {
+        val source = canonical(original) ?: return null
+        if (raw.length > 512) return null
+        val tokener = org.json.JSONTokener(raw.trim())
+        val obj = runCatching { tokener.nextValue() }.getOrNull() as? JSONObject ?: return null
+        if (obj.keys().asSequence().toSet() != setOf("destination") ||
+            runCatching { tokener.nextClean() }.getOrNull() != '\u0000') return null
+        val candidate = canonical(obj.opt("destination") as? String ?: return null) ?: return null
+        fun jamo(s: String) = java.text.Normalizer.normalize(s.replace(" ", ""), java.text.Normalizer.Form.NFD)
+        val a = jamo(source); val b = jamo(candidate)
+        if (a == b) return null
+        var row = IntArray(b.length + 1) { it }
+        for (i in a.indices) {
+            val next = IntArray(b.length + 1); next[0] = i + 1
+            for (j in b.indices) next[j + 1] = minOf(next[j] + 1, row[j + 1] + 1,
+                row[j] + if (a[i] == b[j]) 0 else 1)
+            row = next
+        }
+        // Conservative, uncalibrated proposal filter. Actual POI confirmation is still required.
+        return candidate.takeIf { row[b.length] <= maxOf(2, maxOf(a.length, b.length) / 3) }
     }
 }
