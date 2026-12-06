@@ -41,6 +41,23 @@ internal object SpeechEnginePolicy {
         fun installed(engine: String) = DEVICE_ENGINES[engine]?.let { it in installed } == true
     }
 
+    /** An explicit native-question override is local Korean only. Blank inherits the common
+     * setting; it never silently selects a cloud engine or changes caption/record settings. */
+    const val NATIVE_ENGINE_KEY = "nativeAsrEngine"
+    val nativeOverrides = listOf(KOREAN_STREAM, KOREAN_STREAM_72, KOREAN_STREAM_174)
+    fun nativeOverride(saved: String): String? = saved.trim().takeIf { it in nativeOverrides }
+    fun nativeConfig(config: JSONObject): JSONObject {
+        val selected = nativeOverride(config.optString(NATIVE_ENGINE_KEY)) ?: return config
+        return JSONObject(config.toString()).put("asrEngine", selected).put("asrLanguage", "ko")
+    }
+
+    /** Only a new native capture is subject to readiness; an existing native session
+     * continues on its own captured model. This must run before a recording handoff. */
+    fun blocksNativeStart(saved: String, existingNative: Boolean, ready: (String) -> Boolean): Boolean {
+        val selected = nativeOverride(saved) ?: return false
+        return !existingNative && !ready(selected)
+    }
+
     /** A blank setting is Korean streaming, a runnable saved engine is kept, anything else is Korean. */
     fun engine(saved: String): String {
         val trimmed = saved.trim()

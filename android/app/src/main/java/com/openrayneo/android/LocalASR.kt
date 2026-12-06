@@ -324,7 +324,14 @@ internal object LocalModels {
      * others (setting "asrKeepLoaded", default on). Call on service start and after settings are saved.
      */
     fun keepResident(context: Context, config: JSONObject) {
-        val target = if (config.optString("asrKeepLoaded", "true") != "false") SpeechRounds.model(config) else null
+        val native = SpeechEnginePolicy.nativeOverride(config.optString(SpeechEnginePolicy.NATIVE_ENGINE_KEY))
+        // Keep at most one chosen resident target. An explicit, installed native model
+        // gets priority while automatic native questions are enabled; other modes load
+        // their own configured model on demand. Missing models are not auto-downloaded.
+        val preferred = if (native != null && config.optBoolean("nativeAutoAnswer") &&
+            SpeechRounds.ready(context, SpeechEnginePolicy.nativeConfig(config)))
+            SpeechEnginePolicy.nativeConfig(config) else config
+        val target = if (config.optString("asrKeepLoaded", "true") != "false") SpeechRounds.model(preferred) else null
         executor.execute {
             resident = target
             senseVoiceExecutor.execute { senseVoice.settle(context.applicationContext, senseVoice === target) }
@@ -1129,7 +1136,7 @@ internal class StreamASR(private val context: Context, private val source: Local
                 current.inputFinished()
                 while (model.isReady(current)) model.decode(current)
                 val result = model.getResult(current)
-                close(displayed(mediaResultText(result)), result.ysProbs, result.tokens.size)
+                close(displayed(recognizedText(result)), result.ysProbs, result.tokens.size)
                 ended = true; release(); completed()
             }
         }
@@ -1191,7 +1198,7 @@ internal class StreamASR(private val context: Context, private val source: Local
         // Avoid JNI result conversion and repeated endpoint queries per playback PCM read.
         if (mediaPlayback && nativeActivity == null && !decoded) return
         val result = model.getResult(current)
-        val text = displayed(mediaResultText(result))
+        val text = displayed(recognizedText(result))
         // A freshly decoded identical streaming hypothesis is valid agreement evidence once,
         // just like the SenseVoice media path. Original captions still suppress repeats.
         if (text.isNotEmpty() && (if (mediaTranslationDrafts) mediaInterimGate.offer(text to "en", true, decoded) else text != partial)) {
@@ -1246,17 +1253,13 @@ internal class StreamASR(private val context: Context, private val source: Local
         endpoint.reset(start)
         speechWindows = 0; allWindows = 0
     }
-    /** Sherpa v2.0.1 removes spaces between Hangul in transducer result.text (#4128).
-     * Restore only token-evidenced Hangul word boundaries, never change recognized letters,
-     * punctuation, ITN output, or any other model/voice consumer. */
-    private fun mediaResultText(result: OnlineRecognizerResult): String {
-        val text = result.text.trim()
-        if (mediaPlayback && result.tokens.isNotEmpty() && text.any { it in '가'..'힣' }) {
-            val rebuilt = CaptionText.fromTokens(result.tokens)
-            if (rebuilt.filterNot { it == ' ' } == text.filterNot { it == ' ' }) return rebuilt
-        }
-        return text
-    }
+    /** Sherpa v2.0.1 may remove spaces between Hangul in transducer result.text (#4128).
+     * Reuse the caption restoration in explicit native turns too. Only token-evidenced
+     * spaces may change; ordinary archive/backfill behavior remains unchanged.
+     * Do not activate playback endpointing or overlap/deduplication for native speech. */
+    private fun recognizedText(result: OnlineRecognizerResult): String =
+        if (mediaPlayback || nativeActivity != null) CaptionText.restoreTokenSpacing(result.text, result.tokens)
+        else result.text.trim()
     /** The language must be set before audio; set it again after each reset in case reset clears options. */
     private fun configure(stream: OnlineStream) { language?.let { stream.setOption("language", it) } }
 

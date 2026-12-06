@@ -35,6 +35,7 @@ internal data class CompanionState(
     val migration: MigrationState = MigrationState(),
     val phoneEphemeral: Boolean = false,
     val phoneMemoryAttachment: MemoryAttachmentTrace? = null,
+    val phoneSharedTurn: ChatContinuity.Turn? = null,
     val chatContinuity: ChatContinuity.State = ChatContinuity.State(),
     val chatContinuityError: String = "",
     val chatContinuityBusy: Boolean = false,
@@ -67,6 +68,8 @@ internal data class CompanionState(
     val phoneAnswer: String = "",
     val phoneRunning: Boolean = false,
     val voiceAiPending: Boolean = false,
+    val assistantQuestion: AssistantQuestionState? = null,
+    val assistantToolBlock: String = "",
     val phoneStatus: String = "모델을 설정하면 대화를 시작할 수 있습니다",
     val computerQuestion: String = "",
     val computerAnswer: String = "",
@@ -884,6 +887,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 migration = s.migration.state,
                 phoneEphemeral = s.agent.ephemeral,
                 phoneMemoryAttachment = s.agent.memoryAttachmentTrace,
+                phoneSharedTurn = s.agent.sharedTurn,
                 chatContinuity = s.chatContinuity.state,
                 chatContinuityError = s.chatContinuity.error,
                 chatContinuityBusy = s.chatContinuityBusy,
@@ -915,6 +919,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 phoneAnswer = s.agent.answer,
                 phoneRunning = s.agent.running,
                 voiceAiPending = s.voiceAiPending,
+                assistantQuestion = s.assistantQuestion,
+                assistantToolBlock = s.assistantToolBlock,
                 phoneStatus = s.agent.status,
                 computerQuestion = s.codex.question,
                 computerAnswer = s.codex.answer,
@@ -1005,6 +1011,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             check(!state.wakeActive && !state.wakePending) { "호출을 중지한 후 설정을 변경하세요" }
         }
         listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", "nativeDualCaptions").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
+        values[SpeechEnginePolicy.NATIVE_ENGINE_KEY]?.let {
+            require(it.isBlank() || SpeechEnginePolicy.nativeOverride(it) != null) { "안경 AI 호출용 한국어 모델을 선택하세요" }
+        }
         values["answerLanguage"]?.let { require(KoreanLanguage.answerOptions.any { option -> option.first == it }) { "지원하는 답변 언어를 선택하세요" } }
         values["memorySuggestOnSend"]?.let { require(it in setOf("true", "false")) }
         values["memorySuggestionDays"]?.let { require(it.toIntOrNull() in AutomaticMemoryPolicy.days) }
@@ -1092,11 +1101,11 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     companion object {
         val configurationKeys = listOf("modelUrl", "modelName", "modelKey", "mobileAgentBackend", "localAgentPort", "codexUrl", "codexCwd", "codexToken",
-            "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel",
+            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel",
             "speakerThreshold", "voiceRoutingPrompt", "memoryPrompt", "memoryAutoSummary", "answerClearSeconds", "answerMaxChars", "saveMeetingAudio", "audioRetention", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     }
 
-    fun send(source: AnswerSource, executeTask: Boolean = false) = attempt {
+    fun send(source: AnswerSource, executeTask: Boolean = false, questionOnly: Boolean = false) = attempt {
         val mobile = source == AnswerSource.MOBILE_AGENT
         val text = (if (mobile) phoneDraft else computerDraft).trim()
         require(text.isNotBlank()) { "먼저 질문을 입력하세요" }
@@ -1104,7 +1113,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             if (mobile) ChatRecord(state.phoneQuestion, state.phoneAnswer)
             else ChatRecord(state.computerQuestion, state.computerAnswer)
         val oldWasEphemeral = state.phoneEphemeral
-        service().submitAnswer(source, text, allowTools = !mobile || executeTask || !aiLegacy)
+        service().submitAnswer(source, text, allowTools = !mobile || (!questionOnly && (executeTask || !aiLegacy)))
         if (mobile) {
             if (old.question.isNotBlank() && !oldWasEphemeral) phoneHistory = (phoneHistory + old).takeLast(30)
             phoneDraft = ""

@@ -10,6 +10,12 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
@@ -65,8 +71,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     fun entryHint(hint: Boolean, normal: String): String {
         val next = entry(s, hint)
         return when (next.kind) {
-            SystemStatusPolicy.HomeEntryKind.CONNECT -> "안경 연결 필요"
-            SystemStatusPolicy.HomeEntryKind.CONNECTION -> "연결 상태 확인"
+            // The primary home command already exposes the shared link recovery.
+            // Preserve each tile's purpose and its existing click-time admission.
+            SystemStatusPolicy.HomeEntryKind.CONNECT, SystemStatusPolicy.HomeEntryKind.CONNECTION -> normal
             SystemStatusPolicy.HomeEntryKind.SPEECH -> "음성 인식 준비 필요"
             SystemStatusPolicy.HomeEntryKind.AI -> "AI 연결 확인 필요"
             SystemStatusPolicy.HomeEntryKind.WORKSPACE -> when (next.route) {
@@ -339,42 +346,48 @@ private data class ToolDestination(
 /** Group related destinations without giving every navigation row its own card. */
 @Composable
 private fun ToolDestinationGroup(title: String, destinations: List<ToolDestination>) {
+    val compact = LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f
+    val iconWidth = if (compact) 24.dp else 32.dp
+    val rowGap = if (compact) 8.dp else 12.dp
+    val horizontalInset = 4.dp
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
         destinations.forEach { destination ->
-            val colors = MaterialTheme.colorScheme
-            val interaction = remember { MutableInteractionSource() }
-            val focused by interaction.collectIsFocusedAsState()
-            val pressed by interaction.collectIsPressedAsState()
-            val enlarged = LocalDensity.current.fontScale > 1.3f
-            HorizontalDivider(color = colors.outlineVariant)
-            Surface(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                    .clip(MaterialTheme.shapes.small)
-                    .clickable(interactionSource = interaction, indication = LocalIndication.current,
-                        role = androidx.compose.ui.semantics.Role.Button, onClick = destination.open),
-                color = if (pressed) colors.surfaceContainerHigh else colors.background,
-                shape = MaterialTheme.shapes.small,
-                border = if (focused || pressed) BorderStroke(if (focused) 2.dp else 1.dp, colors.primary) else null,
-            ) {
-                Row(Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
-                    verticalAlignment = if (enlarged) Alignment.Top else Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (enlarged) 8.dp else 12.dp)) {
-                    Box(Modifier.size(if (enlarged) 24.dp else 32.dp), contentAlignment = Alignment.Center) {
-                        if (destination.symbol != null)
-                            OpticalCommandGlyph(destination.symbol, colors.primary, Modifier.size(24.dp))
-                        else Icon(destination.icon, null, tint = colors.primary, modifier = Modifier.size(24.dp))
+            key(destination.title) {
+                val colors = MaterialTheme.colorScheme
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                val pressed by interaction.collectIsPressedAsState()
+                Surface(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                        .clip(OpticalControlShape)
+                        .clickable(interactionSource = interaction, indication = LocalIndication.current,
+                            role = androidx.compose.ui.semantics.Role.Button, onClick = destination.open),
+                    color = if (pressed) colors.surfaceContainerHigh else colors.background,
+                    shape = OpticalControlShape,
+                    border = if (focused || pressed) BorderStroke(if (focused) 2.dp else 1.dp, colors.primary) else null,
+                ) {
+                    Row(Modifier.padding(vertical = 10.dp, horizontal = horizontalInset),
+                        verticalAlignment = if (compact) Alignment.Top else Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(rowGap)) {
+                        Box(Modifier.size(iconWidth), contentAlignment = Alignment.Center) {
+                            if (destination.symbol != null)
+                                OpticalCommandGlyph(destination.symbol, colors.primary, Modifier.size(24.dp))
+                            else Icon(destination.icon, null, tint = colors.primary, modifier = Modifier.size(24.dp))
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(destination.title, style = MaterialTheme.typography.titleMedium)
+                            if (destination.capabilities.isNotBlank()) Text(destination.capabilities, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary) }
+                        }
+                        if (!compact) Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp))
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(destination.title, style = MaterialTheme.typography.titleMedium)
-                        if (destination.capabilities.isNotBlank()) Text(destination.capabilities, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                        destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary) }
-                    }
-                    if (!enlarged) Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp))
                 }
+                HorizontalDivider(Modifier.padding(start = horizontalInset + iconWidth + rowGap, end = horizontalInset),
+                    color = colors.outlineVariant)
             }
         }
     }
@@ -386,6 +399,8 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val visible = s.available
     val recordingStatus = if (visible && (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending)) recording(s).label else null
     var query by rememberSaveable { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     val groups = listOf(
         "자막" to listOf(
@@ -424,18 +439,23 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
         }
         if (results.isEmpty()) null else group to results
     }
-    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("전체 도구 ${groups.sumOf { it.second.size }}개",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
             OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(),
-                label = { Text("도구 찾기") }, singleLine = true,
+                label = { Text("도구 찾기") }, singleLine = true, shape = OpticalControlShape,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); keyboard?.hide() }),
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 trailingIcon = { if (query.isNotBlank()) IconButton(onClick = { query = "" }) {
                     Icon(Icons.Outlined.Clear, "검색어 지우기")
                 } })
-            if (terms.isNotEmpty()) Note("검색 결과 ${matches.sumOf { it.second.size }}개")
+            if (terms.isNotEmpty()) Text("검색 결과 ${matches.sumOf { it.second.size }}개",
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp))
         }
         matches.forEach { (group, destinations) ->
             item(key = group) { ToolDestinationGroup(group, destinations) }

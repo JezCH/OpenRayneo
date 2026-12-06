@@ -312,7 +312,9 @@ def check_clock_task(root, size, scale, out, case):
         _, root = tree()
         assert selected_label(root, "3분"), "preset selection not observed"
         _, root = seek_label(root, "03:00", size, direction=-1)
-        _, root = seek_label(root, "설정할 시간: 3분 0초", size)
+        # The formatted duration is the single visual value; do not require the
+        # old redundant sentence. Keep the selected preset and numeric value checks.
+        assert not matching_nodes(root, "설정할 시간: 3분 0초"), "duplicate duration text"
         save_check(out, case + "-clock-preset", tree()[0])
         # Stacked fields at large font scales need independent viewport searches.
         for key, value in (("minutes", "4"), ("seconds", "45")):
@@ -330,7 +332,7 @@ def check_clock_task(root, size, scale, out, case):
             time.sleep(.7)
             _, root = tree()
         _, root = seek_label(root, "04:45", size, direction=-1, steps=24)
-        _, root = seek_label(root, "설정할 시간: 4분 45초", size, steps=24)
+        assert not matching_nodes(root, "설정할 시간: 4분 45초"), "duplicate duration text"
         save_check(out, case + "-clock-numeric-retained", tree()[0])
         node, root = seek_label(root, "타이머 시작", size)
         parents = {child: parent for parent in root.iter() for child in parent}
@@ -737,6 +739,10 @@ def type_field(root, size, label, value):
                 x1, y1, x2, y2 = bounds(node)
                 if x2 > x1 and y2-y1 >= int(size.split("x")[0])*.07:
                     tap_node(node)
+                    _, focused = tree()
+                    assert any(n.get("class", "").endswith("EditText") and n.get("focused") == "true"
+                               and any(label in c.get("text", "") or label in c.get("content-desc", "") for c in n.iter())
+                               for n in focused.iter("node")), "target field focus not observed: " + label
                     adb("shell", "input", "text", value)
                     time.sleep(.6)
                     _, focused = tree()
@@ -764,7 +770,9 @@ def check_prompter(root, size, out, case):
     root = open_tool(root, size, "프롬프터")
     try:
         _, root = seek_label(root, "저장된 원고", size)
-        assert not matching_nodes(root, "본문"), "editor unexpectedly visible in library"
+        # The library search label contains 본문 but is not the body editor.
+        assert not any(n.get("text") == "본문" or n.get("content-desc") == "본문"
+                       for n in matching_nodes(root, "본문")), "editor unexpectedly visible in library"
         root = action(root, "새 원고 작성", size)
         root = type_field(root, size, "원고 제목", "OpticalScript")
         root = type_field(root, size, "본문", "OpticalBody")
@@ -824,6 +832,13 @@ def check_content_tasks(root, size, out, case):
         _, root = seek_label(root, "OpticalEvent", size)
         save_check(out, case + "-content-schedule-draft", tree()[0])
         return {"todo_draft_retained": True, "schedule_draft_retained": True}
+    except Exception:
+        # Capture the failing workspace before back navigation can hide it.
+        try:
+            save_check(out, case + "-content-failure-before-back", tree()[0])
+        except Exception as capture_error:
+            print("CONTENT_FAILURE_CAPTURE_ERROR " + str(capture_error), flush=True)
+        raise
     finally:
         back_to_root(out, case, "content")
 

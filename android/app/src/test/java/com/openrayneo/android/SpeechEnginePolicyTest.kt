@@ -22,6 +22,34 @@ class SpeechEnginePolicyTest {
         assertEquals("local", SpeechEnginePolicy.engine("local"))
         assertEquals("gemini", SpeechEnginePolicy.engine("gemini"))
         assertEquals("nemotron", SpeechEnginePolicy.engine("nemotron"))
+        val key = SpeechEnginePolicy.NATIVE_ENGINE_KEY
+        val shared = org.json.JSONObject().put("asrEngine", "nemotron").put("asrLanguage", "ko,en")
+        assertEquals("nemotron", SpeechEnginePolicy.nativeConfig(shared).getString("asrEngine"))
+        for (engine in listOf("stream", "stream72", "stream174")) {
+            shared.put(key, engine)
+            val native = SpeechEnginePolicy.nativeConfig(shared)
+            assertEquals(engine, native.getString("asrEngine"))
+            assertEquals("ko", native.getString("asrLanguage"))
+            assertEquals("nemotron", shared.getString("asrEngine"))
+            assertEquals("ko,en", shared.getString("asrLanguage"))
+        }
+        for (invalid in listOf("", "gemini", "local", "cloud", "nemotron", "unknown")) {
+            shared.put(key, invalid)
+            assertNull(SpeechEnginePolicy.nativeOverride(invalid))
+            assertEquals("nemotron", SpeechEnginePolicy.nativeConfig(shared).getString("asrEngine"))
+            assertEquals("ko,en", SpeechEnginePolicy.nativeConfig(shared).getString("asrLanguage"))
+        }
+    }
+
+    @Test fun nativeReadinessBlocksNewCaptureBeforeSuspendingRecording() {
+        val policy = SpeechEnginePolicy
+        val checks = mutableListOf<String>()
+        val ready: (String) -> Boolean = { checks.add(it); it == "stream72" }
+        assertEquals(true, policy.blocksNativeStart("stream174", false, ready))
+        assertEquals(false, policy.blocksNativeStart("stream72", false, ready))
+        assertEquals(false, policy.blocksNativeStart("stream174", true, ready))
+        assertEquals(false, policy.blocksNativeStart("", false, ready))
+        assertEquals(listOf("stream174", "stream72"), checks)
     }
 
     @Test fun aStoredCloudEngineNeverRunsAndIsReportedAsReplaced() {

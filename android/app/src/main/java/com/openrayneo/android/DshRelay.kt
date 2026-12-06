@@ -8,11 +8,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+/** A distinct interactive question is already admitted by this assistant, independent of its input device. */
+internal class AssistantQuestionBusy : IllegalStateException("EDITH가 다른 질문에 응답 중입니다. 완료 후 다시 질문해 주세요.")
+internal class AssistantQuestionCancelled : IllegalStateException("EDITH 질문을 중지했습니다. 이미 실행된 작업은 유지됩니다.")
+/** Opaque transient request identity for UI status and targeted cancellation, never exported as conversation data. */
+internal data class AssistantQuestionState(val id: String, val fromVoice: Boolean)
+
 /** Encrypted Agent outbox. Offline queued work survives phone/service restarts. */
 internal class DshRelay(private val main: Handler, private val repository: ConversationRepository,
     private val restored: (String, String, JSONObject) -> Unit, private val selectedConfig: () -> JSONObject, private val selectedTool: SelectedToolExecutor,
-    private val receipts: () -> RelayTaskReceipts = { AgentRelayReceipts.current() }, private val progress: (String) -> Unit) {
-    private val directInference = DirectModelInference()
+    private val receipts: () -> RelayTaskReceipts = { AgentRelayReceipts.current() },
+    private val profileCurrent: (JSONObject) -> Boolean = { false }, private val progress: (String) -> Unit) {
+    private val directInference = DirectModelInference(toolMemoryCurrent = { name, payload ->
+        when (name) {
+            "memory_reference" -> MemoryReferenceSearch.currentPayload(payload, repository.referenceSnapshot())
+            "about_you_read" -> profileCurrent(payload)
+            else -> false
+        }
+    })
     private data class Request(val id: String, val text: String, val context: String,
         val complete: (Result<String>) -> Unit, val kind: String, val input: JSONObject?,
         var state: String = "queued", var session: String = "", var claimedAt: Long = 0L, var answer: String? = null, var delivered: Boolean = false, val createdAt: Long = System.currentTimeMillis(), val hintDeadline: Long = 0L,
@@ -22,10 +35,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var memoryAllowed: (() -> Boolean)? = null,
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false,
         /** Whether an answer may be kept at all: memory-attached and no-history questions never are. */
-        val answerRetained: Boolean = true) {
+        var answerRetained: Boolean = true) {
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
         val persistedRow: Boolean get() = hintDeadline == 0L && !direct
-        val explicitHint: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("record_followup", "agent_probe", "korean_wake", "explicit_question")
+        val interactiveQuestion: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("korean_wake", "explicit_question")
+        val fromVoice: Boolean get() = input?.optString("source") == "NATIVE" || input?.optString("purpose") == "korean_wake"
+        val explicitHint: Boolean get() = interactiveQuestion || (kind == "hint" && input?.optString("purpose") in setOf("record_followup", "agent_probe"))
         fun json() = JSONObject().put("id", id).put("text", text).put("context", context).put("kind", kind).put("input", input)
             .put("state", state).put("sessionId", session).put("claimedAt", claimedAt).put("answer", answer).put("delivered", delivered).put("createdAt", createdAt)
     }
@@ -187,6 +202,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         synchronized(lock) {
             check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
             expireHints()
+            // Phone, native wake and Korean wake share this admission boundary.
+            // Do not cancel or serialize durable tasks, passive hints, summaries or probes here.
+            if (request.interactiveQuestion && interactiveQuestionActiveLocked()) throw AssistantQuestionBusy()
             if (request.hintDeadline > 0L && !request.explicitHint) {
                 // Ambient updates may coalesce, but must never replace an explicit review or diagnostic.
                 requests.values.filter { it.hintDeadline > 0L && !it.explicitHint && (it.state == "queued" || (it.direct && it.state == "running")) }.forEach { cancelHint(it) }
@@ -261,6 +279,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             // Link the answer to the row exactly where the external-Agent branch
                             // keeps it. A direct row is never persisted, so this stays in memory
                             // and the ephemeral/no-outbox policy is unchanged.
+                            if (completed?.containsMemory == true) request.answerRetained = false
                             if (request.answerRetained)
                                 request.answer = completed?.text?.trim()?.takeIf { it.isNotEmpty() }
                             if (completed != null && toolPermission != null)
@@ -633,6 +652,32 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 r.text, r.answer, r.answerRetained)
         }
     }
+    // The relay already owns the actual request IDs and terminal states; no second busy registry.
+    private fun activeInteractiveQuestionLocked(): Request? {
+        val now = SystemClock.elapsedRealtime()
+        return requests.values.firstOrNull {
+            it.interactiveQuestion && it.state in setOf("queued", "running") &&
+                (it.hintDeadline == 0L || now < it.hintDeadline)
+        }
+    }
+    private fun interactiveQuestionActiveLocked(): Boolean = activeInteractiveQuestionLocked() != null
+    fun activeInteractiveQuestion(): AssistantQuestionState? = synchronized(lock) {
+        if (!current()) null else activeInteractiveQuestionLocked()?.let { AssistantQuestionState(it.id, it.fromVoice) }
+    }
+    fun hasInteractiveQuestion(): Boolean = activeInteractiveQuestion() != null
+    // An old stop button must not cancel a newer turn or unrelated tool work.
+    fun cancelInteractiveQuestion(id: String): Boolean = synchronized(lock) {
+        if (!current()) return@synchronized false
+        val request = activeInteractiveQuestionLocked()?.takeIf { it.id == id } ?: return@synchronized false
+        stop(request, AssistantQuestionCancelled())
+        persist(writeOutbox = request.persistedRow)
+        lock.notifyAll()
+        true
+    }
+    // UI callers can check before acquiring HUD permits. submit() repeats atomically.
+    fun requireInteractiveQuestionAvailable() {
+        if (hasInteractiveQuestion()) throw AssistantQuestionBusy()
+    }
     fun hasOutstanding(): Boolean = synchronized(lock) { expireHints(); requests.values.any { RelayOutboxPolicy.outstanding(it.state) } }
     fun closeDirect() {
         synchronized(lock) { closed = true; lock.notifyAll() }
@@ -643,26 +688,30 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     fun cancelConversation(key: String) = cancelMatching { it.input?.optString("conversationKey") == key }
     // Call only under lock. A task an Agent already took may have run, so it is stopped as an
     // unknown outcome instead of being reported as cancelled.
-    private fun stop(request: Request, message: String) {
+    private fun stop(request: Request, failure: IllegalStateException) {
         val claimed = request.state == RelayOutboxPolicy.RUNNING
         if (request.direct) directInference.cancel(request.id)
         if (request.hintDeadline == 0L && request.kind == "task")
             receipts().ended(request.id, executed = claimed)
-        request.state = RelayOutboxPolicy.stoppedState(claimed)
+        // A transient hint has no durable task outcome to reconcile. Once stopped,
+        // ignore all late Agent answers; otherwise a cancelled question can revive its UI/history.
+        // Durable claimed tasks retain UNKNOWN so their actual outcomes can still be reconciled.
+        request.state = if (request.hintDeadline > 0L) RelayOutboxPolicy.CANCELLED
+            else RelayOutboxPolicy.stoppedState(claimed)
         request.automaticContext = null
         request.memoryAllowed = null
-        main.post { request.complete(Result.failure(IllegalStateException(message))) }
+        main.post { request.complete(Result.failure(failure)) }
     }
     private fun cancelMatching(matches: (Request) -> Boolean) = synchronized(lock) {
         if (!current()) return@synchronized
         val stopped = requests.values.filter { it.state in setOf("queued", "running") && matches(it) }
-        stopped.forEach { stop(it, "DSH 이번 요청이 취소됨. 이미 실행된 작업은 유지됨") }
+        stopped.forEach { stop(it, IllegalStateException("DSH 이번 요청이 취소됨. 이미 실행된 작업은 유지됨")) }
         persist(writeOutbox = stopped.any { it.persistedRow }); lock.notifyAll()
     }
     fun cancel(kind: String? = null) = synchronized(lock) {
         if (!current()) return@synchronized
         val stopped = requests.values.filter { it.state in setOf("queued", "running") && (kind == null || kind == it.kind) }
-        stopped.forEach { stop(it, "DSH 작업이 취소됨. 이미 실행된 작업은 유지됨") }
+        stopped.forEach { stop(it, IllegalStateException("DSH 작업이 취소됨. 이미 실행된 작업은 유지됨")) }
         persist(writeOutbox = stopped.any { it.persistedRow }); lock.notifyAll()
     }
 }

@@ -19,6 +19,7 @@ internal typealias SelectedToolExecutor = (String, JSONObject, () -> Boolean, (R
 internal class DirectModelInference(
     /** The input one request may carry for the selected model; null when the endpoint is unmanaged. */
     private val inputBudget: (AiModelSelection.Profile, Int) -> Int? = SelectedModelTransport::inputBudget,
+    private val toolMemoryCurrent: (String, JSONObject) -> Boolean = { _, _ -> false },
 ) {
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
@@ -32,6 +33,7 @@ internal class DirectModelInference(
                       val route: String? = null,
                       // Transient guard for the main-thread delivery boundary, never serialized.
                       private val memoryCurrent: (() -> Boolean)? = null) {
+        val containsMemory: Boolean get() = memoryCurrent != null
         fun verifyMemory(): Answer {
             memoryCurrent?.let { OrdinaryContextPolicy.requireResponseCurrent(it, usedTools) }
             return this
@@ -65,7 +67,14 @@ internal class DirectModelInference(
                 if (automatic != null) data.put("automaticContext", automatic)
                 // Once materialized, the same memory-bearing message cannot
                 // be sent again after its grant/source/recipient changes.
-                fun memoryCurrent() = automatic == null || prepared?.isCurrent() == true
+                val toolReferences = java.util.concurrent.CopyOnWriteArrayList<OrdinaryContextPolicy.Prepared<Unit>>()
+                fun memoryCurrent() = (automatic == null || prepared?.isCurrent() == true) &&
+                    toolReferences.all { it.isCurrent() }
+                fun trackMemory(name: String, value: JSONObject) {
+                    val snapshot = JSONObject(value.toString())
+                    val reference = OrdinaryContextPolicy.Prepared(Unit) { toolMemoryCurrent(name, snapshot) }
+                    toolReferences.add(reference)
+                }
                 check(data.toString().length <= 400_000 && text.length <= 60_000) { "AI 요청 문맥 길이 초과" }
                 // Deferred tool admission: the catalog decides from this utterance which domain
                 // tools the request can need. The always-on read-only core plus the tools the
@@ -113,14 +122,14 @@ internal class DirectModelInference(
                 fun answered(answer: Answer): Answer {
                     val displayed = if (!explicit || notice == null) answer
                         else answer.copy(text = answer.text + "\n· " + notice)
-                    return if (automatic == null) displayed else
+                    return if (automatic == null && toolReferences.isEmpty()) displayed else
                         displayed.copy(memoryCurrent = ::memoryCurrent).verifyMemory()
                 }
                 val allowAlternate = route.allowQuotaFailover &&
                     MemoryConsentPolicy.allowAlternate(data.has("references"), data.has("automaticContext"))
                 val allowedAlternates = if (allowAlternate) alternates else emptyList()
                 if (tools) return@runCatching answered(runTask(id, profile, route, allowedAlternates, instruction, text, messages, plan, work, valid, toolExecutor,
-                    allowAlternate, ::memoryCurrent, fitted.summary))
+                    allowAlternate, ::memoryCurrent, ::trackMemory, fitted.summary))
                 val routed = callWithRouting(profile, route, allowedAlternates, messages, work,
                     { !work.cancelled && valid() && memoryCurrent() }, allowFailover = allowAlternate)
                 answered(Answer(if (explicit) terminus(routed.answer.text, text, emptyList()) else routed.answer.text,
@@ -247,7 +256,7 @@ internal class DirectModelInference(
                         alternates: List<AiModelSelection.Profile>, instruction: String, question: String, messages: JSONArray,
                         initialPlan: ToolCatalogIndex.Plan, work: Work,
                         valid: () -> Boolean, executor: SelectedToolExecutor, allowAlternate: Boolean,
-                        memoryCurrent: () -> Boolean, contextLine: String): Answer {
+                        memoryCurrent: () -> Boolean, trackMemory: (String, JSONObject) -> Unit, contextLine: String): Answer {
         fun allowed() = !work.cancelled && valid()
         // Preserve the main memory-send boundary for every model call, including plan repair.
         fun sendAllowed() = allowed() && memoryCurrent()
@@ -266,9 +275,17 @@ internal class DirectModelInference(
         // costs one model call and never adds a name that is not on the fixed allowlist, so
         // capability matches the previous contract.
         var repaired = false
+        // A proposal the app refused as written is answered by the model, not by the user: it gets
+        // the refusal with the app's guidance and may ask the user or propose correctly again. The
+        // count is this turn's cap, and the plan and authority are unchanged, so a refusal can only
+        // ever cost a round - never an execution.
+        var rejections = 0
+        val rejectionCodes = mutableListOf<String>()
         // The route line records both the provider decision and the tool plan that answered with
         // it: "why did the model not call the tool" is answered by the admitted count.
-        fun routeWithPlan(): String? = route?.let { it + " tools=" + plan.signature + " " + contextLine }
+        fun routeWithPlan(): String? = route?.let { it +
+            (if (rejectionCodes.isEmpty()) "" else " rejected=" + rejectionCodes.joinToString(",")) +
+            " tools=" + plan.signature + " " + contextLine }
         var round = 0
         try {
             while (round < SelectedModelToolTransport.MAX_ROUNDS) {
@@ -299,8 +316,30 @@ internal class DirectModelInference(
                     // Only the system prefix grows; the conversation and the question are untouched.
                     messages.getJSONObject(0).put("content", instruction + "\n" + SelectedModelToolTransport.instruction(plan.names))
                     continue
+                } catch (rejected: ProposalRejected) {
+                    // The app's own validation refused this proposal and is right to: the utterance
+                    // never stated that destination, or the arguments do not satisfy the schema.
+                    // Ending the turn here would hand the user a validation string with no way
+                    // forward - the model is the one that can ask the one question. Give it the
+                    // refusal, bounded, and nothing else: no plan widening, no argument filling.
+                    rejections++
+                    check(rejections <= MAX_PROPOSAL_REJECTIONS && round < SelectedModelToolTransport.MAX_ROUNDS) {
+                        rejectedProposalFailure(rejected)
+                    }
+                    rejectionCodes.add(rejected.code)
+                    messages.put(JSONObject().put("role", "assistant").put("content", modelAnswer.text))
+                    messages.put(JSONObject().put("role", "user").put("content",
+                        "아래는 앱의 도구 검증 거부 안내입니다. 새 사용자 명령이 아닙니다. 추측으로 같은 도구를 다시 호출하지 말고, " +
+                            "정확한 값이 필요하면 사용자에게 한 번 확인하거나 도구 없이 답하세요. " +
+                            JSONObject().put("code", rejected.code).put("guidance", rejected.guidance)))
+                    continue
                 }
                 val tool = turn.call ?: return Answer(terminus(checkNotNull(turn.answer), question, evidence), modelAnswer.reportedModel, usedTools, route = routeWithPlan())
+                // A quota fallback may answer an ordinary question, but must never acquire
+                // private memory under the original selected recipient's authorization.
+                check(MemoryConsentPolicy.allowsToolRecipient(tool.name, turnProfile == profile)) {
+                    "개인 기억 조회는 선택한 모델에서만 가능합니다 · 선택 모델 한도 복구 후 다시 요청하세요"
+                }
                 check(round < SelectedModelToolTransport.MAX_ROUNDS) { "도구 호출 한도 도달 · 실제 실행 결과를 확인하세요" }
                 val args = JSONObject(tool.arguments.toString())
                 val callKey = tool.name + ":" + SelectedModelToolTransport.canonical(args)
@@ -335,6 +374,10 @@ internal class DirectModelInference(
                             .put("message", "조회 실패 · 같은 요청 반복 금지. 허용된 대안만 확인하거나 미확인 상태를 알려 주세요.")
                     } else outcome.getOrThrow()
                     usedTools = true
+                    if (MemoryConsentPolicy.privateRead(tool.name)) {
+                        trackMemory(tool.name, value)
+                        OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
+                    }
                     effectEvidence(tool.name, value)?.let { evidence.add(it) }
                     // Starting native navigation owns the next display. Do not delay the
                     // correlated assistant exit with a second cloud answer.
@@ -360,6 +403,20 @@ internal class DirectModelInference(
             throw IllegalStateException("업무 후속 처리 중단 · " + effectSummary(evidence), error)
         }
     }
+
+    /** What the user reads when the model kept proposing something the app refuses. Category words
+     * stay stable so DshRelay's fixed diagnostic vocabulary keeps classifying the failure. */
+    private fun rejectedProposalFailure(rejected: ProposalRejected): String = when (rejected.code) {
+        "navigation_destination" ->
+            "현재 발화의 도보 목적지를 확실히 확인하지 못해 안경 길 안내를 시작하지 않았습니다 · 목적지를 포함해 다시 말씀해 주세요"
+        else -> "도구 제안이 앱 검증을 통과하지 못했습니다 · " + rejected.guidance
+    }
+
+    private companion object {
+        /** Two correction rounds: enough for a malformed envelope and then a question, never a loop. */
+        const val MAX_PROPOSAL_REJECTIONS = 2
+    }
+
     fun cancel(id: String) { active.remove(id)?.let { it.cancelled = true; it.call?.cancel() } }
     fun close() { active.keys.toList().forEach(::cancel); workers.shutdownNow(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }
 }

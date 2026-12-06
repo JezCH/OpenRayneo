@@ -120,9 +120,15 @@ internal object ToolSchemaScope {
             "내비는 현재 발화의 명시적 도보 목적지만 허용. 지도 공급자 변경·임의 앱 실행 금지.\n" +
             "읽기·저장·전송 대기·실제 표시·미확인을 구분하세요. isError=true는 조회 실패; 동일 조회 반복 금지, 허용된 대안 또는 미확인 보고.\n" +
             "최초 요청의 각 목표를 실제 결과와 대조하고 미실행·미확인을 따로 알리세요. 개별 성공을 전체 완료로 주장하지 마세요.\n" +
-            "목록 밖 도구 호출 금지.\n"
+            "상세 규격이 없는 후보가 현재 요청에 필요하면 정확한 후보 이름과 빈 arguments로 규격을 요청하세요. 후보 요청은 실행이 아닙니다. 목록 밖 호출 금지.\n"
 
-    private const val TOOL_HEADER = "도구 목록:\n"
+    /** Constant, names-only discovery index. Unlike schemas this advertises capability,
+     * not permission; the existing bounded repair must load the actual schema before execution.
+     * Keep it before the variable schemas so every plan shares the same cached prefix. */
+    fun discovery(): String = "도구 후보 이름: " +
+        ORDER.filterNot { it in CORE }.joinToString(",") + "\n"
+
+    private const val TOOL_HEADER = "도구 상세 규격:\n"
 
     /**
      * Admitted schemas as one newline-terminated line per tool, in canonical order. Line-oriented
@@ -153,7 +159,12 @@ internal object ToolSchemaScope {
             val name = function.getString("name")
             if (name !in ALL) continue
             out[name] = JSONObject(function.toString()).apply {
-                getJSONObject("parameters").getJSONObject("properties").remove("request_id")
+                val properties = getJSONObject("parameters").getJSONObject("properties")
+                properties.remove("request_id")
+                // Only the selected-model route supports this explicit, reviewed search mode.
+                if (name == "memory_reference") properties.put("matchMode", JSONObject()
+                    .put("type", "string").put("enum", JSONArray(listOf("exact", "related")))
+                    .put("description", "기본 exact. 띄어쓰기·조사 차이 또는 관련어 후보가 필요하면 related를 명시. 일부 검색어만 일치할 수 있으므로 실제 원문으로 판단. 날짜·인물·기록 범위는 동일."))
             }
         }
         out

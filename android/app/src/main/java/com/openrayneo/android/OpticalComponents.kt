@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -115,7 +116,7 @@ internal fun OpticalCheckRow(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
-    val shape = MaterialTheme.shapes.small
+    val shape = OpticalControlShape
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -125,7 +126,7 @@ internal fun OpticalCheckRow(
                 checked -> colors.surfaceContainerHigh
                 else -> Color.Transparent
             })
-            .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+            .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox,
                 interactionSource = interaction, indication = LocalIndication.current,
                 onValueChange = onCheckedChange)
@@ -196,7 +197,13 @@ internal fun OpticalDialogDismiss(onClick: () -> Unit, content: @Composable RowS
 
 /** A single radio target including the full label; callers own selection. */
 @Composable
-internal fun OpticalRadioRow(selected: Boolean, onClick: () -> Unit, label: String) {
+internal fun OpticalRadioRow(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String,
+    enabled: Boolean = true,
+    labelStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium,
+) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -204,19 +211,19 @@ internal fun OpticalRadioRow(selected: Boolean, onClick: () -> Unit, label: Stri
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
             .background(when {
-                pressed -> colors.surfaceContainerHighest
+                enabled && pressed -> colors.surfaceContainerHighest
                 selected -> colors.surfaceContainerHigh
                 else -> Color.Transparent
             })
-            .then(if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
-            .selectable(selected = selected, role = Role.RadioButton,
+            .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton,
                 interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        RadioButton(selected = selected, onClick = null)
-        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        RadioButton(selected = selected, onClick = null, enabled = enabled)
+        Text(label, modifier = Modifier.weight(1f), style = labelStyle)
     }
 }
 
@@ -591,33 +598,42 @@ internal fun opticalStatusInk(tone: OpticalStatusTone): Color = when (tone) {
 @Composable
 internal fun OpticalStateLine(label: String, tone: OpticalStatusTone, modifier: Modifier = Modifier) {
     val ink = opticalStatusInk(tone)
-    Row(modifier, verticalAlignment = Alignment.CenterVertically,
+    val labelStyle = MaterialTheme.typography.labelLarge
+    val markerTop = ((with(LocalDensity.current) { labelStyle.lineHeight.toDp() } - 10.dp) / 2).coerceAtLeast(0.dp)
+    Row(modifier, verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Anchor the fixed-size marker to the first line, not the middle of wrapped text.
         // Distinguish status by silhouette as well as color and the actual label.
-        Canvas(Modifier.size(10.dp)) {
-            val stroke = 1.4.dp.toPx()
-            val r = size.minDimension * .36f
-            when (tone) {
-                OpticalStatusTone.ACTIVE -> drawCircle(ink, r)
-                OpticalStatusTone.READY -> {
-                    drawCircle(ink, r, style = Stroke(stroke))
-                    drawCircle(ink, r*.35f)
-                }
-                OpticalStatusTone.WAITING -> drawArc(ink, -90f, 250f, false,
-                    Offset(center.x-r,center.y-r), Size(r*2,r*2), style = Stroke(stroke, cap = StrokeCap.Round))
-                OpticalStatusTone.ACTION -> {
-                    val p = listOf(Offset(center.x,center.y-r), Offset(center.x+r,center.y),
-                        Offset(center.x,center.y+r), Offset(center.x-r,center.y))
-                    p.indices.forEach { i -> drawLine(ink,p[i],p[(i+1)%4],stroke,StrokeCap.Round) }
-                }
-                OpticalStatusTone.ERROR -> {
-                    drawLine(ink,Offset(center.x-r,center.y-r),Offset(center.x+r,center.y+r),stroke,StrokeCap.Round)
-                    drawLine(ink,Offset(center.x+r,center.y-r),Offset(center.x-r,center.y+r),stroke,StrokeCap.Round)
-                }
-                OpticalStatusTone.NEUTRAL -> drawLine(ink,Offset(center.x-r,center.y),Offset(center.x+r,center.y),stroke,StrokeCap.Round)
+        OpticalStatusMarker(tone, ink, Modifier.padding(top = markerTop))
+        Text(label, color = ink, style = labelStyle, modifier = Modifier.weight(1f))
+    }
+}
+
+/** Shared decorative silhouette for labeled status rows and the global frame. */
+@Composable
+internal fun OpticalStatusMarker(tone: OpticalStatusTone, ink: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(10.dp)) {
+        val stroke = 1.4.dp.toPx()
+        val r = size.minDimension * .36f
+        when (tone) {
+            OpticalStatusTone.ACTIVE -> drawCircle(ink, r)
+            OpticalStatusTone.READY -> {
+                drawCircle(ink, r, style = Stroke(stroke))
+                drawCircle(ink, r*.35f)
             }
+            OpticalStatusTone.WAITING -> drawArc(ink, -90f, 250f, false,
+                Offset(center.x-r,center.y-r), Size(r*2,r*2), style = Stroke(stroke, cap = StrokeCap.Round))
+            OpticalStatusTone.ACTION -> {
+                val p = listOf(Offset(center.x,center.y-r), Offset(center.x+r,center.y),
+                    Offset(center.x,center.y+r), Offset(center.x-r,center.y))
+                p.indices.forEach { i -> drawLine(ink,p[i],p[(i+1)%4],stroke,StrokeCap.Round) }
+            }
+            OpticalStatusTone.ERROR -> {
+                drawLine(ink,Offset(center.x-r,center.y-r),Offset(center.x+r,center.y+r),stroke,StrokeCap.Round)
+                drawLine(ink,Offset(center.x+r,center.y-r),Offset(center.x-r,center.y+r),stroke,StrokeCap.Round)
+            }
+            OpticalStatusTone.NEUTRAL -> drawLine(ink,Offset(center.x-r,center.y),Offset(center.x+r,center.y),stroke,StrokeCap.Round)
         }
-        Text(label, color = ink, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
     }
 }
 
@@ -676,7 +692,7 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
         label = "optical-request-alignment",
     )
     val color = when (phase) {
-        OpticalAiPhase.APPROVAL -> MaterialTheme.colorScheme.tertiary
+        OpticalAiPhase.APPROVAL, OpticalAiPhase.SETUP -> MaterialTheme.colorScheme.tertiary
         OpticalAiPhase.REQUEST, OpticalAiPhase.RESPONSE -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -695,18 +711,38 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
                 drawLine(color, Offset(c.x-r,c.y-r*.45f), Offset(c.x+r,c.y-r*.45f), stroke, StrokeCap.Round)
                 drawLine(color, Offset(c.x-r,c.y+r*.45f), Offset(c.x+r*.35f,c.y+r*.45f), stroke, StrokeCap.Round)
             }
-            OpticalAiPhase.UNAVAILABLE, OpticalAiPhase.SETUP -> {
-                // An open frame and a short diagonal distinguish unavailable
-                // from ready/request without relying on the status color.
+            OpticalAiPhase.UNAVAILABLE -> {
+                // Crossed optical boundary: no observed service state.
                 val points = listOf(Offset(c.x,c.y-r), Offset(c.x+r,c.y),
                     Offset(c.x,c.y+r), Offset(c.x-r,c.y))
                 points.indices.forEach { i -> drawLine(color,points[i],points[(i+1)%4],stroke,StrokeCap.Round) }
                 drawLine(color,Offset(c.x-r*.35f,c.y+r*.35f),Offset(c.x+r*.35f,c.y-r*.35f),stroke,StrokeCap.Round)
             }
-            else -> {
-                // Same two path silhouettes as refraction_mark.xml, with a
-                // restrained positional change only when the request is observed.
-                val u = size.minDimension * .76f / 100f
+            OpticalAiPhase.SETUP -> {
+                // Two interrupted adjustment rails: distinct from unavailable and approval.
+                for ((dy, dx) in listOf(-.42f to -.28f, .42f to .28f)) {
+                    val y = c.y + r*dy
+                    val x = c.x + r*dx
+                    val gap = r*.34f
+                    drawLine(color, Offset(c.x-r,y), Offset(x-gap,y), stroke, StrokeCap.Round)
+                    drawLine(color, Offset(x+gap,y), Offset(c.x+r,y), stroke, StrokeCap.Round)
+                    drawCircle(color, r*.13f, Offset(x,y), style = Stroke(stroke))
+                }
+            }
+            OpticalAiPhase.READY, OpticalAiPhase.REQUEST -> {
+                // Keep the brand facets. On an observed request only, add a
+                // static focus aperture and settle the facets inward once.
+                // Neither geometry nor motion represents a progress percentage.
+                if (phase == OpticalAiPhase.REQUEST) {
+                    val edge = size.minDimension*.40f
+                    val arm = size.minDimension*.12f
+                    for (sx in listOf(-1f,1f)) for (sy in listOf(-1f,1f)) {
+                        val corner = Offset(c.x+sx*edge,c.y+sy*edge)
+                        drawLine(color, corner, Offset(corner.x-sx*arm,corner.y), stroke, StrokeCap.Round)
+                        drawLine(color, corner, Offset(corner.x,corner.y-sy*arm), stroke, StrokeCap.Round)
+                    }
+                }
+                val u = size.minDimension * (.76f - .16f*a) / 100f
                 val origin = Offset(c.x-50*u,c.y-50*u)
                 val shift = (1f-a) * 2f
                 fun facet(points: List<Pair<Int,Int>>, dy: Float) {
@@ -734,12 +770,15 @@ internal fun OpticalAiStatus(phase: OpticalAiPhase, detail: String, modifier: Mo
         OpticalAiPhase.RESPONSE -> "답변 있음"
         OpticalAiPhase.READY -> "질문 입력 가능"
     }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OpticalAiIndicator(phase)
+    val titleStyle = MaterialTheme.typography.titleSmall
+    val compact = LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f
+    val markerTop = ((with(LocalDensity.current) { titleStyle.lineHeight.toDp() } - 32.dp) / 2).coerceAtLeast(0.dp)
+    Row(modifier, verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
+        OpticalAiIndicator(phase, Modifier.padding(top = markerTop))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.titleSmall,
-                color = if (phase == OpticalAiPhase.APPROVAL) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface)
-            if (detail.isNotBlank() && detail != label) if (detail.isNotBlank()) Note(detail)
+            Text(label, style = titleStyle,
+                color = if (phase == OpticalAiPhase.APPROVAL || phase == OpticalAiPhase.SETUP) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface)
+            if (detail.isNotBlank() && detail != label) Note(detail)
         }
     }
 }
