@@ -132,15 +132,17 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         item(key = "memory-workspace") {
             val status = recording(s)
             if (liveRecording) {
-                OpticalPanel {
-                    Text("현재 기록", style = MaterialTheme.typography.titleSmall)
-                    Text(status.label, style = MaterialTheme.typography.titleMedium,
-                        color = when (status.phase) {
-                            SystemStatusPolicy.Phase.ACTIVE -> OpticalActiveInk()
-                            SystemStatusPolicy.Phase.ERROR -> MaterialTheme.colorScheme.error
-                            SystemStatusPolicy.Phase.BLOCKED -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        })
+                OpticalHeroPanel {
+                    Text("현재 기록", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { heading() })
+                    OpticalStateLine(status.label, when (status.phase) {
+                        SystemStatusPolicy.Phase.ACTIVE -> OpticalStatusTone.ACTIVE
+                        SystemStatusPolicy.Phase.ERROR -> OpticalStatusTone.ERROR
+                        SystemStatusPolicy.Phase.BLOCKED -> OpticalStatusTone.ACTION
+                        SystemStatusPolicy.Phase.WAITING, SystemStatusPolicy.Phase.BUSY -> OpticalStatusTone.WAITING
+                        SystemStatusPolicy.Phase.READY -> OpticalStatusTone.READY
+                        else -> OpticalStatusTone.NEUTRAL
+                    })
                     ToolButton(onClick = { model.attempt { model.service().stopConversation() } },
                         enabled = !state.stopping && s.available, modifier = Modifier.fillMaxWidth()) {
                         Text(when {
@@ -311,7 +313,20 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             }
             return@LazyColumn
         }
-        item {
+        val begin = (if (monthly) date.withDayOfMonth(1) else date).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val end = (if (monthly) date.withDayOfMonth(1).plusMonths(1) else date.plusDays(1)).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val records = matchingRecords.filter { row ->
+            row.createdAt < end && calendarRecordEnd(row, now) > begin
+        }.sortedBy { it.createdAt }
+        val recordsByDay = records.flatMap { row -> calendarRecordDays(row, begin, end, now).map { it to row } }
+            .groupBy({ it.first }, { it.second })
+        val summariesByDay = matchingRecords.flatMap { it.summaries }.filter { it.kind == "day_end" && it.day.isNotBlank() }
+            .sortedBy { it.stale }.distinctBy { it.day to it.text }
+            .map { LocalDate.parse(it.day) to it }
+            .filter { (day, _) -> day >= localDate(begin) && day < localDate(end) }
+            .groupBy({ it.first }, { it.second })
+        val days = (recordsByDay.keys + summariesByDay.keys).sorted()
+        item(key = "memory-period") {
           OpticalPanel {
             // Keep the selected period and its controls in a single reading plane.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -333,25 +348,11 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 FilterChip(monthly, { monthly = true }, label = { Text("월별") }, modifier = Modifier.heightIn(min = 48.dp))
                 TextButton(onClick = { dateText = LocalDate.now().toString() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("오늘") }
             }
-          }
-        }
-        val begin = (if (monthly) date.withDayOfMonth(1) else date).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val end = (if (monthly) date.withDayOfMonth(1).plusMonths(1) else date.plusDays(1)).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val records = matchingRecords.filter { row ->
-            row.createdAt < end && calendarRecordEnd(row, now) > begin
-        }.sortedBy { it.createdAt }
-        val recordsByDay = records.flatMap { row -> calendarRecordDays(row, begin, end, now).map { it to row } }
-            .groupBy({ it.first }, { it.second })
-        val summariesByDay = matchingRecords.flatMap { it.summaries }.filter { it.kind == "day_end" && it.day.isNotBlank() }
-            .sortedBy { it.stale }.distinctBy { it.day to it.text }
-            .map { LocalDate.parse(it.day) to it }
-            .filter { (day, _) -> day >= localDate(begin) && day < localDate(end) }
-            .groupBy({ it.first }, { it.second })
-        val days = (recordsByDay.keys + summariesByDay.keys).sorted()
-        item {
+            // The count/empty result is part of the selected period, not a second card.
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             if (days.isNotEmpty()) Text(if (!searchActive) "기록 ${records.size}개" else "검색 결과 ${records.size}개",
-                style = MaterialTheme.typography.titleSmall)
-            else OpticalPanel {
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+            else {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OpticalFrameGlyph(2, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(24.dp))
@@ -363,6 +364,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 }
                 if (searchActive) TextButton(onClick = { query = ""; personFilterId = null }) { Text("검색 조건 해제") }
             }
+          }
         }
         days.forEach { day ->
             val dayRecords = recordsByDay[day].orEmpty()
