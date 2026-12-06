@@ -193,7 +193,7 @@ jobs:
               echo "### Validation APK assembly performance"
               echo "- Assembly: ${elapsed}s (investigate above 240s)"
               echo "- Gradle profile: slowest task rows below (task times may overlap)"
-              python3 - <<'PY'
+              python3 - <<'PY' || echo '- Profile parsing failed; use the build log'
           import glob
           import html
           import re
