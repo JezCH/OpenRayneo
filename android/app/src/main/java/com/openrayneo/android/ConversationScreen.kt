@@ -154,13 +154,20 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         Text(if (recordingExpanded) "현재 기록 접기" else "현재 대화 및 상세 보기")
                     }
                 }
-            } else OpticalQuickPair(first = { modifier ->
-                Text("저장된 기록 ${state.records.size}개", modifier = modifier,
-                    style = MaterialTheme.typography.titleMedium)
-            }, second = { modifier ->
-                ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
-                    modifier = modifier) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }
-            })
+            } else OpticalHeroPanel {
+                OpticalQuickPair(first = { modifier ->
+                    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("기억 보관함", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { heading() })
+                        Text("저장된 기록 ${state.records.size}개",
+                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
+                    }
+                }, second = { modifier ->
+                    ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
+                        modifier = modifier) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }
+                })
+            }
         }
         if (recordingExpanded) item(key = "recording-workspace") {
             OpticalPanel {
@@ -305,8 +312,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             return@LazyColumn
         }
         item {
-            // Date is the actual navigation value, rather than a second heading
-            // followed by two full-width prose buttons.
+          OpticalPanel {
+            // Keep the selected period and its controls in a single reading plane.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 IconButton(onClick = { dateText = (if (monthly) date.minusMonths(1) else date.minusDays(1)).toString() },
@@ -314,7 +321,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     Icon(Icons.Outlined.ChevronLeft, if (monthly) "이전 달" else "이전 날")
                 }
                 Text(if (monthly) "${date.year}년 ${date.monthValue}월" else "${date.monthValue}월 ${date.dayOfMonth}일",
-                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 IconButton(onClick = { dateText = (if (monthly) date.plusMonths(1) else date.plusDays(1)).toString() },
                     modifier = Modifier.size(48.dp)) {
@@ -326,7 +333,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 FilterChip(monthly, { monthly = true }, label = { Text("월별") }, modifier = Modifier.heightIn(min = 48.dp))
                 TextButton(onClick = { dateText = LocalDate.now().toString() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("오늘") }
             }
-
+          }
         }
         val begin = (if (monthly) date.withDayOfMonth(1) else date).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val end = (if (monthly) date.withDayOfMonth(1).plusMonths(1) else date.plusDays(1)).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -344,9 +351,18 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         item {
             if (days.isNotEmpty()) Text(if (!searchActive) "기록 ${records.size}개" else "검색 결과 ${records.size}개",
                 style = MaterialTheme.typography.titleSmall)
-            else Note(if (!searchActive) "이 기간에 기록이 없습니다."
-                else "일치하는 기록이 없습니다. 검색어, 인물 또는 기간을 바꿔 보세요.")
-            if (days.isEmpty() && searchActive) TextButton(onClick = { query = ""; personFilterId = null }) { Text("검색 조건 해제") }
+            else OpticalPanel {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OpticalFrameGlyph(2, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(24.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(if (!searchActive) "이 기간에 기록이 없습니다."
+                            else "일치하는 기록이 없습니다.", style = MaterialTheme.typography.titleSmall)
+                        if (searchActive) Note("검색어, 인물 또는 기간을 바꿔 보세요.")
+                    }
+                }
+                if (searchActive) TextButton(onClick = { query = ""; personFilterId = null }) { Text("검색 조건 해제") }
+            }
         }
         days.forEach { day ->
             val dayRecords = recordsByDay[day].orEmpty()
