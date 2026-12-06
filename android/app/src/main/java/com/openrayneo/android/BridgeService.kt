@@ -2185,7 +2185,7 @@ internal class BridgeService : Service() {
         // is an unknown outcome, not a failure.
         runCatching { AgentRelayReceipts.initialize(filesDir) }
         chatContinuity = ChatContinuityStore.open(this)
-        speechOutput = KoreanSpeechOutput(this, main, ::notifyUI)
+        speechOutput = KoreanSpeechOutput(this, main, ::notifyUI, ::speechPlaybackAllowed)
         LocalModels.keepResident(this, settings.read())
         supervisor = ConnectionSupervisor(this, main,
             { dispatch(GlassesEvent.LinkChanged(it)) }, { devices[it.bluetooth.address] = it; notifyUI() },
@@ -5572,12 +5572,13 @@ internal class BridgeService : Service() {
             throw error
         }
     }
-    fun speakKorean(text: String) {
-        check(!destroyed && !conversations.state.running && !conversations.state.stopping &&
+    private fun speechPlaybackAllowed(): Boolean =
+        !destroyed && !conversations.state.running && !conversations.state.stopping &&
             !translator.active && !mediaCaptionState.busy && !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen &&
-            voiceTransport.source == null && !prompterReserved && !migration.state.busy && !wakePending && audioOwner == null) {
-            "녹음·음성·프롬프터 전환을 먼저 종료하세요"
-        }
+            voiceTransport.source == null && !prompterReserved && !migration.state.busy && !wakePending && audioOwner == null
+
+    fun speakKorean(text: String) {
+        check(speechPlaybackAllowed()) { "녹음·음성·프롬프터 전환을 먼저 종료하세요" }
         val config = settings.read()
         speechOutput.speak(text, config.optString("ttsRate").toFloatOrNull()?.takeIf { it.isFinite() && it in 0.75f..1.5f } ?: 1f,
             config.optString("ttsPitch").toFloatOrNull()?.takeIf { it.isFinite() && it in 0.75f..1.25f } ?: 1f,

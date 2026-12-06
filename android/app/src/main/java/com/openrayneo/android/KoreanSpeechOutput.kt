@@ -14,7 +14,8 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 
 /** Explicit playback only; never select a network voice or persist spoken text. Main-thread owner. */
-internal class KoreanSpeechOutput(private val context: Context, private val main: Handler, private val changed: () -> Unit) {
+internal class KoreanSpeechOutput(private val context: Context, private val main: Handler, private val changed: () -> Unit,
+                                   private val allowed: () -> Boolean = { true }) {
     var status = "음성 출력 대기"; private set
     var speaking = false; private set
     private var engine: TextToSpeech? = null
@@ -33,12 +34,14 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET) }
     }.getOrDefault(false)
     private fun verifyRoute() {
-        if (speaking && guard && !safeRoute()) fail("이어폰 출력 경로가 변경되어 음성을 중지했습니다")
+        if (!speaking) return
+        if (!allowed()) fail("다른 음성·기록 기능이 시작되어 재생을 중지했습니다")
+        else if (guard && !safeRoute()) fail("이어폰 출력 경로가 변경되어 음성을 중지했습니다")
     }
     private val routeWatch = object : Runnable {
         override fun run() {
             verifyRoute()
-            if (speaking && guard) main.postDelayed(this, 250)
+            if (speaking) main.postDelayed(this, 250)
         }
     }
     private val deviceCallback = object : AudioDeviceCallback() {
@@ -52,7 +55,7 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
         }
     }
     fun speak(text: String, rate: Float = 1f, pitch: Float = 1f, headphonesOnly: Boolean = true) {
-        check(!closed)
+        check(!closed && allowed()) { "현재 음성 출력 권한을 확인하세요" }
         val parts = SpeechOutputPlan.chunks(text, TextToSpeech.getMaxSpeechInputLength())
         stop()
         guard = headphonesOnly
@@ -64,9 +67,9 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
                 context.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), Context.RECEIVER_NOT_EXPORTED)
                 receiverRegistered = true
                 audio.registerAudioDeviceCallback(deviceCallback, main); callbackRegistered = true
-                main.post(routeWatch)
             } catch (_: Exception) { fail("이어폰 경로 감시를 시작하지 못했습니다"); return }
         }
+        main.post(routeWatch)
         var partIndex = 0
         var currentId: String? = null
         var started = false
@@ -81,7 +84,8 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
         }
         fun next(tts: TextToSpeech) {
             if (closed || token != generation || !speaking) return
-            if (guard && !safeRoute()) { fail("이어폰 출력 경로가 변경되어 음성을 중지했습니다"); return }
+            verifyRoute()
+            if (token != generation || !speaking) return
             // A blank-only segment carries no audible content; no synthetic
             // utterance or invented success callback is needed for whitespace.
             while (partIndex < parts.size && parts[partIndex].isBlank()) partIndex++
@@ -124,8 +128,8 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
             val listener = object : UtteranceProgressListener() {
                 override fun onStart(id: String?) { main.post {
                     if (!current(id)) return@post
-                    if (guard && !safeRoute()) fail("이어폰 출력 경로가 변경되어 음성을 중지했습니다")
-                    else { started = true; status = "한국어 음성 재생 중 · ${partIndex + 1}/${parts.size}"; changed() }
+                    verifyRoute()
+                    if (current(id)) { started = true; status = "한국어 음성 재생 중 · ${partIndex + 1}/${parts.size}"; changed() }
                 } }
                 override fun onDone(id: String?) { main.post {
                     if (!current(id)) return@post
