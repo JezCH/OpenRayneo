@@ -262,7 +262,30 @@ internal class BridgeService : Service() {
     // one short-lived, in-memory correction opportunity for the originating native turn.
     private data class NativeRouteCorrection(val preparation: OfflinePreparation, val wake: String, val deadline: Long)
     private var nativeRouteCorrection: NativeRouteCorrection? = null
+    private class NativePoiRecovery(val ticket: NativeRouteCorrection, val profile: AiModelSelection.Profile,
+                                    val deadline: Long) {
+        var requestId: String? = null
+        var future: java.util.concurrent.Future<*>? = null
+    }
+    private var nativePoiRecovery: NativePoiRecovery? = null
+    private fun cancelNativePoiRecovery() {
+        val recovery = nativePoiRecovery ?: return
+        nativePoiRecovery = null
+        recovery.requestId?.let(agent.harness::cancelRequest)
+        recovery.future?.cancel(true)
+    }
+    private fun validNativePoiRecovery(recovery: NativePoiRecovery): Boolean =
+        nativePoiRecovery === recovery && nativeRouteCorrection === recovery.ticket &&
+            recovery.ticket.wake == nativeSubmittedWake && recovery.ticket.preparation.epoch == nativePresetConsentEpoch &&
+            SystemClock.elapsedRealtime() < recovery.deadline && !destroyed && foreground &&
+            !state.disconnecting && state.link.phase == LinkPhase.FULL && state.ownership == DisplayOwnership.APP &&
+            !nativeRouteWaiting && nativeStartProbe == null && kakaoChoice == null &&
+            selectedNativeProvider() == "kakao" && offlineLocationAvailable() &&
+            recovery.ticket.preparation.settingsCurrent() &&
+            runCatching { AiModelSelection.direct(settings.read()) == recovery.profile }.getOrDefault(false)
+
     private fun clearNativeRouteCorrection() {
+        cancelNativePoiRecovery()
         nativeRouteCorrection = null
         offlinePreparation?.correctionWake = null
         kakaoChoice?.nativePromptWake = null
@@ -277,6 +300,78 @@ internal class BridgeService : Service() {
                 !nativeRouteWaiting && nativeStartProbe == null && kakaoChoice == null &&
                 selectedNativeProvider() == it.preparation.provider && it.preparation.settingsCurrent()
         }
+    }
+
+    /** The original search was completely empty. The selected text model may suggest
+     * one spelling, and only the configured map provider can supply actual candidates.
+     * No coordinates, history, memory, keys, or audio are sent to the AI. */
+    private fun beginNativePoiRecovery(ticket: NativeRouteCorrection, origin: NaverWalkingCourse.Point,
+                                       key: String): Boolean {
+        val profile = AiModelSelection.direct(settings.read()) ?: return false
+        if (!KoreanPoiCorrection.eligible(ticket.preparation.destination) || agent.harness.hasInteractiveQuestion()) return false
+        val recovery = NativePoiRecovery(ticket, profile, SystemClock.elapsedRealtime() + 25_000L)
+        nativePoiRecovery = recovery
+        if (!validNativePoiRecovery(recovery)) { nativePoiRecovery = null; return false }
+        fun fallback() {
+            if (nativePoiRecovery !== recovery) return
+            val current = validNativePoiRecovery(recovery)
+            cancelNativePoiRecovery()
+            if (!current) return
+            nativeStartTestStatus = "목적지를 찾지 못했습니다. 새 장소로 다시 말씀해 주세요."
+            queueNativeRouteFailureNotice(nativeStartTestStatus)
+            notifyUI()
+        }
+        nativeStartTestStatus = "음성 목적지 오인식 가능성 확인 중 · 아직 길 안내를 시작하지 않음"
+        try {
+            recovery.requestId = agent.harness.submit(ticket.preparation.destination,
+                "입력은 한국어 도보 목적지의 음성 전사이며 지도 검색 결과가 0건입니다. " +
+                    "음운과 문맥상 가장 가능성 있는 한글 장소명 하나만 제안하세요. 실제 존재한다고 단정하지 마세요. " +
+                    "확실한 후보가 없다면 {\"destination\":\"\"}, 아니면 {\"destination\":\"후보 장소명\"} JSON 객체 하나만 반환하세요. " +
+                    "좌표, 다른 작업, 도구, 설명, 마크다운은 금지합니다.",
+                kind = "hint", input = JSONObject().put("purpose", "navigation_recovery"),
+                hintLifetimeMs = 18_000L) { result ->
+                if (!validNativePoiRecovery(recovery)) { fallback(); return@submit }
+                recovery.requestId = null
+                val proposal = result.getOrNull()?.let { KoreanPoiCorrection.proposal(ticket.preparation.destination, it) }
+                if (proposal == null) { fallback(); return@submit }
+                recovery.future = nativeRouteWorker.submit {
+                    val candidates = runCatching {
+                        check(!Thread.currentThread().isInterrupted && SystemClock.elapsedRealtime() < recovery.deadline &&
+                            ticket.preparation.settingsCurrent() && AiModelSelection.direct(settings.read()) == profile)
+                        KakaoWalkingRoute.correctionCandidates(key, origin, proposal)
+                    }.getOrNull()
+                    main.post {
+                        if (!validNativePoiRecovery(recovery) || candidates.isNullOrEmpty()) { fallback(); return@post }
+                        nativePoiRecovery = null
+                        nativeRouteCorrection = null
+                        kakaoChoice = KakaoChoice(java.util.UUID.randomUUID().toString(), candidates, "kakao", key,
+                            ticket.preparation.epoch, SystemClock.elapsedRealtime() + 120_000L, true,
+                            ticket.preparation.destination, ticket.preparation.settingsCurrent, ticket.wake)
+                        nativeStartTestStatus = "음성 목적지 보정 후보 ${candidates.size}개 · 실제 장소 선택 필요"
+                        diagnosticEvent("route-provider", "native correction candidate count=${candidates.size}")
+                        notifyUI()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            cancelNativePoiRecovery()
+            return false
+        }
+        main.postDelayed({
+            if (nativePoiRecovery === recovery) {
+                // The bounded request may time out while the map worker is still running.
+                cancelNativePoiRecovery()
+                if (nativeRouteCorrection === ticket && ticket.wake == nativeSubmittedWake &&
+                    ticket.preparation.epoch == nativePresetConsentEpoch && !destroyed && foreground &&
+                    state.link.phase == LinkPhase.FULL && !state.disconnecting && state.ownership == DisplayOwnership.APP &&
+                    ticket.preparation.settingsCurrent()) {
+                    nativeStartTestStatus = "목적지를 찾지 못했습니다. 새 장소로 다시 말씀해 주세요."
+                    queueNativeRouteFailureNotice(nativeStartTestStatus)
+                    notifyUI()
+                }
+            }
+        }, 25_000L)
+        return true
     }
 
     private fun queueNativeRouteFailureNotice(message: String) {
@@ -584,6 +679,7 @@ internal class BridgeService : Service() {
         diagnosticEvent("route-provider", "request=$provider")
         nativeStartTestStatus = "실제 출발 GPS 위치 확인 중"
         pending.future = nativeRouteWorker.submit {
+            var correctionOrigin: NaverWalkingCourse.Point? = null
             val result = runCatching {
                 fun ensureRequestCurrent() {
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
@@ -595,6 +691,7 @@ internal class BridgeService : Service() {
                     diagnosticEvent("navigation-location", detail)
                 }?.takeIf { it.accuracyMeters in 0.0..RouteLocationPolicy.MAX_ACCURACY_METERS }
                     ?: throw NativeRouteGpsUnavailable()
+                correctionOrigin = fix.point
                 // No new provider request after cancellation or a stale GPS wait.
                 ensureRequestCurrent()
                 main.post {
@@ -676,7 +773,11 @@ internal class BridgeService : Service() {
                     else if (provider == "kakao") "카카오 도보 경로 실패 · " +
                         ((it as? KakaoWalkingRoute.Failure)?.message ?: "GPS 또는 연결 상태 확인")
                         else "오프라인 경로 계산 실패 · BRouter 설치·데이터·GPS 확인"
-                    if (pending.peerSid == null && reroute == null) queueNativeRouteFailureNotice(nativeStartTestStatus)
+                    val recovering = if (canCorrect && kakao != null)
+                        nativeRouteCorrection?.let { ticket ->
+                            correctionOrigin?.let { origin -> beginNativePoiRecovery(ticket, origin, kakao.key) }
+                        } == true else false
+                    if (!recovering && pending.peerSid == null && reroute == null) queueNativeRouteFailureNotice(nativeStartTestStatus)
                     pending.peerSid?.let { rejectNativePresetStart(it, nativeStartTestStatus) }
                     notifyUI()
                 })
@@ -3131,6 +3232,10 @@ internal class BridgeService : Service() {
     }
 
     private fun nativeWake() {
+        if (nativePoiRecovery != null) {
+            cancelNativePoiRecovery()
+            nativeRouteVoiceEpoch = null
+        }
         if (nativeChatDetached) cancelNativeChat()
         nativeCloseTicket = null // a fresh firmware wake is competing ownership evidence
         phoneNavigationHandoff = null
@@ -3514,6 +3619,7 @@ internal class BridgeService : Service() {
         !voiceTransport.nativeActive && !state.disconnecting && !migration.state.busy &&
         !teleprompter.state.smartFollow && followUpExtraction == null
     fun aiModelChanged() {
+        clearNativeRouteCorrection()
         cancelNativeChat(); resetAmbientWake(); cancelKoreanWake(); cancelRealtimeStream()
         resetAgentProbe()
         val config = settings.read()
@@ -4090,7 +4196,7 @@ internal class BridgeService : Service() {
         val allowed = {
             !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
                 state.ownership == DisplayOwnership.APP && (nativeRouteWaiting || kakaoChoice != null ||
-                    nativeRouteFailureNotice?.let(::validNativeRouteFailureNotice) == true) &&
+                    nativePoiRecovery?.let(::validNativePoiRecovery) == true || nativeRouteFailureNotice?.let(::validNativeRouteFailureNotice) == true) &&
                 nativeVoiceNavigationWake == wake && nativeVoiceNavigationEpoch == epoch &&
                 nativePresetConsentEpoch == epoch && voiceTransport.wakeId == wake
         }
