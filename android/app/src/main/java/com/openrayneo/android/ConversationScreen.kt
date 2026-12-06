@@ -21,6 +21,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -718,46 +720,63 @@ internal fun HistoricalSpeakerDialog(
     val selected = selection.filterValues { it.isNotEmpty() }
     val count = selected.values.sumOf { it.size }
     OpticalDecisionDialog(onDismissRequest = dismiss, title = { Text(if (split) "인물의 과거 발화 분리" else "과거 인물 귀속 일괄 수정") }, text = {
-        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Note("먼저 기록을 선택하거나 펼쳐서 발화를 고르세요.")
-            Text("기록 ${selected.size}개 · 원문 ${count}개", style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
-            Note("관련 요약과 Agent 결과는 새로 고침 필요로 표시되며 원문과 오디오는 유지됩니다.")
-            if (split) OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("분리할 새 인물 이름") }, shape = OpticalControlShape)
-            else {
-                Text("다음으로 수정", style = MaterialTheme.typography.titleSmall)
-                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OpticalRadioRow(selected = targetId == null, onClick = { targetId = null }, label = "알 수 없는 화자")
-                    state.people.filter { it.mergedInto == null }.forEach { person ->
-                        OpticalRadioRow(selected = targetId == person.id, onClick = { targetId = person.id }, label = person.name)
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp).imePadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "selection-summary") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("선택 범위", style = MaterialTheme.typography.labelLarge)
+                    Text("기록 ${selected.size}개 · 발화 ${count}개", style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"))
+                    Note("관련 요약과 Agent 결과는 새로 고침 필요로 표시되며 원문과 오디오는 유지됩니다.")
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("1. 수정할 인물", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+                    if (split) OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("분리할 새 인물 이름") }, shape = OpticalControlShape)
+                    else {
+                        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OpticalRadioRow(selected = targetId == null, onClick = { targetId = null }, label = "알 수 없는 화자")
+                            state.people.filter { it.mergedInto == null }.forEach { person ->
+                                OpticalRadioRow(selected = targetId == person.id, onClick = { targetId = person.id }, label = person.name)
+                            }
+                        }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("2. 수정할 발화", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+                    Note("기록 전체를 선택하거나 펼쳐서 개별 발화를 고르세요.")
+                    if (rows.isEmpty()) Note("수정할 수 있는 연결 발화가 없습니다.")
                 }
             }
-            HorizontalDivider()
-            if (rows.isEmpty()) Note("수정할 수 있는 연결 발화가 없습니다.")
             rows.forEach { (record, turns) ->
-                val ids = turns.map { it.id }.toSet()
-                Row(Modifier.fillMaxWidth()) {
-                    Checkbox(ids.isNotEmpty() && selection[record.id].orEmpty().containsAll(ids), { checked ->
-                        selection[record.id] = if (checked) ids else emptySet()
-                    })
-                    Column(Modifier.weight(1f)) {
-                        Text(record.title, style = MaterialTheme.typography.titleSmall)
-                        Note("${recordTime(record)} · ${selection[record.id].orEmpty().size}/${turns.size}개")
-                        TextButton(onClick = { expanded = if (record.id in expanded) expanded - record.id else expanded + record.id }) {
+                item(key = "record:${record.id}") {
+                    val ids = turns.map { it.id }.toSet()
+                    val chosen = selection[record.id].orEmpty()
+                    val allChosen = ids.isNotEmpty() && chosen.containsAll(ids)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        OpticalCheckRow(checked = allChosen, onCheckedChange = { checked ->
+                            selection[record.id] = if (checked) ids else emptySet()
+                        }) {
+                            Text(record.title, style = MaterialTheme.typography.titleSmall)
+                            Text(if (allChosen) "전체 선택 · ${turns.size}개" else if (chosen.isNotEmpty()) "일부 선택 · ${chosen.size}/${turns.size}개" else "선택 없음 · ${turns.size}개",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = if (chosen.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Note(recordTime(record))
+                        }
+                        TextButton(onClick = { expanded = if (record.id in expanded) expanded - record.id else expanded + record.id },
+                            modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) {
                             Text(if (record.id in expanded) "발화 접기" else "발화 고르기")
                         }
                     }
                 }
-                if (record.id in expanded) turns.forEach { turn ->
-                    OpticalCheckRow(checked = turn.id in selection[record.id].orEmpty(), onCheckedChange = { checked ->
-                        val old = selection[record.id].orEmpty()
-                        selection[record.id] = if (checked) old + turn.id else old - turn.id
-                    }) {
-                        Text(formatOffset(turn.beginMS), style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
-                        Text(turn.text)
+                if (record.id in expanded) {
+                    items(turns, key = { turn -> "turn:${record.id}:${turn.id}" }) { turn ->
+                        OpticalCheckRow(checked = turn.id in selection[record.id].orEmpty(), onCheckedChange = { checked ->
+                            val old = selection[record.id].orEmpty()
+                            selection[record.id] = if (checked) old + turn.id else old - turn.id
+                        }) {
+                            Text(formatOffset(turn.beginMS), style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
+                            Text(turn.text)
+                        }
                     }
                 }
-                HorizontalDivider()
             }
         }
     }, confirmButton = { OpticalDialogConfirm(onClick = {
