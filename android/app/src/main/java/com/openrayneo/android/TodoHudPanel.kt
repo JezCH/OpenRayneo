@@ -14,24 +14,27 @@ import java.util.UUID
  * official companion dependency, or automatic mutation from an old HUD page. */
 @Composable
 internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, phoneInputActive: Boolean) {
-    var snapshot by remember(device) { mutableStateOf<List<TodoHudItem>?>(null) }
-    var page by remember(device) { mutableIntStateOf(0) }
-    var message by remember(device) { mutableStateOf("") }
-    var review by remember(device) { mutableStateOf<TodoHudItem?>(null) }
-    var lastSent by remember(device) { mutableStateOf<TodoHudPages.Page?>(null) }
+    val owner = if (device != null) runCatching { model.service().content }.getOrNull() else null
+    val revision = owner?.todoReviewRevision
+    var snapshot by remember(device, owner, revision) { mutableStateOf<List<TodoHudItem>?>(null) }
+    var page by remember(device, owner, revision) { mutableIntStateOf(0) }
+    var message by remember(device, owner, revision) { mutableStateOf("") }
+    var review by remember(device, owner, revision) { mutableStateOf<TodoHudItem?>(null) }
+    var lastSent by remember(device, owner, revision) { mutableStateOf<TodoHudPages.Page?>(null) }
     val currentRows = model.state.content.todos
-    val currentPending = TodoHudItem.snapshot(currentRows)
+    val currentPending = runCatching { TodoHudItem.snapshot(currentRows) }.getOrNull()
     val unknown = currentRows.count { it.optString("syncState") == "outcome_unknown" }
     val fresh = snapshot != null && snapshot == currentPending && device != null
     val pages = remember(snapshot) { runCatching { snapshot?.let(TodoHudPages::build).orEmpty() } }
     val frame = pages.getOrNull()?.getOrNull(page)
-    val canAct = editable && !phoneInputActive && !model.reviewedHudBusy && device != null
+    val canAct = editable && !phoneInputActive && !model.reviewedHudBusy && device != null && owner != null && revision != null
     val hudReady = canAct && runCatching { model.service().checkExternalHudReady() }.isSuccess
     fun read() {
         val expected = device ?: return
         model.attempt {
             val service = model.service()
-            check(service.authenticatedNavigationDevice == expected) { "안경 연결이 변경되었습니다." }
+            check(service.authenticatedNavigationDevice == expected && service.content === owner &&
+                owner?.todoReviewRevision == revision) { "안경 연결이 변경되었습니다." }
             snapshot = null
             lastSent = null
             review = null
@@ -40,9 +43,10 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             content.runWithResult({
                 JSONObject().put("items", JSONArray(content.events(1))).put("readBack", true)
             }) { result ->
-                result.onSuccess {
-                    if (runCatching { model.service() === service && service.authenticatedNavigationDevice == expected }.getOrDefault(false)) {
-                        snapshot = TodoHudItem.snapshot(it.getJSONArray("items").objects())
+                result.mapCatching { TodoHudItem.snapshot(it.getJSONArray("items").objects()) }.onSuccess {
+                    if (runCatching { model.service() === service && service.authenticatedNavigationDevice == expected &&
+                            service.content.todoReviewRevision == revision }.getOrDefault(false)) {
+                        snapshot = it
                         page = 0
                     }
                 }.onFailure { message = it.message ?: "할 일 조회 실패" }
@@ -60,8 +64,12 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
                     review = null
                     model.attempt {
                         val service = model.service()
-                        check(service.authenticatedNavigationDevice == expected) { "안경 연결이 변경되었습니다." }
+                        check(service.authenticatedNavigationDevice == expected && service.content === owner &&
+                            service.content.todoReviewRevision == revision) { "안경 연결이 변경되었습니다." }
                         val content = service.content
+                        check(!content.state.busy && TodoHudItem.snapshot(content.state.todos) == snapshot) {
+                            "할 일 목록이 변경되었습니다. 다시 읽으세요."
+                        }
                         snapshot = null
                         lastSent = null
                         message = ""
@@ -100,8 +108,11 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             ToolButton(onClick = {
                 val expected = device ?: return@ToolButton
                 if (!canAct || !fresh) return@ToolButton
+                val reviewed = snapshot ?: return@ToolButton
+                val reviewedOwner = owner ?: return@ToolButton
+                val reviewedRevision = revision ?: return@ToolButton
                 lastSent = frame
-                model.sendTodoHudPage(page, frame.text, expected)
+                model.sendTodoHudPage(page, frame.text, expected, reviewedOwner, reviewedRevision, reviewed)
             }, enabled = hudReady, modifier = Modifier.fillMaxWidth()) { Text("이 페이지 안경에 표시") }
             if (!hudReady) Note(if (phoneInputActive) "휴대폰 음성 입력을 먼저 종료하세요." else "안경 연결·화면 제어·집중 모드를 확인하세요.")
             if (lastSent == frame && model.todoHudTransfer.page == page && model.todoHudTransfer.phase != ExternalHudTransfer.Phase.IDLE)

@@ -32,6 +32,7 @@ internal class CompanionContent(private val context: Context, private val reques
     @Volatile private var weatherAttemptAt = 0L
     @Volatile private var weatherRetryDelay = 30 * 60_000L
     @Volatile private var linkRevision = 0L
+    val todoReviewRevision: Long get() = linkRevision
     private val weatherSettingsRevision = java.util.concurrent.atomic.AtomicLong()
     private val weatherWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val weatherMain = android.os.Handler(android.os.Looper.getMainLooper())

@@ -12,7 +12,11 @@ internal data class TodoHudItem(val id: Long, val title: String, val modified: L
                 row.optLong("lastModifiedTime"), row.optLong("createTime"), row.optBoolean("isImportant"))
         }
 
-        fun snapshot(rows: List<JSONObject>): List<TodoHudItem> = rows.mapNotNull(::pending)
+        fun snapshot(rows: List<JSONObject>): List<TodoHudItem> {
+            require(rows.all { it.optInt("status", -1) in 0..1 }) { "할 일 상태를 확인할 수 없습니다." }
+            require(rows.map { it.getLong("eventID") }.distinct().size == rows.size) { "중복 할 일 ID를 확인하세요." }
+            return rows.mapNotNull(::pending)
+        }
     }
 }
 
