@@ -11,11 +11,6 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
@@ -399,8 +394,6 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val visible = s.available
     val recordingStatus = if (visible && (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending)) recording(s).label else null
     var query by rememberSaveable { mutableStateOf("") }
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
     val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     val groups = listOf(
         "자막" to listOf(
@@ -445,14 +438,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
             Text("전체 도구 ${groups.sumOf { it.second.size }}개",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
-            OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(),
-                label = { Text("도구 찾기") }, singleLine = true, shape = OpticalControlShape,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); keyboard?.hide() }),
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                trailingIcon = { if (query.isNotBlank()) IconButton(onClick = { query = "" }) {
-                    Icon(Icons.Outlined.Clear, "검색어 지우기")
-                } })
+            OpticalSearchField(query, { query = it }, "도구 찾기")
             if (terms.isNotEmpty()) Text("검색 결과 ${matches.sumOf { it.second.size }}개",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp))

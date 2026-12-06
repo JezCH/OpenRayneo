@@ -9,9 +9,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Clear
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -110,19 +107,7 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
         }
         item {
             SectionLabel("전달할 앱 선택")
-            OutlinedTextField(
-                search, { search = it }, Modifier.fillMaxWidth(), label = { Text("앱 검색") },
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                trailingIcon = { if (search.isNotEmpty()) IconButton(onClick = { search = "" }) { Icon(Icons.Outlined.Clear, "검색어 지우기") } },
-                singleLine = true,
-                shape = OpticalControlShape,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                ),
-            )
+            OpticalSearchField(search, { search = it }, "앱 검색")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(filter == "all", { filter = "all" }, label = { Text("전체") },
                     modifier = Modifier.heightIn(min = 48.dp))

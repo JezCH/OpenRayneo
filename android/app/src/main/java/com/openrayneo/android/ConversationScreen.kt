@@ -12,11 +12,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -220,22 +218,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         }
         item(key = "record-search") {
             if (liveRecording) SectionLabel("저장된 기록 ${state.records.size}개")
-            OutlinedTextField(
-                query, { query = it }, Modifier.fillMaxWidth(),
-                label = { Text("원문, 인물, 기억 검색") },
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Clear, "검색어 지우기") }
-                },
-                singleLine = true,
-                shape = OpticalControlShape,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                ),
-            )
+            OpticalSearchField(query, { query = it }, "원문, 인물, 기억 검색")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box {
                     ToolOutlinedButton(onClick = { personMenu = true }, enabled = state.people.isNotEmpty()) {
@@ -440,12 +423,16 @@ private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record:
             val clock = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
             val time = start?.let { clock.format(Date(it)) + (end?.let { until -> "–${clock.format(Date(until))}" } ?: "") } ?: formatOffset(segment.beginMS)
             // Reading surface: chronology, attribution, uncertainty and original speech.
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(name, style = MaterialTheme.typography.titleSmall)
-                Text(time, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (action != null) Icon(Icons.Outlined.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(name, style = MaterialTheme.typography.titleSmall)
+                    Text(time, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (action != null) Icon(Icons.Outlined.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp).size(16.dp))
             }
             if (segment.mixed) OpticalStateLine("겹침 또는 혼합", OpticalStatusTone.ACTION)
             if (!segment.stable) OpticalStateLine("잠정", OpticalStatusTone.WAITING)
@@ -454,7 +441,7 @@ private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record:
             if (segment.timeBasis == "legacy-estimate" || segment.processingMode == "backfill")
                 Note(listOfNotNull("시각 추정".takeIf { segment.timeBasis == "legacy-estimate" },
                     "오디오 보충".takeIf { segment.processingMode == "backfill" }).joinToString(" · "))
-            Text(segment.text, style = MaterialTheme.typography.bodyLarge)
+            Text(segment.text, style = if (segment.stable) opticalReadingStyle() else MaterialTheme.typography.bodyLarge)
             if (action == null) UiDetails("발화 상세", speechEvidence(segment, people))
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
