@@ -332,7 +332,7 @@ internal fun KoreanGlyphScreen(model: AppModel) {
     val start = 0xAC00 + page * count
     val sample = if (range) (start..minOf(start + count - 1, 0xD7A3)).joinToString(" ") { it.toChar().toString() } else samples[page.coerceIn(0, samples.lastIndex)]
     LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { OpticalPanel {
+        item { Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("내장 폰트 확인", style = MaterialTheme.typography.titleMedium)
             Note(deviceConnectionStatus(s).label)
             if (!linked) Note("안경 연결이 완료되면 시험 문장을 보낼 수 있습니다.")
