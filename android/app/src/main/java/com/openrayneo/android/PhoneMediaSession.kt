@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSession
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Looper
+import android.os.SystemClock
+
+/** A single explicitly selected Android session, shared by phone controls and local wake
+ * commands. Never choose another player on failure, broadcast a media key, or retry a write.
+ * Tokens and metadata are process-local, never persisted or included in AI context. */
+internal object PhoneMediaSession {
+    data class Track(val token: MediaSession.Token, val pkg: String, val app: String,
+                     val title: String, val artist: String, val mediaId: String,
+                     val playback: Int, val actions: Long, val position: Long, val duration: Long) {
+        val status: String get() = when (playback) {
+            PlaybackState.STATE_PLAYING -> "재생 중"
+            PlaybackState.STATE_PAUSED -> "일시 정지"
+            PlaybackState.STATE_STOPPED -> "정지"
+            PlaybackState.STATE_BUFFERING -> "버퍼링"
+            PlaybackState.STATE_CONNECTING -> "연결 중"
+            else -> "재생 상태 미확인"
+        }
+        fun supports(action: LocalMediaPolicy.Action): Boolean {
+            val mask = when (action) {
+                LocalMediaPolicy.Action.READ -> return true
+                LocalMediaPolicy.Action.PLAY -> PlaybackState.ACTION_PLAY
+                LocalMediaPolicy.Action.PAUSE -> PlaybackState.ACTION_PAUSE
+                LocalMediaPolicy.Action.NEXT -> PlaybackState.ACTION_SKIP_TO_NEXT
+                LocalMediaPolicy.Action.PREVIOUS -> PlaybackState.ACTION_SKIP_TO_PREVIOUS
+            }
+            return actions and mask != 0L
+        }
+        fun label(): String = listOf(title.ifBlank { "제목 미확인" }, artist).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+    data class Snapshot(val tracks: List<Track> = emptyList(), val selected: MediaSession.Token? = null,
+                        val status: String = "미디어 세션 미확인", val authorized: Boolean = false) {
+        val current get() = tracks.singleOrNull { it.token == selected }
+    }
+    data class Result(val message: String, val dispatched: Boolean = false, val observed: Boolean = false)
+    private var selected: MediaSession.Token? = null
+    private val voiceRequests = linkedSetOf<String>()
+
+    private fun mainThread() = check(Looper.myLooper() == Looper.getMainLooper()) { "미디어 작업은 현재 휴대폰 서비스에서 처리합니다." }
+    private fun permitted(context: Context): Boolean =
+        context.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(
+            ComponentName(context, NavigationNotifications::class.java))
+
+    private fun controllers(context: Context): List<MediaController> {
+        check(permitted(context)) { "알림 접근 권한 필요" }
+        return context.getSystemService(MediaSessionManager::class.java)
+            .getActiveSessions(ComponentName(context, NavigationNotifications::class.java))
+            .filter { it.packageName != context.packageName && !it.packageName.startsWith("com.android.server.telecom") }
+            .distinctBy { it.sessionToken }
+    }
+    private fun safe(value: CharSequence?): String =
+        value?.toString().orEmpty().take(180).map { if (it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt()) ' ' else it }
+            .joinToString("").trim().let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
+
+    private fun track(context: Context, controller: MediaController): Track {
+        val metadata = controller.metadata
+        val playback = controller.playbackState
+        val duration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0L } ?: -1L
+        val base = playback?.position ?: -1L
+        val age = SystemClock.elapsedRealtime() - (playback?.lastPositionUpdateTime ?: 0L)
+        val speed = playback?.playbackSpeed ?: 0f
+        val extrapolated = if (base >= 0L && playback?.state == PlaybackState.STATE_PLAYING &&
+            playback.lastPositionUpdateTime > 0L && age in 0..300_000L && speed.isFinite() && speed in 0f..8f)
+            (base.toDouble() + age * speed.toDouble()).coerceAtMost(Long.MAX_VALUE.toDouble()).toLong() else base
+        val position = if (duration > 0L && extrapolated >= 0L) extrapolated.coerceAtMost(duration) else extrapolated
+        val pkg = controller.packageName
+        val app = runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+        return Track(controller.sessionToken, pkg, safe(app), safe(metadata?.getString(MediaMetadata.METADATA_KEY_TITLE))
+            .ifBlank { safe(metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)) },
+            safe(metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)).ifBlank { safe(metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)) },
+            safe(metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)),
+            playback?.state ?: PlaybackState.STATE_NONE, playback?.actions ?: 0L, position, duration)
+    }
+    fun snapshot(context: Context): Snapshot {
+        mainThread()
+        if (!permitted(context)) {
+            selected = null
+            return Snapshot(status = "알림 접근 권한 필요")
+        }
+        val rows = try { controllers(context).map { track(context, it) } }
+        catch (error: Exception) {
+            selected = null
+            return Snapshot(status = "미디어 세션 조회 실패 · 권한과 재생 앱 확인", authorized = true)
+        }
+        if (rows.none { it.token == selected }) selected = null
+        return Snapshot(rows, selected, when {
+            rows.isEmpty() -> "휴대폰 재생 앱을 먼저 여세요"
+            selected == null -> "제어할 재생 세션 선택"
+            else -> "선택 세션 연결"
+        }, authorized = true)
+    }
+    fun select(context: Context, token: MediaSession.Token) {
+        mainThread()
+        check(snapshot(context).tracks.any { it.token == token }) { "재생 세션이 변경되었습니다. 다시 선택하세요." }
+        selected = token
+    }
+    fun clear() { mainThread(); selected = null; voiceRequests.clear() }
+
+    fun execute(context: Context, action: LocalMediaPolicy.Action, allowed: () -> Boolean = { true },
+                requestId: String? = null, expected: MediaSession.Token? = selected): Result {
+        mainThread()
+        if (!allowed()) return Result("미디어 요청 만료 · 실행하지 않음")
+        if (requestId != null) {
+            if (!voiceRequests.add(requestId)) return Result("이미 처리한 음성 요청 · 다시 실행하지 않음")
+            while (voiceRequests.size > 32) voiceRequests.remove(voiceRequests.first())
+        }
+        val before = snapshot(context)
+        val item = before.current ?: return Result(before.status)
+        if (expected != item.token) return Result("선택 세션 변경 · 다시 요청하세요")
+        if (action == LocalMediaPolicy.Action.READ)
+            return Result("${item.app} · ${item.status}\n${item.label()}", observed = true)
+        if (!item.supports(action)) return Result("선택 앱이 ${action.label} 동작을 제공하지 않습니다.")
+        if ((action == LocalMediaPolicy.Action.PLAY && item.playback == PlaybackState.STATE_PLAYING) ||
+            (action == LocalMediaPolicy.Action.PAUSE && item.playback == PlaybackState.STATE_PAUSED))
+            return Result("이미 ${item.status}입니다.", observed = true)
+
+        // Re-resolve the exact token before dispatch, never another app/session.
+        val owner = try { controllers(context).singleOrNull { it.sessionToken == item.token } }
+        catch (error: Exception) { null }
+        if (owner == null || !allowed() || selected != item.token || !permitted(context))
+            return Result("선택 세션 또는 권한 변경 · 실행하지 않음")
+        val live = try { track(context, owner) } catch (error: Exception) { return Result("선택 세션 상태 미확인 · 실행하지 않음") }
+        if (!live.supports(action)) return Result("지원 동작 변경 · 실행하지 않음")
+        if (action in setOf(LocalMediaPolicy.Action.NEXT, LocalMediaPolicy.Action.PREVIOUS) &&
+            (item.mediaId != live.mediaId || item.title != live.title || item.artist != live.artist))
+            return Result("현재 곡이 변경되었습니다. 다시 확인하세요.")
+        if (!allowed()) return Result("미디어 요청 만료 · 실행하지 않음")
+        try {
+            val controls = owner.transportControls
+            when (action) {
+                LocalMediaPolicy.Action.PLAY -> controls.play()
+                LocalMediaPolicy.Action.PAUSE -> controls.pause()
+                LocalMediaPolicy.Action.NEXT -> controls.skipToNext()
+                LocalMediaPolicy.Action.PREVIOUS -> controls.skipToPrevious()
+                LocalMediaPolicy.Action.READ -> error("read is not a command")
+            }
+        } catch (error: Exception) { return Result("${action.label} 결과 미확인 · 자동 재전송하지 않음", dispatched = true) }
+        val after = snapshot(context).current?.takeIf { it.token == item.token }
+        val observed = after != null && when (action) {
+            LocalMediaPolicy.Action.PLAY -> after.playback == PlaybackState.STATE_PLAYING
+            LocalMediaPolicy.Action.PAUSE -> after.playback == PlaybackState.STATE_PAUSED
+            LocalMediaPolicy.Action.NEXT, LocalMediaPolicy.Action.PREVIOUS ->
+                (live.mediaId.isNotBlank() && after.mediaId.isNotBlank() && live.mediaId != after.mediaId) ||
+                    (live.title.isNotBlank() && after.title.isNotBlank() && (live.title != after.title || live.artist != after.artist))
+            LocalMediaPolicy.Action.READ -> false
+        }
+        return if (observed) Result("${action.label} 요청 · 선택 세션 상태 확인\n${after?.status} · ${after?.label()}", true, true)
+            else Result("${action.label} 요청 전달 · 실제 변경 미확인. 재생 정보를 다시 확인하세요.", true)
+    }
+}

@@ -4139,6 +4139,35 @@ internal class BridgeService : Service() {
             } else diagnosticEvent("ai-tool", "local-read=$statusQuestion rejected: stale or mixed wake")
             return true
         }
+        val mediaCommand = if (request.source == ConversationSource.NATIVE && !request.backfill)
+            LocalMediaPolicy.parse(request.text) else null
+        if (mediaCommand != null) {
+            request.retainInAgentContext = false
+            val wake = request.wakeId
+            val contextKey = identity.getString("conversationKey")
+            val inheritedPermission = requests.permission()
+            val epoch = linkEpoch
+            val unmixed = request.hintContext?.optJSONArray("segments")?.let { rows ->
+                rows.length() > 0 && (0 until rows.length()).all { rows.optJSONObject(it)?.optBoolean("mixed") == false }
+            } == true
+            val allowed = {
+                val active = conversations.state
+                unmixed && !destroyed && foreground && epoch == linkEpoch && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+                    wake != null && wake == voiceTransport.wakeId && voiceTransport.nativeActive &&
+                    voiceTransport.source == ConversationSource.NATIVE && active.running && !active.stopping &&
+                    active.source == ConversationSource.NATIVE && request.recordId != null && active.activeRecord?.id == request.recordId &&
+                    ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L &&
+                    runCatching { inheritedPermission() && settings.read().optString("nativeConversationKey") == contextKey }.getOrDefault(false)
+            }
+            if (allowed()) {
+                val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "media:$serviceInstance:$wake")
+                if (allowed()) {
+                    input.put("derivedId", java.util.UUID.randomUUID().toString()).put("nativeChat", true)
+                    deliverExternalVoice(request.text, answer.message, input)
+                }
+            }
+            return true
+        }
         // Exact local checklist commands use the existing native wake permission and device queue.
         // Never forward a recognized command to a model when the wake has expired.
         val todoCommand = LocalTodoPolicy.parse(request.text, request.source, request.backfill)
@@ -5311,6 +5340,24 @@ internal class BridgeService : Service() {
             runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
             notifyUI(); return
         }
+        val mediaCommand = LocalMediaPolicy.parse(question)
+        if (mediaCommand != null) {
+            val epoch = linkEpoch
+            val inheritedPermission = requests.permission()
+            val token = ++wakeGeneration
+            val allowed = { !destroyed && foreground && token == wakeGeneration && epoch == linkEpoch &&
+                state.link.phase == LinkPhase.FULL && !state.disconnecting && state.ownership == DisplayOwnership.APP &&
+                state.intent == DisplayIntent.Idle && !conversations.state.running && !conversations.state.stopping &&
+                !translator.active && !voiceTransport.nativeActive && !prompterReserved && !migration.state.busy &&
+                runCatching { inheritedPermission() }.getOrDefault(false) }
+            if (allowed()) {
+                val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "korean-media:$serviceInstance:$token")
+                wakeResult = answer.message
+                runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
+                notifyUI()
+            }
+            return
+        }
         val todoCommand = LocalTodoPolicy.parseExplicit(question)
         if (todoCommand != null) {
             val token = ++wakeGeneration
@@ -5874,6 +5921,16 @@ internal class BridgeService : Service() {
         if (source == AnswerSource.MOBILE_AGENT) {
             check(!agent.running) { "답변을 기다리거나 먼저 중지하세요" }
             clearNativeRouteCorrection()
+            val media = LocalMediaPolicy.parse(text)
+            if (media != null && retainHistory && references == null && memoryAllowed == null &&
+                (media == LocalMediaPolicy.Action.READ || allowTools)) {
+                invalidateAnswer(source)
+                voiceReply = null
+                phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+                val result = PhoneMediaSession.execute(this, media, { !destroyed && foreground && !agent.running })
+                agent.completeLocal(text, result.message)
+                return
+            }
             // The old action can still explain its last result after selection expires.
             // Only the live provider token and its own expiry can authorize a selection.
             val previous = phoneNavigationContext
