@@ -369,18 +369,19 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
         Text(title, style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
-        destinations.forEach { destination ->
+        destinations.forEachIndexed { index, destination ->
             key(destination.title) {
                 val colors = MaterialTheme.colorScheme
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
                 val pressed by interaction.collectIsPressedAsState()
+                val face = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh)
                 Surface(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
                         .clip(OpticalControlShape)
                         .clickable(interactionSource = interaction, indication = LocalIndication.current,
                             role = androidx.compose.ui.semantics.Role.Button, onClick = destination.open),
-                    color = if (pressed) colors.surfaceContainerHigh else colors.background,
+                    color = face,
                     shape = OpticalControlShape,
                     border = if (focused || pressed) BorderStroke(if (focused) 2.dp else 1.dp, colors.primary) else null,
                 ) {
@@ -401,8 +402,9 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
                             modifier = Modifier.size(20.dp))
                     }
                 }
-                HorizontalDivider(Modifier.padding(start = horizontalInset + iconWidth + rowGap, end = horizontalInset),
-                    color = colors.outlineVariant)
+                if (index < destinations.lastIndex)
+                    HorizontalDivider(Modifier.padding(start = horizontalInset + iconWidth + rowGap, end = horizontalInset),
+                        color = colors.outlineVariant)
             }
         }
     }
@@ -512,16 +514,34 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(model.deviceName, style = MaterialTheme.typography.headlineSmall)
                             OpticalStateLine(connection.label, statusTone(connection.phase))
-                            Text(battery?.let { "${it}%" } ?: "배터리 미확인", style = if (battery != null)
-                                MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum") else MaterialTheme.typography.titleSmall)
-                            if (battery != null) Text("기기 보고값", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (showArt)
                             GlassesArtwork(Modifier.width(128.dp).height(78.dp), MaterialTheme.colorScheme.primary)
                     }
                 }
+                // A dedicated instrument readout: the percentage and scale are
+                // driven by the same verified device report. Never draw an empty
+                // gauge for a missing report (it could be mistaken for 0%).
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 if (battery != null) {
-                    LinearProgressIndicator(progress = { battery / 100f }, modifier = Modifier.fillMaxWidth())
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("배터리", style = MaterialTheme.typography.titleSmall)
+                                Text("기기 보고값", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("${battery}%", style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"))
+                        }
+                        LinearProgressIndicator(progress = { battery / 100f },
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest)
+                    }
+                } else {
+                    Text("배터리 미확인", style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // Keep the actual device readback boundary next to the battery;
                 // transport diagnostics are secondary to the connection action.
