@@ -3333,6 +3333,8 @@ internal class BridgeService : Service() {
 
     private fun nativeWake() {
         revokePhoneNavigationRetry()
+        // A change of input channel must not transfer a prior phone approval.
+        phoneNavigationContext?.presentedCandidateToken = null
         nativeRouteRecordDrain = null
         if (nativeChatDetached) cancelNativeChat()
         // A new voice turn revokes the old write-only retry permission, not
@@ -3791,11 +3793,25 @@ internal class BridgeService : Service() {
         val navCommand = directNavCommand ?: correctedNavCommand
         val navControl = if (request.source == ConversationSource.NATIVE) NaverVoiceCommand.control(request.text) else null
         val explicitChoice = if (request.source == ConversationSource.NATIVE) KakaoCandidateVoicePolicy.parse(request.text) else null
+        val sharedTask = phoneNavigationContext?.takeIf {
+            it.epoch == nativePresetConsentEpoch && it.nativeFollowupAllowed &&
+                SystemClock.elapsedRealtime() < it.followupDeadline
+        }
+        val sharedCommand = if (request.source == ConversationSource.NATIVE &&
+            navCommand == null && navControl == null && explicitChoice == null)
+            PhoneNavigationTurn.parse(request.text, true, true, false,
+                !AiModelSelection.legacy(cfg), hasNavigationContext = sharedTask != null)
+                ?.takeIf { it == PhoneNavigationTurn.Command.Status || it == PhoneNavigationTurn.Command.Followup ||
+                    it == PhoneNavigationTurn.Command.Confirm || it == PhoneNavigationTurn.Command.Retry }
+        else null
         val contextualChoice = if (explicitChoice == null) presentedChoice?.let {
-            KakaoCandidateVoicePolicy.parsePresented(request.text, it.places)
+            KakaoCandidateVoicePolicy.parsePresented(request.text, it.places) ?:
+                PhoneNavigationTurn.nativeSingletonConfirmation(sharedCommand, it.places.size)
         } else null
         val choiceCommand = explicitChoice ?: contextualChoice
-        if (navCommand != null || navControl != null || choiceCommand != null) {
+        if (request.source == ConversationSource.NATIVE && navCommand == null && navControl == null &&
+            choiceCommand == null && sharedCommand == null) phoneNavigationContext?.nativeFollowupAllowed = false
+        if (navCommand != null || navControl != null || choiceCommand != null || sharedCommand != null) {
             val active = conversations.state
             val wake = request.wakeId
             val fresh = ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L
@@ -3816,8 +3832,28 @@ internal class BridgeService : Service() {
                     else choice?.nativePromptWake = null
                     return true
                 }
+                if (unmixed && sharedCommand != null && choiceCommand == null && sharedTask != null) {
+                    // A phone-originated candidate can be read on the glasses,
+                    // but the native wake must present it before a spoken yes.
+                    val choice = matchingNativeChoice(sharedTask.request)
+                    if (choice != null) {
+                        choice.nativePromptWake = wake
+                        val prompt = kakaoChoiceText(choice) + if (choice.places.size == 1)
+                            "\n이 목적지가 맞으면 네라고 말씀하세요." else ""
+                        if (voiceTransport.reply(prompt, request.text, wake)) choice.announce = false
+                        else choice.nativePromptWake = null
+                        return true
+                    }
+                    val status = phoneNavigationFollowup(sharedTask)
+                    val answer = if (sharedCommand == PhoneNavigationTurn.Command.Retry && !nativeRouteWaiting &&
+                        nativeStartProbe == null) "$status · 안경에서 재시도하려면 목적지를 명시해 주세요."
+                        else status
+                    input.put("derivedId", java.util.UUID.randomUUID().toString())
+                    deliverExternalVoice(request.text, answer, input)
+                    return true
+                }
                 val wasWaiting = nativeRouteWaiting
-                diagnosticEvent("ai-navigation", "local command=" + (if (navCommand != null) "start" else if (navControl != null) "control" else "candidate") + " unmixed=$unmixed")
+                diagnosticEvent("ai-navigation", "local command=" + (if (navCommand != null) "start" else if (navControl != null) "control" else if (sharedCommand != null) "shared-status" else "candidate") + " unmixed=$unmixed")
                 val answer = if (!unmixed) "겹친 발화입니다. 다시 요청하세요."
                     else if (contextualChoice != null) {
                         val choice = checkNotNull(presentedChoice)
@@ -3827,7 +3863,28 @@ internal class BridgeService : Service() {
                     else if (choiceCommand != null) chooseKakaoCandidateNumber(choiceCommand)
                     else if (navControl != null) executeNavigationControl(navControl)
                     else if (correctedNavCommand != null) requestNativeNavigation(correctedNavCommand, requireCorrectedChoice = true)
-                    else requestVoiceNavigation(checkNotNull(navCommand))
+                    else if (navCommand != null) requestVoiceNavigation(navCommand)
+                    else navigationExecutionStatus()
+                if (unmixed && navCommand != null && !navCommand.phoneApp && !navCommand.naverRequested &&
+                    navCommand.mode in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED)) {
+                    // Preserve the explicit native request in the same task state
+                    // used by the phone AI. Do not replace an unrelated live task.
+                    val matching = nativePendingMatchesRequest(navCommand) || matchingNativeChoice(navCommand) != null ||
+                        nativeStartProbe?.live?.route?.let { nativeRouteMatchesRequest(it, navCommand) } == true
+                    val competing = nativeRouteWaiting || kakaoChoice != null || nativeStartProbe != null ||
+                        phoneNavigationHandoff != null || realtimeNavigationHandoff != null
+                    if (matching || !competing) {
+                        val now = SystemClock.elapsedRealtime()
+                        val epoch = nativePresetConsentEpoch
+                        val explicit = directNavCommand != null &&
+                            NativeDirectNavigationPolicy.explicitRequest(request.text) != null
+                        phoneNavigationContext = PhoneNavigationContext(navCommand, epoch, now + 120_000L,
+                            lastStatus = answer, followupDeadline = now + 300_000L,
+                            retryScope = if (explicit) PhoneNavigationTurn.RetryScope(epoch, now + 300_000L) else null,
+                            retrySettings = if (explicit) phoneRetrySettings(navCommand) else null)
+                        refreshPhoneNavigationContext()
+                    }
+                }
                 input.put("derivedId", java.util.UUID.randomUUID().toString())
                 // A fresh explicit request for the same pending route may own the new wake exit.
                 // A different destination, phone-app launch, or unsolicited/status-only turn cannot.
@@ -5250,7 +5307,8 @@ internal class BridgeService : Service() {
         var lastStatus: String? = null, var tracking: Boolean = false,
         var presentedCandidateToken: String? = null,
         var retryScope: PhoneNavigationTurn.RetryScope? = null,
-        val retrySettings: List<Any?>? = null, var alreadyReady: Boolean = false)
+        val retrySettings: List<Any?>? = null, var alreadyReady: Boolean = false,
+        var followupDeadline: Long = deadline, var nativeFollowupAllowed: Boolean = true)
     private var phoneNavigationContext: PhoneNavigationContext? = null
 
     // Only in-memory equality checks, never export provider credentials or preset values.
@@ -5312,6 +5370,7 @@ internal class BridgeService : Service() {
             context.tracking = true
             // The provider starts the selection window after lookup, not at GPS start.
             context.deadline = maxOf(context.deadline, choice.deadline)
+            context.followupDeadline = maxOf(context.followupDeadline, choice.deadline)
             context.lastStatus = phoneKakaoChoiceText(choice)
         } else {
             context.presentedCandidateToken = null
@@ -5598,7 +5657,7 @@ internal class BridgeService : Service() {
                         phoneNavigationContext = PhoneNavigationContext(local.request, epoch,
                             now + 120_000L, localQuestion = text, lastStatus = result,
                             retryScope = PhoneNavigationTurn.RetryScope(epoch, now + 300_000L),
-                            retrySettings = phoneRetrySettings(local.request))
+                            retrySettings = phoneRetrySettings(local.request), followupDeadline = now + 300_000L)
                         result
                     }
                     PhoneNavigationTurn.Command.Status -> previous?.let { phoneNavigationFollowup(it) } ?: navigationExecutionStatus()
@@ -5606,7 +5665,9 @@ internal class BridgeService : Service() {
                     PhoneNavigationTurn.Command.Confirm -> phoneNavigationFollowup(checkNotNull(previous), confirm = true)
                     PhoneNavigationTurn.Command.Retry -> retryPhoneNavigation(checkNotNull(previous))
                 }
-                phoneNavigationContext?.let { it.localQuestion = text; it.lastStatus = result }
+                phoneNavigationContext?.let {
+                    it.localQuestion = text; it.lastStatus = result; it.nativeFollowupAllowed = true
+                }
                 agent.completeLocal(text, result)
                 return
             }
