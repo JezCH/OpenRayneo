@@ -3134,10 +3134,11 @@ internal class BridgeService : Service() {
             refuseWake(wake, "recorder-busy")
             nativeWakeStatus += " · 안경 자체 녹음 사용 중"; notifyUI(); return
         }
-        if (speechOutput.speaking) speechOutput.stop()
         if (translator.active || mediaCaptionState.busy) { refuseWake(wake, "caption-active"); nativeWakeStatus += " · 번역/자막 사용 중"; notifyUI(); return }
         if (prompterReserved) {
-            if (teleprompter.state.smartFollow) teleprompter.suspendFollow("음성 깨우기 감지: 따라 읽기 중지. 원고 상태를 확인하세요")
+            // Refusing a local wake is not proof that the peer replaced the
+            // document. Keep the existing follow session; real external-page,
+            // peer pause/stop, link loss and PCM watchdog still suspend it.
             refuseWake(wake, "prompter-active")
             nativeWakeStatus += " · 프롬프터 사용 중"; notifyUI(); return
         }
@@ -3212,6 +3213,8 @@ internal class BridgeService : Service() {
             }
             // The running capture continues under the newest wake generation only.
             if (!wakeOwnership.capture(wake, now)) { nativeWakeStatus = "안경 호출 세대가 바뀌어 이어가지 않음"; notifyUI(); return }
+            // Stop speech only when the next capture actually owns the wake.
+            if (speechOutput.speaking) speechOutput.stop()
             conversations.nextRound(wake); agent.harness.cancel("route"); agent.harness.cancelPassiveHints(); voiceAudio.stop(); voiceAudio.start(1); voiceTransport.start(ConversationSource.NATIVE)
         } else {
             try { startConversation(ConversationMode.DAILY, ConversationSource.NATIVE) }
@@ -3328,7 +3331,6 @@ internal class BridgeService : Service() {
             requirePrompterFree()
             check(!translator.active && (source == ConversationSource.NATIVE || !voiceTransport.nativeActive)) { "다른 음성 기능이 실행 중입니다" }
             requireNativeCapturePageFree(source)
-            if (speechOutput.speaking) speechOutput.stop()
             check(!destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting && !conversations.state.stopping) {
                 "음성 수신 시작 전에 안경 연결 또는 기록 세션이 종료됨"
             }
@@ -3344,6 +3346,8 @@ internal class BridgeService : Service() {
                     throw IllegalStateException("안경 호출이 이미 끝나 음성 수신을 시작하지 않았습니다")
                 }
             }
+            // Do not interrupt existing speech for a stale or refused capture.
+            if (speechOutput.speaking) speechOutput.stop()
             captureStartedAt = SystemClock.elapsedRealtime()
             captureTimingSource = source; firstLiveFinalMs = null
             when (source) {
