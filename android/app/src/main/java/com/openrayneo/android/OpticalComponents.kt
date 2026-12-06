@@ -147,14 +147,12 @@ internal fun OpticalCheckRow(
     val pressed by interaction.collectIsPressedAsState()
     val shape = OpticalControlShape
     val colors = MaterialTheme.colorScheme
+    val idle = if (checked) colors.surfaceContainerHigh else Color.Transparent
+    val face = opticalPressFill(enabled && pressed, idle, colors.surfaceContainerHighest)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .clip(shape)
-            .background(when {
-                enabled && pressed -> colors.surfaceContainerHighest
-                checked -> colors.surfaceContainerHigh
-                else -> Color.Transparent
-            })
+            .background(if (enabled) face else idle)
             .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox,
                 interactionSource = interaction, indication = LocalIndication.current,
@@ -237,13 +235,11 @@ internal fun OpticalRadioRow(
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
     val colors = MaterialTheme.colorScheme
+    val idle = if (selected) colors.surfaceContainerHigh else Color.Transparent
+    val face = opticalPressFill(enabled && pressed, idle, colors.surfaceContainerHighest)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
-            .background(when {
-                enabled && pressed -> colors.surfaceContainerHighest
-                selected -> colors.surfaceContainerHigh
-                else -> Color.Transparent
-            })
+            .background(if (enabled) face else idle)
             .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton,
                 interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
@@ -311,7 +307,7 @@ internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector
     val pressed by interaction.collectIsPressedAsState()
     Surface(onClick = click, modifier = modifier.heightIn(min = 64.dp),
         shape = OpticalControlShape,
-        color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
+        color = opticalPressFill(pressed, colors.surfaceContainerLow, colors.surfaceContainerHigh),
         border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline),
         interactionSource = interaction) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -421,7 +417,7 @@ internal fun OpticalRecoveryLink(title: String, detail: String, onClick: () -> U
     Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
         .clickable(interactionSource = interaction, indication = LocalIndication.current,
             role = Role.Button, onClick = onClick),
-        shape = shape, color = if (pressed) colors.surfaceContainerHigh else colors.background,
+        shape = shape, color = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh),
         contentColor = colors.onSurface,
         border = if (focused) BorderStroke(2.dp, colors.primary) else null) {
         Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
