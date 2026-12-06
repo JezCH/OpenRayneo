@@ -16,6 +16,48 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
     data class State(val id: String = "", val endpoint: String = "", val tools: List<RemoteMcpClient.Tool> = emptyList(),
                      val busy: Boolean = false, val status: String = "외부 MCP 미연결")
     var state by mutableStateOf(State()); private set
+    private data class Grant(val id: String, val profile: AiModelSelection.Profile, val names: Set<String>)
+    private var grant: Grant? = null
+    private var offered: Pair<String, String>? = null // offer ID, grant ID; main-thread only.
+    var aiTools by mutableStateOf(emptySet<String>()); private set
+
+    fun setAiTool(name: String, enabled: Boolean, profile: AiModelSelection.Profile?) {
+        check(!state.busy && owns(state.id) && state.tools.any { it.name == name }) { "현재 MCP 도구를 확인하세요." }
+        val selected = if (enabled) checkNotNull(profile) { "선택 AI 모델을 먼저 설정하세요." } else profile
+        val previous = grant?.takeIf { it.profile == selected }?.names.orEmpty()
+        val names = if (enabled) previous + name else previous - name
+        require(names.size <= 4) { "외부 AI 도구는 연결당 최대 4개까지 허용하세요." }
+        grant = if (names.isEmpty() || selected == null) null else Grant(UUID.randomUUID().toString(), selected, names)
+        offered = null
+        aiTools = names
+        changed()
+    }
+
+    fun aiOffer(profile: AiModelSelection.Profile?): JSONObject {
+        val approved = grant?.takeIf { it.profile == profile } ?: error("외부 MCP 화면에서 현재 AI에 사용할 도구를 허용하세요.")
+        check(!state.busy && owns(state.id)) { "외부 MCP 연결 상태를 확인하세요." }
+        val tools = state.tools.filter { it.name in approved.names }.map {
+            JSONObject().put("name", it.name).put("description", it.description).put("inputSchema", JSONObject(it.schema))
+        }
+        val catalog = org.json.JSONArray(tools)
+        require(tools.size == approved.names.size && catalog.toString().length <= 16_384) { "허용된 도구 규격이 너무 큽니다. 도구 수를 줄이세요." }
+        val id = UUID.randomUUID().toString()
+        offered = id to approved.id
+        return JSONObject().put("offer_id", id).put("tools", catalog)
+    }
+
+    fun aiProposal(args: JSONObject, profile: AiModelSelection.Profile?): JSONObject {
+        val approved = grant?.takeIf { it.profile == profile } ?: error("외부 MCP 도구 허용 또는 선택 AI가 변경되었습니다.")
+        val expected = offered
+        check(expected != null && expected.first == args.getString("offer_id") && expected.second == approved.id) { "외부 MCP 제안이 만료되었습니다." }
+        val name = args.getString("tool")
+        check(name in approved.names) { "현재 허용되지 않은 외부 MCP 도구입니다." }
+        // The offer is single-use even if admission subsequently fails.
+        offered = null
+        return proposal(name, args.getJSONObject("arguments")).put("grant_id", approved.id)
+    }
+    fun ownsGrant(args: JSONObject, profile: AiModelSelection.Profile?): Boolean =
+        owns(args.optString("connection_id")) && grant?.let { it.id == args.optString("grant_id") && it.profile == profile && args.optString("tool") in it.names } == true
     @Volatile private var client: RemoteMcpClient? = null
     @Volatile private var connectionId = ""
     private val worker = Executors.newSingleThreadExecutor()
@@ -89,6 +131,7 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
     fun disconnect(message: String = "외부 MCP 연결 종료") {
         val owner = client
         client = null; connectionId = ""; runningTask = ""
+        grant = null; offered = null; aiTools = emptySet()
         owner?.close()
         state = State(status = message)
         changed()
