@@ -29,6 +29,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -226,7 +229,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val assistantHeader: @Composable () -> Unit = {
         Column {
         if (showSourceSelector && !keyboardVisible) SingleChoiceSegmentedButtonRow(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
         ) {
             SegmentedButton(
                 mobile,
@@ -236,7 +239,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     bottomStart = 8.dp,
                 ),
             ) {
-                Text(if (s.agentReviews.isNotEmpty()) "AI · 승인 대기" else if (s.phoneRunning || s.assistantQuestion != null) "AI · 처리 중" else "AI 비서")
+                Text(if (s.agentReviews.isNotEmpty()) "AI · 승인 대기" else if (s.phoneRunning || s.assistantQuestion != null) "AI · 처리 중" else "EDITH")
             }
             SegmentedButton(
                 !mobile,
@@ -253,19 +256,27 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (keyboardVisible) 0.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             if (keyboardVisible) {
                 Text(destinationLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-            } else OpticalAiStatus(phase, if (scrollWorkspace || !configured) "" else statusDetail, Modifier.weight(1f))
-            if (assistantBusy) IconButton(onClick = stopCurrent) {
+            } else Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // The home identity carries into the AI workspace without claiming
+                // a shared backend or adding height to the constrained composer.
+                if (mobile && !showSourceSelector && !scrollWorkspace) Text("EDITH",
+                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp),
+                    color = MaterialTheme.colorScheme.primary)
+                OpticalAiStatus(phase, if (scrollWorkspace || !configured) "" else statusDetail)
+            }
+            if (assistantBusy) IconButton(onClick = stopCurrent, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Outlined.Stop, "현재 AI 요청 취소")
             }
             if (!keyboardVisible) IconButton(
                 onClick = { if (mobile && s.chatContinuity.turns.isNotEmpty()) confirmNewChat = true else model.newConversation(source) },
                 enabled = s.available && !assistantBusy && (mobile || configured),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(Icons.Outlined.AddComment, "새 대화")
             }
@@ -464,10 +475,13 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             if (showWorkQueue) {
                 item(key = "assistant-work-queue") {
                     OpticalPanel {
-                        Text("AI 작업", style = MaterialTheme.typography.titleMedium)
+                        Text("AI 작업", style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.semantics { heading() })
+                        if (pendingTotal > 0) OpticalStateLine(
+                            "확인 대기: AI ${s.agentReviews.size}건 · PC ${s.approvals.size}건", OpticalStatusTone.ACTION)
+                        if (activeTools > 0) OpticalStateLine("도구 실행 ${activeTools}건", OpticalStatusTone.ACTIVE)
+                        if (unresolvedTools > 0) OpticalStateLine("대기·재확인 ${unresolvedTools}건", OpticalStatusTone.WAITING)
                         Note("승인·취소는 선택한 요청에만 적용됩니다.")
-                        if (pendingTotal > 0) Note("확인 대기: AI ${s.agentReviews.size}건 · PC ${s.approvals.size}건")
-                        if (activeTools > 0 || unresolvedTools > 0) Note("도구 실행 ${activeTools}건 · 대기·재확인 ${unresolvedTools}건")
                     }
                 }
                 s.agentReviews.forEach { review ->
@@ -831,8 +845,12 @@ private fun ConversationTurn(question: String, answer: String) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    OpticalFrameGlyph(1, MaterialTheme.colorScheme.primary, Modifier.size(22.dp))
-                    Text("AI 답변", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    // A static brand mark identifies the reading surface, not
+                    // inference, a particular provider, or external task success.
+                    OpticalSignature(Modifier.size(24.dp))
+                    Text("AI 답변", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.semantics { heading() })
                     HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
                 }
                 SelectionContainer {
