@@ -19,6 +19,9 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     private val main = Handler(Looper.getMainLooper())
     private var generation = 0
     private var requestId: String? = null
+    // Keep the current displayed question's exact relay ID even when its
+    // answer is canceled or fails; already approved tool work may outlive it.
+    var displayedToolTurnId: String? = null; private set
     // Only successful ordinary questions enter this bounded, in-memory context.
     private val chatHistory = mutableListOf<Pair<String, String>>()
     var running = false; private set
@@ -57,6 +60,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
             }, payload.optJSONObject("userProfile")?.length() ?: 0, AiModelSelection.label(settings.read()))
         }
         val session = ++generation
+        displayedToolTurnId = null
         memoryAttachmentTrace = trace
         sharedTurn = null
         question = text; answer = ""; running = true; ephemeral = !retainHistory
@@ -112,7 +116,9 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
                 },
                     { error -> status = error.message?.take(180) ?: "AI 요청을 완료하지 못했습니다. 연결 상태와 서비스 설정을 확인하세요"; changed(); finalAnswer(text, "") })
             }
-        } } catch (error: Exception) {
+        }
+            if (directTools) displayedToolTurnId = requestId
+        } catch (error: Exception) {
             requestId = null; running = false; status = if (error is AssistantQuestionBusy) error.message.orEmpty() else "AI 요청을 시작하지 못했습니다"; changed(); throw error
         }
     }
@@ -122,6 +128,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         check(!running) { "답변을 기다리거나 먼저 중지하세요" }
         generation++
         requestId = null
+        displayedToolTurnId = null
         sharedTurn = null
         question = questionText
         answer = result
@@ -137,7 +144,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         if (!running && status == "휴대폰 직접 실행 결과") answer = result
     }
     fun cancel() { generation++; requestId?.let(harness::cancelRequest); requestId = null; running = false; status = "중지됨. 이미 실행된 작업은 유지됨"; changed() }
-    fun resetChatHistory() { chatHistory.clear(); sharedTurn = null }
+    fun resetChatHistory() { chatHistory.clear(); sharedTurn = null; displayedToolTurnId = null }
     fun clear() { cancel(); resetChatHistory(); question = ""; answer = ""; memoryAttachmentTrace = null; changed() }
     fun close() { generation++; harness.closeDirect(); resetChatHistory(); running = false; memoryAttachmentTrace = null }
 }

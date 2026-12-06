@@ -251,7 +251,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             val executor: SelectedToolExecutor? = toolPermission?.let { owner ->
                 { name, args, allowed, completion ->
-                    selectedTool(name, args, { allowed() && owner() }) { result ->
+                    // This origin is minted by the admitted relay request, never the model.
+                    // The server strips it before approval, execution and receipt fingerprinting.
+                    val origin = SelectedTurnWork.Origin(id,
+                        if (request.fromVoice) SelectedTurnWork.Channel.GLASSES else SelectedTurnWork.Channel.PHONE)
+                    selectedTool(name, origin.attach(args), { allowed() && owner() }) { result ->
                         // The selected tool server completes on the main thread. Report the
                         // actual settled tool value before a later model synthesis can race it.
                         if (observeToolResult != null && result.isSuccess) {

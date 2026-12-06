@@ -4133,6 +4133,7 @@ internal class BridgeService : Service() {
                         ?: "현재 연결에서 펌웨어 버전 회신을 확인하지 못했습니다."
                     NativeStatusQuestion.Kind.NAVIGATION -> nativeNavigationVoiceStatus()
                     NativeStatusQuestion.Kind.WORK -> sharedWorkStatus()
+                    NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                 }
                 input.put("derivedId", java.util.UUID.randomUUID().toString())
                 deliverExternalVoice(request.text, answer, input)
@@ -5339,8 +5340,9 @@ internal class BridgeService : Service() {
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting || state.intent != DisplayIntent.Idle ||
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
         clearNativeRouteCorrection()
-        if (NativeStatusQuestion.parseExplicit(question) == NativeStatusQuestion.Kind.WORK) {
-            wakeResult = sharedWorkStatus()
+        val workRead = NativeStatusQuestion.parseExplicit(question)
+        if (workRead == NativeStatusQuestion.Kind.WORK || workRead == NativeStatusQuestion.Kind.WORK_RESULT) {
+            wakeResult = if (workRead == NativeStatusQuestion.Kind.WORK_RESULT) latestSelectedWorkStatus() else sharedWorkStatus()
             runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
             notifyUI()
             return
@@ -5913,20 +5915,25 @@ internal class BridgeService : Service() {
         return result
     }
 
+    private fun latestSelectedWorkStatus(): String =
+        agentServer.selectedTurnStatus() ?: "현재 앱 세션에 연결된 최근 AI 도구 작업이 없습니다. 기존 작업 기록은 작업 목록에서 확인하세요."
+
     private fun sharedWorkStatus(): String = agentServer.workStatus() +
         "\nPC: " + (if (codex.running) "작업 응답 대기" else "현재 앱에서 실행 중인 PC 요청 없음") +
         " · 승인 대기 ${codex.requests.size}건. 원격 실행 효과는 별도 확인."
 
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
+        val workRead = NativeStatusQuestion.parseExplicit(text)
         if (source == AnswerSource.MOBILE_AGENT && retainHistory && references == null && memoryAllowed == null &&
-            NativeStatusQuestion.parseExplicit(text) == NativeStatusQuestion.Kind.WORK) {
+            (workRead == NativeStatusQuestion.Kind.WORK || workRead == NativeStatusQuestion.Kind.WORK_RESULT)) {
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
             // Local read only; no HUD reservation, tool call or memory attachment.
             phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
             invalidateAnswer(source)
             voiceReply = null
-            agent.completeLocal(text, sharedWorkStatus())
+            agent.completeLocal(text, if (workRead == NativeStatusQuestion.Kind.WORK_RESULT)
+                latestSelectedWorkStatus() else sharedWorkStatus())
             return
         }
         // Tool-capable and PC commands retain the existing capture restrictions.
