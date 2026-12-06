@@ -59,6 +59,17 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             "다른 화면 또는 프롬프터를 먼저 종료하세요."
         }
         val current = checkNotNull(position()) { "선택 곡의 재생 시간을 확인할 수 없습니다." }
+        // The audited iO implementation deliberately limits its renderer input to
+        // BMP glyphs. Preserve the input in the editor, but fail closed before
+        // storing or transferring unsupported sequences to the timed HUD.
+        fun supported(text: String) = text.none {
+            it.isHighSurrogate() || it.isLowSurrogate() ||
+                Character.getType(it) == Character.FORMAT.toInt() ||
+                it in '\uFE00'..'\uFE0F' || it in '\u2028'..'\u2029'
+        }
+        require(supported(timeline.text) && supported(title)) {
+            "안경 가사 표시에서는 이모지·일부 특수 문자 지원이 확인되지 않았습니다. 원고를 수정한 후 시작하세요."
+        }
         val id = save(title, timeline.text)
         val cue = timeline.cueAt(current)
         val initial = TeleprompterReadingPosition(cue.byteOffset, cue.byteOffset)
