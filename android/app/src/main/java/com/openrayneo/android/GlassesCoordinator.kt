@@ -10,7 +10,8 @@ internal object GlassesCoordinator {
         if (previous.intent == DisplayIntent.NativeNavigation && event !is GlassesEvent.LinkChanged &&
             event !is GlassesEvent.NavigationChanged && event !is GlassesEvent.ExternalPage &&
             event != GlassesEvent.Disconnect && event != GlassesEvent.BeginConnection &&
-            event != GlassesEvent.ReleaseNativeNavigation && event != GlassesEvent.NativeNavigationCloseUnconfirmed)
+            event != GlassesEvent.ReleaseNativeNavigation && event != GlassesEvent.NativeNavigationCloseUnconfirmed &&
+            event != GlassesEvent.NativeNavigationCloseWaitingForVoice)
             return GlassesTransition(previous, emptyList())
         var state = previous
         val effects = mutableListOf<GlassesEffect>()
@@ -27,6 +28,16 @@ internal object GlassesCoordinator {
                 captionMode = intent == DisplayIntent.Translation && state.captionMode,
                 mediaCaptionMode = intent == DisplayIntent.Translation && state.mediaCaptionMode,
                 translation = if (intent == DisplayIntent.Translation) state.translation else TranslationView())
+        }
+        // A stop/cleanup is not a fresh selection. Retain all outstanding
+        // peer ownership evidence rather than reconstructing just the owner.
+        fun cleanupIntent(intent: DisplayIntent) {
+            val before = state
+            setIntent(intent)
+            if (before.ownership == DisplayOwnership.YIELDED)
+                state = state.copy(ownership = before.ownership, nativeHintEnded = before.nativeHintEnded,
+                    nativeNavigationClosePending = before.nativeNavigationClosePending,
+                    error = before.error)
         }
         fun resetSession() {
             cancelRestore()
@@ -108,6 +119,16 @@ internal object GlassesCoordinator {
                 state = state.copy(ownership = DisplayOwnership.YIELDED, nativeNavigationClosePending = true,
                     error = "순정 내비 종료 회신 미확인 · 새 길 안내 요청 시 이전 종료 상태 확인")
             }
+            GlassesEvent.NativeNavigationCloseWaitingForVoice -> {
+                if (state.intent == DisplayIntent.NativeNavigation) {
+                    resetSession()
+                    setIntent(DisplayIntent.Idle)
+                    state = state.copy(ownership = DisplayOwnership.YIELDED, nativeNavigationClosePending = true,
+                        error = "순정 내비 종료 확인 · 안경 AI 종료 회신 대기")
+                } else if (state.nativeNavigationClosePending && state.ownership == DisplayOwnership.YIELDED &&
+                    state.intent == DisplayIntent.Idle && state.session == null)
+                    state = state.copy(error = "순정 내비 종료 확인 · 안경 AI 종료 회신 대기")
+            }
             GlassesEvent.NativeNavigationPeerClosed, GlassesEvent.ReselectAfterNativeNavigation -> {
                 // The service supplies either matching peer END evidence or a fresh explicit
                 // request under the existing bounded retry policy. Neither starts a page.
@@ -120,9 +141,10 @@ internal object GlassesCoordinator {
                 val current = state.intent
                 val next = if (current is DisplayIntent.Answer && current.returnTo == ReturnTarget.NAVIGATION)
                     current.copy(returnTo = ReturnTarget.IDLE) else if (current == DisplayIntent.Navigation) DisplayIntent.Idle else current
-                val owner = state.ownership
-                setIntent(next)
-                state = state.copy(ownership = owner, navigation = state.navigation.copy(enabled = false, frame = null))
+                if (next != current) cleanupIntent(next)
+                // Stop the navigation feed, not an unrelated caption/answer
+                // or an unresolved native close reservation.
+                state = state.copy(navigation = state.navigation.copy(enabled = false, frame = null))
                 effects += GlassesEffect.StopFollowing
             }
             is GlassesEvent.ForgetAnswer -> {
@@ -130,7 +152,13 @@ internal object GlassesCoordinator {
                 val intent = state.intent as? DisplayIntent.Answer
                 if (intent?.ref?.source == event.source) setIntent(returnIntent(intent.returnTo))
             }
-            GlassesEvent.PauseDisplay -> setIntent(DisplayIntent.Idle)
+            GlassesEvent.PauseDisplay -> cleanupIntent(DisplayIntent.Idle)
+            GlassesEvent.PreparePrompter -> {
+                // Explicit user choice, unlike PauseDisplay. Never discard
+                // a pending stock navigation close to open a document.
+                if (state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+                    !state.nativeNavigationClosePending) setIntent(DisplayIntent.Idle)
+            }
             GlassesEvent.OpenStandby -> {
                 setIntent(DisplayIntent.PromptStandby)
                 state = state.copy(standby = TranslationView())
@@ -279,7 +307,8 @@ internal object GlassesCoordinator {
             }
             is GlassesEvent.ExternalPage -> {
                 if (state.ownership == DisplayOwnership.YIELDED && state.session == null && state.intent == DisplayIntent.Idle)
-                    return GlassesTransition(state.copy(nativeHintEnded = false, nativeNavigationClosePending = false), emptyList())
+                    return GlassesTransition(state.copy(nativeHintEnded = false, nativeNavigationClosePending = false,
+                        error = event.description), emptyList())
                 resetSession()
                 setIntent(DisplayIntent.Idle)
                 state = state.copy(ownership = DisplayOwnership.YIELDED, error = event.description)
