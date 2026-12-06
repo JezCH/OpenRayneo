@@ -210,6 +210,9 @@ internal class BridgeService : Service() {
             !peerVoiceOpen && !waitingForPresetEnd() && (peerEnded || (writeCompleted && !wakeSeen && !presetSeen))
         fun canReleaseConfirmedClose(peerVoiceOpen: Boolean) =
             peerEnded && !peerVoiceOpen && !waitingForPresetEnd()
+        // The already-open peer voice page may receive audio after the old
+        // navigation END. This is deliberately NOT permission to acquire HUD.
+        fun permitsNativeVoiceCapture() = peerEnded && !waitingForPresetEnd()
     }
     private var nativeCloseTicket: NativeCloseTicket? = null
     // This is an in-memory continuation of an explicitly accepted live route,
@@ -1825,9 +1828,26 @@ internal class BridgeService : Service() {
             "안경 자체 녹음이 진행 중입니다. 안경에서 녹음을 종료한 후 상태를 다시 읽으세요."
         }
     }
+    /** Admission to an existing peer voice page, not local display ownership.
+     * Only the current wake on a confirmed retired navigation reservation can
+     * use this exception. External claims and new links invalidate the ticket. */
+    private fun nativeVoiceOnRetiredNavigation(wake: String?): Boolean {
+        val ticket = nativeCloseTicket ?: return false
+        return wake != null && wake == voiceTransport.wakeId && wake == wakeOwnership.current() &&
+            voiceTransport.nativeActive && voiceTransport.peerVoiceOpen &&
+            !destroyed && foreground && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
+            ticket.epoch == linkEpoch && ticket.permitsNativeVoiceCapture() &&
+            state.nativeNavigationClosePending && state.ownership == DisplayOwnership.YIELDED &&
+            state.intent == DisplayIntent.Idle && state.session == null && !state.navigation.enabled &&
+            audioOwner == null && nativeStartProbe == null
+    }
     private fun requireNativeCapturePageFree(source: ConversationSource) {
         if (source != ConversationSource.REALTIME)
             check(state.session == null && state.intent == DisplayIntent.Idle) { "기존 안경 화면을 먼저 종료하세요" }
+        if (source == ConversationSource.NATIVE && state.nativeNavigationClosePending)
+            check(nativeVoiceOnRetiredNavigation(voiceTransport.wakeId)) {
+                "이전 순정 내비 또는 새 안경 화면의 종료 확인 대기"
+            }
     }
     private fun hudAnswerAvailable(): Boolean = !destroyed && nativeStartProbe == null && phoneNavigationHandoff == null && !nativeRouteWaiting && !prompterReserved && !translator.active &&
         !voiceTransport.nativeActive && !conversations.state.running && !conversations.state.stopping &&
@@ -3288,11 +3308,13 @@ internal class BridgeService : Service() {
                 nativeWakeStatus = "길 안내 화면 닫기 · 음성 호출 전환 대기"; notifyUI(); return
             }
         }
-        if (state.session != null || state.intent != DisplayIntent.Idle) {
-            // The page in front of the wearer normally ends with the peer's own exit; keep
-            // the claim while it is there, but not forever if that exit never arrives.
-            deferWake(3_000L, wake, "page-in-use")
-            nativeWakeStatus += " · 기존 화면 사용 중"; notifyUI(); return
+        if (state.session != null || state.intent != DisplayIntent.Idle ||
+            (state.nativeNavigationClosePending && !nativeVoiceOnRetiredNavigation(wake))) {
+            // A closing stock navigation has an existing bounded 5s close.
+            // Give that close one tick of slack, not an unbounded wake retry.
+            val wait = if (nativeStartProbe?.closing == true) 6_000L else 3_000L
+            deferWake(wait, wake, "page-in-use")
+            nativeWakeStatus += " · 기존 화면 종료 확인 대기"; notifyUI(); return
         }
         if (state.link.phase != LinkPhase.FULL || state.disconnecting) { refuseWake(wake, "link-incomplete"); nativeWakeStatus += " · 연결 불완전"; notifyUI(); return }
         if (conversations.state.stopping) {
@@ -3389,7 +3411,8 @@ internal class BridgeService : Service() {
         if (waitingFor == "always-on-handoff" || waitingFor == "navigation-handoff") return false
         val blocked = destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL || !foreground ||
             !settings.read().optBoolean("nativeAutoAnswer") ||
-            state.ownership != DisplayOwnership.APP || state.error != null ||
+            ((state.ownership != DisplayOwnership.APP || state.error != null) &&
+                !nativeVoiceOnRetiredNavigation(wake)) ||
             state.intent != DisplayIntent.Idle || state.session != null || translator.active ||
             mediaCaptionState.busy || prompterReserved || conversations.state.running || conversations.state.stopping ||
             migration.state.busy || voiceTransport.source != null ||
@@ -3497,9 +3520,11 @@ internal class BridgeService : Service() {
                 }
                 ConversationSource.NATIVE, ConversationSource.ALWAYS_ON -> {
                     conversationOwnsDisplay = false
-                    // This capture path has already required an idle page. A redundant
-                    // PauseDisplay would cancel the pending route in dispatch().
-                    if (!(source == ConversationSource.NATIVE && nativeRouteWaiting))
+                    // Native voice uses the peer's existing page. Do not mutate
+                    // the retired HUD reservation or cancel a queued route just
+                    // to open the 0x0d audio stream.
+                    if (!(source == ConversationSource.NATIVE &&
+                            (nativeRouteWaiting || nativeVoiceOnRetiredNavigation(voiceTransport.wakeId))))
                         dispatch(GlassesEvent.PauseDisplay)
                     voiceAudio.start(1); voiceTransport.start(source)
                 }
