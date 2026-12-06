@@ -18,9 +18,18 @@ internal class CodexClient(private val settings: AppSettings, private val change
     private var socket: WebSocket? = null
     private var generation = 0
     private var nextID = 0
-    private val pending = mutableMapOf<Int, (JSONObject) -> Unit>()
+    private class PendingRpc(val complete: (JSONObject) -> Unit, val failed: (String) -> Unit)
+    private val pending = mutableMapOf<Int, PendingRpc>()
     private var threadID: String? = null
     private var turnID: String? = null
+    // A server notification can precede the local turn/start response. Only
+    // the exact RPC-accepted turn owns this phone request's answer permit.
+    private class LocalStart { var accepted: String? = null; var terminal: JSONObject? = null }
+    private var localStart: LocalStart? = null
+    private val retiredTurns = linkedSetOf<String>()
+    private fun ownsTurn(params: JSONObject): Boolean = connected && running &&
+        threadID != null && params.optString("threadId") == threadID &&
+        turnID != null && params.optString("turnId") == turnID && localStart?.terminal == null
     private val messages = linkedMapOf<String, String>()
     private val items = linkedMapOf<String, JSONObject>()
     val requests = mutableListOf<Request>()
@@ -138,28 +147,41 @@ internal class CodexClient(private val settings: AppSettings, private val change
     fun submit(text: String) {
         check(connected && !running) { "컴퓨터를 연결하고 현재 작업이 끝날 때까지 기다리세요" }
         val id = checkNotNull(threadID)
+        check(localStart == null) { "이전 PC 요청의 서버 접수 확인을 기다리세요" }
+        val start = LocalStart()
+        localStart = start
+        turnID = null; items.clear(); requests.clear()
         question = text; answer = ""; messages.clear(); running = true; workEvidence = WorkEvidence.SUBMITTED
         status = "컴퓨터에서 처리 중…"; changed()
         rpc("turn/start", JSONObject().put("threadId", id).put("input", JSONArray().put(JSONObject().put("type", "text").put("text", KoreanLanguage.withAnswerPolicy(text, settings.read().optString("answerLanguage")))))) {
+            if (localStart !== start || !connected) return@rpc
             val accepted = it.getJSONObject("turn").getString("id")
-            // The terminal notification may have arrived before this RPC reply.
-            if (running && (turnID == null || turnID == accepted)) {
-                turnID = accepted
-                workEvidence = WorkEvidence.ACTIVE
-                changed()
+            if (accepted.isBlank() || accepted in retiredTurns || (turnID != null && turnID != accepted)) {
+                disconnected("PC 요청과 서버 턴이 일치하지 않습니다 · 재연결하여 결과를 확인하세요")
+                return@rpc
             }
+            start.accepted = accepted
+            turnID = accepted
+            workEvidence = WorkEvidence.ACTIVE
+            val terminal = start.terminal
+            if (terminal != null) finishTurn(terminal)
+            changed()
         }
     }
     fun cancel() {
         val turn = turnID ?: return
-        rpc("turn/interrupt", JSONObject().put("threadId", threadID).put("turnId", turn)) { status = "컴퓨터 작업 중지를 요청함"; changed() }
+        if (!connected || !running || localStart?.terminal != null) return
+        rpc("turn/interrupt", JSONObject().put("threadId", threadID).put("turnId", turn),
+            onFailure = { message -> if (turnID == turn && running) { status = message; changed() } }) {
+            if (turnID == turn && running) { status = "컴퓨터 작업 중지를 요청함"; changed() }
+        }
     }
     fun newConversation() {
         check(!running) { "먼저 현재 컴퓨터 작업을 종료하세요" }
         close(); settings.editStored { it.remove("codexThread") }; connect()
     }
     fun reply(request: Request, result: JSONObject) {
-        check(connected && requests.contains(request)) { "해당 요청은 만료되었습니다" }
+        check(ownsTurn(request.params) && requests.any { it === request }) { "해당 요청은 만료되었습니다" }
         send(JSONObject().put("id", request.id).put("result", result))
         requests.remove(request); changed()
     }
@@ -167,14 +189,20 @@ internal class CodexClient(private val settings: AppSettings, private val change
     private fun receive(message: JSONObject) {
         if (message.has("id") && !message.has("method")) {
             val callback = pending.remove(message.getInt("id")) ?: return
-            if (message.has("error")) { loseWorkEvidence(); running = false; status = "Codex：${message.getJSONObject("error").optString("message")}"; changed() }
-            else callback(message.optJSONObject("result") ?: JSONObject())
+            if (message.has("error")) callback.failed("Codex：${message.getJSONObject("error").optString("message")}")
+            else callback.complete(message.optJSONObject("result") ?: JSONObject())
             return
         }
         val method = message.optString("method")
         val params = message.optJSONObject("params") ?: JSONObject()
         if (message.has("id")) {
             if (method in setOf("item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/tool/requestUserInput")) {
+                if (!ownsTurn(params)) {
+                    send(JSONObject().put("id", message.get("id")).put("error", JSONObject().put("code", -32602)
+                        .put("message", "Approval is not for the current confirmed thread/turn")))
+                    return
+                }
+                if (requests.any { it.id == message.get("id") }) return
                 val item = items[params.optString("itemId")]
                 val details = listOfNotNull(params.optString("reason").takeIf { it.isNotBlank() && it != "null" },
                     params.optString("cwd").takeIf { it.isNotBlank() && it != "null" }?.let { "디렉터리: $it" },
@@ -186,15 +214,27 @@ internal class CodexClient(private val settings: AppSettings, private val change
             } else send(JSONObject().put("id", message.get("id")).put("error", JSONObject().put("code", -32601).put("message", "Unsupported client request")))
             return
         }
-        if (params.has("threadId") && params.optString("threadId") != threadID) return
+        if (!connected || threadID == null || params.optString("threadId") != threadID) return
         when (method) {
-            "turn/started" -> { running = true; turnID = params.getJSONObject("turn").getString("id"); workEvidence = WorkEvidence.ACTIVE; status = "컴퓨터에서 처리 중…" }
+            "turn/started" -> {
+                val id = params.getJSONObject("turn").getString("id")
+                if (id.isBlank() || id in retiredTurns || localStart?.terminal != null ||
+                    (turnID != null && turnID != id)) return
+                if (turnID == null && localStart == null) {
+                    // A turn started by another client is visible, but it has
+                    // no locally submitted answer permit or previous output.
+                    messages.clear(); items.clear(); requests.clear(); question = ""; answer = ""
+                }
+                running = true; turnID = id; workEvidence = WorkEvidence.ACTIVE; status = "컴퓨터에서 처리 중…"
+            }
             "item/agentMessage/delta" -> {
+                if (!ownsTurn(params)) return
                 val id = params.optString("itemId")
                 messages[id] = (messages[id].orEmpty() + params.optString("delta")).takeLast(24000)
                 answer = messages.values.joinToString("\n\n").takeLast(24000)
             }
             "item/started", "item/completed" -> {
+                if (!ownsTurn(params)) return
                 val item = params.getJSONObject("item")
                 if (item.optString("type") in setOf("fileChange", "commandExecution")) {
                     items[item.optString("id")] = item
@@ -206,14 +246,38 @@ internal class CodexClient(private val settings: AppSettings, private val change
                 val turn = params.getJSONObject("turn")
                 // Do not apply an old terminal notification to a newer turn.
                 if (turnID == null || turn.optString("id") != turnID) return
-                running = false; turnID = null; requests.clear()
-                workEvidence = terminalEvidence(turn.optString("status"))
-                status = when (turn.optString("status")) { "completed" -> "컴퓨터 작업 완료"; "interrupted" -> "컴퓨터 작업이 중지됨"; else -> "컴퓨터 작업 실패: ${turn.optJSONObject("error")?.optString("message").orEmpty()}" }
-                if (turn.optString("status") == "completed" && answer.isNotBlank()) finalAnswer(question, answer)
+                val start = localStart
+                if (start != null && start.accepted == null) {
+                    // Keep submission closed to new requests until the exact
+                    // RPC response correlates this terminal event.
+                    if (start.terminal == null) start.terminal = JSONObject(turn.toString())
+                    requests.clear()
+                    status = "PC 종료 회신 수신 · 원래 요청 ID 대조 중"
+                } else finishTurn(turn)
             }
             "error" -> status = "Codex：${params.optJSONObject("error")?.optString("message").orEmpty()}"
         }
         changed()
+    }
+    private fun finishTurn(turn: JSONObject) {
+        val id = turn.optString("id")
+        if (id != turnID) return
+        val locallyOwned = localStart?.accepted == id
+        // Terminal items may provide the final text when deltas were absent.
+        turn.optJSONArray("items")?.let { values ->
+            for (i in 0 until values.length()) values.optJSONObject(i)?.takeIf { it.optString("type") == "agentMessage" }?.let(::acceptItem)
+        }
+        retiredTurns.add(id)
+        while (retiredTurns.size > 16) retiredTurns.remove(retiredTurns.first())
+        running = false; turnID = null; localStart = null; requests.clear(); items.clear()
+        workEvidence = terminalEvidence(turn.optString("status"))
+        status = when (workEvidence) {
+            WorkEvidence.COMPLETED -> "컴퓨터 작업 완료 보고"
+            WorkEvidence.INTERRUPTED -> "컴퓨터 작업 중지 보고"
+            WorkEvidence.FAILED -> "컴퓨터 작업 실패 보고"
+            else -> "컴퓨터 작업 결과 미확인"
+        }
+        if (locallyOwned) finalAnswer(question, if (workEvidence == WorkEvidence.COMPLETED) answer else "")
     }
     private fun acceptItem(item: JSONObject) {
         if (item.optString("type") == "userMessage") {
@@ -227,14 +291,24 @@ internal class CodexClient(private val settings: AppSettings, private val change
             answer = messages.values.joinToString("\n\n").takeLast(24000)
         }
     }
-    private fun rpc(method: String, params: JSONObject, complete: (JSONObject) -> Unit) {
-        val id = ++nextID; pending[id] = complete
+    private fun rpc(method: String, params: JSONObject, onFailure: ((String) -> Unit)? = null,
+                    complete: (JSONObject) -> Unit) {
+        val id = ++nextID
+        pending[id] = PendingRpc(complete, onFailure ?: ::disconnected)
         if (socket?.send(JSONObject().put("id", id).put("method", method).put("params", params).toString()) != true) {
             pending.remove(id); disconnected("컴퓨터 연결을 사용할 수 없습니다. 다시 연결해 상태를 확인하세요"); return
         }
-        main.postDelayed({ if (pending.remove(id) != null) { loseWorkEvidence(); status = "컴퓨터 요청 시간 초과: $method. 다시 연결해 상태를 확인하세요"; connected = false; changed() } }, 30_000)
+        main.postDelayed({ pending.remove(id)?.failed?.invoke("컴퓨터 요청 시간 초과: $method. 다시 연결해 상태를 확인하세요") }, 30_000)
     }
     private fun send(message: JSONObject) { check(socket?.send(message.toString()) == true) { "컴퓨터 연결을 사용할 수 없음" } }
-    private fun disconnected(message: String) { loseWorkEvidence(); connected = false; pending.clear(); requests.clear(); status = message; changed() }
-    fun close() { generation++; socket?.cancel(); socket = null; running = false; turnID = null; items.clear(); disconnected("컴퓨터 미연결") }
+    private fun disconnected(message: String) {
+        val hadLocalStart = localStart != null
+        loseWorkEvidence()
+        generation++; socket?.cancel(); socket = null; connected = false; running = false
+        pending.clear(); requests.clear(); items.clear(); retiredTurns.clear()
+        threadID = null; turnID = null; localStart = null; status = message
+        if (hadLocalStart) finalAnswer(question, "") // revoke only the outstanding local answer permit
+        changed()
+    }
+    fun close() = disconnected("컴퓨터 미연결")
 }
