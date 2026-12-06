@@ -4203,6 +4203,8 @@ internal class BridgeService : Service() {
                     },
                     observeToolResult = { name, result ->
                         check(Looper.myLooper() == Looper.getMainLooper())
+                        if (name == "native_navigation_start" && token == nativeChatGeneration && current())
+                            result.getOrNull()?.let { trackNavigationToolReceipt(it, null) }
                         if (name == "native_navigation_start" && result.getOrNull()?.optBoolean("acceptedNewRoute") == true &&
                             token == nativeChatGeneration && current() && nativeRouteWaiting) {
                             // The real, approved tool already accepted this route.
@@ -5770,7 +5772,11 @@ internal class BridgeService : Service() {
         if (source == AnswerSource.MOBILE_AGENT) voiceReply = null
         try {
             when (source) {
-                AnswerSource.MOBILE_AGENT -> agent.submit(text, context, allowTools, retainHistory, forceDsh, references, memoryAllowed)
+                AnswerSource.MOBILE_AGENT -> agent.submit(text, context, allowTools, retainHistory, forceDsh, references, memoryAllowed,
+                    observeNavigation = { question, receipt ->
+                        pendingAnswers[AnswerSource.MOBILE_AGENT]?.ref == ref && voiceReply == null &&
+                            trackNavigationToolReceipt(receipt, question)
+                    })
                 AnswerSource.COMPUTER_CODEX -> codex.submit(text)
             }
         } catch (error: Exception) {
@@ -6181,6 +6187,35 @@ internal class BridgeService : Service() {
         FollowUpRecords.dismiss(conversations.repository, recordId, row.item.id, row.item.revision)
         conversations.refreshRecords()
     }
+    // Only called by the still-current selected-model turn observer, not by
+    // external HTTP requests, restored jobs or model-authored response text.
+    private fun trackNavigationToolReceipt(value: JSONObject, phoneQuestion: String?): Boolean {
+        val receipt = NavigationToolReceipt.read(value) ?: return false
+        if (destroyed || !foreground || state.disconnecting || state.link.phase != LinkPhase.FULL) return false
+        val request = NaverVoiceCommand.Request(receipt.destination, NaverVoiceCommand.Mode.UNSPECIFIED)
+        val matches = nativePendingMatchesRequest(request) || matchingNativeChoice(request) != null ||
+            phoneNavigationHandoff?.let { it.epoch == nativePresetConsentEpoch && it.request == request } == true ||
+            nativeStartProbe?.takeIf { !it.closing }?.live?.route?.let {
+                nativeRouteMatchesRequest(it, request) && liveNativeSourceMatches(it)
+            } == true
+        if (!matches) return false
+        val existing = phoneNavigationContext
+        val now = SystemClock.elapsedRealtime()
+        if (existing != null && existing.epoch == nativePresetConsentEpoch &&
+            existing.request.destination == receipt.destination) {
+            if (phoneQuestion != null) existing.localQuestion = phoneQuestion
+            existing.lastStatus = receipt.status
+        } else {
+            phoneNavigationContext = PhoneNavigationContext(request, nativePresetConsentEpoch,
+                now + 120_000L, localQuestion = phoneQuestion, lastStatus = receipt.status,
+                followupDeadline = now + 300_000L)
+        }
+        // A tool receipt is execution evidence, not permission to replay a
+        // model-inferred destination. New model tasks get no retryScope.
+        refreshPhoneNavigationContext()
+        return true
+    }
+
     private fun executeTool(name: String, args: JSONObject, done: (Result<JSONObject>) -> Unit) {
         val registered = CompanionTools.definitions()
         val known = name.takeIf { candidate -> (0 until registered.length()).any {
@@ -6242,10 +6277,11 @@ internal class BridgeService : Service() {
                 val matchingHandoff = phoneNavigationHandoff?.takeIf { connected && it.request == request }
                 val acceptedNewRoute = !wasWaiting && previousProbe == null && previousHandoff == null &&
                     (matchingPending || newChoice || matchingProbe != null || matchingHandoff != null)
-                if (phoneAnswer && request != null && (matchingPending || matchingProbe != null || currentChoice != null || matchingHandoff != null))
-                    phoneNavigationContext = PhoneNavigationContext(request, nativePresetConsentEpoch,
-                        SystemClock.elapsedRealtime() + 120_000L, lastStatus = status)
+                val trackedDestination = request?.destination?.takeIf {
+                    matchingPending || matchingProbe != null || currentChoice != null || matchingHandoff != null
+                }
                 completion(Result.success(JSONObject()
+                    .put("trackedDestination", trackedDestination ?: JSONObject.NULL)
                     .put("acceptedNewRoute", acceptedNewRoute)
                     .put("started", matchingProbe?.readyObserved == true)
                     .put("pending", matchingPending || matchingHandoff != null || currentChoice != null ||

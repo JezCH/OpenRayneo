@@ -31,7 +31,8 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     var sharedTurn: ChatContinuity.Turn? = null; private set
     val harness = DshRelay(main, repository, restored, settings::read, tool, profileCurrent = profileCurrent) { message -> if (running) { status = message; changed() } }
     fun submit(text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = true, references: JSONObject? = null,
-        memoryAllowed: (() -> Boolean)? = null) {
+        memoryAllowed: (() -> Boolean)? = null,
+        observeNavigation: ((String, JSONObject) -> Boolean)? = null) {
         check(!running) { "답변을 기다리거나 먼저 중지하세요" }
         // Restricted requests must not enter a durable tool-executing session.
         check(retainHistory || !allowTools) { "기록 없는 작업 실행은 지원하지 않습니다. 질문 전용을 사용하세요" }
@@ -67,12 +68,30 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
                 JSONObject().put("question", q).put("answer", a)
             }))
         }
+        var navigationReceipt: NavigationToolReceipt? = null
         try { requestId = harness.submit(text, policy, kind = kind, input = input,
             hintLifetimeMs = if (kind == "task") 0L else if (ordinaryChat) CHAT_TIMEOUT_MS else ProactiveHintPolicy.MAX_AGE_MS,
             automaticContext = auto, toolPermission = if (directTools) ({ session == generation && running }) else null,
-            memoryAllowed = memoryAllowed) { result ->
+            memoryAllowed = memoryAllowed,
+            observeToolResult = if (directTools && observeNavigation != null) ({ name, result ->
+                if (session == generation && running && name == "native_navigation_start") {
+                    val value = result.getOrNull()
+                    val receipt = value?.let(NavigationToolReceipt::read)
+                    if (receipt != null && value != null && observeNavigation(text, value))
+                        navigationReceipt = receipt
+                }
+            }) else null) { result ->
             if (session == generation) {
                 requestId = null; running = false
+                val actualNavigation = navigationReceipt
+                if (actualNavigation != null) {
+                    // Actual accepted work survives a failed later model response.
+                    // notifyUI refreshes the bound local answer from the executor.
+                    answer = actualNavigation.status
+                    status = "휴대폰 직접 실행 결과"
+                    changed(); finalAnswer(text, answer)
+                    return@submit
+                }
                 result.fold({ reply ->
                     if ((reply.isBlank() || reply.trim() == "[PASS]") && !allowTools) { status = "AI가 답변을 반환하지 않았습니다"; changed(); finalAnswer(text, ""); return@fold }
                     val memoryIncluded = auto?.mayIncludeMemory == true
