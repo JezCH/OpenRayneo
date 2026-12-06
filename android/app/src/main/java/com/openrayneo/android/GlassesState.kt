@@ -95,7 +95,9 @@ internal sealed interface PageSignal {
     /** Matching, accepted 0x13 subtitle SID ended with the peer's reason 1.
      * Releases the local lease; it is not proof of a physically idle HUD. */
     data object PeerSubtitleClosed : PageSignal
-    data class Ended(val message: String, val nativeHintClosed: Boolean = false) : PageSignal
+    /** A null message is a confirmed normal peer close, not an error.
+     * Ownership is still yielded; only explicit existing admission may recover it. */
+    data class Ended(val message: String?, val nativeHintClosed: Boolean = false) : PageSignal
     data class Closed(val error: String? = null) : PageSignal
 }
 internal sealed interface GlassesEvent {
