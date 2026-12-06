@@ -185,6 +185,7 @@ internal class BridgeService : Service() {
         val startDeadline = NativeNavigationStartup.WriteDeadline()
         var closeWriteCompleted = false
         var closeReason = ""
+        var competingWakeDuringClose = false
     }
     @Volatile private var nativeStartProbe: NativeStartProbe? = null
     // Retain only the closed session's correlation, not its route or display writes.
@@ -192,11 +193,10 @@ internal class BridgeService : Service() {
         val writeCompleted: Boolean, val epoch: Long) {
         var peerEnded = false
         private var wakeSeen = false
-        private var waitingForVoiceExit = false
-        fun voiceWake() { wakeSeen = true; waitingForVoiceExit = true }
-        fun voiceExited() { waitingForVoiceExit = false }
-        fun permitsExplicitSelection() = !waitingForVoiceExit && (peerEnded || (writeCompleted && !wakeSeen))
-        fun canReleaseConfirmedClose() = peerEnded && !waitingForVoiceExit
+        fun voiceWake() { wakeSeen = true }
+        fun permitsExplicitSelection(peerVoiceOpen: Boolean) =
+            !peerVoiceOpen && (peerEnded || (writeCompleted && !wakeSeen))
+        fun canReleaseConfirmedClose(peerVoiceOpen: Boolean) = peerEnded && !peerVoiceOpen
     }
     private var nativeCloseTicket: NativeCloseTicket? = null
     // This is an in-memory continuation of an explicitly accepted live route,
@@ -1175,6 +1175,7 @@ internal class BridgeService : Service() {
     private fun closeNativeStartTest(probe: NativeStartProbe, reason: String) {
         if (nativeStartProbe !== probe || probe.closing) return
         probe.closing = true
+        probe.competingWakeDuringClose = voiceTransport.peerVoiceOpen
         probe.live?.close()
         probe.closeReason = reason
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting) {
@@ -1224,7 +1225,7 @@ internal class BridgeService : Service() {
             // No implicit competing page when the peer's close is not confirmed.
             if (yield && state.link.phase == LinkPhase.FULL) {
                 nativeCloseTicket = NativeCloseTicket(probe.session, probe.closeWriteCompleted, linkEpoch).also {
-                    if (voiceTransport.nativeActive) it.voiceWake()
+                    if (probe.competingWakeDuringClose || voiceTransport.peerVoiceOpen) it.voiceWake()
                 }
                 dispatch(GlassesEvent.NativeNavigationCloseUnconfirmed)
                 diagnosticEvent("navigation-action", "close pending; written=${probe.closeWriteCompleted}")
@@ -1240,7 +1241,7 @@ internal class BridgeService : Service() {
      * type-8 exit, not a local refusal/timeout. External claims retire the ticket. */
     private fun releaseConfirmedNativeClose() {
         val ticket = nativeCloseTicket ?: return
-        if (ticket.epoch != linkEpoch || !ticket.canReleaseConfirmedClose() ||
+        if (ticket.epoch != linkEpoch || !ticket.canReleaseConfirmedClose(voiceTransport.peerVoiceOpen) ||
             state.link.phase != LinkPhase.FULL || state.disconnecting ||
             !state.nativeNavigationClosePending || state.ownership != DisplayOwnership.YIELDED ||
             state.intent != DisplayIntent.Idle || state.session != null || state.navigation.enabled ||
@@ -1983,7 +1984,6 @@ internal class BridgeService : Service() {
                 if (frame.protocol == 0x0d && !frame.acknowledgement &&
                     state.link.phase == LinkPhase.FULL && !state.disconnecting &&
                     ProtocolCodec.message(frame.payload).type == 8) {
-                    nativeCloseTicket?.takeIf { it.epoch == linkEpoch }?.voiceExited()
                     releaseConfirmedNativeClose()
                 }
             }.onFailure { onLog("안경 메시지 파싱 실패: $source") } }, ::onLog,
@@ -3171,6 +3171,7 @@ internal class BridgeService : Service() {
         // A new voice turn revokes the old write-only retry permission, not
         // the retired navigation SID needed to recognize a later genuine END.
         nativeCloseTicket?.voiceWake()
+        nativeStartProbe?.takeIf { it.closing }?.competingWakeDuringClose = true
         phoneNavigationHandoff = null
         realtimeNavigationHandoff = null
         // Type 1 or ordinary type 11 may create another wake. Neither is
@@ -5103,7 +5104,7 @@ internal class BridgeService : Service() {
             closeTicket != null && closeTicket.epoch == linkEpoch && state.intent == DisplayIntent.Idle &&
             state.session == null && !conversations.state.running && !conversations.state.stopping &&
             audioOwner == null && voiceTransport.source == null && !agent.running && pendingNativeHint == null) {
-            if (!closeTicket.permitsExplicitSelection())
+            if (!closeTicket.permitsExplicitSelection(voiceTransport.peerVoiceOpen))
                 return "이전 순정 내비 또는 AI 종료 회신 대기 · 안경에서 해당 화면을 종료한 후 다시 요청하세요."
             // Explicit user selection is not an END acknowledgement. A fresh START still
             // requires all existing admission gates and matching START_REPLY + GLASS_READY.
