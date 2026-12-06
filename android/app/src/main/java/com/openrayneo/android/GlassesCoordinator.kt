@@ -197,6 +197,14 @@ internal object GlassesCoordinator {
                         state = state.copy(session = null)
                         if (signal.error != null) state = state.copy(error = signal.error, blockedRevision = state.revision)
                     }
+                    PageSignal.PeerSubtitleClosed -> {
+                        // A matched terminal subtitle releases only this local page.
+                        // No automatic new page, no inferred peer readiness. The next
+                        // explicit feature still has its own wire start/accept gates.
+                        if (session.nativeSubtitle == null) return GlassesTransition(state, emptyList())
+                        resetSession()
+                        setIntent(DisplayIntent.Idle)
+                    }
                     is PageSignal.Ended -> {
                         resetSession()
                         setIntent(DisplayIntent.Idle)

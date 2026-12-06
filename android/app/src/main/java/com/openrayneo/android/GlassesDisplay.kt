@@ -245,8 +245,13 @@ internal class GlassesDisplay(
                     else -> return
                 }
             }
+            // The matching SID, protocol and accepted start were checked above.
+            // Only the observed subtitle reason-1 close gets local lease release;
+            // other terminal reasons and non-subtitle pages keep conservative yield.
+            val peerSubtitleClosed = active.nativeSubtitle != null && accepted && reason == 1
             reset()
-            signal(active.id, PageSignal.Ended("안경이 현재 페이지 종료 또는 일시정지를 요청함 (사유 $reason), 표시를 양보함",
+            if (peerSubtitleClosed) signal(active.id, PageSignal.PeerSubtitleClosed)
+            else signal(active.id, PageSignal.Ended("안경이 현재 페이지 종료 또는 일시정지를 요청함 (사유 $reason), 표시를 양보함",
                 nativeHintClosed = active.nativeHint != null && reason == 1))
             return
         }
