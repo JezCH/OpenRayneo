@@ -4105,7 +4105,8 @@ internal class BridgeService : Service() {
         // Preserve that existing notification path; it is not a passive voice hint.
         if (input.length() == 0) {
             if (answer.isNotBlank() && !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting)
-                sendCompanionNotification("어시스턴트", answer)
+                runCatching { sendCompanionNotification("어시스턴트", answer) }
+                    .onFailure { diagnosticEvent("voice-delivery", "task notification submission failed") }
             return
         }
         val source = ConversationSource.values().firstOrNull { it.name == input.optString("source") }
@@ -4131,17 +4132,22 @@ internal class BridgeService : Service() {
         val wake = input.optString("wakeId").takeUnless { it.isBlank() || it == "null" }
         val active = conversations.state
         val sameRecord = id.isNotBlank() && active.running && !active.stopping && active.activeRecord?.id == id
+        // A durable legacy task can finish after its proposing capture has ended.
+        // Its stored result remains valid; its old microphone/page permission does not.
+        val nativeCurrent = foreground && sameRecord && active.source == ConversationSource.NATIVE &&
+            voiceTransport.source == ConversationSource.NATIVE &&
+            wake != null && wake == voiceTransport.wakeId && voiceTransport.nativeActive
         val route = VoiceOutputPolicy.route(source,
             currentService = input.optString("serviceInstance") == serviceInstance,
             currentContext = input.optString("contextKey") == nativeIdentity().getString("conversationKey"),
             backfill = input.optBoolean("backfill"),
             linkReady = !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting,
-            nativeWakeCurrent = wake != null && wake == voiceTransport.wakeId && voiceTransport.nativeActive,
+            nativeWakeCurrent = nativeCurrent,
             realtimeCurrent = input.optLong("realtimeRequest") == latestRealtimeRequest &&
                 input.optLong("displayRevision", -1) == state.revision && sameRecord &&
                 active.source == ConversationSource.REALTIME && conversationOwnsDisplay && state.ownership == DisplayOwnership.APP,
             alwaysOnCurrent = sameRecord && active.source == ConversationSource.ALWAYS_ON)
-        diagnosticEvent("voice-delivery", "route=${route.name} nonempty=${answer.isNotBlank()} nativeWakeCurrent=${wake != null && wake == voiceTransport.wakeId && voiceTransport.nativeActive}")
+        diagnosticEvent("voice-delivery", "route=${route.name} nonempty=${answer.isNotBlank()} nativeWakeCurrent=$nativeCurrent")
         if (route == VoiceOutputPolicy.Route.NONE) return
         if (!passiveHint && !input.optBoolean("nativeChat")) conversations.rememberReply(question, answer)
         when (route) {
@@ -4152,13 +4158,27 @@ internal class BridgeService : Service() {
                 diagnosticEvent("voice-delivery", "route=NATIVE accepted=$accepted peerDisplayUnknown=true")
             }
             VoiceOutputPolicy.Route.REALTIME -> {
+                // Never let an optional result compete with an accepted route or
+                // assume the reducer must issue a new HUD permit. The derived
+                // result above has its own lifetime.
+                if (nativeRouteWaiting || nativeStartProbe != null || phoneNavigationHandoff != null ||
+                    realtimeNavigationHandoff != null || state.intent == DisplayIntent.NativeNavigation ||
+                    state.nativeNavigationClosePending || prompterReserved || translator.active ||
+                    voiceTransport.nativeActive) return
                 val ref = AnswerRef(AnswerSource.MOBILE_AGENT, input.getLong("realtimeRequest"))
+                val revision = state.revision
                 dispatch(GlassesEvent.AnswerRequested(ref))
-                val permit = checkNotNull(state.answerPermit)
+                val permit = state.answerPermit?.takeIf { it.ref == ref && it.revision == revision && state.revision == revision }
+                    ?: return
                 autoClearFor = ref; cancelScheduledAnswerClear()
                 dispatch(GlassesEvent.AnswerCompleted(AnswerContent(ref, question, answer), permit))
             }
-            VoiceOutputPolicy.Route.NOTIFICATION -> sendCompanionNotification("어시스턴트", answer)
+            VoiceOutputPolicy.Route.NOTIFICATION -> {
+                // Link readiness may change between admission and submission.
+                // A failed optional notification must not abort task delivery.
+                runCatching { sendCompanionNotification("어시스턴트", answer) }
+                    .onFailure { diagnosticEvent("voice-delivery", "notification submission failed") }
+            }
             VoiceOutputPolicy.Route.NONE -> Unit
         }
     }
@@ -5447,15 +5467,35 @@ internal class BridgeService : Service() {
             }
         }.also { main.postDelayed(it, seconds * 1000L) }
     }
+    // Explicit replay selects the actual retained turn, never a later answer
+    // or an equal-looking turn recreated after consent was cleared.
+    fun sharedAnswer(turn: ChatContinuity.Turn): ChatContinuity.Turn {
+        check(!destroyed && chatContinuity.state.enabled &&
+            chatContinuity.state.turns.any { it === turn }) { "공유 대화가 변경되었습니다. 답변을 다시 선택하세요." }
+        return turn
+    }
+    fun revealSharedAnswer(turn: ChatContinuity.Turn) {
+        val selected = sharedAnswer(turn)
+        revealSelectedAnswer(AnswerSource.MOBILE_AGENT, selected.question, selected.answer)
+    }
+    fun speakSharedAnswer(turn: ChatContinuity.Turn) = speakKorean(sharedAnswer(turn).answer)
     fun revealAnswer(source: AnswerSource) {
-        check(hudAnswerAvailable()) { "다른 화면·음성·기록 기능을 먼저 종료하세요" }
-        check(state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
         val (question, answer) = when (source) {
             AnswerSource.MOBILE_AGENT -> agent.question to agent.answer
             AnswerSource.COMPUTER_CODEX -> codex.question to codex.answer
         }
+        revealSelectedAnswer(source, question, answer)
+    }
+    private fun revealSelectedAnswer(source: AnswerSource, question: String, answer: String) {
+        check(hudAnswerAvailable()) { "다른 화면·음성·기록 기능을 먼저 종료하세요" }
+        check(state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
+        check(state.intent != DisplayIntent.NativeNavigation && !state.nativeNavigationClosePending) {
+            "순정 내비를 먼저 종료하세요"
+        }
         require(answer.isNotBlank()) { "표시할 답변이 아직 없습니다" }
-        dispatch(GlassesEvent.RevealAnswer(AnswerContent(AnswerRef(source, ++nextAnswer), question, answer)))
+        val ref = AnswerRef(source, ++nextAnswer)
+        dispatch(GlassesEvent.RevealAnswer(AnswerContent(ref, question, answer)))
+        check((state.intent as? DisplayIntent.Answer)?.ref == ref) { "안경 표시 요청이 수락되지 않았습니다" }
     }
     private fun navigationSnapshot() = NavigationState(navigation.enabled, navigation.selectedKey, navigation.frame)
     private fun recordAPI(method: String, rawPath: String, body: JSONObject): JSONObject? {
