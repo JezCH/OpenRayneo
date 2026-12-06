@@ -6,7 +6,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
@@ -427,28 +429,65 @@ private fun DashboardLayoutEditor(model: AppModel) {
     val state = model.state.content
     val config = state.dashboard
     if (config == null) { Note("안경 콘텐츠를 읽은 뒤 홈 스타일과 위젯 순서를 설정할 수 있습니다."); return }
-    var mode by remember(config.toString()) { mutableIntStateOf(config.optInt("simple_mode")) }
-    var widgets by remember(config.toString()) { mutableStateOf(config.optJSONArray("widgets").ints()) }
+    val reportedMode = config.optInt("simple_mode")
+    val reportedWidgets = config.optJSONArray("widgets").ints()
+    var mode by remember(config.toString()) { mutableIntStateOf(reportedMode) }
+    var widgets by remember(config.toString()) { mutableStateOf(reportedWidgets) }
     val names = mapOf(1 to "날씨", 2 to "할 일", 3 to "일정", 4 to "주식", 5 to "메일", 6 to "세계 시계")
+    val styles = listOf("표준", "간결", "대각 분할")
     val enabled = !state.busy && model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
-    SectionLabel("홈 스타일")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("표준", "간결", "대각 분할").forEachIndexed { index, title -> FilterChip(mode == index, { mode = index }, label = { Text(title) }) }
+    val changed = mode != reportedMode || widgets != reportedWidgets
+    fun widgetName(id: Int) = names[id] ?: "기기 위젯$id"
+    OpticalHeroPanel {
+        Text("홈 레이아웃 편집", style = MaterialTheme.typography.titleMedium)
+        OpticalStateLine(if (changed) "편집값 · 안경에 적용 전" else "최근 읽은 설정과 동일 · 실제 표시 미확인",
+            if (changed) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
+        Note("최근 읽은 스타일: " + (styles.getOrNull(reportedMode) ?: "기기 값 $reportedMode"))
+        if (changed) {
+            Note("최근 읽은 순서: " + reportedWidgets.joinToString(" → ") { widgetName(it) }.ifBlank { "없음" })
+            ToolOutlinedButton(onClick = { mode = reportedMode; widgets = reportedWidgets },
+                modifier = Modifier.fillMaxWidth()) { Text("최근 읽은 설정으로 되돌리기") }
+        }
     }
-    SectionLabel("위젯 순서")
-    widgets.forEachIndexed { index, id ->
-        OpticalPanel {
-            Text("${index + 1}. " + (names[id] ?: "기기 위젯$id"), style = MaterialTheme.typography.titleSmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { widgets = widgets.toMutableList().apply { add(index - 1, removeAt(index)) } }, enabled = index > 0) { Text("위로") }
-            TextButton(onClick = { widgets = widgets.toMutableList().apply { add(index + 1, removeAt(index)) } }, enabled = index < widgets.lastIndex) { Text("아래로") }
-            TextButton(onClick = { widgets = widgets.filter { it != id } }, enabled = widgets.size > 1) { Text("제거") }
+    SectionLabel("홈 스타일")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        styles.forEachIndexed { index, title -> FilterChip(mode == index, { mode = index }, label = { Text(title) },
+            modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) }
+    }
+    SectionLabel("위젯 순서 · ${widgets.size}개")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        widgets.forEachIndexed { index, id ->
+            val name = widgetName(id)
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text((index + 1).toString().padStart(2, '0'),
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { widgets = widgets.toMutableList().apply { add(index - 1, removeAt(index)) } },
+                        enabled = index > 0, shape = OpticalControlShape,
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "$name ${index + 1}번 위로" }) { Text("위로") }
+                    TextButton(onClick = { widgets = widgets.toMutableList().apply { add(index + 1, removeAt(index)) } },
+                        enabled = index < widgets.lastIndex, shape = OpticalControlShape,
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "$name ${index + 1}번 아래로" }) { Text("아래로") }
+                    TextButton(onClick = { widgets = widgets.filter { it != id } }, enabled = widgets.size > 1,
+                        shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp)
+                            .semantics { contentDescription = "$name ${index + 1}번 제거" }) { Text("제거") }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(1,2,3,6).filter { it !in widgets }.forEach { id ->
-            TextButton(onClick = { widgets = widgets + id }, enabled = widgets.size < 5) { Text("추가: ${names[id]}") }
+    val availableWidgets = listOf(1,2,3,6).filter { it !in widgets }
+    if (availableWidgets.isNotEmpty()) {
+        SectionLabel("위젯 추가")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            availableWidgets.forEach { id ->
+                TextButton(onClick = { widgets = widgets + id }, enabled = widgets.size < 5,
+                    shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp)) { Text("추가: ${names[id]}") }
+            }
         }
     }
     UiDetails("위젯 데이터 상세", "날씨는 휴대폰 현재 위치로 채웁니다. 세계 시계는 휴대폰의 현재 시간대를 사용합니다. 기존 주식·메일 위젯은 유지되며 데이터 소스는 원래 설정을 따릅니다.")
@@ -458,5 +497,5 @@ private fun DashboardLayoutEditor(model: AppModel) {
         content.runWithResult({ content.layout(mode, widgets) }) { result ->
             if (addedWeather && result.getOrNull()?.optBoolean("readBack") == true) content.syncWeather(home = false)
         }
-    } }, enabled = enabled) { Text("홈 레이아웃 적용") }
+    } }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("홈 레이아웃 적용") }
 }
