@@ -193,10 +193,23 @@ internal class BridgeService : Service() {
         val writeCompleted: Boolean, val epoch: Long) {
         var peerEnded = false
         private var wakeSeen = false
+        // Refused competing preset requests are not accepted navigation pages,
+        // but their exact terminal evidence must precede automatic re-selection.
+        private val competingPresets = linkedSetOf<String>()
+        private var presetSeen = false
+        private var presetOverflow = false
         fun voiceWake() { wakeSeen = true }
+        fun competingPreset(sid: String) {
+            presetSeen = true
+            if (competingPresets.size < 128) competingPresets.add(sid)
+            else if (sid !in competingPresets) presetOverflow = true
+        }
+        fun presetEnded(sid: String): Boolean = competingPresets.remove(sid)
+        fun waitingForPresetEnd() = competingPresets.isNotEmpty() || presetOverflow
         fun permitsExplicitSelection(peerVoiceOpen: Boolean) =
-            !peerVoiceOpen && (peerEnded || (writeCompleted && !wakeSeen))
-        fun canReleaseConfirmedClose(peerVoiceOpen: Boolean) = peerEnded && !peerVoiceOpen
+            !peerVoiceOpen && !waitingForPresetEnd() && (peerEnded || (writeCompleted && !wakeSeen && !presetSeen))
+        fun canReleaseConfirmedClose(peerVoiceOpen: Boolean) =
+            peerEnded && !peerVoiceOpen && !waitingForPresetEnd()
     }
     private var nativeCloseTicket: NativeCloseTicket? = null
     // This is an in-memory continuation of an explicitly accepted live route,
@@ -1430,7 +1443,30 @@ internal class BridgeService : Service() {
             return
         }
         if (receiveNativeStartTest(message)) return
-        if (message.type == 1) nativeCloseTicket = null // a new peer-owned navigation request supersedes the old claim
+        // Do not erase the retired SID on raw START receipt. Duplicates and
+        // unsupported/malformed requests have not acquired a new local page.
+        if (closeTicket != null && closeTicket.epoch == linkEpoch && state.nativeNavigationClosePending) {
+            val endedSid = NativeNavigationPresets.initialEndSid(message)
+            if (endedSid != null && closeTicket.presetEnded(endedSid)) {
+                diagnosticEvent("navigation-action", "competing preset END correlated")
+                releaseConfirmedNativeClose()
+                notifyUI()
+                return
+            }
+            val startSid = NativeNavigationPresets.initialRequestSid(message)
+            if (startSid != null) {
+                if (closeTicket.session.matchesSid(startSid) || startSid in handledPresetSids) return
+                // A new valid peer request is not a successful START. Avoid
+                // starting a provider lookup behind an unresolved close; keep
+                // both the old END correlation and the competing request's SID.
+                closeTicket.competingPreset(startSid)
+                if (handledPresetSids.size < 128) handledPresetSids.add(startSid)
+                rejectNativePresetStart(startSid, "이전 순정 내비 종료 확인 필요")
+                diagnosticEvent("navigation-action", "competing preset refused while close pending")
+                notifyUI()
+                return
+            }
+        }
         val preset = pendingNativePreset
         if (preset != null) {
             if (message.type in setOf(0x11,0x40)) diagnosticEvent("navigation-preset-reply", NativeNavigationPresets.resultEvidence(message,preset))
@@ -2190,8 +2226,7 @@ internal class BridgeService : Service() {
             while (events.isNotEmpty()) {
                 val currentEvent = events.removeFirst()
                 if (currentEvent is GlassesEvent.ExternalPage || currentEvent == GlassesEvent.BeginConnection ||
-                    currentEvent == GlassesEvent.Disconnect || currentEvent is GlassesEvent.StartNativeHint ||
-                    currentEvent is GlassesEvent.StartNativeSubtitle ||
+                    currentEvent == GlassesEvent.Disconnect ||
                     (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL))
                     nativeCloseTicket = null
                 if (phoneNavigationHandoff != null && (currentEvent == GlassesEvent.StopNavigation ||
@@ -5117,7 +5152,9 @@ internal class BridgeService : Service() {
             state.session == null && !conversations.state.running && !conversations.state.stopping &&
             audioOwner == null && voiceTransport.source == null && !agent.running && pendingNativeHint == null) {
             if (!closeTicket.permitsExplicitSelection(voiceTransport.peerVoiceOpen))
-                return "이전 순정 내비 또는 AI 종료 회신 대기 · 안경에서 해당 화면을 종료한 후 다시 요청하세요."
+                return if (closeTicket.waitingForPresetEnd())
+                    "안경의 새 내비 요청 종료 회신 대기 · 안경에서 길 안내 화면을 종료한 후 다시 요청하세요."
+                else "이전 순정 내비 또는 AI 종료 회신 대기 · 안경에서 해당 화면을 종료한 후 다시 요청하세요."
             // Explicit user selection is not an END acknowledgement. A fresh START still
             // requires all existing admission gates and matching START_REPLY + GLASS_READY.
             diagnosticEvent("navigation-action", "explicit retry after native close; peerEnded=${closeTicket.peerEnded} written=${closeTicket.writeCompleted}")

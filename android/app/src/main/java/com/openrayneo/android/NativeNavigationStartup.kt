@@ -153,6 +153,7 @@ internal object NativeNavigationStartup {
 
         /** A device-originated END_REQUEST, including after the local close
          * packet was created. No transport ACK or physical-screen inference. */
+        fun matchesSid(value: String): Boolean = sid == value
         fun peerEndReason(message: ProtocolCodec.Message): Int? =
             (body(message, 3)?.opt("reason_code") as? Int)?.takeIf { it in 1..7 }
         private var scene: NativeRouteScene.Encoded? = null

@@ -93,7 +93,7 @@ internal object NativeNavigationPresets {
         override fun toString() = "InitialRequest(redacted)"
     }
     fun initialPreset(message: ProtocolCodec.Message, config: Config): String? = initialRequest(message, config)?.alias
-    fun initialRequest(message: ProtocolCodec.Message, config: Config): InitialRequest? {
+    private fun initialBody(message: ProtocolCodec.Message): JSONObject? {
         if (message.type != 1 || message.mode != 2L || message.sequence != 0L) return null
         val json = body(message) ?: return null
         val sid = json.opt("sid") as? String ?: return null
@@ -102,6 +102,26 @@ internal object NativeNavigationPresets {
         // Stock initial preset request uses AUTO profiles; other requests are not this handoff.
         if (listOf("engine_profile", "map_profile", "route_scene_profile").any { json.opt(it) != "AUTO" } ||
             json.has("search_id") || json.has("poi_id")) return null
+        if (json.opt("preset") !in setOf("HOME", "COMPANY")) return null
+        val presetId = json.opt("preset_id") as? String ?: return null
+        if (presetId.isBlank() || presetId.length > 128) return null
+        return json
+    }
+    /** Structurally valid preset START is a request, not a successful page claim. */
+    fun initialRequestSid(message: ProtocolCodec.Message): String? =
+        initialBody(message)?.opt("sid") as? String
+
+    /** A refused initial preset never negotiated default mode; keep its original
+     * mode-2, zero-sequence END contract. */
+    fun initialEndSid(message: ProtocolCodec.Message): String? {
+        if (message.type != 3 || message.mode != 2L || message.sequence != 0L) return null
+        val json = body(message) ?: return null
+        if ((json.opt("reason_code") as? Int) !in 1..7) return null
+        return json.opt("sid") as? String
+    }
+    fun initialRequest(message: ProtocolCodec.Message, config: Config): InitialRequest? {
+        val json = initialBody(message) ?: return null
+        val sid = json.opt("sid") as? String ?: return null
         val alias = when (json.opt("preset")) {
             "HOME" -> "집".takeIf { config.home != null && json.opt("preset_id") == config.home.id }
             "COMPANY" -> "회사".takeIf { config.company != null && json.opt("preset_id") == config.company.id }
