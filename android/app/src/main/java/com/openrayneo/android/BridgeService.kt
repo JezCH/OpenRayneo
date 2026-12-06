@@ -2229,7 +2229,7 @@ internal class BridgeService : Service() {
                         active.source == ConversationSource.ALWAYS_ON && voiceTransport.source == ConversationSource.ALWAYS_ON)
                     resumeAlwaysOn = null
                     cancelPrompterLaunch()
-                    agentServer.cancelOutstanding("안경 연결 변경")
+                    agentServer.cancelDeviceBound("안경 연결 변경")
                     resetAmbientWake(); cancelNativeChat(clearHistory = true); nativeWakeStatus = "연결 끊김 · 깨우기 대기 종료"
                     cancelVoiceAlwaysOnStart()
                     conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop()
@@ -2387,7 +2387,7 @@ internal class BridgeService : Service() {
         resetAgentProbe()
         resetFocus(); localClock.clear()
         supervisor.forgetRecovery()
-        agentServer.cancelOutstanding("안경 연결 해제")
+        agentServer.cancelDeviceBound("안경 연결 해제")
         cancelPrompterLaunch()
         stopConversation()
         dispatch(GlassesEvent.Disconnect)

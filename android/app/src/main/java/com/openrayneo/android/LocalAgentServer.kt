@@ -97,7 +97,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     else -> ""
                 }
                 Receipt(task.id, task.name, status, detail, task.createdAt,
-                    when { cancel -> AiWorkQueuePolicy.Kind.ACTIVE; attention -> AiWorkQueuePolicy.Kind.ATTENTION; else -> AiWorkQueuePolicy.Kind.HISTORY }, cancel)
+                    when { cancel -> AiWorkQueuePolicy.Kind.ACTIVE; attention -> AiWorkQueuePolicy.Kind.ATTENTION; else -> AiWorkQueuePolicy.Kind.HISTORY }, cancel,
+                    origin = AgentTaskScope.label(task.name))
             }
         // The existing book is bounded. Do not discard an older unknown outcome
         // merely because more recent completed calls were made.
@@ -111,7 +112,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 val kind = AiReceiptKind.toolRow(row.screen, row.name, row.needsAttention)
                 Receipt(row.id, row.name, if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인" else statusOf(row.screen),
                     if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
-                    else row.detail, row.createdAt, kind, expiresAt = row.expiresAt)
+                    else row.detail, row.createdAt, kind, origin = AgentTaskScope.label(row.name), expiresAt = row.expiresAt)
             }
         // Read the separate relay book too, without exposing its fingerprint,
         // question, result, or an unverified per-task remote cancel action.
@@ -178,8 +179,17 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private fun expiredReviewMessage(id: String): String =
         if (taskReceipts.row(id) != null) "재시작으로 승인이 만료되었습니다 · 다시 요청하세요"
         else "요청이 없거나 만료되었습니다"
-    fun cancelOutstanding(reason: String) {
-        tasks.values.toList().forEach { end(it, reason) }
+    /**
+     * The glasses link changed or was released. One EDITH keeps running on the phone, so only the
+     * work whose tool reaches the glasses is ended here ([AgentTaskScope]); phone-only work keeps
+     * its own permission gate and reports its own result. A task that already executed is still
+     * ended as an unknown outcome and never re-run, exactly as before.
+     */
+    fun cancelDeviceBound(reason: String) = endMatching(reason, AgentTaskScope.Cause.LINK_LOSS)
+    /** Explicit legacy phone stop or Agent endpoint closure: every live task ends, phone-only included. */
+    fun cancelOutstanding(reason: String) = endMatching(reason, AgentTaskScope.Cause.ENDPOINT_CLOSED)
+    private fun endMatching(reason: String, cause: AgentTaskScope.Cause) {
+        tasks.values.toList().filter { AgentTaskScope.cancels(cause, it.name) }.forEach { end(it, reason) }
     }
     private fun expire(task: Task) {
         if (task.state != "running") return
