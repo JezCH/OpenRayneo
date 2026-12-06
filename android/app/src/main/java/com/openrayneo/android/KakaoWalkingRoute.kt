@@ -336,6 +336,30 @@ internal object KakaoWalkingRoute {
 
 /** Explicit native wake only. Never interpret a standalone number as consent. */
 internal object KakaoCandidateVoicePolicy {
+    // Only call with the actual candidates of the immediately preceding
+    // presented native prompt; this parser cannot authorize a fresh search.
+    fun parsePresented(raw: String, candidates: List<KakaoWalkingRoute.Candidate>): Int? {
+        if (candidates.isEmpty() || raw.any { it in "?？\"“”‘’" || it.isISOControl() }) return null
+        fun compact(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFC)
+            .filterNot(Char::isWhitespace)
+        val text = compact(raw).trimEnd('.', '!', '。', '！')
+        if (text.isBlank() || text in setOf("네", "예", "응", "그래", "거기", "거기로", "맞아")) return null
+        Regex("^([0-9]{1,2})번(?:으로)?$").matchEntire(text)?.groupValues?.get(1)?.toIntOrNull()?.let {
+            return it.takeIf { n -> n in 1..candidates.size } ?: -1
+        }
+        val ordinal = Regex("^(첫|두|세|네|다섯)번째(?:로)?$").matchEntire(text)?.groupValues?.get(1)
+        if (ordinal != null) return (listOf("첫","두","세","네","다섯").indexOf(ordinal) + 1)
+            .takeIf { it in 1..candidates.size } ?: -1
+        // Exact provider name/address only. No fuzzy guessing or automatic
+        // first result when two actual places share the same name.
+        val matches = candidates.mapIndexedNotNull { index, candidate ->
+            val labels = listOf(candidate.name, candidate.address).map(::compact).filter { it.isNotBlank() }
+            if (labels.any { text == it || text == it + "으로" || text == it + "로" ||
+                    text == it + "으로가자" || text == it + "로가자" }) index + 1 else null
+        }
+        return when (matches.size) { 0 -> null; 1 -> matches.single(); else -> 0 }
+    }
+
     fun parse(raw: String): Int? {
         val text = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
             .filterNot(Char::isWhitespace).trimEnd('.', '!', '?', '。', '！', '？')
