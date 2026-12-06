@@ -23,7 +23,6 @@ import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -35,6 +34,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -46,7 +48,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -255,12 +256,40 @@ internal fun OpticalRadioRow(
 /** Static original brand artwork, not an indication of AI inference or device readiness. */
 @Composable
 internal fun OpticalSignature(modifier: Modifier = Modifier) {
-    val dark = MaterialTheme.colorScheme.background.luminance() < .5f
-    Image(
-        painter = painterResource(if (dark) R.drawable.refraction_dark else R.drawable.refraction_light),
-        contentDescription = null,
-        modifier = modifier,
-    )
+    val ink = MaterialTheme.colorScheme.primary
+    val highlight = MaterialTheme.colorScheme.onSurface
+    Canvas(modifier) {
+        drawEdithPrism(ink, highlight = highlight)
+    }
+}
+
+/** Original EDITH prism: three separated, solid optical blades around a
+ * negative-space core. Same geometry at every size; the expressive variant
+ * has a stationary material gradient, not a sensor or activity indicator.
+ */
+private fun DrawScope.drawEdithPrism(ink: Color, fraction: Float = 1f, highlight: Color? = null) {
+    val u = size.minDimension * fraction / 100f
+    if (u <= 0f) return
+    val c = center
+    fun p(x: Float, y: Float) = Offset(c.x + (x-50f)*u, c.y + (y-50f)*u)
+    val blade = Path().apply {
+        val a = p(50f,8f); moveTo(a.x,a.y)
+        val b = p(83f,27f); lineTo(b.x,b.y)
+        val d = p(83f,42f); lineTo(d.x,d.y)
+        val e = p(70f,34f); lineTo(e.x,e.y)
+        val f = p(50f,22f); lineTo(f.x,f.y)
+        val g = p(36f,30f); lineTo(g.x,g.y)
+        val h = p(23f,23f); lineTo(h.x,h.y)
+        close()
+    }
+    val material = highlight?.let {
+        Brush.linearGradient(listOf(it, ink, ink.copy(alpha = .82f)), start = p(36f,9f), end = p(83f,42f))
+    }
+    for (angle in listOf(0f, 120f, 240f)) {
+        rotate(angle, pivot = c) {
+            if (material == null) drawPath(blade, ink) else drawPath(blade, brush = material)
+        }
+    }
 }
 
 @Composable
@@ -769,22 +798,9 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
                 }
             }
             OpticalAiPhase.READY, OpticalAiPhase.REQUEST -> {
-                // Original brand facets stay recognizable; their finite
-                // inward alignment is the only animated geometry.
-                val a = alignment
-                val scale = u * (.59f - .09f*a)
-                val start = Offset(center.x - 50*scale, center.y - 50*scale)
-                val shift = (1f-a) * 2f
-                fun facet(points: List<Pair<Int,Int>>, dy: Float) {
-                    val path = Path().apply {
-                        moveTo(start.x+points.first().first*scale, start.y+(points.first().second+dy)*scale)
-                        points.drop(1).forEach { (x,y) -> lineTo(start.x+x*scale,start.y+(y+dy)*scale) }
-                        close()
-                    }
-                    drawPath(path,color)
-                }
-                facet(listOf(8 to 34,49 to 6,91 to 29,71 to 44,49 to 31,28 to 46,28 to 63,8 to 51),-shift)
-                facet(listOf(92 to 66,51 to 94,9 to 71,29 to 56,51 to 69,72 to 54,72 to 37,92 to 49),shift)
+                // Same original EDITH prism as the expressive workspace mark.
+                // Only an observed request changes its finite optical scale.
+                drawEdithPrism(color, fraction = .72f - .12f*alignment)
                 if (phase == OpticalAiPhase.REQUEST) {
                     rail(color, 46f to 9f, 54f to 9f)
                     rail(color, 46f to 91f, 54f to 91f)
