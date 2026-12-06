@@ -2,9 +2,6 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import kotlinx.coroutines.launch
@@ -13,7 +10,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -120,8 +116,7 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                     Text(if (showKeyword) "경량 감지 설정 접기" else "경량 감지 모델 · 실험")
                 }
                 if (showKeyword || keyword) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(keyword, { keyword = it })
+                OpticalCheckRow(checked = keyword, onCheckedChange = { keyword = it }) {
                     Text("경량 호출 모델로 먼저 감지 (시험)")
                 }
                 if (keyword) {
@@ -132,12 +127,8 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                     kws.message?.let { Note(it) }
                 }
                 }
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
-                    value = allowAI, role = Role.Checkbox, onValueChange = { allowAI = it }),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(allowAI, onCheckedChange = null)
-                    Spacer(Modifier.width(12.dp))
-                    Text("인식된 질문을 연결된 AI로 보내기 허용 (작업 도구 없음)", Modifier.weight(1f))
+                OpticalCheckRow(checked = allowAI, onCheckedChange = { allowAI = it }) {
+                    Text("인식된 질문을 연결된 AI로 보내기 허용 (작업 도구 없음)")
                 }
                 Note("기본은 로컬 명령만 실행합니다. AI를 허용하면 호출 후 인식한 한 문장이 설정된 AI로 전송될 수 있으며 이용량이나 비용이 발생할 수 있습니다. 화자 인증은 하지 않습니다.")
                 if (!linked) Note("먼저 안경을 연결하세요.")
@@ -155,17 +146,13 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                 Text(if (showContinuous) "기록 호출 설정 접기" else "기록 호출 준비")
             }
             if (showContinuous || capturing || s.alwaysOnResumePending) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
-                value = continuous, enabled = model.recommendedEditable, role = Role.Checkbox,
-                onValueChange = { enabled -> if (enabled) confirmAmbient = true else model.saveConfig(mapOf("ambientWakeEnabled" to "false")) }),
-                verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(continuous, onCheckedChange = null, enabled = model.recommendedEditable)
-                Spacer(Modifier.width(12.dp))
-                Text("기록 중 호출어 감지 및 AI 질문 허용", Modifier.weight(1f))
+            OpticalCheckRow(checked = continuous, enabled = model.recommendedEditable,
+                onCheckedChange = { enabled -> if (enabled) confirmAmbient = true else model.saveConfig(mapOf("ambientWakeEnabled" to "false")) }) {
+                Text("기록 중 호출어 감지 및 AI 질문 허용")
             }
             if (continuous) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(model.config.optBoolean("ambientWakeContext"), { enabled -> model.saveConfig(mapOf("ambientWakeContext" to enabled.toString())) })
+                OpticalCheckRow(checked = model.config.optBoolean("ambientWakeContext"),
+                    onCheckedChange = { enabled -> model.saveConfig(mapOf("ambientWakeContext" to enabled.toString())) }) {
                     Text("명시 호출 질문의 짧은 대화 맥락 사용")
                 }
                 Note("같은 기록·식별된 화자(또는 실시간 본인 채널)의 최근 질문/답변 최대 3개를 2분 동안 다음 명시 호출에 함께 보냅니다. 화자 미확인 시 맥락을 보내지 않습니다. 작업 도구 없음. 호출을 다시 말해야 합니다.")
@@ -192,15 +179,19 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
                 label = { Text("나만의 호출어") }, singleLine = true, isError = parsed.isFailure,
                 supportingText = { Text(parsed.exceptionOrNull()?.message ?: "한글 2~12자, 최대 3개 · 쉼표로 구분") })
             Text("호출 대기 시간")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KoreanWakeOptions.listenChoices.forEach { n ->
-                    FilterChip(selected = listen == n, onClick = { listen = n }, label = { Text(n.toString() + "초") }, enabled = editable)
+                    FilterChip(selected = listen == n, onClick = { listen = n }, label = { Text(n.toString() + "초") },
+                        enabled = editable, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp))
                 }
             }
             Text("호출 후 질문 대기 시간")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KoreanWakeOptions.followupChoices.forEach { n ->
-                    FilterChip(selected = followup == n, onClick = { followup = n }, label = { Text(n.toString() + "초") }, enabled = editable)
+                    FilterChip(selected = followup == n, onClick = { followup = n }, label = { Text(n.toString() + "초") },
+                        enabled = editable, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp))
                 }
             }
             if (savedOptions.isFailure) Note("기존 호출 설정을 읽을 수 없습니다. 올바른 설정을 다시 저장하세요.")
@@ -281,50 +272,49 @@ internal fun KoreanWakeScreen(model: AppModel, voiceSettings: () -> Unit, device
           }
       }
     }
-    if (confirmStandalone) AlertDialog(
+    if (confirmStandalone) OpticalDecisionDialog(
         onDismissRequest = { confirmStandalone = false },
         title = { Text(if (standaloneBle) "BLE 음성 깨우기 경로 시험" else "안경 자체 AI와 깨우기 활성화") },
         text = { Text("현재 연결된 안경에서 AI·음성 깨우기 스위치를 읽고 꺼진 항목을 활성화합니다. BLE 시험은 이미 켜진 깨우기도 ON을 다시 전송합니다. 마이크 개인정보 설정, 계정, 페어링 및 펌웨어는 변경하지 않습니다. 실제 호출 및 AI 응답은 별도 검증이 필요합니다.") },
-        confirmButton = { TextButton(onClick = {
+        confirmButton = { OpticalDialogConfirm(onClick = {
             confirmStandalone = false
             model.attempt { model.service().deviceSettings.prepareNativeAssistant(overBle = standaloneBle) }
         }, enabled = linked && (standaloneBle || s.deviceSettings.loaded) && !s.deviceSettings.busy && model.recommendedEditable) { Text("설정 적용") } },
-        dismissButton = { TextButton(onClick = { confirmStandalone = false }) { Text("취소") } })
-    if (confirmNative || confirmAmbient) AlertDialog(
+        dismissButton = { OpticalDialogDismiss(onClick = { confirmStandalone = false }) { Text("취소") } })
+    if (confirmNative || confirmAmbient) OpticalDecisionDialog(
         onDismissRequest = { confirmNative = false; confirmAmbient = false },
         title = { Text(if (confirmNative) "기본 AI 호출 허용" else "기록 중 AI 호출 허용") },
         text = { Text("호출 뒤 인식된 질문이 연결된 AI에 전송될 수 있으며 이용량이나 비용이 발생할 수 있습니다. 녹음 시작과 업무 승인은 별도입니다.") },
-        confirmButton = { TextButton(enabled = model.recommendedEditable, onClick = {
+        confirmButton = { OpticalDialogConfirm(enabled = model.recommendedEditable, onClick = {
             val key = if (confirmNative) "nativeAutoAnswer" else "ambientWakeEnabled"
             confirmNative = false; confirmAmbient = false
             model.saveConfig(mapOf(key to "true"))
         }) { Text("동의하고 켜기") } },
-        dismissButton = { TextButton(onClick = { confirmNative = false; confirmAmbient = false }) { Text("취소") } })
-    startContinuous?.let { source -> AlertDialog(onDismissRequest = { startContinuous = null }, title = { Text(if (source == ConversationSource.REALTIME) "빠른 실시간 호출을 시작할까요?" else "종일 기록 및 호출을 시작할까요?") },
+        dismissButton = { OpticalDialogDismiss(onClick = { confirmNative = false; confirmAmbient = false }) { Text("취소") } })
+    startContinuous?.let { source -> OpticalDecisionDialog(onDismissRequest = { startContinuous = null }, title = { Text(if (source == ConversationSource.REALTIME) "빠른 실시간 호출을 시작할까요?" else "종일 기록 및 호출을 시작할까요?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("안경 마이크의 음성이 인식·기록되며 보존 설정에 따라 원본이 저장될 수 있습니다. 설정된 AI 서비스에 전사가 전달될 수 있습니다. 참여자 동의와 장소 보안 규칙을 확인하세요." + if (source == ConversationSource.REALTIME) " 빠른 스트리밍 설정(도구 없는 힌트)을 켜고 실시간 화면을 사용합니다." else "")
                 if (source == ConversationSource.ALWAYS_ON) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(resumeAfterLink, { resumeAfterLink = it })
+                    OpticalCheckRow(checked = resumeAfterLink, onCheckedChange = { resumeAfterLink = it }) {
                         Text("이번 기록만 같은 안경 재연결 시 자동 재개")
                     }
                     Note("이탈 시간이 길어도 재개합니다. 직접 중지·연결 해제·서비스 종료 시 동의가 취소됩니다. 재부팅 후 자동 기록하지 않습니다.")
                 }
             }
         },
-        confirmButton = { TextButton(onClick = {
+        confirmButton = { OpticalDialogConfirm(onClick = {
             startContinuous = null
             if (source == ConversationSource.REALTIME && !fast) model.saveConfig(mapOf("fastRealtimeHints" to "true"))
             if (source != ConversationSource.REALTIME || model.config.optBoolean("fastRealtimeHints")) model.attempt { model.service().startConversation(ConversationMode.DAILY, source, resumeOnReconnect = source == ConversationSource.ALWAYS_ON && resumeAfterLink) }
         }, enabled = continuous && linked && speechReady && !busy && !dirty) { Text("동의하고 시작") } },
-        dismissButton = { TextButton(onClick = { startContinuous = null }) { Text("취소") } }) }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("한국어 호출 대기를 시작할까요?") },
+        dismissButton = { OpticalDialogDismiss(onClick = { startContinuous = null }) { Text("취소") } }) }
+    if (confirm) OpticalDecisionDialog(onDismissRequest = { confirm = false }, title = { Text("한국어 호출 대기를 시작할까요?") },
         text = { Text("주변 음성이 일시적으로 로컬에서 인식됩니다. 기록을 저장하지 않습니다. 참여자 동의와 장소 보안 규칙을 확인하세요." + if (allowAI) " 호출 후 질문 1개를 설정된 AI로 보냅니다." else " AI 요청은 하지 않습니다.") },
-        confirmButton = { TextButton(enabled = linked && localReady && !busy && !dirty && (!keyword || keywordReady), onClick = {
+        confirmButton = { OpticalDialogConfirm(enabled = linked && localReady && !busy && !dirty && (!keyword || keywordReady), onClick = {
             confirm = false; model.attempt { model.service().startKoreanWake(allowAI, keyword) }
         }) { Text("동의하고 시작") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("취소") } })
+        dismissButton = { OpticalDialogDismiss(onClick = { confirm = false }) { Text("취소") } })
 }
 
 @Composable
@@ -348,13 +338,19 @@ internal fun KoreanGlyphScreen(model: AppModel) {
             if (!linked) Note("안경 연결이 완료되면 시험 문장을 보낼 수 있습니다.")
             else if (busy) Note("다른 안경 표시 또는 기록 작업을 종료한 뒤 시험하세요.")
             Note("실제 안경에서 글자가 빠지거나 네모로 표시되는지 비교합니다. 전송 성공은 글리프 표시 성공을 뜻하지 않습니다. 펌웨어에는 쓰지 않습니다.")
-            Row(verticalAlignment = Alignment.CenterVertically) { Switch(range, { range = it; page = 0 }); Text("한글 완성형 11,172자 페이지 검사") }
-            Text(if (range) "U+%04X ~ U+%04X".format(start, minOf(start + count - 1, 0xD7A3)) else "대표 문장 ${page + 1}/${samples.size}")
-            Text(sample, style = MaterialTheme.typography.titleLarge)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = { page-- }, enabled = page > 0) { Text("이전") }
-                TextButton(onClick = { page++ }, enabled = page < if (range) maxPage else samples.lastIndex) { Text("다음") }
+            OpticalSwitchRow(checked = range, onCheckedChange = { range = it; page = 0 }) {
+                Text("한글 완성형 11,172자 페이지 검사")
             }
+            OpticalHeroPanel {
+                Text(if (range) "U+%04X ~ U+%04X".format(start, minOf(start + count - 1, 0xD7A3)) else "대표 문장 ${page + 1}/${samples.size}",
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+                Text(sample, style = MaterialTheme.typography.titleLarge)
+            }
+            OpticalQuickPair(first = { modifier ->
+                ToolOutlinedButton(onClick = { page-- }, enabled = page > 0, modifier = modifier) { Text("이전") }
+            }, second = { modifier ->
+                ToolOutlinedButton(onClick = { page++ }, enabled = page < if (range) maxPage else samples.lastIndex, modifier = modifier) { Text("다음") }
+            })
             ToolButton(onClick = { model.attempt { model.service().sendKoreanGlyphSample(sample) } }, enabled = linked && !busy, modifier = Modifier.fillMaxWidth()) { Text("안경에 표시") }
             if (range) {
                 var jump by remember { mutableStateOf("") }
