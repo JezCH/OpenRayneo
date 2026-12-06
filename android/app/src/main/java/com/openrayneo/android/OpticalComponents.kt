@@ -355,15 +355,15 @@ internal fun OpticalCommandBank(
             Column {
                 if (stacked) {
                     slots.forEachIndexed { index, slot ->
-                        if (index > 0) HorizontalDivider(color = colors.outline)
+                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outline)
                         slot(Modifier.fillMaxWidth())
                     }
                 } else {
                     for (index in listOf(0, 2)) {
-                        if (index > 0) HorizontalDivider(color = colors.outline)
+                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outline)
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                             slots[index](Modifier.weight(1f).fillMaxHeight())
-                            Box(Modifier.width(1.dp).fillMaxHeight().background(colors.outline))
+                            Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 8.dp).background(colors.outline))
                             slots[index + 1](Modifier.weight(1f).fillMaxHeight())
                         }
                     }
@@ -384,19 +384,20 @@ internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalC
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = if (banked) androidx.compose.ui.graphics.RectangleShape else MaterialTheme.shapes.small
+    val shape = if (banked) androidx.compose.ui.graphics.RectangleShape else OpticalControlShape
+    val face = opticalPressFill(pressed, colors.surfaceContainerLow, colors.surfaceContainerHigh)
     // The bank supplies the idle boundary; each command retains its own press and focus edge. A press/focus is a local interaction,
     // never a claim that a glass/remote service has completed the action.
     Surface(modifier = modifier.heightIn(min = 64.dp).clip(shape)
         .clickable(interactionSource = interaction, indication = LocalIndication.current,
             role = Role.Button, onClick = click),
-        shape = shape, color = if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLow,
+        shape = shape, color = face,
         contentColor = colors.onSurface,
         border = if (focused || pressed || !banked)
             BorderStroke(if (focused) 2.dp else 1.dp, if (focused || pressed) colors.primary else colors.outline)
         else null) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = if (banked) Alignment.Top else Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
                 OpticalCommandGlyph(symbol, colors.primary, Modifier.size(24.dp))

@@ -194,7 +194,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item(key = "core-launch-heading") {
             Text("바로 사용", style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
+                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
         }
         item(key = "core-launch-bank") {
             OpticalCommandBank(first = { tileModifier ->
@@ -212,7 +212,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             })
         }
         item(key = "caption-launch-heading") {
-            SectionLabel("실시간 자막 · 휴대폰에서 시작")
+            Text("실시간 자막 · 휴대폰에서 시작", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp).semantics { heading() })
         }
         item(key = "caption-launch-bank") {
             OpticalCommandBank(first = { tileModifier ->
@@ -281,14 +282,12 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item {
             ContentCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("집중 모드", style = MaterialTheme.typography.titleMedium)
-                        Note("기록은 유지하고 자동 힌트와 일부 알림을 제한")
-                    }
-                    Switch(checked = s.focusMode, enabled = linked && s.available, onCheckedChange = { enabled ->
+                OpticalSwitchRow(checked = s.focusMode, enabled = linked && s.available,
+                    onCheckedChange = { enabled ->
                         model.attempt { model.service().applyFocusCommand(if (enabled) FocusPolicy.Command.FOCUS_ON else FocusPolicy.Command.FOCUS_OFF) }
-                    })
+                    }) {
+                    Text("집중 모드", style = MaterialTheme.typography.titleMedium)
+                    Note("기록은 유지하고 자동 힌트와 일부 알림을 제한")
                 }
             }
         }
@@ -302,30 +301,29 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
     }
     requested?.let { mode ->
-        AlertDialog(onDismissRequest = { requested = null },
+        OpticalDecisionDialog(onDismissRequest = { requested = null },
             title = { Text(mode.title + " 기록을 시작할까요?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("안경 마이크의 대화를 인식하고 기록합니다. 현재 보존 설정에 따라 원본 음성이 저장될 수 있으며, 설정된 AI 서비스에 전사가 전달될 수 있습니다. 참여자 동의와 장소 보안 규칙을 확인하세요.")
-                    if (mode == ConversationMode.DAILY) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(resume, { resume = it })
+                    if (mode == ConversationMode.DAILY) OpticalCheckRow(checked = resume, onCheckedChange = { resume = it }) {
                         Text("이번 기록만 같은 안경 재연결 시 자동 재개 (서비스 종료 전까지)")
                     }
                 }
             },
-            confirmButton = { TextButton(enabled = linked && c.modelReady && model.speechConfigured && !recordingBlocked,
+            confirmButton = { OpticalDialogConfirm(enabled = linked && c.modelReady && model.speechConfigured && !recordingBlocked,
                 onClick = {
                     requested = null
                     model.attempt { model.service().startConversation(mode, ConversationSource.ALWAYS_ON, resumeOnReconnect = mode == ConversationMode.DAILY && resume) }
                 }) { Text("동의하고 시작") } },
-            dismissButton = { TextButton(onClick = { requested = null }) { Text("취소") } })
+            dismissButton = { OpticalDialogDismiss(onClick = { requested = null }) { Text("취소") } })
     }
-    if (hintRequested) AlertDialog(onDismissRequest = { hintRequested = false },
+    if (hintRequested) OpticalDecisionDialog(onDismissRequest = { hintRequested = false },
         title = { Text("실시간 힌트를 시작할까요?") },
         text = { Text("안경 음성을 인식하고 일상 기록을 시작합니다. 현재 발화는 연결된 AI 모델에 전송될 수 있으며 이용량이나 요금이 발생할 수 있습니다. 참여자 동의와 보안 규칙을 확인하세요.") },
-        confirmButton = { TextButton(enabled = linked && c.modelReady && model.speechConfigured && model.aiConfigured && model.aiReady && !recordingBlocked,
+        confirmButton = { OpticalDialogConfirm(enabled = linked && c.modelReady && model.speechConfigured && model.aiConfigured && model.aiReady && !recordingBlocked,
             onClick = { hintRequested = false; model.attempt { model.service().startRealtimeHint() } }) { Text("동의하고 시작") } },
-        dismissButton = { TextButton(onClick = { hintRequested = false }) { Text("취소") } })
+        dismissButton = { OpticalDialogDismiss(onClick = { hintRequested = false }) { Text("취소") } })
 }
 
 private data class ToolDestination(
@@ -491,10 +489,9 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(model.deviceName, style = MaterialTheme.typography.headlineSmall)
-                            Text(connection.label, style = MaterialTheme.typography.labelLarge,
-                                color = if (connection.phase == SystemStatusPolicy.Phase.ERROR) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(battery?.let { "${it}%" } ?: "배터리 미확인", style = if (battery != null) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleSmall)
+                            OpticalStateLine(connection.label, statusTone(connection.phase))
+                            Text(battery?.let { "${it}%" } ?: "배터리 미확인", style = if (battery != null)
+                                MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum") else MaterialTheme.typography.titleSmall)
                             if (battery != null) Text("기기 보고값", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (showArt)
