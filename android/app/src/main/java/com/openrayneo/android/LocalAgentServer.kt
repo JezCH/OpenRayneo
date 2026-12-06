@@ -52,6 +52,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val receiptId: String? = null,
         val ownerAllowed: () -> Boolean = { true }, val completion: ((Result<JSONObject>) -> Unit)? = null)
     private val tasks = linkedMapOf<String, Task>() // Main-thread owned.
+    private val selectedTurns = SelectedTurnWork.Index()
     private val reviewMs = 40_000L
     private val taskMs = 120_000L
     val reviews: List<Review> get() = tasks.values.filter { it.state == "running" && it.phase == SelectedWorkAuthority.AWAITING_APPROVAL &&
@@ -161,6 +162,40 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         return AiWorkQueuePolicy.statusText(pending.size, active.size, attention.size, recent,
             latest?.let { SelectedToolApproval.label(it.name) + " · " + it.status })
     }
+    // Lookup only the exact admitted operation IDs. Never substitute the
+    // globally newest receipt or recover a mutation from the summary.
+    fun selectedTurnStatus(turnId: String? = null): String? {
+        val turn = if (turnId == null) selectedTurns.latest() else selectedTurns.find(turnId)
+        turn ?: return null
+        val visible = receipts.associateBy { it.id }
+        val pending = reviews.mapTo(mutableSetOf()) { it.id }
+        return SelectedTurnWork.summary(turn) { id ->
+            when {
+                id in pending -> "승인 대기"
+                visible[id] != null -> visible[id]?.status
+                tasks[id]?.let { it.state == "running" && it.phase == SelectedWorkAuthority.AWAITING_APPROVAL } == true ->
+                    "승인 유효성 확인 필요"
+                else -> taskReceipts.row(id)?.let { row ->
+                    if (row.name == "native_navigation_start" && row.screen == TaskReceiptBook.Screen.COMPLETED)
+                        "요청 반환 · 현재 길 안내 상태 별도 확인"
+                    else if (row.delivery == TaskReceiptBook.Delivery.FAILED) "전송 안 됨"
+                    else if (row.verification == TaskReceiptBook.Verification.UNKNOWN) "효과 미확인"
+                    else if (row.verification == TaskReceiptBook.Verification.FAILED) "효과 실패"
+                    else statusOf(row.screen)
+                } ?: tasks[id]?.let { task ->
+                    when (task.phase) {
+                        "returned" -> "조회 응답 반환"
+                        "failed" -> "실패"
+                        "not_executed" -> "미실행"
+                        "outcome_unknown" -> "결과 미확인"
+                        "executing" -> "실행 중"
+                        else -> null
+                    }
+                }
+            }
+        }
+    }
+
     private fun canCancelRemaining(task: Task): Boolean =
         AiWorkQueuePolicy.canCancel(task.approval ||
             (task.receiptId != null && CompanionTools.mutates(task.name)),
@@ -286,7 +321,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private fun submitTool(name: String, args: JSONObject, ownerAllowed: () -> Boolean = { true },
                            completion: ((Result<JSONObject>) -> Unit)? = null,
                            channel: ToolTaskReceipts.Channel = ToolTaskReceipts.Channel.EXTERNAL_AGENT,
-                           explicitlyAuthorized: Boolean = false): JSONObject {
+                           explicitlyAuthorized: Boolean = false,
+                           origin: SelectedTurnWork.Origin? = null): JSONObject {
         check(ownerAllowed()) { "업무 요청 취소" }
         // Do not expand the external Agent's existing exact-memory contract.
         require(name != "memory_reference" || !args.has("matchMode") || channel == ToolTaskReceipts.Channel.SELECTED_MODEL) {
@@ -343,6 +379,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val task = Task(name, JSONObject(args.toString()), approval, id = identity.id,
             ownerAllowed = ownerAllowed, completion = completion, receiptId = receiptId)
         tasks[task.id] = task
+        if (channel == ToolTaskReceipts.Channel.SELECTED_MODEL && origin != null)
+            selectedTurns.admit(origin, task.id, name)
         main.postDelayed({ expire(task) }, reviewMs)
         main.postDelayed({ expire(task) }, taskMs)
         if (approval) changed() else executeTask(task)
@@ -365,10 +403,12 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 check(allowed()) { "업무 요청 취소" }
                 val cleanArgs = JSONObject(args.toString())
                 val authorized = cleanArgs.remove(SelectedToolApproval.INTERNAL_KEY) == true
+                val origin = SelectedTurnWork.Origin.takeFrom(cleanArgs)
                 // Missing current-position intent is not an external-code review task.
                 if (!SelectedToolApproval.canSubmitSelected(name, authorized)) throw SelectedLocationIntentMissing()
                 taskId = submitTool(name, cleanArgs, allowed, completion,
-                    ToolTaskReceipts.Channel.SELECTED_MODEL, explicitlyAuthorized = authorized).getString("id")
+                    ToolTaskReceipts.Channel.SELECTED_MODEL, explicitlyAuthorized = authorized,
+                    origin = origin).getString("id")
             } catch (error: Exception) { completion(Result.failure(error)) }
         }
         return {

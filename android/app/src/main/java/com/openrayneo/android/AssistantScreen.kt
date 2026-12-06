@@ -626,6 +626,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             }
                         }
                     }
+                    if (mobile) s.phoneToolTurnStatus?.let { summary ->
+                        Note(summary)
+                    }
                     if (mobile) s.phoneMemoryAttachment?.let { trace ->
                         MemoryAttachmentPanel(trace, s, openMemory)
                     }
