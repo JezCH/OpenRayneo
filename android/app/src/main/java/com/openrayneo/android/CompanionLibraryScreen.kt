@@ -64,6 +64,8 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
             UiDetails("USB 연결 방법", "컴퓨터에서 USB로 접근: adb forward tcp:8766 tcp:${state.port}. 이후 컴퓨터의 127.0.0.1:8766으로 요청하세요. 서비스는 휴대폰 로컬 주소에서만 수신하며 LAN에 직접 노출되지 않습니다.")
         }
         HorizontalDivider()
+        if (model.state.available) RemoteMcpPanel(model)
+        HorizontalDivider()
         SectionLabel("휴대폰-컴퓨터 근거리 동기화")
         UiDetails("동기화 범위", "USB 포워딩 상태에서 컴퓨터가 기록, 전사, 인물, 요약을 보충하고 분석과 메모는 휴대폰으로 돌아옵니다. 원본 오디오는 필요할 때만 가져옵니다. 오프라인 동안 각 기기는 데이터와 동기화 대기 변경을 보관합니다.")
         if (model.state.available) {

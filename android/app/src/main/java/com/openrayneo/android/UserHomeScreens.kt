@@ -438,6 +438,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus, symbol = OpticalCommand.RECORD, capabilities = "전사 · 요약 · 기억") { navigate(2) },
             ),
         "생활 및 업무" to listOf(
+                ToolDestination("음악 및 미디어 제어", "현재 곡 · 재생 · 일시 정지 · 이전 · 다음", Icons.Outlined.GraphicEq, capabilities = "음악 · 미디어 · 플레이어 · 음성 제어") { open("phone-media") },
                 ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, capabilities = "원고 · 음성 따라 읽기", status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
                 ToolDestination("길 안내", "네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, capabilities = "네이버지도 · 카카오 · TMAP · GPX · BRouter", status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
                 ToolDestination("할 일 · 일정 · 날씨", "할 일 목록 · 일정 확인 · 날씨 관리", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },

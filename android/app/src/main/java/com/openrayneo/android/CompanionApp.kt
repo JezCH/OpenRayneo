@@ -173,6 +173,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "korean-wake" -> KoreanWakeScreen(model, { openRoute("voice-asr") }, { openRoute("device-settings") })
                 "korean-glyphs" -> KoreanGlyphScreen(model)
                 "phone-notifications" -> PhoneNotificationScreen(model, actions)
+                "phone-media" -> PhoneMediaScreen(model, actions)
                 "record-migration" -> RecordMigrationScreen(model)
                 "display-controls" -> GlassesScreen(model, { devices = true }, { tab = it; closeRoutes() },
                     { openRoute("diagnostics") }, { openRoute(it) })

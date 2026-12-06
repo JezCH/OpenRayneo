@@ -10,7 +10,7 @@ class CompanionRoutePolicyTest {
             "local-clock", "about-you", "model", "computer", "diagnostics", "voice-settings",
             "voice-profiles", "device-settings", "content", "teleprompter", "agent-api", "navigation",
             "display-controls", "translation", "captions", "media-captions", "korean-wake",
-            "korean-glyphs", "phone-notifications", "record-migration"), CompanionRoutePolicy.titles.keys)
+            "korean-glyphs", "phone-notifications", "phone-media", "record-migration"), CompanionRoutePolicy.titles.keys)
         assertTrue(CompanionRoutePolicy.titles.values.all { it.isNotBlank() })
     }
 
@@ -35,7 +35,8 @@ class CompanionRoutePolicyTest {
         assertEquals(stack, CompanionRoutePolicy.open(stack, "external-hud"))
         assertNotNull(CompanionRoutePolicy.title("external-hud", validation = true))
         assertEquals(stack + "external-hud", CompanionRoutePolicy.open(stack, "external-hud", validation = true))
-        assertEquals(24, CompanionRoutePolicy.titles.size)
+        assertEquals(25, CompanionRoutePolicy.titles.size)
+        assertEquals(stack + "phone-media", CompanionRoutePolicy.open(stack, "phone-media"))
     }
 
     @Test fun focusedEntriesReuseExistingWorkspaceTitleAndPreserveReturnPath() {

@@ -30,6 +30,10 @@ uv run python .agents/skills/openrayneo-api/scripts/request.py GET /v1/device
 
 Android 的既有本机 Agent 模式启用后，同一 loopback 地址及 Bearer token 可使用 `/v1/mcp`。支持 2025-03-26 / 2025-06-18 的 JSON-only Streamable HTTP；POST initialize、notifications/initialized、tools/list、tools/call、ping。GET SSE 返回 405，不支持服务主动消息、远程 OAuth 或新增 LAN 监听。仅限本机用户显式开启的 Agent 模式；不因此启动第二个服务。MCP 工具名及参数来自现有 CompanionTools；改变待办/日程的 request_id 必填，审批及设备权限不变。调用返回既有任务回执，使用 `edith_task_status` 传回执 id 查询；running、awaiting_approval、outcome_unknown 及 readBack 必须分别解释，不盲目重试。取消待审批任务使用现有手机工作台（MCP cancellation notification 不撤销已提交任务）。地址/令牌仅在本机配置，不写入会话或 Git。与原 REST 工具共享同一个任务队列，不另建模型或对话。
 
+## Android 外部 MCP 客户端（手动工具工作台）
+
+外部 AI 连接页面的“外部 MCP 工具”可在用户明确指定 URL 与可选 Bearer 后连接、协商版本、列举工具并提交选定工具的 JSON 参数。HTTPS 远程 / HTTP loopback，禁止重定向和自动重试；兼容 JSON 与同一 POST 内的有界 SSE，支持旧版握手 2025-03-26/06-18/11-25（不支持 OAuth、旧独立 SSE、服务器主动请求）。每次调用经现有任务审批与持久回执；断连/超时的效果未知，不重发。凭据仅存在连接内存；远端响应不是本机验证或模型指令，默认不进聊天上下文。当前是手动工作台，不向模型/入站 MCP 暴露外部工具。需要用户验证真实服务器。
+
 ## 选择操作
 
 按需读取 [API 接口与会话规则](references/api.md)，不要凭官方 APK 的内部消息名猜 HTTP 路由。

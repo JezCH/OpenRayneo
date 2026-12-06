@@ -22,6 +22,9 @@ internal class NativeLiveNavigation(
         val naverWalkNotificationKey: String? get() = null
         /** Latest real observation for this route; null if not available. */
         fun observation(): Observation?
+        /** Changes when the source invalidates prior measured evidence.
+         * Implementations with mutable epochs must publish it to the write worker. */
+        val observationEpoch: Long get() = 0L
         /** A fresh, explicit loss status, never an expired route snapshot. */
         fun weakLocationStatus(now: Long): NativePhoneGuidance.Snapshot? = null
         /** Terminal source failure after real observations, not a guess from missing GPS. */
@@ -37,7 +40,8 @@ internal class NativeLiveNavigation(
             now >= mapObservedAtMs && now - mapObservedAtMs < NativePhoneGuidance.VALID_FOR_MS
     }
     class Write(val packet: ByteArray, val observedAtMs: Long,
-                val raster: NativeRasterTransfer.Write? = null, val weakLocation: Boolean = false) {
+                val raster: NativeRasterTransfer.Write? = null, val weakLocation: Boolean = false,
+                val observationEpoch: Long = 0L) {
         @Volatile var retiredForLocation = false
     }
     companion object {
@@ -49,9 +53,13 @@ internal class NativeLiveNavigation(
     @Volatile var locationRecoveryPending = false
         private set
     private var lastWeakStatusAt = -1L
-    private var lastGuidance = -1L
+    // A GPS-loss status is not a position measurement. Its later timestamp
+    // must not suppress a newly matched, still-fresh real fix.
+    private var lastMeasuredGuidance = -1L
+    private var lastWeakGuidance = -1L
     private var lastMapAt = -1L
     private var lastView = -1L
+    private var lastRasterEpoch = -1L
     @Volatile private var inFlight: Write? = null
     private var deadline = 0L
     @Volatile private var closed = false
@@ -69,13 +77,14 @@ internal class NativeLiveNavigation(
         if (closed || failure != null || session.phase != NativeNavigationStartup.Session.Phase.READY) return null
         if (lastFreshAt < 0) lastFreshAt = now
         val observation = route.observation()?.takeIf { it.guidance.freshAt(now) }
+        val observationEpoch = route.observationEpoch
         if (observation != null) lastFreshAt = maxOf(lastFreshAt, observation.guidance.observedAtMs)
         // Only a route already registered by real guidance may send a status
         // packet. The producer independently distinguishes missing GPS from
         // a route match or render that is still being computed.
         val weak = if (observation == null && guidanceWriteCompleted) route.weakLocationStatus(now) else null
         if (weak != null) locationRecoveryPending = true
-        else if (locationRecoveryPending && observation != null && observation.guidance.observedAtMs > lastGuidance) {
+        else if (locationRecoveryPending && observation != null && observation.guidance.observedAtMs > lastMeasuredGuidance) {
             locationRecoveryPending = false
             lastWeakStatusAt = -1L
             preferRaster = false // restore fresh guidance before refreshing the map
@@ -102,10 +111,10 @@ internal class NativeLiveNavigation(
         // A fresh terminal observation does not send stale image data.
         // Let it finish the route even when an older partial image expired.
         val freshArrival = observation?.guidance?.let {
-            it.arrival && it.observedAtMs > lastGuidance
+            it.arrival && it.observedAtMs > lastMeasuredGuidance
         } == true
         if (!freshArrival && session.rasterState == NativeRasterTransfer.State.SENDING &&
-            (lastMapAt < 0 || now - lastMapAt >= NativePhoneGuidance.VALID_FOR_MS)) {
+            (lastRasterEpoch != observationEpoch || lastMapAt < 0 || now - lastMapAt >= NativePhoneGuidance.VALID_FOR_MS)) {
             if (!session.discardExpiredPartialRaster()) {
                 failure = "순정 지도 원본 갱신 중단"
                 return null
@@ -116,12 +125,12 @@ internal class NativeLiveNavigation(
         if (locationRecoveryPending) {
             // Do not send a prior route observation, old map pixels, fake
             // distances or an arrival while waiting for a newly matched fix.
-            if (weak != null && weak.observedAtMs > lastGuidance &&
+            if (weak != null && weak.observedAtMs > maxOf(lastMeasuredGuidance, lastWeakGuidance) &&
                 (lastWeakStatusAt < 0 || now - lastWeakStatusAt >= WEAK_STATUS_INTERVAL_MS)) {
                 val packet = session.guidanceFrame(sequence, route.generation, route.token, weak, now)
-                lastGuidance = weak.observedAtMs
+                lastWeakGuidance = weak.observedAtMs
                 lastWeakStatusAt = now
-                return Write(packet, weak.observedAtMs, weakLocation = true).also {
+                return Write(packet, weak.observedAtMs, weakLocation = true, observationEpoch = observationEpoch).also {
                     inFlight = it; deadline = now + 5_000L
                 }
             }
@@ -129,13 +138,13 @@ internal class NativeLiveNavigation(
         }
         if (observation == null) return null
         val guidance = observation.guidance
-        val newGuidance = guidance.observedAtMs > lastGuidance
+        val newGuidance = guidance.observedAtMs > lastMeasuredGuidance
         fun guidanceWrite(): Write {
             val packet = session.guidanceFrame(sequence, route.generation, route.token, guidance, now)
-            lastGuidance = guidance.observedAtMs
+            lastMeasuredGuidance = guidance.observedAtMs
             arrivalSent = guidance.arrival
             preferRaster = true
-            return Write(packet, guidance.observedAtMs)
+            return Write(packet, guidance.observedAtMs, observationEpoch = observationEpoch)
         }
         fun rasterWrite(): Write? {
             val view = session.rasterView
@@ -145,20 +154,22 @@ internal class NativeLiveNavigation(
                 if (png != null && session.submitRaster(view, png)) {
                     lastView = view.generation
                     lastMapAt = observation.mapObservedAtMs
+                    lastRasterEpoch = observationEpoch
                 }
             }
             return session.nextRasterWrite(sequence, now)?.let {
                 preferRaster = false
                 // A fragment belongs to the observation used to render this PNG,
                 // not the newer GPS sample that happens to be available now.
-                Write(it.packet, if (it.statusQuery) guidance.observedAtMs else lastMapAt, it)
+                Write(it.packet, if (it.statusQuery) guidance.observedAtMs else lastMapAt, it,
+                    observationEpoch = if (it.statusQuery) observationEpoch else lastRasterEpoch)
             }
         }
         // First guidance registers the route; arrival must not wait behind
         // image fragments. Afterwards alternate when both are available so
         // a continuously updating provider cannot starve requested map frames.
         val write = when {
-            newGuidance && (lastGuidance < 0 || guidance.arrival || !preferRaster) -> guidanceWrite()
+            newGuidance && (lastMeasuredGuidance < 0 || guidance.arrival || !preferRaster) -> guidanceWrite()
             else -> rasterWrite() ?: if (newGuidance) guidanceWrite() else null
         }
         if (write != null) { inFlight = write; deadline = now + 5_000L }
@@ -173,7 +184,8 @@ internal class NativeLiveNavigation(
         if (write.raster != null && session.rasterView?.generation != write.raster.generation) return false
         // An already in-flight socket write cannot be recalled, but an unsent
         // queued guidance/map fragment must not cross a location-loss boundary.
-        if (write.raster?.statusQuery != true && write.weakLocation != locationRecoveryPending) {
+        if (write.raster?.statusQuery != true &&
+            (write.observationEpoch != route.observationEpoch || write.weakLocation != locationRecoveryPending)) {
             write.retiredForLocation = true
             return false
         }

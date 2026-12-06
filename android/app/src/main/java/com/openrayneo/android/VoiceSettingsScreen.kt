@@ -104,14 +104,27 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             var access by remember { mutableStateOf(android.os.Environment.isExternalStorageManager()) }
             var recheck by remember { mutableIntStateOf(0) }
             val installed = remember(local, local.downloading, access, recheck) { local.installed(context) }
-            if (installed) Text("${local.title} 모델 준비됨" + when {
-                local.bundled(context) -> " (설치 APK 내장 · 다운로드 불필요)"
-                local.shared(context) -> " (공용 폴더 사용)"
-                else -> " (앱 내부 저장소)"
-            })
-            else ToolButton(onClick = { local.download(context.applicationContext) }, enabled = !local.downloading, modifier = Modifier.fillMaxWidth()) {
-                Text(if (local.downloading) "${(local.progress * 100).toInt()}% 진행 중…"
-                    else "${local.title} 모델 내려받기 (${local.size}, Wi-Fi 권장" + if (access) ", 공용 폴더에 저장)" else ")")
+            OpticalHeroPanel {
+                Text("선택한 음성 모델", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(local.title, style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() })
+                when {
+                    local.downloading -> OpticalStateLine("모델 내려받는 중", OpticalStatusTone.WAITING)
+                    installed -> OpticalStateLine("모델 파일 준비됨", OpticalStatusTone.READY)
+                    else -> OpticalStateLine("모델 파일 준비 필요", OpticalStatusTone.ACTION)
+                }
+                if (installed) Text(when {
+                    local.bundled(context) -> "설치 APK 내장 · 다운로드 불필요"
+                    local.shared(context) -> "공용 폴더 사용"
+                    else -> "앱 내부 저장소"
+                }, style = MaterialTheme.typography.bodyMedium)
+                else ToolButton(onClick = { local.download(context.applicationContext) }, enabled = !local.downloading, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (local.downloading) "${(local.progress * 100).toInt()}% 진행 중…"
+                        else "${local.title} 모델 내려받기 (${local.size}, Wi-Fi 권장" + if (access) ", 공용 폴더에 저장)" else ")")
+                }
+                if (local.downloading) LinearProgressIndicator(progress = { local.progress }, modifier = Modifier.fillMaxWidth())
+                local.message?.takeIf { !local.downloading }?.let { Note(it) }
             }
             // Internal/bundled models remain the ordinary path; broad access is optional.
             if (!local.bundled(context)) {
@@ -136,8 +149,6 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 while (true) { kotlinx.coroutines.delay(1000); if (android.os.Environment.isExternalStorageManager()) { access = true; break } }
             }
             }
-            if (local.downloading) LinearProgressIndicator(progress = { local.progress }, modifier = Modifier.fillMaxWidth())
-            local.message?.takeIf { !local.downloading }?.let { Note(it) }
         }
         val keepLoaded = drafts["asrKeepLoaded"] != "false"
         OpticalCheckRow(checked = keepLoaded, onCheckedChange = { drafts["asrKeepLoaded"] = it.toString() }) {
@@ -219,8 +230,12 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         Note("종일 기록의 현재 발화는 도구 없는 짧은 선제 힌트로만 처리합니다. 필요할 때만 표시하며 오래된 힌트는 폐기합니다. 기억 조회·실시간 검색·작업이 필요하면 기본 음성 깨우기 후 원하는 내용을 직접 말하세요. 연결된 Agent의 도구 지원 여부와 기존 승인 절차가 적용됩니다. 힌트 추론은 연결한 DSH Go 모델을 사용합니다.")
         }
         SectionLabel("앱 집중 모드 · 알림")
-        Note("즉시 적용")
         val controlsReady = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
+        OpticalHeroPanel {
+        OpticalStateLine(
+            if (controlsReady) "즉시 적용 가능한 제어" else "안경 연결 후 제어 가능",
+            if (controlsReady) OpticalStatusTone.READY else OpticalStatusTone.WAITING
+        )
         OpticalSwitchRow(checked = model.state.focusMode, enabled = controlsReady, onCheckedChange = { enabled ->
             model.attempt { model.service().applyFocusCommand(if (enabled) FocusPolicy.Command.FOCUS_ON else FocusPolicy.Command.FOCUS_OFF) }
         }) {
@@ -232,6 +247,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Text("OpenRayneo 안경 알림 전송")
         }
         Note("자동 힌트와 일반 알림을 제한합니다. 기록과 직접 요청한 답변은 유지됩니다.")
+        }
         UiDetails("집중 모드·알림 상세", "안경 집중 모드 켜줘 / 안경 집중 모드 꺼줘 / 안경 집중 모드 상태 알려줘 / 안경 알림 꺼줘 / 안경 알림 켜줘 / 안경 알림 상태 알려줘. 변경은 즉시 적용됩니다. 집중 모드는 새 종일 AI 힌트와 일반 앱 알림을 막고, 이미 대기 중인 선제 힌트를 취소합니다. 안경 알림 전송을 끄면 타이머 안경 알림도 끄지만 휴대폰 타이머 알림은 유지합니다. 직접 요청한 답변, 녹음·전사·요약, 실시간 화면, 내비게이션은 그대로입니다. 이미 전송한 알림과 다른 앱·기기 자체 알림·명시적 테스트 알림은 제어하지 않습니다. 제조사 방해 금지 설정이 아닙니다. 수동 연결 해제·새 기기 선택·서비스 종료 시 기본값으로 돌아갑니다.")
         val voiceAlwaysOnStart = drafts["voiceAlwaysOnStart"] == "true"
         OpticalCheckRow(checked = voiceAlwaysOnStart, onCheckedChange = { drafts["voiceAlwaysOnStart"] = it.toString() }) {
@@ -329,7 +345,9 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
       HorizontalDivider()
       Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        error?.let { OpticalStateLine(it, OpticalStatusTone.ERROR, Modifier.fillMaxWidth()) }
+        Text("편집한 설정은 저장 버튼으로 적용", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         ToolButton(onClick = {
             val invalid = listOf("speakerThreshold")
                 .firstOrNull { key -> val value = drafts[key].orEmpty(); value.isNotBlank() && value.toDoubleOrNull()?.let { it.isFinite() && it in 0.0..1.0 } != true }
