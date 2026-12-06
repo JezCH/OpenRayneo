@@ -24,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -46,10 +45,12 @@ import androidx.compose.ui.unit.sp
 // Keep optical geometry for the focal plane, not every button or content group.
 internal val OpticalFrameShape = RoundedCornerShape(topStart = 8.dp, topEnd = 18.dp, bottomEnd = 8.dp, bottomStart = 18.dp)
 internal val OpticalControlShape = RoundedCornerShape(10.dp)
-private val OpticalFocalShape = RoundedCornerShape(14.dp)
+private val OpticalFocalCut = 12.dp
+private val OpticalFocalShape = CutCornerShape(OpticalFocalCut)
 
-/** Fine reflected edge on an opaque surface; no actual light or status implied.
- * One physical pixel is a decorative highlight only, not a control boundary.
+/** EDITH-inspired optical aperture: a machined, opaque reading plane.
+ * The two edge accents are stationary material highlights, never status.
+ * No texture, simulated telemetry or glow is placed behind text.
  */
 @Composable
 internal fun Modifier.opticalFocalEdge(): Modifier {
@@ -57,21 +58,44 @@ internal fun Modifier.opticalFocalEdge(): Modifier {
     val dark = colors.background.luminance() < .5f
     return drawWithCache {
         val inset = .5f
-        val radius = (14.dp.toPx() - inset).coerceAtLeast(0f)
+        val left = inset
+        val top = inset
+        val right = size.width - inset
+        val bottom = size.height - inset
+        val cut = OpticalFocalCut.toPx().coerceAtMost((size.minDimension / 2f - inset).coerceAtLeast(0f))
+        val outline = Path().apply {
+            moveTo(left + cut, top)
+            lineTo(right - cut, top)
+            lineTo(right, top + cut)
+            lineTo(right, bottom - cut)
+            lineTo(right - cut, bottom)
+            lineTo(left + cut, bottom)
+            lineTo(left, bottom - cut)
+            lineTo(left, top + cut)
+            close()
+        }
         val edge = Brush.linearGradient(
-            0f to colors.primary.copy(alpha = if (dark) .48f else .28f),
-            .24f to colors.primary.copy(alpha = if (dark) .19f else .12f),
-            .58f to colors.outlineVariant,
+            0f to colors.primary.copy(alpha = if (dark) .46f else .32f),
+            .34f to colors.outlineVariant,
             1f to colors.outlineVariant,
-            start = Offset.Zero, end = Offset(size.width * .62f, size.height * .72f),
+            start = Offset.Zero, end = Offset(size.width * .72f, size.height * .82f),
         )
+        // Short interrupted rails emphasize the aperture without adding a second
+        // frame or reducing the measured content/interaction area.
+        val rail = 28.dp.toPx().coerceAtMost((size.width - 2f * cut - 4f).coerceAtLeast(0f) / 3f)
+        val railInset = 2.dp.toPx()
+        val gleam = colors.primary.copy(alpha = if (dark) .82f else .68f)
         onDrawWithContent {
             drawContent()
-            if (size.width > 1f && size.height > 1f) drawRoundRect(
-                brush = edge, topLeft = Offset(inset, inset),
-                size = Size(size.width - 1f, size.height - 1f),
-                cornerRadius = CornerRadius(radius, radius), style = Stroke(1f),
-            )
+            if (size.width > 1f && size.height > 1f) {
+                drawPath(outline, brush = edge, style = Stroke(1f))
+                if (rail > 0f && size.height > 2f * (cut + railInset)) {
+                    drawLine(gleam, Offset(left + cut + railInset, top + railInset),
+                        Offset(left + cut + railInset + rail, top + railInset), 1.5.dp.toPx(), StrokeCap.Butt)
+                    drawLine(gleam, Offset(right - cut - railInset - rail, bottom - railInset),
+                        Offset(right - cut - railInset, bottom - railInset), 1.5.dp.toPx(), StrokeCap.Butt)
+                }
+            }
         }
     }
 }
