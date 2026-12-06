@@ -119,10 +119,14 @@ class ToolSchemaAdmissionTest {
         val weather = estimator.estimateTokens(prompt(ToolCatalogIndex.plan("지금 날씨 어때?").names))
         val todo = estimator.estimateTokens(prompt(ToolCatalogIndex.plan("할 일 추가해줘").names))
         // Measured on 2026-12-04: 28 definitions ~4,851 tokens with the policy, core 1,019.
+        // The fixed discovery index adds only names, not full definitions.
+        // Bound its overhead separately and preserve the actual free-minute limit.
+        val indexTokens = estimator.estimateTokens(ToolSchemaScope.discovery())
+        assertTrue("index=$indexTokens", indexTokens < 260)
         assertTrue("full=$full", full > 4_500)
-        assertTrue("core=$core", core in 800..1_100)
+        assertTrue("core=$core", core in 800..1_400)
         assertEquals(core, weather)
-        assertTrue("todo=$todo", todo in 1_000..1_300)
+        assertTrue("todo=$todo", todo in 1_000..1_600)
         // A single tool turn sends the prefix twice. With 8,000 tokens per minute the full set
         // cannot fit even one round trip; a deferred plan leaves room for the answer and the result.
         val answer = 512
@@ -165,8 +169,8 @@ class ToolSchemaAdmissionTest {
         fun response(content: String) = MockResponse().setBody(JSONObject().put("model", "test-model").put("choices",
             org.json.JSONArray().put(JSONObject().put("finish_reason", "stop").put("message", JSONObject().put("content", content)))).toString())
         // 1) a tool this utterance's plan deferred, 2) the same call after the bounded widening,
-        // 3) the final answer. Nothing else is requested: the catalog lookup costs no model call.
-        server.enqueue(response("""{"tool":"show_notification","arguments":{"title":"할 일","body":"2개"}}"""))
+        // 3) the final answer. The first proposal only requests the deferred schema; no effect occurs.
+        server.enqueue(response("""{"tool":"show_notification","arguments":{}}"""))
         server.enqueue(response("""{"tool":"show_notification","arguments":{"title":"할 일","body":"2개"}}"""))
         server.enqueue(response("""{"answer":"알림을 보냈습니다"}"""))
         val inference = DirectModelInference()
@@ -203,6 +207,7 @@ class ToolSchemaAdmissionTest {
             // The first request carries exactly the plan for this utterance: no display schema, and
             // the free-form instruction is followed by the same bytes every request shares.
             assertEquals("\n" + prompt(ToolCatalogIndex.plan("할 일 추가해줘").names), first)
+            assertTrue(first.contains(ToolSchemaScope.discovery()))
             assertFalse(first.contains("\"name\":\"show_notification\""))
             assertTrue(first.contains("\"name\":\"todo_add\""))
             // After the widening the same conversation is repeated with the display tool added, and
@@ -219,7 +224,7 @@ class ToolSchemaAdmissionTest {
             assertTrue(answer.get()?.route.orEmpty().contains("tools=core+organizer 7/28"))
             // The tool turn never pays for all 28 definitions.
             val fullChars = prompt(ToolSchemaScope.ALL).length
-            assertTrue("first=${first.length} full=$fullChars", first.length < fullChars * 3 / 10)
+            assertTrue("first=${first.length} full=$fullChars", first.length < fullChars * 35 / 100)
         } finally {
             inference.close()
             server.shutdown()

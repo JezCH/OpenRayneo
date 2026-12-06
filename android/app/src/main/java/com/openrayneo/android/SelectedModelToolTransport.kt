@@ -50,7 +50,7 @@ internal object SelectedModelToolTransport {
      * with the same set share the exact bytes Groq's prompt cache matches on.
      */
     fun instruction(admitted: Collection<String>): String =
-        ToolSchemaScope.POLICY + ToolSchemaScope.render(admitted)
+        ToolSchemaScope.POLICY + ToolSchemaScope.discovery() + ToolSchemaScope.render(admitted)
 
     fun decode(raw: String, question: String, admitted: Set<String> = ToolSchemaScope.ALL): Turn {
         val text = raw.trim()
