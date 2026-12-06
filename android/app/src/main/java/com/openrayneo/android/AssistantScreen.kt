@@ -109,8 +109,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // Existing conversations and approvals retain their original reading order.
     val compactSetup = scrollWorkspace && !configured && (mobile || model.aiLegacy) &&
         !running && question.isBlank() && history.isEmpty() && sharedTurns.isEmpty() && !hasWorkQueue
-    val phase = opticalAiPhase(s.available, pendingHere > 0, assistantBusy, inputReady, answer.isNotBlank())
+    val navigationPending = mobile && s.phoneNavigationPending
+    val phase = opticalAiPhase(s.available, pendingHere > 0 ||
+        (navigationPending && s.phoneNavigationCandidateToken.isNotBlank()),
+        assistantBusy || navigationPending, inputReady, answer.isNotBlank())
     val statusDetail = when {
+        navigationPending -> if (s.phoneNavigationCandidateToken.isNotBlank()) "목적지 확인 대기" else "길 안내 실행 중"
         interactive?.fromVoice == true && !running -> "EDITH · 안경 음성 질문 응답 중"
         mobile && configured && question.isBlank() && !running -> model.aiStatus
         else -> status
@@ -585,6 +589,29 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     if (!currentInShared) ConversationTurn(question, answer)
                     else Text("최근 휴대폰 답변 사용", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (mobile && s.phoneNavigationCandidateToken.isNotBlank() &&
+                        s.phoneNavigationCandidateToken == s.kakaoCandidateToken && s.kakaoCandidates.isNotEmpty()) {
+                        val token = s.phoneNavigationCandidateToken
+                        LaunchedEffect(token) { model.service().markPhoneNavigationCandidatePresented(token) }
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (s.kakaoCandidates.size == 1) "이 목적지로 도보 안내할까요?" else "어느 목적지로 안내할까요?",
+                                style = MaterialTheme.typography.titleSmall)
+                            s.kakaoCandidates.forEachIndexed { index, candidate ->
+                                ToolOutlinedButton(onClick = { model.attempt {
+                                    model.service().chooseKakaoCandidate(token, candidate.id)
+                                } }, modifier = Modifier.fillMaxWidth()) {
+                                    Column {
+                                        Text("${index + 1}. ${candidate.name}")
+                                        if (candidate.address.isNotBlank()) Text(candidate.address, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                            TextButton(onClick = { model.attempt { model.service().cancelPhoneNavigationChoice(token) } }) {
+                                Text("목적지 선택 취소")
+                            }
+                        }
+                    }
                     if (mobile) s.phoneMemoryAttachment?.let { trace ->
                         MemoryAttachmentPanel(trace, s, openMemory)
                     }
@@ -597,6 +624,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                             Note(if (pendingHere > 0) "사용자 확인 대기" else status.ifBlank { "요청 처리 중" })
                         }
+                    } else if (mobile && s.phoneNavigationPending) {
+                        if (s.phoneNavigationCandidateToken.isBlank()) Note("길 안내 작업 진행 중 · 실제 시작 확인 대기")
                     } else if (answer.isNotBlank()) {
                         if (status.isNotBlank()) Note(status)
                         // One response work surface; HUD remains an explicit user action.

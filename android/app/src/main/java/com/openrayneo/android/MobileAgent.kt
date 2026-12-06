@@ -112,6 +112,11 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         changed()
         finalAnswer(questionText, result)
     }
+    // Service-owned async local work updates the same turn, never a new AI request.
+    // Called before notifying UI observers; do not recurse through changed().
+    fun updateLocalAnswer(result: String) {
+        if (!running && status == "휴대폰 직접 실행 결과") answer = result
+    }
     fun cancel() { generation++; requestId?.let(harness::cancelRequest); requestId = null; running = false; status = "중지됨. 이미 실행된 작업은 유지됨"; changed() }
     fun resetChatHistory() { chatHistory.clear(); sharedTurn = null }
     fun clear() { cancel(); resetChatHistory(); question = ""; answer = ""; memoryAttachmentTrace = null; changed() }
