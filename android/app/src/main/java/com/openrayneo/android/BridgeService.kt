@@ -3670,7 +3670,7 @@ internal class BridgeService : Service() {
             // an independent navigation command or a reusable permission.
             presentedChoice = kakaoChoice?.takeIf { !it.announce && it.nativePromptWake != null &&
                 it.nativePromptWake == nativeSubmittedWake && validKakaoChoice(it) &&
-                state.ownership == DisplayOwnership.APP }
+                (state.ownership == DisplayOwnership.APP || nativeVoiceOwnsRetiredNavigation(wake)) }
             correction = takeNativeRouteCorrection()
             nativeSubmittedWake = wake
             voiceTransport.asr(request.text, checkNotNull(wake))
