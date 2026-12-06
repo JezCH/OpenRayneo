@@ -2727,6 +2727,7 @@ internal class BridgeService : Service() {
     private fun executeNavigationControl(command: NaverVoiceCommand.Control): String = when (command) {
         NaverVoiceCommand.Control.START_NATIVE -> requestNativeNavigation(null)
         NaverVoiceCommand.Control.STOP_NATIVE -> {
+            revokePhoneNavigationRetry()
             val active = nativeStartProbe != null
             val queued = nativeRouteWaiting || kakaoChoice != null || realtimeNavigationHandoff != null || phoneNavigationHandoff != null
             cancelPhoneNavigationHandoff()
@@ -2795,6 +2796,7 @@ internal class BridgeService : Service() {
         NaverVoiceLaunch.clear(this)
     }
     fun cancelVoiceNavigationRequest() {
+        revokePhoneNavigationRetry()
         nativeStartProbe?.reroute = null
         clearVoiceNavigation()
         if (nativeRouteWaiting || kakaoChoice != null || phoneNavigationHandoff != null) cancelNativeStartTest()
@@ -5293,6 +5295,7 @@ internal class BridgeService : Service() {
         val context = phoneNavigationContext ?: return
         if (context.epoch != nativePresetConsentEpoch || destroyed || state.disconnecting ||
             state.link.phase != LinkPhase.FULL) {
+            context.retryScope = null
             context.presentedCandidateToken = null
             context.tracking = false
             context.lastStatus = "연결 변경 · 이전 길 안내 요청을 계속할 수 없습니다."
