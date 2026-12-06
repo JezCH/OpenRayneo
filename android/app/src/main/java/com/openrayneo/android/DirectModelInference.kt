@@ -55,6 +55,12 @@ internal class DirectModelInference(
         workers.execute {
             val result = runCatching {
                 check(!work.cancelled && valid()) { "모델 요청 만료" }
+                val pc = PcDelegation.request(text)
+                if (pc != null && input != null && input.optString("purpose") == "explicit_question" &&
+                    input.optString("source") in setOf("", "NATIVE") && !input.optBoolean("backfill")) {
+                    check(toolExecutor != null && !input.has("references")) { "PC 위임은 명시적 도구 사용이 허용된 대화에서만 가능합니다." }
+                    return@runCatching runPcDelegation(pc, work, valid, toolExecutor)
+                }
                 val external = RemoteMcpTurn.request(text)
                 if (external != null && input != null && input.optString("purpose") == "explicit_question" &&
                     input.optString("source") in setOf("", "NATIVE") && !input.optBoolean("backfill")) {
@@ -187,6 +193,22 @@ internal class DirectModelInference(
         val call = http.newCall(request); work.call = call
         check(allowed()) { "모델 요청이 취소되었거나 기억 참조 범위가 변경되었습니다" }
         return call.execute().use(SelectedModelTransport::read)
+    }
+
+    private fun runPcDelegation(text: String, work: Work, valid: () -> Boolean, executor: SelectedToolExecutor): Answer {
+        fun allowed() = !work.cancelled && valid()
+        check(allowed())
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val result = java.util.concurrent.atomic.AtomicReference<Result<JSONObject>?>()
+        val cancel = executor(PcDelegation.TASK, JSONObject().put("text", text), ::allowed) { value -> result.set(value); latch.countDown() }
+        try {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(125)
+            while (!latch.await(200, TimeUnit.MILLISECONDS)) check(allowed() && System.nanoTime() < deadline) {
+                "PC 응답 대기 종료 · 승인된 업무의 결과는 작업 목록과 PC 실행기에서 확인하세요."
+            }
+            check(allowed())
+            return Answer(PcDelegation.answer(checkNotNull(result.get()).getOrThrow()), null, usedTools = true, route = "pc delegation reviewed")
+        } finally { if (latch.count != 0L) cancel() }
     }
 
     private fun runRemoteMcp(profile: AiModelSelection.Profile, question: String, work: Work,

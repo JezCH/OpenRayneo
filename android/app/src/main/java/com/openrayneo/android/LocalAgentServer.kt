@@ -35,7 +35,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private val execute: (String, JSONObject, () -> Boolean, (Result<JSONObject>) -> Unit) -> Unit,
     private val harness: () -> DshRelay,
     private val recordAPI: (String, String, JSONObject) -> JSONObject?,
-    private val taskReceipts: ToolTaskReceipts) {
+    private val taskReceipts: ToolTaskReceipts,
+    private val preparePc: (String, String) -> JSONObject,
+    private val stopPc: (String) -> Unit) {
     data class Review(val id: String, val name: String, val arguments: String, val expiresAt: Long)
     data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long,
         val kind: AiWorkQueuePolicy.Kind = AiWorkQueuePolicy.Kind.HISTORY, val canCancelRemaining: Boolean = false,
@@ -238,7 +240,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val executing = task.phase == "executing"
         task.cancelled = true; task.state = "cancelled"
         task.phase = if (executing) "outcome_unknown" else "not_executed"
-        task.error = reason + if (executing) " · 이미 실행된 변경은 취소되지 않을 수 있습니다. 재조회하세요." else " · 실행하지 않았습니다."
+        task.error = reason + if (executing && task.name == PcDelegation.TASK)
+            " · PC 작업이 계속될 수 있습니다. PC 실행기에서 현재 상태를 확인하세요."
+            else if (executing) " · 이미 실행된 변경은 취소되지 않을 수 있습니다. 재조회하세요." else " · 실행하지 않았습니다."
         if (executing && task.name == RemoteMcpWorkspace.TASK) remoteMcp.cancel(task.args.optString("request_id"))
         task.receiptId?.let { taskReceipts.ended(it, executed = executing) }
         changed()
@@ -251,6 +255,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             "현재 취소할 수 있는 실행 중 작업이 아닙니다. 작업 결과를 확인하세요."
         }
         end(task, "사용자가 남은 실행을 취소함")
+        if (task.name == PcDelegation.TASK) stopPc(task.args.optString("request_id"))
     }
     /**
      * B4: an approval is bound to the process it was granted in. When the id only resolves to a
@@ -429,6 +434,14 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 val cleanArgs = JSONObject(args.toString())
                 val authorized = cleanArgs.remove(SelectedToolApproval.INTERNAL_KEY) == true
                 val origin = SelectedTurnWork.Origin.takeFrom(cleanArgs)
+                if (name == PcDelegation.TASK) {
+                    require(origin != null && cleanArgs.keys().asSequence().toSet() == setOf("text"))
+                    check(tasks.values.none { it.name == PcDelegation.TASK && it.state == "running" }) { "기존 PC 위임 작업을 먼저 확인하세요." }
+                    val proposal = preparePc(cleanArgs.getString("text"), "pc:" + origin.id)
+                    taskId = submitTool(PcDelegation.TASK, proposal, allowed, completion,
+                        ToolTaskReceipts.Channel.SELECTED_MODEL, origin = origin).getString("id")
+                    return@post
+                }
                 if (name == RemoteMcpTurn.OFFER) {
                     require(cleanArgs.length() == 0)
                     completion(Result.success(remoteMcp.aiOffer(AiModelSelection.direct(settings.read()))))
@@ -577,11 +590,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                                 lookup = { id ->
                                     val live = tasks[id]
                                     if (live != null) {
-                                        check(live.name != RemoteMcpWorkspace.TASK) { "작업이 없거나 만료됨" }
+                                        check(live.name !in setOf(RemoteMcpWorkspace.TASK, PcDelegation.TASK)) { "작업이 없거나 만료됨" }
                                         if (live.state == "completed" || live.state == "failed") handedOver = live.receiptId
                                         taskJSON(live)
                                     } else {
-                                        val row = taskReceipts.row(id)?.takeIf { it.name != RemoteMcpWorkspace.TASK } ?: error("작업이 없거나 만료됨")
+                                        val row = taskReceipts.row(id)?.takeIf { it.name !in setOf(RemoteMcpWorkspace.TASK, PcDelegation.TASK) } ?: error("작업이 없거나 만료됨")
                                         if (row.state in ANSWERED_STATES) handedOver = id
                                         receiptJSON(row)
                                     }
@@ -594,8 +607,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                         request[0] == "GET" && path == "/v1/conversations" -> JSONObject().put("items", records())
                         request[0] == "GET" && path == "/v1/harness/requests" -> JSONObject().put("items", harness().list())
                         request[0] == "GET" && path == "/v1/tasks" -> JSONObject().put("items", JSONArray(
-                            tasks.values.filter { it.name != RemoteMcpWorkspace.TASK }.map { taskJSON(it).put("createdAt", it.createdAt) } +
-                                taskReceipts.rows().filter { row -> row.name != RemoteMcpWorkspace.TASK &&
+                            tasks.values.filter { it.name !in setOf(RemoteMcpWorkspace.TASK, PcDelegation.TASK) }.map { taskJSON(it).put("createdAt", it.createdAt) } +
+                                taskReceipts.rows().filter { row -> row.name !in setOf(RemoteMcpWorkspace.TASK, PcDelegation.TASK) &&
                                     tasks.values.none { it.id == row.id || it.receiptId == row.id } }
                                     .map { receiptJSON(it).put("createdAt", it.createdAt) }))
                         request[0] == "GET" && path.startsWith("/v1/harness/requests/") -> harness().status(path.substringAfterLast('/'))
@@ -604,13 +617,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                             val id = path.substringAfterLast('/')
                             val live = tasks[id]
                             if (live != null) {
-                                check(live.name != RemoteMcpWorkspace.TASK) { "작업이 없거나 만료됨" }
+                                check(live.name !in setOf(RemoteMcpWorkspace.TASK, PcDelegation.TASK)) { "작업이 없거나 만료됨" }
                                 // Only a finished task's answer is what the caller came for. A readback
                                 // of a running task says nothing about delivery, so it is not marked.
                                 if (live.state == "completed" || live.state == "failed") handedOver = live.receiptId
                                 taskJSON(live)
                             } else {
-                                val row = taskReceipts.row(id)?.takeIf { it.name != RemoteMcpWorkspace.TASK } ?: error("작업이 없거나 만료됨")
+                                val row = taskReceipts.row(id)?.takeIf { it.name !in setOf(RemoteMcpWorkspace.TASK, PcDelegation.TASK) } ?: error("작업이 없거나 만료됨")
                                 if (row.state in ANSWERED_STATES) handedOver = id
                                 receiptJSON(row)
                             }
@@ -619,9 +632,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                             val id = path.removeSuffix("/cancel").substringAfterLast('/')
                             val task = tasks[id]
                             if (task != null) {
-                                check(task.name != RemoteMcpWorkspace.TASK) { "작업이 없거나 만료됨" }
+                                check(task.name !in setOf(RemoteMcpWorkspace.TASK, PcDelegation.TASK)) { "작업이 없거나 만료됨" }
                                 end(task, "요청 취소"); taskJSON(task)
-                            } else receiptJSON(checkNotNull(taskReceipts.row(id)?.takeIf { it.name != RemoteMcpWorkspace.TASK }) { "작업이 없거나 만료됨" })
+                            } else receiptJSON(checkNotNull(taskReceipts.row(id)?.takeIf { it.name !in setOf(RemoteMcpWorkspace.TASK, PcDelegation.TASK) }) { "작업이 없거나 만료됨" })
                         }
                         request[0] == "POST" && path == "/v1/tools/call" -> {
                             val name = body.getString("name"); val args = body.optJSONObject("arguments") ?: JSONObject()
