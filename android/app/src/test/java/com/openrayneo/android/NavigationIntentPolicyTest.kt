@@ -54,6 +54,8 @@ class NavigationIntentPolicyTest {
         val failed = "어거킹총아점"
         assertEquals("버거킹 청라점", NavigationIntentPolicy.correctedWalkingRequest("아니, 버거킹 청라점으로", failed)?.destination)
         assertEquals("강남역", NavigationIntentPolicy.correctedWalkingRequest("강남역으로 다시", failed)?.destination)
+        assertEquals("버거킹청라점", NavigationIntentPolicy.correctedWalkingRequest("아니버거킹청라점으로", failed)?.destination)
+        assertEquals("버거킹 청라점", NavigationIntentPolicy.correctedWalkingRequest("버거킹 청라점으로", failed)?.destination)
         for (text in listOf("그래", "응", "거기로", "아니 거기로", "아니 어거킹총아점으로",
             "아니 버거킹 청라점으로?", "아니 버거킹 청라점으로 가지 마", "아니 차로 강남역으로",
             "아니 네이버로 강남역으로", "아니 여기로", "아니 버거킹 청라점으로 그리고 강남역으로")) {
