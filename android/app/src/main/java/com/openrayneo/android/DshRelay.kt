@@ -190,7 +190,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         }
         require(input?.optString("purpose") != "navigation_recovery" ||
             (useDirect && kind == "hint" && hintLifetimeMs > 0L && toolPermission == null &&
-                automaticContext == null && !input.has("history") && !input.has("references"))) {
+                automaticContext == null && memoryAllowed == null &&
+                input?.keys()?.asSequence()?.toSet() == setOf("purpose"))) {
             "목적지 복구는 선택된 AI의 일회성 조회 제안만 허용합니다"
         }
         require(toolPermission == null || (useDirect && ordinaryChat && input?.has("references") != true &&
@@ -262,8 +263,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             // Only connections the user saved can take over a free turn whose provider ran out of
             // quota. The selected profile itself is never replaced while it still has room.
-            val alternates = runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
-                .getOrDefault(emptyList<AiModelSelection.Profile>())
+            val alternates = if (input?.optString("purpose") == "navigation_recovery") emptyList()
+                else runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
+                    .getOrDefault(emptyList<AiModelSelection.Profile>())
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
                 alternates = alternates) { rawResult ->
                 main.post {
