@@ -40,7 +40,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val persistedRow: Boolean get() = hintDeadline == 0L && !direct
         val interactiveQuestion: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("korean_wake", "explicit_question")
         val fromVoice: Boolean get() = input?.optString("source") == "NATIVE" || input?.optString("purpose") == "korean_wake"
-        val explicitHint: Boolean get() = interactiveQuestion || (kind == "hint" && input?.optString("purpose") in setOf("record_followup", "agent_probe"))
+        val explicitHint: Boolean get() = interactiveQuestion || (kind == "hint" && input?.optString("purpose") in setOf("record_followup", "agent_probe", "navigation_recovery"))
         fun json() = JSONObject().put("id", id).put("text", text).put("context", context).put("kind", kind).put("input", input)
             .put("state", state).put("sessionId", session).put("claimedAt", claimedAt).put("answer", answer).put("delivered", delivered).put("createdAt", createdAt)
     }
@@ -187,6 +187,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         } else null
         check(!useDirect || (kind == "hint" && hintLifetimeMs > 0)) {
             "선택 모델은 현재 대화 기반 앱 도구를 지원합니다. 별도 외부 Agent 작업은 기존 연결 방식에서 실행하세요."
+        }
+        require(input?.optString("purpose") != "navigation_recovery" ||
+            (useDirect && kind == "hint" && hintLifetimeMs > 0L && toolPermission == null &&
+                automaticContext == null && !input.has("history") && !input.has("references"))) {
+            "목적지 복구는 선택된 AI의 일회성 조회 제안만 허용합니다"
         }
         require(toolPermission == null || (useDirect && ordinaryChat && input?.has("references") != true &&
             (input?.optString("source").orEmpty() in setOf("", "NATIVE")) && input?.optBoolean("backfill") != true)) { "명시적인 현재 대화만 도구를 사용할 수 있습니다" }
