@@ -33,7 +33,7 @@ internal object KakaoWalkingRoute {
         override fun toString() = "Candidate(redacted)"
     }
     class ChoiceRequired(val candidates: List<Candidate>) : Failure("목적지를 확인하고 선택하세요.")
-    private class NoKeywordResults : Failure("목적지 검색 결과가 없습니다. 실제 장소명 또는 좌표를 입력하세요.")
+    internal class NoKeywordResults : Failure("목적지 검색 결과가 없습니다. 실제 장소명 또는 좌표를 입력하세요.")
 
     internal fun fallbackKeyword(destination: String): String? {
         val trimmed = destination.trim().replace(Regex("""\s+"""), " ")
