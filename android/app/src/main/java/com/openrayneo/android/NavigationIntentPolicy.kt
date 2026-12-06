@@ -211,12 +211,12 @@ internal object NavigationIntentPolicy {
     fun correctedWalkingRequest(raw: String, failedDestination: String): NaverVoiceCommand.Request? {
         if (raw.any { it in "?？\"“”‘’" || it.isISOControl() }) return null
         val text = normalize(raw)
-        val prefix = Regex("^(?:아니요|아니)[, ]+")
-        val suffix = Regex(" +다시$")
+        val prefix = Regex("^(?:아니요|아니)[, ]*")
+        val suffix = Regex(" *다시$")
         val body = when {
             prefix.containsMatchIn(text) -> text.replaceFirst(prefix, "").replace(suffix, "")
             suffix.containsMatchIn(text) -> text.replace(suffix, "")
-            else -> return null
+            else -> text // A directional answer to the current failed-search question.
         }.trim()
         if (!Regex("(?:으로|로|까지)$").containsMatchIn(body)) return null
         val request = NativeDirectNavigationPolicy.explicitRequest("$body 길 안내해줘") ?: return null
