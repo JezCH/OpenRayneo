@@ -28,7 +28,7 @@ import org.json.JSONObject
 @Composable
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     var error by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableIntStateOf(initialCategory) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
@@ -175,6 +175,33 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             }
             if (asrLanguages.isEmpty()) Note("언어 자동 감지")
         }
+        SectionLabel("안경 기본 AI 호출 전용 음성 모델")
+        val nativeKey = SpeechEnginePolicy.NATIVE_ENGINE_KEY
+        val nativeEngine = SpeechEnginePolicy.nativeOverride(drafts[nativeKey].orEmpty())
+        val savedNative = SpeechEnginePolicy.nativeOverride(model.config.optString(nativeKey))
+        val savedEngine = savedNative ?: SpeechRounds.engine(model.config)
+        Text("저장된 호출 모델 · " + SpeechEnginePolicy.options().first { it.first == savedEngine }.second)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(nativeEngine == null, { drafts[nativeKey] = "" })
+            Text("공통 음성 모델 사용")
+        }
+        SpeechEnginePolicy.options().filter { it.first in SpeechEnginePolicy.nativeOverrides }.forEach { (key, label) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(nativeEngine == key, { drafts[nativeKey] = key })
+                Text(label)
+            }
+        }
+        nativeEngine?.let { choice ->
+            val local = checkNotNull(SpeechRounds.model(JSONObject().put("asrEngine", choice)))
+            val installed = remember(local, local.downloading, local.message) { local.installed(context) }
+            if (installed) Text("호출용 모델 준비됨 · 한국어 고정")
+            else ToolButton(onClick = { local.download(context.applicationContext) }, enabled = !local.downloading,
+                modifier = Modifier.fillMaxWidth()) {
+                Text(if (local.downloading) "${(local.progress * 100).toInt()}% 진행 중…" else "호출용 모델 내려받기 (${local.size}, Wi-Fi 권장)")
+            }
+            local.message?.takeIf { !local.downloading }?.let { Note(it) }
+        }
+        UiDetails("호출 모델 적용 범위", "저장 후 새 안경 기본 AI 대화 세션부터 적용됩니다. 한국어 모델 비교용이며 자막·종일 기록·휴대폰 음성 입력은 변경하지 않습니다. 전용 모델이 준비되지 않으면 호출을 시작하지 않으며 다른 모델이나 클라우드로 자동 전환하지 않습니다. 항상 메모리에 유지 및 자동 응답을 켠 경우 준비된 호출용 모델을 우선 유지하고 다른 기능은 공통 모델을 필요할 때 불러옵니다. 72M·174M의 실제 안경 정확도는 아직 검증되지 않았습니다.")
         SectionLabel("안경 순정 자막")
         val dualCaptions = drafts["nativeDualCaptions"] == "true"
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
