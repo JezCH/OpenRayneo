@@ -258,6 +258,25 @@ internal class BridgeService : Service() {
     private var nativeRouteVoiceEpoch: String? = null
     private data class NativeRouteFailureNotice(val epoch: String, val message: String, val deadline: Long)
     private var nativeRouteFailureNotice: NativeRouteFailureNotice? = null
+    // A verified empty provider search is not an accepted destination. Keep only
+    // one short-lived, in-memory correction opportunity for the originating native turn.
+    private data class NativeRouteCorrection(val preparation: OfflinePreparation, val wake: String, val deadline: Long)
+    private var nativeRouteCorrection: NativeRouteCorrection? = null
+    private fun clearNativeRouteCorrection() {
+        nativeRouteCorrection = null
+        offlinePreparation?.correctionWake = null
+    }
+    private fun takeNativeRouteCorrection(): NativeRouteCorrection? {
+        val ticket = nativeRouteCorrection
+        clearNativeRouteCorrection()
+        return ticket?.takeIf {
+            it.wake == nativeSubmittedWake && it.preparation.epoch == nativePresetConsentEpoch &&
+                SystemClock.elapsedRealtime() < it.deadline && !destroyed && foreground &&
+                state.link.phase == LinkPhase.FULL && !state.disconnecting && state.ownership == DisplayOwnership.APP &&
+                !nativeRouteWaiting && nativeStartProbe == null && kakaoChoice == null &&
+                selectedNativeProvider() == it.preparation.provider && it.preparation.settingsCurrent()
+        }
+    }
 
     private fun queueNativeRouteFailureNotice(message: String) {
         val epoch = nativeRouteVoiceEpoch ?: return
@@ -305,6 +324,7 @@ internal class BridgeService : Service() {
             else -> false
         }
     fun cancelKakaoChoice() {
+        clearNativeRouteCorrection()
         if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
         kakaoChoice = null
         nativeRouteVoiceEpoch = null
@@ -358,6 +378,7 @@ internal class BridgeService : Service() {
     private class OfflinePreparation(val destination: String, val peerSid: String?, val epoch: String, val deadline: Long,
                                      val provider: String, val settingsCurrent: () -> Boolean) {
         var future: java.util.concurrent.Future<*>? = null
+        var correctionWake: String? = null
     }
     private var offlinePreparation: OfflinePreparation? = null
     private val nativeRouteWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -548,6 +569,7 @@ internal class BridgeService : Service() {
                     (choiceSettingsCurrent?.invoke() != false)
             }.getOrDefault(false)
         }
+        clearNativeRouteCorrection()
         kakaoChoice = null
         nativeRouteFailureNotice = null
         nativeRouteVoiceEpoch = null
@@ -624,6 +646,14 @@ internal class BridgeService : Service() {
                         notifyUI()
                         return@post
                     }
+                    // Only a complete empty POI lookup can offer correction. Auth, quota,
+                    // malformed responses, GPS and route failures keep their own errors.
+                    val correctionWake = pending.correctionWake
+                    val canCorrect = it is KakaoWalkingRoute.NoKeywordResults && pending.peerSid == null &&
+                        reroute == null && selectedKakao == null && !usesSavedPreset &&
+                        correctionWake != null && correctionWake == nativeSubmittedWake && nativeRouteVoiceEpoch == pending.epoch
+                    if (canCorrect) nativeRouteCorrection = NativeRouteCorrection(pending, checkNotNull(correctionWake),
+                        SystemClock.elapsedRealtime() + 120_000L)
                     diagnosticFailure("navigation-calculate", it)
                     diagnosticEvent("route-provider", "failure=$provider" + when (it) {
                         is KakaoWalkingRoute.Failure -> " ${it.message}"
@@ -636,6 +666,7 @@ internal class BridgeService : Service() {
                         "정확한 현재 위치 미확인 · 위치 서비스와 수신 환경 확인 후 다시 요청하세요"
                     else if (provider == "tmap") "TMAP 도보 경로 실패 · " +
                         ((it as? TmapWalkingRoute.Failure)?.message ?: "명확한 좌표 또는 앱에서 목적지 선택 필요")
+                    else if (canCorrect) "목적지를 찾지 못했습니다. 어느 곳으로 갈까요? 새 장소 이름을 말씀해 주세요."
                     else if (provider == "kakao") "카카오 도보 경로 실패 · " +
                         ((it as? KakaoWalkingRoute.Failure)?.message ?: "GPS 또는 연결 상태 확인")
                         else "오프라인 경로 계산 실패 · BRouter 설치·데이터·GPS 확인"
@@ -712,6 +743,7 @@ internal class BridgeService : Service() {
         preparedNativeRoute = route
     }
     private fun clearPreparedNativeRoute(preserveVoiceHandoff: Boolean = false, preserveRecovery: Boolean = false) {
+        clearNativeRouteCorrection()
         if (!preserveRecovery) nativeReconnectRoute = null
         if (!preserveVoiceHandoff) {
             if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
@@ -1026,6 +1058,7 @@ internal class BridgeService : Service() {
         main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.WRITE_MS)
     }
     fun cancelNativeStartTest() {
+        clearNativeRouteCorrection()
         if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
         if (phoneNavigationHandoff != null) {
             phoneNavigationHandoff = null
@@ -2555,6 +2588,7 @@ internal class BridgeService : Service() {
     private var voiceNavigationLookup: okhttp3.Call? = null
     private var voiceNavigationGeneration = 0L
     private fun clearVoiceNavigation() {
+        clearNativeRouteCorrection()
         realtimeNavigationHandoff = null
         pendingPresetHandoff = null
         voiceNavigationGeneration++
@@ -3483,6 +3517,7 @@ internal class BridgeService : Service() {
     private fun submitVoiceRequest(request: VoiceRequest): Boolean? {
         // Backfill is retained by the record controller, not a new authorization to execute work.
         if (request.backfill) { request.retainInAgentContext = false; return true }
+        var correction: NativeRouteCorrection? = null
         if (request.source == ConversationSource.NATIVE) {
             val wake = request.wakeId
             val active = conversations.state
@@ -3499,6 +3534,7 @@ internal class BridgeService : Service() {
             }
             // One final question/tool dispatch per native wake. A new genuine wake
             // has a new ID and can supersede the old request; late ASR segments cannot.
+            correction = takeNativeRouteCorrection()
             nativeSubmittedWake = wake
             voiceTransport.asr(request.text, checkNotNull(wake))
         }
@@ -3519,7 +3555,8 @@ internal class BridgeService : Service() {
             input.put("phoneId", identity.getString("phoneId")).put("conversationKey", identity.getString("conversationKey"))
         }
         val navCommand = if (request.source == ConversationSource.NATIVE)
-            NativeDirectNavigationPolicy.explicitRequest(request.text) ?: NaverVoiceCommand.parse(request.text) else null
+            NativeDirectNavigationPolicy.explicitRequest(request.text) ?: NaverVoiceCommand.parse(request.text)
+                ?: correction?.let { NavigationIntentPolicy.correctedWalkingRequest(request.text, it.preparation.destination) } else null
         val navControl = if (request.source == ConversationSource.NATIVE) NaverVoiceCommand.control(request.text) else null
         val choiceCommand = if (request.source == ConversationSource.NATIVE) KakaoCandidateVoicePolicy.parse(request.text) else null
         if (navCommand != null || navControl != null || choiceCommand != null) {
@@ -4018,6 +4055,7 @@ internal class BridgeService : Service() {
         val epoch = nativePresetConsentEpoch
         nativeVoiceNavigationEpoch = epoch
         if (nativeRouteWaiting || kakaoChoice != null) nativeRouteVoiceEpoch = epoch
+        offlinePreparation?.takeIf { it.peerSid == null && it.epoch == epoch }?.correctionWake = wake
         val allowed = {
             !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
                 state.ownership == DisplayOwnership.APP && (nativeRouteWaiting || kakaoChoice != null ||
@@ -4605,6 +4643,7 @@ internal class BridgeService : Service() {
         val speechAt = segment.timelineEndAt.takeIf { it > 0L } ?: segment.receivedAt
         val speaker = segment.personId ?: segment.speaker.takeUnless { it == "未知" }.orEmpty()
         val match = ambientWake.accept(recordId, segment.text, speaker, speechAt, System.currentTimeMillis(), segment.mixed, options) ?: return false
+        clearNativeRouteCorrection()
         ambientWakeSegments.add(segment.id)
         if (ambientWakeSegments.size > 512) ambientWakeSegments.remove(ambientWakeSegments.first())
         // A newer explicit invocation supersedes even an older explicit answer, without stopping recording.
@@ -4776,6 +4815,7 @@ internal class BridgeService : Service() {
     private fun handleKoreanWake(question: String, allowAI: Boolean) {
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting || state.intent != DisplayIntent.Idle ||
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
+        clearNativeRouteCorrection()
         val navControl = NaverVoiceCommand.control(question)
         val navCommand = NativeDirectNavigationPolicy.explicitRequest(question) ?: NaverVoiceCommand.parse(question)
         val choiceCommand = KakaoCandidateVoicePolicy.parse(question)
@@ -5077,6 +5117,7 @@ internal class BridgeService : Service() {
         check(source != AnswerSource.COMPUTER_CODEX || (allowTools && retainHistory)) { "PC 작업은 도구와 세션 기록을 사용합니다. 질문 전용은 휴대폰 AI를 선택하세요" }
         if (source == AnswerSource.MOBILE_AGENT) {
             check(!agent.running) { "답변을 기다리거나 먼저 중지하세요" }
+            clearNativeRouteCorrection()
             val previous = phoneNavigationContext?.takeIf {
                 it.epoch == nativePresetConsentEpoch && SystemClock.elapsedRealtime() < it.deadline
             }
@@ -5295,6 +5336,7 @@ internal class BridgeService : Service() {
         clearAgent(resetContext = false)
     }
     fun clearAgent(resetContext: Boolean = true) {
+        clearNativeRouteCorrection()
         phoneNavigationHandoff = null
         phoneNavigationContext = null
         if (resetContext) chatContinuity.clear()
