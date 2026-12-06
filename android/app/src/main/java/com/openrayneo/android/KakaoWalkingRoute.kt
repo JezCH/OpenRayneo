@@ -32,7 +32,7 @@ internal object KakaoWalkingRoute {
                          val point: NaverWalkingCourse.Point, val distanceMeters: Int?) {
         override fun toString() = "Candidate(redacted)"
     }
-    class ChoiceRequired(val candidates: List<Candidate>) : Failure("목적지가 여러 개입니다. 장소를 선택하세요.")
+    class ChoiceRequired(val candidates: List<Candidate>) : Failure("목적지를 확인하고 선택하세요.")
     private class NoKeywordResults : Failure("목적지 검색 결과가 없습니다. 실제 장소명 또는 좌표를 입력하세요.")
 
     internal fun fallbackKeyword(destination: String): String? {
@@ -66,9 +66,15 @@ internal object KakaoWalkingRoute {
         }.distinctBy { it.id }
         // Invalid/duplicate rows never turn ambiguous results into automatic selection.
         val complete = root.getJSONObject("meta").opt("is_end") == true && places.size == docs.length()
-        val exact = places.filter { destination == it.name || destination == it.address }
+        // A sole fuzzy search hit is not proof of the spoken destination. Normalize only
+        // whitespace and canonical Unicode (not syllables, punctuation or branch names).
+        fun canonical(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFC)
+            .filterNot(Char::isWhitespace)
+        val requested = canonical(destination)
+        val exact = places.filter { requested.isNotBlank() &&
+            (requested == canonical(it.name) || requested == canonical(it.address)) }
         if (!requireChoice && complete && exact.size == 1) return exact.single()
-        if (!requireChoice && complete && places.size == 1) return places.single()
+        // Reuse the existing bounded candidate/confirmation flow even for one non-exact hit.
         if (places.isNotEmpty()) throw ChoiceRequired(places.take(5))
         if (complete && docs.length() == 0) throw NoKeywordResults()
         fail("목적지 검색 응답을 확인할 수 없습니다. 실제 장소명 또는 좌표를 입력하세요.")
