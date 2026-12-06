@@ -1887,7 +1887,19 @@ internal class BridgeService : Service() {
                     receiveNativeNavigation(frame, source)
                     return@runCatching
                 }
-                if (frame.protocol == 0x0d && ProtocolCodec.message(frame.payload).type == 1) clearEarlyNativeMenu("new assistant wake")
+                if (frame.protocol == 0x0d) {
+                    val message = ProtocolCodec.message(frame.payload)
+                    if (message.type == 1) clearEarlyNativeMenu("new assistant wake")
+                    // A detached answer no longer has a capture source. Terminal control
+                    // frames must invalidate it even before FULL or any new capture.
+                    if (nativeChatDetached && (state.link.phase == LinkPhase.FULL ||
+                            (source == "BLE" && state.link.phase == LinkPhase.CONNECTING)) &&
+                        (message.type == 8 || (message.type == 1 &&
+                            runCatching { JSONObject(message.json ?: "").optInt("rc") }.getOrDefault(0) in 1..6))) {
+                        cancelNativeChat()
+                        notifyUI()
+                    }
+                }
                 if (receiveEarlyAssistant(frame, source)) return@runCatching
                 // Our own document's start/control response must not be
                 // mistaken for a firmware-owned takeover of an idle HUD.
@@ -2984,6 +2996,11 @@ internal class BridgeService : Service() {
         if (pending) { updateNotification(); notifyUI() }
     }
     fun stopConversation() {
+        // A pending capture is also a user-requested session, even before it starts.
+        if (wakeOwnership.deferred(SystemClock.elapsedRealtime()) != null && voiceTransport.source == null) {
+            wakeOwnership.peerExit("user-stop")
+            voiceTransport.declineUnownedWake()
+        }
         // An explicit stop remains a stop, including during automatic recovery.
         if (nativeChatRequest != null) cancelNativeChat()
         phoneNavigationHandoff = null
@@ -3074,6 +3091,7 @@ internal class BridgeService : Service() {
     }
 
     private fun nativeWake() {
+        if (nativeChatDetached) cancelNativeChat()
         nativeCloseTicket = null // a fresh firmware wake is competing ownership evidence
         phoneNavigationHandoff = null
         realtimeNavigationHandoff = null
@@ -3221,6 +3239,9 @@ internal class BridgeService : Service() {
         // expiring its wake here would strand the always-on recording it replaced.
         if (conversations.state.running || conversations.state.stopping) return
         val now = SystemClock.elapsedRealtime()
+        // A normal page close need not produce a recording-stopped callback.
+        // Only resume the page waiter here, not either dedicated handoff.
+        if (wakeOwnership.deferredReason(now) == "page-in-use" && resumeDeferredWake()) return
         val expired = wakeOwnership.expire(now) ?: return
         diagnosticEvent("native-gate", wakeOwnership.line(now))
         if (voiceTransport.source != null) return
@@ -3238,9 +3259,14 @@ internal class BridgeService : Service() {
         val waitingFor = wakeOwnership.deferredReason(now)
         if (waitingFor == "always-on-handoff" || waitingFor == "navigation-handoff") return false
         val blocked = destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL || !foreground ||
+            !settings.read().optBoolean("nativeAutoAnswer") ||
+            state.ownership != DisplayOwnership.APP || state.error != null ||
             state.intent != DisplayIntent.Idle || state.session != null || translator.active ||
             mediaCaptionState.busy || prompterReserved || conversations.state.running || conversations.state.stopping ||
-            migration.state.busy || voiceTransport.source != null
+            migration.state.busy || voiceTransport.source != null ||
+            nativeStartProbe != null || nativeRouteWaiting || phoneNavigationHandoff != null ||
+            realtimeNavigationHandoff != null || navigationSwitch != null || kakaoChoice != null ||
+            navigationVoiceHandoff != null || deviceSettings.state.initialization.recorder.occupied
         if (blocked) return false
         if (!voiceTransport.nativeActive || voiceTransport.wakeId != wake) {
             wakeOwnership.peerExit("peer-exit-before-start")
@@ -3249,7 +3275,9 @@ internal class BridgeService : Service() {
         }
         return try {
             startConversation(ConversationMode.DAILY, ConversationSource.NATIVE)
-            nativeWakeStatus = "기존 기록 저장 완료 · 안경 호출 시작"; notifyUI()
+            nativeWakeStatus = if (waitingFor == "page-in-use") "기존 화면 종료 · 안경 호출 시작"
+                else "기존 기록 저장 완료 · 안경 호출 시작"
+            notifyUI()
             true
         } catch (error: Exception) {
             refuseWake(wake, "start-failed")
