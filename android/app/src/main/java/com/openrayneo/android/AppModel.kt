@@ -993,6 +993,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         values[SpeechEnginePolicy.NATIVE_ENGINE_KEY]?.let {
             require(it.isBlank() || SpeechEnginePolicy.nativeOverride(it) != null) { "안경 AI 호출용 한국어 모델을 선택하세요" }
         }
+        values[SpeechEnginePolicy.NATIVE_VOCABULARY_KEY]?.let { SpeechEnginePolicy.parseNativeVocabulary(it) }
         values["answerLanguage"]?.let { require(KoreanLanguage.answerOptions.any { option -> option.first == it }) { "지원하는 답변 언어를 선택하세요" } }
         values["memorySuggestOnSend"]?.let { require(it in setOf("true", "false")) }
         values["memorySuggestionDays"]?.let { require(it.toIntOrNull() in AutomaticMemoryPolicy.days) }
@@ -1057,7 +1058,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
 
     private fun resetFormDrafts() {
-        configurationKeys.forEach {
+        (configurationKeys + SpeechEnginePolicy.NATIVE_VOCABULARY_KEY).forEach {
             formDrafts[it] = when (it) {
                 "asrEngine" -> SpeechRounds.engine(config)
                 "asrLanguage" -> SpeechRounds.languageHints(config)

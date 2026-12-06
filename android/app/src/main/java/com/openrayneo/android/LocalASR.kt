@@ -111,12 +111,12 @@ internal object SpeechRounds {
     fun create(context: Context, config: JSONObject,
                sentence: (String, Long, Long, String, List<SpeechWord>) -> Unit,
                failed: (String) -> Unit, completed: () -> Unit, interim: ((String) -> Unit)?,
-               nativeActivity: ((Boolean) -> Unit)?): SpeechRound =
+               nativeActivity: ((Boolean) -> Unit)?, nativeVocabulary: List<String> = emptyList()): SpeechRound =
         when (engine(config)) {
             SpeechEnginePolicy.SENSEVOICE_LEGACY -> LocalASR(context, config, sentence, failed, completed, interim, nativeActivity)
             SpeechEnginePolicy.KOREAN_STREAM -> StreamASR(context, LocalModels.zipformer, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
-            SpeechEnginePolicy.KOREAN_STREAM_72 -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
-            SpeechEnginePolicy.KOREAN_STREAM_174 -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"))
+            SpeechEnginePolicy.KOREAN_STREAM_72 -> StreamASR(context, LocalModels.zipformer72, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"), nativeVocabulary = nativeVocabulary)
+            SpeechEnginePolicy.KOREAN_STREAM_174 -> StreamASR(context, LocalModels.zipformer174, null, sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"), nativeVocabulary = nativeVocabulary)
             SpeechEnginePolicy.NEMOTRON -> StreamASR(context, LocalModels.nemotron, nemotronLanguage(config), sentence, failed, completed, interim, nativeActivity, mediaPlayback = config.optBoolean("mediaAdaptiveInterim"), rawPlayback = config.optBoolean("mediaRawPcm"), mediaTranslationDrafts = config.optBoolean("mediaTranslationDrafts") && languageHints(config) == "en")
             SpeechEnginePolicy.GEMINI -> GeminiLiveAsr(config, sentence, failed, completed, interim)
             // [engine] only returns a known id, so nothing reaches this branch; the non-Chinese
@@ -395,6 +395,11 @@ internal object LocalModels {
      * Automatic captions may use an installed candidate only as a Korean preview;
      * SenseVoice still owns language detection and final correction.
      * Repository, revision, folder and label come from the capability registry. */
+    // Same executor as the loaded trial recognizers. Snapshot the token table at
+    // model load, not from a potentially different directory during a later wake.
+    private val trialVocabularies = java.util.WeakHashMap<OnlineRecognizer, Set<String>>()
+    fun trialVocabulary(model: OnlineRecognizer): Set<String> = trialVocabularies[model].orEmpty()
+
     private fun trialZipformer(id: String): LocalModel<OnlineRecognizer> {
         val encoder = "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
         val decoder = "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
@@ -408,10 +413,22 @@ internal object LocalModels {
                             encoder = File(dir, encoder).absolutePath,
                             decoder = File(dir, decoder).absolutePath,
                             joiner = File(dir, joiner).absolutePath),
-                        tokens = File(dir, "tokens.txt").absolutePath, numThreads = 2),
+                        tokens = File(dir, "tokens.txt").absolutePath, numThreads = 2, modelingUnit = "cjkchar"),
                     endpointConfig = EndpointConfig(rule2 = EndpointRule(true, 0.8f, 0.0f), rule3 = EndpointRule(false, 0.0f, 15.0f)),
-                    enableEndpoint = true, decodingMethod = "modified_beam_search", maxActivePaths = 8))
-            }, { it.release() })
+                    enableEndpoint = true, decodingMethod = "modified_beam_search", maxActivePaths = 8)).also { model ->
+                    val tokens = File(dir, "tokens.txt")
+                    // Invalid/missing vocabulary disables biasing, not ordinary recognition.
+                    trialVocabularies[model] = runCatching {
+                        require(tokens.length() in 1L..512_000L)
+                        tokens.useLines { lines ->
+                            lines.mapNotNull { line ->
+                                val entry = line.trim().split(Regex("\\s+"))
+                                entry.firstOrNull()?.takeIf { entry.size == 2 && (entry[1].toIntOrNull() ?: 0) > 0 }
+                            }.toSet()
+                        }
+                    }.getOrDefault(emptySet())
+                }
+            }, { model -> trialVocabularies.remove(model); model.release() })
     }
 
     val zipformer72 = trialZipformer("zipformer-ko-72m")
@@ -1069,7 +1086,8 @@ internal class StreamASR(private val context: Context, private val source: Local
     private val nativeActivity: ((Boolean) -> Unit)? = null,
     private val mediaPlayback: Boolean = false,
     private val rawPlayback: Boolean = false,
-    private val mediaTranslationDrafts: Boolean = false) : SpeechRound {
+    private val mediaTranslationDrafts: Boolean = false,
+    private val nativeVocabulary: List<String> = emptyList()) : SpeechRound {
     private val task = UUID.randomUUID().toString()
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
@@ -1159,7 +1177,10 @@ internal class StreamASR(private val context: Context, private val source: Local
         if ((mediaPlayback || nativeActivity != null) && nativeVad == null) nativeVad = Vad(context.assets, VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig("voice-models/silero-vad.onnx", minSilenceDuration = 0.5f, maxSpeechDuration = 60f),
             sampleRate = 16000, numThreads = 1))
-        stream = model.createStream().also(::configure)
+        val hotwords = if (nativeActivity != null && !mediaPlayback && nativeVocabulary.isNotEmpty())
+            SpeechEnginePolicy.nativeHotwords(nativeVocabulary, LocalModels.trialVocabulary(model)) else ""
+        // Blank uses the original no-context-graph path; never pass unsupported tokens.
+        stream = (if (hotwords.isEmpty()) model.createStream() else model.createStream(hotwords)).also(::configure)
     }
     private fun release() {
         stream?.release(); stream = null

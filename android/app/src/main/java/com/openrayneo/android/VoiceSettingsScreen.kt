@@ -28,7 +28,7 @@ import org.json.JSONObject
 @Composable
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     var error by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableIntStateOf(initialCategory) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
@@ -202,6 +202,18 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             local.message?.takeIf { !local.downloading }?.let { Note(it) }
         }
         UiDetails("호출 모델 적용 범위", "저장 후 새 안경 기본 AI 대화 세션부터 적용됩니다. 한국어 모델 비교용이며 자막·종일 기록·휴대폰 음성 입력은 변경하지 않습니다. 전용 모델이 준비되지 않으면 호출을 시작하지 않으며 다른 모델이나 클라우드로 자동 전환하지 않습니다. 항상 메모리에 유지 및 자동 응답을 켠 경우 준비된 호출용 모델을 우선 유지하고 다른 기능은 공통 모델을 필요할 때 불러옵니다. 72M·174M의 실제 안경 정확도는 아직 검증되지 않았습니다.")
+        if (nativeEngine?.let(SpeechEnginePolicy::experimentalKorean) == true) {
+            SectionLabel("고유명사·전문용어 인식 강화 (실험)")
+            val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
+            val terms = drafts[vocabularyKey].orEmpty()
+            val count = runCatching { SpeechEnginePolicy.parseNativeVocabulary(terms).size }.getOrNull()
+            OutlinedTextField(terms, { drafts[vocabularyKey] = it.take(1500) },
+                modifier = Modifier.fillMaxWidth(), label = { Text("강화할 한글 용어 (한 줄에 하나)") },
+                placeholder = { Text("상호명, 지명, 업무 용어") }, minLines = 2, maxLines = 6,
+                isError = count == null)
+            Text(if (count == null) "한글 2~24음절 · 최대 24개" else if (count == 0) "꺼짐 · 입력 후 저장하면 사용" else "$count/24개 · 새 AI 대화에 적용")
+            UiDetails("인식 강화 적용 범위", "직접 입력한 용어만 72M·174M의 새 안경 기본 AI 대화에서 약하게 우선합니다. 모델 토큰에 없는 용어는 적용하지 않습니다. 자막·기록·휴대폰 입력은 그대로이며 등록한 용어는 음성 인식기로만 전달됩니다. 비워 저장하면 끌 수 있습니다. 실제 정확도는 아직 검증 전입니다.")
+        }
         SectionLabel("안경 순정 자막")
         val dualCaptions = drafts["nativeDualCaptions"] == "true"
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
