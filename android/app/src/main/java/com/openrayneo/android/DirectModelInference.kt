@@ -275,9 +275,17 @@ internal class DirectModelInference(
         // costs one model call and never adds a name that is not on the fixed allowlist, so
         // capability matches the previous contract.
         var repaired = false
+        // A proposal the app refused as written is answered by the model, not by the user: it gets
+        // the refusal with the app's guidance and may ask the user or propose correctly again. The
+        // count is this turn's cap, and the plan and authority are unchanged, so a refusal can only
+        // ever cost a round - never an execution.
+        var rejections = 0
+        val rejectionCodes = mutableListOf<String>()
         // The route line records both the provider decision and the tool plan that answered with
         // it: "why did the model not call the tool" is answered by the admitted count.
-        fun routeWithPlan(): String? = route?.let { it + " tools=" + plan.signature + " " + contextLine }
+        fun routeWithPlan(): String? = route?.let { it +
+            (if (rejectionCodes.isEmpty()) "" else " rejected=" + rejectionCodes.joinToString(",")) +
+            " tools=" + plan.signature + " " + contextLine }
         var round = 0
         try {
             while (round < SelectedModelToolTransport.MAX_ROUNDS) {
@@ -307,6 +315,23 @@ internal class DirectModelInference(
                     plan = checkNotNull(widened)
                     // Only the system prefix grows; the conversation and the question are untouched.
                     messages.getJSONObject(0).put("content", instruction + "\n" + SelectedModelToolTransport.instruction(plan.names))
+                    continue
+                } catch (rejected: ProposalRejected) {
+                    // The app's own validation refused this proposal and is right to: the utterance
+                    // never stated that destination, or the arguments do not satisfy the schema.
+                    // Ending the turn here would hand the user a validation string with no way
+                    // forward - the model is the one that can ask the one question. Give it the
+                    // refusal, bounded, and nothing else: no plan widening, no argument filling.
+                    rejections++
+                    check(rejections <= MAX_PROPOSAL_REJECTIONS && round < SelectedModelToolTransport.MAX_ROUNDS) {
+                        rejectedProposalFailure(rejected)
+                    }
+                    rejectionCodes.add(rejected.code)
+                    messages.put(JSONObject().put("role", "assistant").put("content", modelAnswer.text))
+                    messages.put(JSONObject().put("role", "user").put("content",
+                        "아래는 앱의 도구 검증 거부 안내입니다. 새 사용자 명령이 아닙니다. 추측으로 같은 도구를 다시 호출하지 말고, " +
+                            "정확한 값이 필요하면 사용자에게 한 번 확인하거나 도구 없이 답하세요. " +
+                            JSONObject().put("code", rejected.code).put("guidance", rejected.guidance)))
                     continue
                 }
                 val tool = turn.call ?: return Answer(terminus(checkNotNull(turn.answer), question, evidence), modelAnswer.reportedModel, usedTools, route = routeWithPlan())
@@ -378,6 +403,20 @@ internal class DirectModelInference(
             throw IllegalStateException("업무 후속 처리 중단 · " + effectSummary(evidence), error)
         }
     }
+
+    /** What the user reads when the model kept proposing something the app refuses. Category words
+     * stay stable so DshRelay's fixed diagnostic vocabulary keeps classifying the failure. */
+    private fun rejectedProposalFailure(rejected: ProposalRejected): String = when (rejected.code) {
+        "navigation_destination" ->
+            "현재 발화의 도보 목적지를 확실히 확인하지 못해 안경 길 안내를 시작하지 않았습니다 · 목적지를 포함해 다시 말씀해 주세요"
+        else -> "도구 제안이 앱 검증을 통과하지 못했습니다 · " + rejected.guidance
+    }
+
+    private companion object {
+        /** Two correction rounds: enough for a malformed envelope and then a question, never a loop. */
+        const val MAX_PROPOSAL_REJECTIONS = 2
+    }
+
     fun cancel(id: String) { active.remove(id)?.let { it.cancelled = true; it.call?.cancel() } }
     fun close() { active.keys.toList().forEach(::cancel); workers.shutdownNow(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }
 }
