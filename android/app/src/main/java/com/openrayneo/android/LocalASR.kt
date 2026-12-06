@@ -324,7 +324,14 @@ internal object LocalModels {
      * others (setting "asrKeepLoaded", default on). Call on service start and after settings are saved.
      */
     fun keepResident(context: Context, config: JSONObject) {
-        val target = if (config.optString("asrKeepLoaded", "true") != "false") SpeechRounds.model(config) else null
+        val native = SpeechEnginePolicy.nativeOverride(config.optString(SpeechEnginePolicy.NATIVE_ENGINE_KEY))
+        // Keep at most one chosen resident target. An explicit, installed native model
+        // gets priority while automatic native questions are enabled; other modes load
+        // their own configured model on demand. Missing models are not auto-downloaded.
+        val preferred = if (native != null && config.optBoolean("nativeAutoAnswer") &&
+            SpeechRounds.ready(context, SpeechEnginePolicy.nativeConfig(config)))
+            SpeechEnginePolicy.nativeConfig(config) else config
+        val target = if (config.optString("asrKeepLoaded", "true") != "false") SpeechRounds.model(preferred) else null
         executor.execute {
             resident = target
             senseVoiceExecutor.execute { senseVoice.settle(context.applicationContext, senseVoice === target) }
