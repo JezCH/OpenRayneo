@@ -107,6 +107,10 @@ internal class BridgeService : Service() {
             rejectNativePresetStart(request.sid, "목적지 변경 처리 중")
             return
         }
+        if (voiceTransport.nativeActive || voiceTransport.peerVoiceOpen) {
+            rejectNativePresetStart(request.sid, "안경 AI 종료 회신 대기 · AI 화면을 먼저 종료하세요")
+            return
+        }
         val destination = config.resolve(request.alias) ?: return
         val status = if (preparedNativeRoute?.parameters?.destination == destination && !nativeRouteWaiting)
             startPreparedNativeRoute(destination, request.sid)
@@ -176,7 +180,8 @@ internal class BridgeService : Service() {
     // a real stock session, but never sends 0x34/0x35/0x3F or a fabricated route.
     private data class OfflineReroute(val destination: String, val point: NaverWalkingCourse.Point,
                                       val epoch: String, val provider: String)
-    private class NativeStartProbe(val session: NativeNavigationStartup.Session, val live: NativeLiveNavigation? = null) {
+    private class NativeStartProbe(val session: NativeNavigationStartup.Session, val live: NativeLiveNavigation? = null,
+                                   val peerPresetSid: String? = null) {
         var reroute: OfflineReroute? = null
         @Volatile var closing = false
         @Volatile var readyObserved = false
@@ -249,7 +254,7 @@ internal class BridgeService : Service() {
         !nativeHostRegisteredForStart() -> "휴대폰 내비 기능 등록 대기"
         !nativeNavCoreReadbackReady -> initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).reason
         !canQueryNativeNavigation() -> "현재 연결/순정 기능 조회 또는 세션 처리 대기"
-        voiceTransport.nativeActive -> "안경 AI 종료 회신 대기"
+        voiceTransport.nativeActive || voiceTransport.peerVoiceOpen -> "안경 AI 종료 회신 대기 · 안경의 AI 화면을 종료하세요"
         conversations.state.stopping || conversations.state.running || voiceTransport.source != null || audioOwner != null -> "기존 음성 세션 종료 대기"
         deviceSettings.state.mutating -> "안경 설정 변경 대기"
         !deviceSettings.state.initialization.recorder.confirmed -> "안경 녹음 상태 미확인 · 다시 읽는 중"
@@ -873,7 +878,7 @@ internal class BridgeService : Service() {
             else NativeNavigationStartup.Session(route.parameters, peerSid)
         session.configureRaster(caps)
         val live = NativeLiveNavigation(session, route)
-        val probe = NativeStartProbe(session, live)
+        val probe = NativeStartProbe(session, live, peerSid)
         preparedNativeRoute = null
         queuedNativeDestination = null
         queuedNativePeerSid = null
@@ -1116,14 +1121,28 @@ internal class BridgeService : Service() {
         }
         runCatching {
             connection.sendFrame(frame, {
-                awaitingStartup() && SystemClock.elapsedRealtime() - queuedAt < NativeNavigationStartup.WriteDeadline.WRITE_MS
+                awaitingStartup() && !voiceTransport.peerVoiceOpen &&
+                    SystemClock.elapsedRealtime() - queuedAt < NativeNavigationStartup.WriteDeadline.WRITE_MS
             }) { result ->
                 // RayneoConnection delivers completion on the owner main loop.
                 // Do not repost behind an already-due startup timeout.
                 if (!current() || probe.startWriteCompleted) return@sendFrame
                 diagnosticEvent("navigation-start-wire", "write success=${result.isSuccess}")
-                if (result.isFailure) closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence)
-                else {
+                if (result.isFailure) {
+                    // The SPP writer explicitly proved that these START bytes were
+                    // not submitted. Do not create a retired phone navigation SID
+                    // by sending END for a page that never started. A preset's
+                    // real incoming request still deserves its correlated refusal.
+                    if (result.exceptionOrNull() is RayneoConnection.WriteNotSubmitted &&
+                        !probe.session.startAccepted &&
+                        probe.session.phase == NativeNavigationStartup.Session.Phase.STARTING) {
+                        val reason = if (voiceTransport.peerVoiceOpen)
+                            "안경 AI 종료 회신 대기 · 순정 내비 시작 미전송"
+                        else "순정 내비 시작 요청 만료 또는 권한 변경 · 미전송"
+                        finishNativeStartTest(probe, reason, false)
+                        probe.peerPresetSid?.let { rejectNativePresetStart(it, reason) }
+                    } else closeNativeStartTest(probe, "순정 내비 시작 전송 실패 · " + probe.session.startupEvidence)
+                } else {
                     probe.startDeadline.written(SystemClock.elapsedRealtime())
                     probe.startWriteCompleted = true
                     recordNavigationEvidence()
@@ -1366,7 +1385,7 @@ internal class BridgeService : Service() {
         canQueryNativeNavigation() &&
             state.intent == DisplayIntent.Idle && state.session == null && !conversations.state.running &&
             !conversations.state.stopping && !translator.active && !voiceTransport.nativeActive &&
-            !prompterReserved && !deviceSettings.state.initialization.recorder.occupied
+            !voiceTransport.peerVoiceOpen && !prompterReserved && !deviceSettings.state.initialization.recorder.occupied
     private fun negotiateNativeNavigation() {
         if (nativeNavQuerySettled || nativeNavQueryAttempts >= 2 ||
             SystemClock.elapsedRealtime() < nativeNavRetryAt || !canQueryNativeNavigation()) return
@@ -5227,6 +5246,8 @@ internal class BridgeService : Service() {
             request.naverRequested || verifiedNativeNavCapabilities?.raster == null)
             return requestNativeNavigation(request)
         val provider = selectedNativeProvider() ?: return nativeNavigationVoiceStatus()
+        if (voiceTransport.nativeActive || voiceTransport.peerVoiceOpen)
+            return "안경 AI 종료 회신 대기 · 안경의 AI 화면을 종료한 후 다시 요청하세요."
         if (hostVisible) runCatching { enableLocationWhileVisible() }
         if (!offlineProviderAvailable(provider) || migration.state.busy || prompterReserved ||
             translator.active || mediaCaptionState.busy || voiceTransport.nativeActive ||
@@ -5281,7 +5302,8 @@ internal class BridgeService : Service() {
             ticket.epoch != nativePresetConsentEpoch || selectedNativeProvider() != ticket.provider ||
             !offlineProviderAvailable(ticket.provider) || state.ownership != DisplayOwnership.APP || state.error != null ||
             state.intent != DisplayIntent.Idle || state.session?.let { it.id != ticket.pageId } == true ||
-            voiceTransport.nativeActive || translator.active || mediaCaptionState.busy || prompterReserved || migration.state.busy ||
+            voiceTransport.nativeActive || voiceTransport.peerVoiceOpen ||
+            translator.active || mediaCaptionState.busy || prompterReserved || migration.state.busy ||
             deviceSettings.state.initialization.recorder.occupied || navigation.enabled || navigation.activeNavigationCount != 0 ||
             reconnectCapture.pending || voiceAlwaysOnStart.pending || wakePending || speechOutput.speaking || codex.running ||
             nativeRouteWaiting || nativeStartProbe != null || kakaoChoice != null

@@ -23,7 +23,7 @@ internal class GlassesVoiceTransport(
     // Peer page evidence is distinct from local capture admission. A refused
     // wake can clear nativeActive without an observed peer type-8 exit.
     // This fact is scoped to this link and never proves physical HUD pixels.
-    var peerVoiceOpen = false; private set
+    @Volatile var peerVoiceOpen = false; private set
     // Real type-1 frames only. Follow-up turns and local software wake do not
     // masquerade as a firmware wake. This is evidence for the current link.
     var nativeWakeObserved = false; private set
