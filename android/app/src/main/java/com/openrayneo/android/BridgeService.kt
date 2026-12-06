@@ -1962,6 +1962,7 @@ internal class BridgeService : Service() {
     private var realtimeStreamId: String? = null
     private var realtimePreviewRequest = 0L
     private var realtimePreviewRevision = -1L
+    private var realtimeCoachRevision = -1L
     private val proactiveHintGate = ProactiveHintPolicy.DisplayGate()
     private val passiveInputGate = ProactiveHintPolicy.InputGate()
     private val memoryReferenceWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -4292,11 +4293,14 @@ internal class BridgeService : Service() {
         val limit = if (maxChars > 0) "\n[안경 표시] 답변은 ${maxChars}자 이내. 더 필요하면 요약하고, 자세히 요청받을 때만 이어서 말한다." else ""
         // All passive realtime hints are transient and tool-free. Fast mode only changes preview delivery.
         if (request.source == ConversationSource.REALTIME && !request.backfill) {
-            val stream = cfg.optBoolean("fastRealtimeHints")
+            val coach = cfg.optBoolean(ReplyCoachPolicy.KEY)
+            val stream = cfg.optBoolean("fastRealtimeHints") && !coach
+            val coachLimit = ReplyCoachPolicy.limit(maxChars)
             val payload = request.hintContext
             val lifetime = ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt)
             if (payload == null || lifetime == 0L || request.recordId.isNullOrBlank()) return true
             input.put("realtimeHint", true).put("streamHint", stream).put("voiceContext", payload)
+                .put("replyCoach", coach).put("replyCoachLimit", coachLimit)
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
             if (!isRealtimeStreamCurrent(input, requireCurrentRequest = false) ||
                 !passiveInputGate.accept("REALTIME", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime())) {
@@ -4308,8 +4312,10 @@ internal class BridgeService : Service() {
             latestRealtimeRequest = ++nextAnswer
             input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
             if (!isRealtimeStreamCurrent(input)) { request.retainInAgentContext = false; return true }
+            val instruction = if (coach) ReplyCoachPolicy.prompt(coachLimit)
+                else conversations.modePolicy.proactiveHintPrompt + limit
             diagnosticEvent("hint-action", "realtime request submitted")
-            realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(conversations.modePolicy.proactiveHintPrompt + limit, settings.read().optString("answerLanguage")),
+            realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(instruction, settings.read().optString("answerLanguage")),
                 kind = "hint", input = input, hintLifetimeMs = lifetime, preview = if (stream) ({ text: String ->
                     if (isRealtimeStreamCurrent(input)) {
                         realtimePreviewRequest = input.optLong("realtimeRequest")
@@ -4558,14 +4564,17 @@ internal class BridgeService : Service() {
             (!requireCurrentRequest || (input.optLong("realtimeRequest") == latestRealtimeRequest &&
                 input.optLong("displayRevision", -1) == state.revision)) &&
             ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline")) > 0L &&
-            input.optBoolean("streamHint") == settings.read().optBoolean("fastRealtimeHints")
+            input.optBoolean("replyCoach") == settings.read().optBoolean(ReplyCoachPolicy.KEY) &&
+            input.optBoolean("streamHint") == (settings.read().optBoolean("fastRealtimeHints") && !input.optBoolean("replyCoach"))
     }
     fun cancelRealtimeStream() {
         val id = realtimeStreamId
         val preview = realtimePreviewRequest != 0L
-        val ownsPreview = preview && realtimePreviewRevision == state.revision
-        realtimeStreamId = null; realtimePreviewRequest = 0L; realtimePreviewRevision = -1L
-        if (id != null || preview) latestRealtimeRequest = ++nextAnswer
+        val coach = realtimeCoachRevision >= 0L
+        val ownsPreview = (preview && realtimePreviewRevision == state.revision) ||
+            (coach && realtimeCoachRevision == state.revision)
+        realtimeStreamId = null; realtimePreviewRequest = 0L; realtimePreviewRevision = -1L; realtimeCoachRevision = -1L
+        if (id != null || preview || coach) latestRealtimeRequest = ++nextAnswer
         if (id != null) agent.harness.cancelRequest(id)
         if (ownsPreview && !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
             state.intent == DisplayIntent.PromptStandby && state.ownership == DisplayOwnership.APP && conversationOwnsDisplay)
@@ -4582,14 +4591,24 @@ internal class BridgeService : Service() {
             return
         }
         realtimeStreamId = null
-        val answer = result.getOrNull()?.trim().orEmpty()
-        val displayText = HintStreamPolicy.preview(answer.take(HintStreamPolicy.MAX_CHARS).trimEnd())
+        val raw = result.getOrNull()?.trim().orEmpty()
+        val coach = input.optBoolean("replyCoach")
+        val answer = if (coach) ReplyCoachPolicy.decode(raw, input.optInt("replyCoachLimit")).orEmpty() else raw
+        val displayText = if (coach) answer.takeIf { it.isNotBlank() }
+            else HintStreamPolicy.preview(answer.take(HintStreamPolicy.MAX_CHARS).trimEnd())
         diagnosticEvent("hint-result", "displayEligible=${displayText != null} pass=${answer == "[PASS]"}")
         if (displayText != null) {
             conversations.repository.applyDerived(RecordDerived(id = input.getString("derivedId"), recordId = input.getString("recordId"),
                 sourceRevision = input.optInt("sourceRevision", 1), kind = "analysis", text = answer, agent = "phone-local-agent"))
             conversations.refreshRecords()
-            dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", displayText)))
+            dispatch(GlassesEvent.StandbyText(TranslationView(if (coach) "EDITH · 응답 제안" else "AI 힌트", displayText)))
+            if (coach) {
+                realtimeCoachRevision = state.revision
+                val expiry = ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline"))
+                main.postDelayed({
+                    if (sequence == latestRealtimeRequest && realtimeCoachRevision >= 0L) cancelRealtimeStream()
+                }, expiry)
+            }
         } else if (realtimePreviewRequest == sequence) {
             dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", if (result.isFailure) "응답 미완료" else "듣는 중")))
         }
