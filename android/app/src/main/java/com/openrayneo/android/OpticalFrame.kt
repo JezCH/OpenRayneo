@@ -33,7 +33,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -164,9 +163,9 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                                 .size(width = 42.dp, height = if (enlarged) 24.dp else 30.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            // Filled mark carries more visual weight than line glyphs.
-                            // Keep the 42dp slot width and full tab hit target.
-                            OpticalFrameGlyph(index, ink, Modifier.size(if (index == 0) 21.dp else 24.dp))
+                            // The prism's separated blades need the full icon canvas;
+                            // its actual silhouette is inset. Keep the slot and tab hit target.
+                            OpticalFrameGlyph(index, ink, Modifier.size(24.dp))
                         }
                     }
                     Text(label, color = ink, style = MaterialTheme.typography.labelMedium,
@@ -181,12 +180,13 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
 /** Shared 24-unit master stroke for original outline glyphs, at least one physical pixel. */
 internal fun opticalGlyphStroke(side: Float): Float = (side * 1.65f / 24f).coerceAtLeast(1f)
 
-/** Original line glyphs: aperture, AI, archive, instrument grid and glasses. */
+/** Shared EDITH prism and original destination glyphs: AI, archive, instrument grid and glasses. */
 @Composable
 internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Modifier) {
     if (index == 0) {
-        Icon(painter = painterResource(R.drawable.refraction_mark), contentDescription = null,
-            tint = color, modifier = modifier)
+        // Use the same original EDITH geometry as the workspace and ready state.
+        // The functional shell mark remains flat and uses the caller's selection ink.
+        Canvas(modifier) { drawEdithPrism(color) }
         return
     }
     Canvas(modifier) {
