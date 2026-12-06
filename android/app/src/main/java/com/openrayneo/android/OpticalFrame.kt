@@ -84,10 +84,30 @@ internal fun Modifier.opticalFocalEdge(): Modifier {
         val rail = 28.dp.toPx().coerceAtMost((size.width - 2f * cut - 4f).coerceAtLeast(0f) / 3f)
         val railInset = 2.dp.toPx()
         val gleam = colors.primary.copy(alpha = if (dark) .82f else .68f)
+        // A narrow inner bevel gives the machined aperture a material edge.
+        // Keep it inside the existing content inset, with no light behind text.
+        val bevel = 3.dp.toPx()
+        val bevelCut = (cut - bevel * .6f).coerceAtLeast(0f)
+        val upperFacet = Path().apply {
+            moveTo(left + bevel, top + bevel + bevelCut)
+            lineTo(left + bevel + bevelCut, top + bevel)
+            lineTo(right - bevel - bevelCut, top + bevel)
+        }
+        val lowerFacet = Path().apply {
+            moveTo(right - bevel, bottom - bevel - bevelCut)
+            lineTo(right - bevel - bevelCut, bottom - bevel)
+            lineTo(left + bevel + bevelCut, bottom - bevel)
+        }
+        val highlight = if (dark) colors.onSurface.copy(alpha = .08f) else Color.White.copy(alpha = .82f)
+        val shadow = colors.onSurface.copy(alpha = if (dark) .035f else .09f)
         onDrawWithContent {
             drawContent()
             if (size.width > 1f && size.height > 1f) {
                 drawPath(outline, brush = edge, style = Stroke(1f))
+                if (size.minDimension > 2f * (cut + bevel)) {
+                    drawPath(upperFacet, color = highlight, style = Stroke(1f))
+                    drawPath(lowerFacet, color = shadow, style = Stroke(1f))
+                }
                 if (rail > 0f && size.height > 2f * (cut + railInset)) {
                     drawLine(gleam, Offset(left + cut + railInset, top + railInset),
                         Offset(left + cut + railInset + rail, top + railInset), 1.5.dp.toPx(), StrokeCap.Butt)
@@ -140,7 +160,7 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
                 val pressed by interaction.collectIsPressedAsState()
-                val shape = RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp)
+                val shape = CutCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp)
                 val idle = if (active) colors.surfaceContainerLow else Color.Transparent
                 val face = opticalPressFill(pressed, idle, colors.surfaceContainerHigh)
                 // The shallow selected plane is distinct from a press or keyboard focus.
@@ -153,8 +173,10 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                         interactionSource = interaction, indication = LocalIndication.current),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Box(Modifier.width(24.dp).height(2.dp)
-                        .background(if (active) colors.primary else Color.Transparent, RoundedCornerShape(bottomStart = 1.dp, bottomEnd = 1.dp)))
+                    // A short registration bar belongs only to the selected destination.
+                    // Its angled ends echo the aperture without implying progress.
+                    Box(Modifier.width(28.dp).height(2.dp)
+                        .background(if (active) colors.primary else Color.Transparent, CutCornerShape(1.dp)))
                     BadgedBox(badge = {
                         if (index == 1 && pending > 0) Badge { Text(pending.toString()) }
                     }) {
