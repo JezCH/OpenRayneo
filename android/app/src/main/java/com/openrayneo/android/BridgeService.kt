@@ -3081,6 +3081,19 @@ internal class BridgeService : Service() {
             notifyUI()
             return
         }
+        // A native-only model can be configured before its files are downloaded.
+        // Refuse a new capture before closing another page or suspending its recording.
+        // An already-running native session continues with its own captured config.
+        val speechCfg = settings.read()
+        val existingNative = conversations.state.running && !conversations.state.stopping &&
+            conversations.state.source == ConversationSource.NATIVE
+        if (SpeechEnginePolicy.blocksNativeStart(speechCfg.optString(SpeechEnginePolicy.NATIVE_ENGINE_KEY),
+                existingNative) { SpeechRounds.ready(this, SpeechEnginePolicy.nativeConfig(speechCfg)) }) {
+            refuseWake(wake, "native-model-missing")
+            nativeWakeStatus += " · " + SpeechRounds.missing(SpeechEnginePolicy.nativeConfig(speechCfg))
+            notifyUI()
+            return
+        }
         if (deviceSettings.state.initialization.recorder.occupied) {
             refuseWake(wake, "recorder-busy")
             nativeWakeStatus += " · 안경 자체 녹음 사용 중"; notifyUI(); return
@@ -3139,7 +3152,13 @@ internal class BridgeService : Service() {
                     if (reconnectCapture.pending) onConversationStopped()
                     else if (resumeAlwaysOn != null && voiceTransport.nativeActive && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                         runCatching { startConversation(ConversationMode.DAILY, ConversationSource.NATIVE) }
-                            .onFailure { resumeAlwaysOn = null; conversations.report(it.message ?: "기본 호출 전환 실패") }
+                            .onFailure {
+                                // Settings/model files can change while the old record flushes.
+                                // Drop only the failed wake and retain the original resume consent.
+                                refuseWake(voiceTransport.wakeId, "start-failed")
+                                conversations.report(it.message ?: "기본 호출 전환 실패")
+                                resumeBackground()
+                            }
                     } else resumeBackground()
                 }
                 return
