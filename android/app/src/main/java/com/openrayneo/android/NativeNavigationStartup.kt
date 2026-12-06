@@ -153,6 +153,7 @@ internal object NativeNavigationStartup {
 
         /** A device-originated END_REQUEST, including after the local close
          * packet was created. No transport ACK or physical-screen inference. */
+        fun matchesSid(value: String): Boolean = sid == value
         fun peerEndReason(message: ProtocolCodec.Message): Int? =
             (body(message, 3)?.opt("reason_code") as? Int)?.takeIf { it in 1..7 }
         private var scene: NativeRouteScene.Encoded? = null
@@ -160,7 +161,8 @@ internal object NativeNavigationStartup {
         // A locally prepared route is not proof of acceptance by the glasses.
         private var route: NativeRouteScene.Identity? = null
         private var nextGuidanceSequence = 1L
-        private var lastGuidanceAt = -1L
+        private var lastMeasuredGuidanceAt = -1L
+        private var lastWeakGuidanceAt = -1L
         private var rasterLimits: NativeNavigationCapabilities.RasterLimits? = null
         private var raster: NativeRasterTransfer? = null
 
@@ -375,7 +377,11 @@ internal object NativeNavigationStartup {
                           snapshot: NativePhoneGuidance.Snapshot, nowMs: Long): ByteArray {
             check((parameters.profile == Profile.RASTER_FRAME && phase == Phase.READY) ||
                 (parameters.profile.scene == "ROUTE_SCENE_V1" && phase == Phase.SCENE_ACCEPTED))
-            check(snapshot.observedAtMs > lastGuidanceAt && snapshot.freshAt(nowMs))
+            // Wire order is guidance_seq. A weak-status observation has no
+            // measured position; do not advance the real-fix watermark with it.
+            val previous = if (snapshot.gpsSignalWeak)
+                maxOf(lastMeasuredGuidanceAt, lastWeakGuidanceAt) else lastMeasuredGuidanceAt
+            check(snapshot.observedAtMs > previous && snapshot.freshAt(nowMs))
             val identity = route ?: NativeRouteScene.Identity(sid, 1, generation, token)
             check(identity.generation == generation && identity.token == token)
             val packet = NativePhoneGuidance.frame(sequence, identity, nextGuidanceSequence,
@@ -385,7 +391,8 @@ internal object NativeNavigationStartup {
                 raster = NativeRasterTransfer(identity, checkNotNull(rasterLimits))
             }
             nextGuidanceSequence++
-            lastGuidanceAt = snapshot.observedAtMs
+            if (snapshot.gpsSignalWeak) lastWeakGuidanceAt = snapshot.observedAtMs
+            else lastMeasuredGuidanceAt = snapshot.observedAtMs
             return packet
         }
 

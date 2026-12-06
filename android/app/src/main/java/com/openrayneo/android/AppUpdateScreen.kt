@@ -5,17 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
@@ -45,10 +35,12 @@ internal fun AppUpdateScreen(model: AppModel) {
     val currentCandidate = candidate != null && updates.error.isBlank() && !updates.checking
     var pendingInstall by remember { mutableStateOf<AppUpdate.Candidate?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
-    var status by remember { mutableStateOf("업데이트를 확인하세요") }
+    var status by remember { mutableStateOf("") }
     var signer by remember { mutableStateOf("") }
     var openConfirmation by remember { mutableStateOf(false) }
     var technicalDetails by rememberSaveable { mutableStateOf(false) }
+    var releaseDetails by rememberSaveable { mutableStateOf(false) }
+    val canRefresh = !updates.downloading && job == null && !updates.checking && AppUpdateInstall.sessionId == null
     val busy = job != null || updates.downloading
 
     fun needsDisconnect(): Boolean {
@@ -173,14 +165,8 @@ internal fun AppUpdateScreen(model: AppModel) {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OpticalPanel {
-            Text("현재 설치 버전", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("v" + BuildConfig.VERSION_CODE, style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"))
-            Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodyMedium)
-            Note("동일 서명 · 기록 및 설정 유지")
-        }
-        if (job != null || AppUpdateInstall.stage != null || updates.downloading) {
+        if (job != null || AppUpdateInstall.stage != null || updates.downloading ||
+            AppUpdateInstall.confirmation != null || AppUpdateInstall.canCancel) {
             OpticalPanel {
                 Text("업데이트 진행 상태", style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.semantics { heading() })
@@ -191,119 +177,126 @@ internal fun AppUpdateScreen(model: AppModel) {
                     if (updates.downloadStatus.isNotBlank()) Text(updates.downloadStatus, style = MaterialTheme.typography.bodySmall)
                 } else if (AppUpdateInstall.stage != null) {
                     UpdateStage(AppUpdateInstall.view)
-                } else {
+                } else if (job != null) {
                     OpticalStateLine(status.ifBlank { "설치 준비 중" }, OpticalStatusTone.WAITING)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else {
+                    OpticalStateLine("설치 요청 상태 확인", OpticalStatusTone.WAITING)
                 }
                 Note("Android 설치 중에는 남은 시간을 확인할 수 없습니다.")
+                if (updates.downloading) ToolOutlinedButton(onClick = { pendingInstall = null; updates.cancelDownload() }, modifier = Modifier.fillMaxWidth()) { Text("다운로드 취소") }
+                if (job != null) ToolOutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.fillMaxWidth()) { Text("설치 준비 취소") }
+                AppUpdateInstall.confirmation?.let { confirm ->
+                    ToolButton(onClick = {
+                        if (idle()) runCatching { AppUpdateInstall.launchConfirmation(context, confirm) }
+                            .onFailure { status = "설치 확인 화면을 열 수 없습니다. 설치 요청을 취소하고 다시 시도하세요." }
+                    }, enabled = !busy && idle(), modifier = Modifier.fillMaxWidth()) { Text("Android 설치 확인") }
+                }
+                if (AppUpdateInstall.canCancel && !busy)
+                    ToolOutlinedButton(onClick = { AppUpdateInstall.cancel(app) }, modifier = Modifier.fillMaxWidth()) { Text("설치 요청 취소") }
             }
         }
-        SectionLabel("업데이트 확인")
-        Note("검증 채널")
-        TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JezCH/OpenRayneo/actions/workflows/android-apk.yml"))) }.onFailure { status = "빌드 목록을 열 수 없습니다" } }) { Text("별도 검증 빌드 목록 열기") }
-        val automaticEnabled = !busy && AppUpdateInstall.sessionId == null
-        val autoInteraction = remember { MutableInteractionSource() }
-        val autoFocused by autoInteraction.collectIsFocusedAsState()
-        val autoPressed by autoInteraction.collectIsPressedAsState()
-        val colors = MaterialTheme.colorScheme
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
-            .background(if (automaticEnabled && autoPressed) colors.surfaceContainerHighest else colors.surfaceContainerLow)
-            .then(if (autoFocused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
-            .toggleable(value = updates.automatic, enabled = automaticEnabled, role = Role.Switch,
-                interactionSource = autoInteraction, indication = LocalIndication.current,
-                onValueChange = updates::changeAutomatic)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("자동 업데이트 확인", style = MaterialTheme.typography.titleSmall)
-                Note("앱 실행·복귀 시, 6시간 간격")
-            }
-            Switch(checked = updates.automatic, onCheckedChange = null, enabled = automaticEnabled)
-        }
-        Note("최근 성공: " + updates.lastCheckedLabel())
         OpticalPanel {
-            Text(updates.summary, style = MaterialTheme.typography.titleMedium)
-            if (updates.error.isNotBlank()) Text(updates.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            if (status.isNotBlank()) Text(status)
-            if (job == null && AppUpdateInstall.sessionId == null && AppUpdateInstall.status.isNotBlank()) Text(AppUpdateInstall.status)
-        }
-        ToolButton(onClick = {
-            pendingInstall = null; status = ""
-            updates.refresh(true)
-        }, enabled = !busy && !updates.checking && AppUpdateInstall.sessionId == null,
-            modifier = Modifier.fillMaxWidth()) { Text("업데이트 확인") }
-        if (updates.downloading) Note("화면을 나가도 앱이 실행되는 동안 다운로드를 계속합니다.")
-        candidate?.let { item ->
-            SectionLabel("사용 가능한 배포")
-            ContentCard {
-            Text("v" + item.code, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"))
-            Text(item.name, style = MaterialTheme.typography.bodyMedium)
-            if (!currentCandidate) OpticalStateLine("최신 배포 확인 전에는 설치할 수 없습니다.", OpticalStatusTone.ACTION)
+            Text("소프트웨어 업데이트", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() })
             OpticalQuickPair(first = { modifier ->
                 Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Note("전체 APK")
-                    Text((item.size / 1024 / 1024).toString() + " MiB", style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
+                    Note("현재 버전")
+                    Text("v" + BuildConfig.VERSION_CODE, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"))
                 }
             }, second = { modifier ->
                 Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Note("변경 패치")
-                    Text(item.delta?.let { ((it.size + 1048575) / 1048576).toString() + " MiB" } ?: "제공되지 않음",
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
-                    if (item.delta != null) Note("기존 모델 재사용")
+                    Note("최신 배포 버전")
+                    Text(when {
+                        currentCandidate -> "v" + candidate!!.code
+                        !updates.checking && updates.error.isBlank() && updates.lastCheckedAt > 0L -> "새 버전 없음"
+                        else -> "미확인"
+                    }, style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
                 }
             })
-            val cached = AppUpdate.hasDownloaded(app, item)
-            if (needsDisconnect() && canPrepare()) Note("업데이트를 누르면 안경 연결 및 자동 재연결을 중단하고 안전하게 작업을 종료한 뒤 설치합니다.")
-            else if (!idle()) Note("작업 종료 후 설치 가능")
-            ToolButton(onClick = {
-                if (!app.packageManager.canRequestPackageInstalls()) requestPermission()
-                else launchWork {
-                    pendingInstall = null
-                    if (prepareInstall(item)) {
-                        updates.startDownload(item)
-                        pendingInstall = item
+            OpticalStateLine(when {
+                updates.checking -> "업데이트 확인 중"
+                updates.error.isNotBlank() -> "업데이트 확인 실패"
+                currentCandidate -> "새로운 업데이트가 있습니다"
+                updates.lastCheckedAt > 0L -> "마지막 확인 시 최신 버전입니다"
+                else -> "업데이트를 확인하세요"
+            }, when {
+                updates.checking -> OpticalStatusTone.ACTIVE
+                updates.error.isNotBlank() -> OpticalStatusTone.ERROR
+                currentCandidate -> OpticalStatusTone.ACTION
+                updates.lastCheckedAt > 0L -> OpticalStatusTone.READY
+                else -> OpticalStatusTone.WAITING
+            })
+            if (updates.checking) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            if (updates.error.isNotBlank()) Text(updates.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            Note("최근 성공: " + updates.lastCheckedLabel())
+            if (job == null && status.isNotBlank()) Text(status)
+            if (job == null && AppUpdateInstall.sessionId == null && AppUpdateInstall.status.isNotBlank()) Text(AppUpdateInstall.status)
+            if (updates.downloading) Note("화면을 나가도 앱이 실행되는 동안 다운로드를 계속합니다.")
+            if (candidate == null) {
+                ToolButton(onClick = {
+                    pendingInstall = null; status = ""
+                    updates.refresh(true)
+                }, enabled = canRefresh, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (updates.error.isNotBlank()) "다시 확인" else "업데이트 확인")
+                }
+            }
+            candidate?.let { item ->
+                val cached = AppUpdate.hasDownloaded(app, item)
+                if (!currentCandidate) OpticalStateLine("최신 배포 확인 전에는 설치할 수 없습니다.", OpticalStatusTone.ACTION)
+                if (!cached) Note((if (item.delta != null) "변경 패치 · " else "전체 APK · ") +
+                    ((item.transferSize + 1048575) / 1048576) + " MiB")
+                else Note("받아 둔 APK를 검증 후 재사용합니다.")
+                if (needsDisconnect() && canPrepare()) Note("업데이트를 누르면 안경 연결 및 자동 재연결을 중단하고 안전하게 작업을 종료한 뒤 설치합니다.")
+                else if (!idle()) Note("작업 종료 후 설치 가능")
+                ToolButton(onClick = {
+                    if (!app.packageManager.canRequestPackageInstalls()) requestPermission()
+                    else launchWork {
+                        pendingInstall = null
+                        if (prepareInstall(item)) {
+                            updates.startDownload(item)
+                            pendingInstall = item
+                        }
+                    }
+                }, enabled = !busy && currentCandidate && canPrepare() && AppUpdateInstall.sessionId == null, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (needsDisconnect()) "연결 중단 및 업데이트" else "업데이트 설치")
+                }
+                TextButton(onClick = {
+                    pendingInstall = null; status = ""
+                    updates.refresh(true)
+                }, enabled = canRefresh) { Text("다시 확인") }
+                ToolOutlinedButton(onClick = { releaseDetails = !releaseDetails }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (releaseDetails) "변경사항 및 설치 옵션 접기" else "변경사항 및 설치 옵션")
+                }
+                if (releaseDetails) {
+                    Text(item.name, style = MaterialTheme.typography.bodyMedium)
+                    Note("전체 APK " + ((item.size + 1048575) / 1048576) + " MiB")
+                    if (item.delta != null) Note("변경 패치 " + ((item.delta.size + 1048575) / 1048576) + " MiB · 기존 모델 재사용")
+                    SectionLabel("변경사항")
+                    Text(item.notes.ifBlank { "배포 변경사항 없음" })
+                    if (cached) TextButton(onClick = {
+                        if (!app.packageManager.canRequestPackageInstalls()) requestPermission()
+                        else launchWork {
+                            if (prepareInstall(item)) AppUpdateInstall.openSystemInstaller(context, item) {
+                                idle() && !updates.checking && updates.error.isBlank() && updates.candidate == item
+                            }
+                        }
+                    }, enabled = !busy && currentCandidate && canPrepare() && AppUpdateInstall.sessionId == null) {
+                        Text("시스템 설치 화면으로 복구 설치 (재다운로드 없음)")
+                    }
+                    if (!cached) TextButton(onClick = { model.attempt { updates.startDownload(item) } },
+                        enabled = !busy && currentCandidate && AppUpdateInstall.sessionId == null) { Text("다운로드만") }
+                    if (!cached && item.delta != null) TextButton(onClick = {
+                        // Explicit opt-in for the much larger fallback; never silently download it.
+                        model.attempt { updates.startDownload(item, forceFull = true) }
+                    }, enabled = !busy && currentCandidate && AppUpdateInstall.sessionId == null) {
+                        Text("전체 APK 다운로드 (복구용)")
                     }
                 }
-            }, enabled = !busy && currentCandidate && canPrepare() && AppUpdateInstall.sessionId == null, modifier = Modifier.fillMaxWidth()) {
-                Text(if (needsDisconnect()) "연결 중단 및 업데이트" else if (cached) "받아 둔 APK 검증 및 설치" else if (item.delta != null) "변경분 업데이트" else "다운로드 및 설치")
             }
-            if (cached) TextButton(onClick = {
-                if (!app.packageManager.canRequestPackageInstalls()) requestPermission()
-                else launchWork {
-                    if (prepareInstall(item)) AppUpdateInstall.openSystemInstaller(context, item) {
-                        idle() && !updates.checking && updates.error.isBlank() && updates.candidate == item
-                    }
-                }
-            }, enabled = !busy && currentCandidate && canPrepare() && AppUpdateInstall.sessionId == null) {
-                Text("시스템 설치 화면으로 복구 설치 (재다운로드 없음)")
-            }
-            if (!cached) TextButton(onClick = { model.attempt { updates.startDownload(item) } },
-                enabled = !busy && currentCandidate && AppUpdateInstall.sessionId == null) { Text("다운로드만") }
-            if (!cached && item.delta != null) TextButton(onClick = {
-                // Explicit opt-in for the much larger fallback; never silently download it.
-                model.attempt { updates.startDownload(item, forceFull = true) }
-            }, enabled = !busy && currentCandidate && AppUpdateInstall.sessionId == null) {
-                Text("전체 APK 다운로드 (복구용)")
-            }
-            if (updates.downloadCandidate == item && updates.downloading && updates.downloadTotal > 0)
-                Note("수신 ${updates.downloadProgress / 1048576} / ${updates.downloadTotal / 1048576} MiB · 진행률은 위에서 확인")
-            if (cached) Note("이미 받은 설치 파일은 다시 다운로드하지 않고 검증 후 재사용합니다.")
-            SectionLabel("배포 변경사항")
-            Text(item.notes.ifBlank { "배포 변경사항 없음" })
-            }
+            if (!updates.downloading && updates.downloadStatus.isNotBlank()) Text(updates.downloadStatus)
         }
-        if (updates.downloading) TextButton(onClick = { pendingInstall = null; updates.cancelDownload() }) { Text("다운로드 취소") }
-        if (job != null) TextButton(onClick = { job?.cancel() }) { Text("설치 준비 취소") }
-        if (updates.downloadStatus.isNotBlank()) Text(updates.downloadStatus)
-        AppUpdateInstall.confirmation?.let { confirm ->
-            ToolButton(onClick = {
-                if (idle()) runCatching { AppUpdateInstall.launchConfirmation(context, confirm) }
-                    .onFailure { status = "설치 확인 화면을 열 수 없습니다. 설치 요청을 취소하고 다시 시도하세요." }
-            }, enabled = !busy && idle(), modifier = Modifier.fillMaxWidth()) { Text("Android 설치 확인") }
-        }
-        if (AppUpdateInstall.canCancel && !busy)
-            TextButton(onClick = { AppUpdateInstall.cancel(app) }) { Text("설치 요청 취소") }
-        if (!idle()) {
+        if (!idle() && (currentCandidate || job != null || AppUpdateInstall.sessionId != null || AppUpdateInstall.confirmation != null)) {
             val s = model.state
             val blockers = buildList {
                 if (!s.available) add("연결 서비스 준비 중")
@@ -332,16 +325,28 @@ internal fun AppUpdateScreen(model: AppModel) {
                 Note("진행 중인 다른 작업을 먼저 종료한 뒤 다시 시도하세요.")
             }
         }
+        val automaticEnabled = !busy && AppUpdateInstall.sessionId == null
+        Surface(modifier = Modifier.fillMaxWidth(), shape = OpticalControlShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface) {
+            OpticalSwitchRow(checked = updates.automatic, enabled = automaticEnabled,
+                onCheckedChange = updates::changeAutomatic) {
+                Text("자동 업데이트 확인", style = MaterialTheme.typography.titleSmall)
+                Note("앱 실행·복귀 시, 6시간 간격")
+            }
+        }
         ToolOutlinedButton(onClick = { technicalDetails = !technicalDetails }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (technicalDetails) "설치 인증서 접기" else "설치 인증서 SHA-256 보기")
+            Text(if (technicalDetails) "개발자 정보 접기" else "개발자 정보")
         }
         if (technicalDetails) OpticalPanel {
+            Note("검증 채널 · " + BuildConfig.VERSION_NAME)
+            TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/JezCH/OpenRayneo/actions/workflows/android-apk.yml"))) }.onFailure { status = "빌드 목록을 열 수 없습니다" } }) { Text("별도 검증 빌드 목록 열기") }
             SectionLabel("설치 인증서")
             androidx.compose.foundation.text.selection.SelectionContainer {
                 Text("설치 인증서 SHA-256: " + signer, style = MaterialTheme.typography.bodySmall)
             }
         }
-        Text("검증된 배포는 Android의 자체 업데이트로 설치되어 추가 확인 창이 뜨지 않습니다. 플랫폼·Galaxy 보안 정책이 승인을 요구하면 확인 버튼이 나타나고, 설치가 막히면 기존 앱이 그대로 유지됩니다.",
+        Text("검증된 배포는 동일 서명 업데이트로 설치합니다. Android·Galaxy 보안 정책에 따라 설치 승인이 필요할 수 있습니다. 설치가 막히면 기존 앱이 그대로 유지됩니다.",
             style = MaterialTheme.typography.bodySmall)
     }
 }

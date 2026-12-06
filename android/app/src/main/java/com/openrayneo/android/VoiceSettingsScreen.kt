@@ -28,7 +28,7 @@ import org.json.JSONObject
 @Composable
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     var error by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableIntStateOf(initialCategory) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
@@ -46,32 +46,24 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 FilterChip(selected = category == key, onClick = {
                     category = key
                     jumpScope.launch { scroll.scrollTo(0) }
-                }, label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
+                }, label = { Text(label) }, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp))
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (category == 1) {
         SectionLabel("휴대폰 음성 질문 언어")
         val phoneLanguage = KoreanLanguage.phoneInput(drafts["phoneSpeechLanguage"].orEmpty())
-        KoreanLanguage.phoneInputOptions.forEach { (code, label) ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
-                selected = phoneLanguage == code, role = Role.RadioButton, onClick = { drafts["phoneSpeechLanguage"] = code }),
-                verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(phoneLanguage == code, onClick = null)
-                Spacer(Modifier.width(12.dp))
-                Text(label)
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            KoreanLanguage.phoneInputOptions.forEach { (code, label) ->
+                OpticalRadioRow(selected = phoneLanguage == code, onClick = { drafts["phoneSpeechLanguage"] = code }, label = label)
             }
         }
         UiDetails("휴대폰 음성 인식 방식", "휴대폰 마이크 언어 · 오프라인 인식")
         SectionLabel("AI 기본 답변 언어")
         val answerLanguage = KoreanLanguage.answerLanguage(drafts["answerLanguage"].orEmpty())
-        KoreanLanguage.answerOptions.forEach { (code, label) ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
-                selected = answerLanguage == code, role = Role.RadioButton, onClick = { drafts["answerLanguage"] = code }),
-                verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(answerLanguage == code, onClick = null)
-                Spacer(Modifier.width(12.dp))
-                Text(label)
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            KoreanLanguage.answerOptions.forEach { (code, label) ->
+                OpticalRadioRow(selected = answerLanguage == code, onClick = { drafts["answerLanguage"] = code }, label = label)
             }
         }
         UiDetails("답변 언어 적용 범위", "기본은 한국어입니다. 일반 AI 답변과 한국어 호출 질문, PC 작업 응답에 적용할 언어를 선택합니다. 사용자가 명시한 번역·다른 언어 요청은 우선합니다. 기록 원문 및 별도 요약 설정은 변경하지 않습니다.")
@@ -80,13 +72,9 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         Note("기본: 무음 HUD · 직접 재생 시 적용")
         val output = drafts["ttsOutput"].orEmpty().let { if (it == "media") "media" else "headphones" }
         Text("음성 재생 출력 경로")
-        listOf("headphones" to "이어폰 경로 확인 후 재생 (기본)", "media" to "휴대폰 미디어 출력 허용").forEach { (code, label) ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
-                selected = output == code, role = Role.RadioButton, onClick = { drafts["ttsOutput"] = code }),
-                verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(output == code, onClick = null)
-                Spacer(Modifier.width(12.dp))
-                Text(label, modifier = Modifier.weight(1f))
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            listOf("headphones" to "이어폰 경로 확인 후 재생 (기본)", "media" to "휴대폰 미디어 출력 허용").forEach { (code, label) ->
+                OpticalRadioRow(selected = output == code, onClick = { drafts["ttsOutput"] = code }, label = label)
             }
         }
         Note("완전한 무음이 필요하면 HUD만 사용하세요.")
@@ -102,9 +90,9 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         if (category == 0) {
         SectionLabel("안경 음성 인식 모델")
         val engine = SpeechRounds.engine(JSONObject().put("asrEngine", drafts["asrEngine"].orEmpty()))
-        Column {
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
             SpeechEnginePolicy.options().forEach { (key, label) ->
-                Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(engine == key, { drafts["asrEngine"] = key }); Text(label) }
+                OpticalRadioRow(selected = engine == key, onClick = { drafts["asrEngine"] = key }, label = label)
             }
         }
         UiDetails("모델 선택 도움말", "기본은 기기 내장 한국어 Zipformer입니다. 72M·174M은 같은 한국어 음성으로 비교할 수 있는 실험용 내장 모델이며 안경 마이크의 인식 정확도는 아직 검증되지 않았습니다. 선택한 모델만 준비하세요. 두 실험 모델로 한·영 통역을 사용할 때는 별도 내장 Nemotron이 필요합니다. 한국어·영어 혼합은 Nemotron, 일본어·중국어는 Gemini 실시간 전사(무료 키) 또는 Nemotron을 사용합니다. 내장 모델은 자동 준비되며 클라우드로 자동 전환하지 않습니다. SenseVoice는 중국계라 기본 경로에서 빠져 있고 직접 고를 때만 씁니다.")
@@ -116,14 +104,27 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             var access by remember { mutableStateOf(android.os.Environment.isExternalStorageManager()) }
             var recheck by remember { mutableIntStateOf(0) }
             val installed = remember(local, local.downloading, access, recheck) { local.installed(context) }
-            if (installed) Text("${local.title} 모델 준비됨" + when {
-                local.bundled(context) -> " (설치 APK 내장 · 다운로드 불필요)"
-                local.shared(context) -> " (공용 폴더 사용)"
-                else -> " (앱 내부 저장소)"
-            })
-            else ToolButton(onClick = { local.download(context.applicationContext) }, enabled = !local.downloading, modifier = Modifier.fillMaxWidth()) {
-                Text(if (local.downloading) "${(local.progress * 100).toInt()}% 진행 중…"
-                    else "${local.title} 모델 내려받기 (${local.size}, Wi-Fi 권장" + if (access) ", 공용 폴더에 저장)" else ")")
+            OpticalHeroPanel {
+                Text("선택한 음성 모델", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(local.title, style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() })
+                when {
+                    local.downloading -> OpticalStateLine("모델 내려받는 중", OpticalStatusTone.WAITING)
+                    installed -> OpticalStateLine("모델 파일 준비됨", OpticalStatusTone.READY)
+                    else -> OpticalStateLine("모델 파일 준비 필요", OpticalStatusTone.ACTION)
+                }
+                if (installed) Text(when {
+                    local.bundled(context) -> "설치 APK 내장 · 다운로드 불필요"
+                    local.shared(context) -> "공용 폴더 사용"
+                    else -> "앱 내부 저장소"
+                }, style = MaterialTheme.typography.bodyMedium)
+                else ToolButton(onClick = { local.download(context.applicationContext) }, enabled = !local.downloading, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (local.downloading) "${(local.progress * 100).toInt()}% 진행 중…"
+                        else "${local.title} 모델 내려받기 (${local.size}, Wi-Fi 권장" + if (access) ", 공용 폴더에 저장)" else ")")
+                }
+                if (local.downloading) LinearProgressIndicator(progress = { local.progress }, modifier = Modifier.fillMaxWidth())
+                local.message?.takeIf { !local.downloading }?.let { Note(it) }
             }
             // Internal/bundled models remain the ordinary path; broad access is optional.
             if (!local.bundled(context)) {
@@ -148,12 +149,10 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 while (true) { kotlinx.coroutines.delay(1000); if (android.os.Environment.isExternalStorageManager()) { access = true; break } }
             }
             }
-            if (local.downloading) LinearProgressIndicator(progress = { local.progress }, modifier = Modifier.fillMaxWidth())
-            local.message?.takeIf { !local.downloading }?.let { Note(it) }
         }
         val keepLoaded = drafts["asrKeepLoaded"] != "false"
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(keepLoaded, { drafts["asrKeepLoaded"] = it.toString() }); Text("기기 내장 ASR 모델을 항상 메모리에 유지")
+        OpticalCheckRow(checked = keepLoaded, onCheckedChange = { drafts["asrKeepLoaded"] = it.toString() }) {
+            Text("기기 내장 ASR 모델을 항상 메모리에 유지")
         }
         UiDetails("메모리 사용량", "켜면 고른 기기 내장 모델을 미리 올려 두어 깨울 때 불러오기 지연(Nemotron은 수 초)이 없습니다. 휴대폰 메모리를 계속 차지합니다(Nemotron 약 700MB, SenseVoice 약 250MB). 끄면 1분 동안 쓰지 않을 때 내립니다.")
         if (engine == SpeechEnginePolicy.GEMINI) {
@@ -169,10 +168,8 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         if (SpeechEnginePolicy.koreanOnly(engine)) Text("인식 언어 · 한국어 고정")
         else {
             Text("인식 언어 힌트")
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox("ko" in asrLanguages, { toggleLanguage("ko", it) }); Text("한국어")
-                Checkbox("en" in asrLanguages, { toggleLanguage("en", it) }); Text("영어")
-            }
+            OpticalCheckRow(checked = "ko" in asrLanguages, onCheckedChange = { toggleLanguage("ko", it) }) { Text("한국어") }
+            OpticalCheckRow(checked = "en" in asrLanguages, onCheckedChange = { toggleLanguage("en", it) }) { Text("영어") }
             if (asrLanguages.isEmpty()) Note("언어 자동 감지")
         }
         SectionLabel("안경 기본 AI 호출 전용 음성 모델")
@@ -181,14 +178,10 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         val savedNative = SpeechEnginePolicy.nativeOverride(model.config.optString(nativeKey))
         val savedEngine = savedNative ?: SpeechRounds.engine(model.config)
         Text("저장된 호출 모델 · " + SpeechEnginePolicy.options().first { it.first == savedEngine }.second)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(nativeEngine == null, { drafts[nativeKey] = "" })
-            Text("공통 음성 모델 사용")
-        }
-        SpeechEnginePolicy.options().filter { it.first in SpeechEnginePolicy.nativeOverrides }.forEach { (key, label) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(nativeEngine == key, { drafts[nativeKey] = key })
-                Text(label)
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            OpticalRadioRow(selected = nativeEngine == null, onClick = { drafts[nativeKey] = "" }, label = "공통 음성 모델 사용")
+            SpeechEnginePolicy.options().filter { it.first in SpeechEnginePolicy.nativeOverrides }.forEach { (key, label) ->
+                OpticalRadioRow(selected = nativeEngine == key, onClick = { drafts[nativeKey] = key }, label = label)
             }
         }
         nativeEngine?.let { choice ->
@@ -202,21 +195,29 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             local.message?.takeIf { !local.downloading }?.let { Note(it) }
         }
         UiDetails("호출 모델 적용 범위", "저장 후 새 안경 기본 AI 대화 세션부터 적용됩니다. 한국어 모델 비교용이며 자막·종일 기록·휴대폰 음성 입력은 변경하지 않습니다. 전용 모델이 준비되지 않으면 호출을 시작하지 않으며 다른 모델이나 클라우드로 자동 전환하지 않습니다. 항상 메모리에 유지 및 자동 응답을 켠 경우 준비된 호출용 모델을 우선 유지하고 다른 기능은 공통 모델을 필요할 때 불러옵니다. 72M·174M의 실제 안경 정확도는 아직 검증되지 않았습니다.")
+        if (nativeEngine?.let(SpeechEnginePolicy::experimentalKorean) == true) {
+            SectionLabel("고유명사·전문용어 인식 강화 (실험)")
+            val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
+            val terms = drafts[vocabularyKey].orEmpty()
+            val count = runCatching { SpeechEnginePolicy.parseNativeVocabulary(terms).size }.getOrNull()
+            OutlinedTextField(terms, { drafts[vocabularyKey] = it.take(1500) },
+                modifier = Modifier.fillMaxWidth(), label = { Text("강화할 한글 용어 (한 줄에 하나)") },
+                placeholder = { Text("상호명, 지명, 업무 용어") }, minLines = 2, maxLines = 6,
+                isError = count == null)
+            Text(if (count == null) "한글 2~24음절 · 최대 24개" else if (count == 0) "꺼짐 · 입력 후 저장하면 사용" else "$count/24개 · 새 AI 대화에 적용")
+            UiDetails("인식 강화 적용 범위", "직접 입력한 용어만 72M·174M의 새 안경 기본 AI 대화에서 약하게 우선합니다. 모델 토큰에 없는 용어는 적용하지 않습니다. 자막·기록·휴대폰 입력은 그대로이며 등록한 용어는 음성 인식기로만 전달됩니다. 비워 저장하면 끌 수 있습니다. 실제 정확도는 아직 검증 전입니다.")
+        }
         SectionLabel("안경 순정 자막")
         val dualCaptions = drafts["nativeDualCaptions"] == "true"
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
-            selected = dualCaptions, role = Role.Checkbox, onClick = { drafts["nativeDualCaptions"] = (!dualCaptions).toString() }),
-            verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(dualCaptions, onCheckedChange = null)
-            Spacer(Modifier.width(12.dp))
-            Text("한·영 이중 자막 자동 전환 (실험)", modifier = Modifier.weight(1f))
+        OpticalCheckRow(checked = dualCaptions, onCheckedChange = { drafts["nativeDualCaptions"] = it.toString() }) {
+            Text("한·영 이중 자막 자동 전환 (실험)")
         }
         UiDetails("이중 자막 상세", "다음 안경 자막 시작부터 적용됩니다. 설치된 로컬 음성 모델로만 동작하며, 번역 모델 준비 중에는 원문을 표시합니다. 준비된 로컬 인식 모델이 없으면 기존 자막 모드를 유지합니다. 별도 음성 전송이나 자동 다운로드는 하지 않습니다.")
         }
         if (category == 2) {
         SectionLabel("기본 호출 및 알림")
         val auto = drafts["nativeAutoAnswer"] == "true"
-        Row { Checkbox(auto, { drafts["nativeAutoAnswer"] = it.toString() }); Text("음성 깨우기로 깨우면 자동 응답") }
+        OpticalCheckRow(checked = auto, onCheckedChange = { drafts["nativeAutoAnswer"] = it.toString() }) { Text("음성 깨우기로 깨우면 자동 응답") }
         ToolOutlinedButton(onClick = { showExamples = !showExamples }, modifier = Modifier.fillMaxWidth()) {
             Text(if (showExamples) "음성 명령 예시 접기" else "지원 음성 명령 및 동작 예시")
         }
@@ -229,31 +230,32 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         Note("종일 기록의 현재 발화는 도구 없는 짧은 선제 힌트로만 처리합니다. 필요할 때만 표시하며 오래된 힌트는 폐기합니다. 기억 조회·실시간 검색·작업이 필요하면 기본 음성 깨우기 후 원하는 내용을 직접 말하세요. 연결된 Agent의 도구 지원 여부와 기존 승인 절차가 적용됩니다. 힌트 추론은 연결한 DSH Go 모델을 사용합니다.")
         }
         SectionLabel("앱 집중 모드 · 알림")
-        Note("즉시 적용")
         val controlsReady = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
-        Row {
-            Checkbox(model.state.focusMode, { enabled ->
-                model.attempt { model.service().applyFocusCommand(if (enabled) FocusPolicy.Command.FOCUS_ON else FocusPolicy.Command.FOCUS_OFF) }
-            }, enabled = controlsReady)
+        OpticalHeroPanel {
+        OpticalStateLine(
+            if (controlsReady) "즉시 적용 가능한 제어" else "안경 연결 후 제어 가능",
+            if (controlsReady) OpticalStatusTone.READY else OpticalStatusTone.WAITING
+        )
+        OpticalSwitchRow(checked = model.state.focusMode, enabled = controlsReady, onCheckedChange = { enabled ->
+            model.attempt { model.service().applyFocusCommand(if (enabled) FocusPolicy.Command.FOCUS_ON else FocusPolicy.Command.FOCUS_OFF) }
+        }) {
             Text("집중 모드")
         }
-        Row {
-            Checkbox(model.state.appNotificationsEnabled, { enabled ->
-                model.attempt { model.service().applyFocusCommand(if (enabled) FocusPolicy.Command.NOTIFICATIONS_ON else FocusPolicy.Command.NOTIFICATIONS_OFF) }
-            }, enabled = controlsReady)
+        OpticalSwitchRow(checked = model.state.appNotificationsEnabled, enabled = controlsReady, onCheckedChange = { enabled ->
+            model.attempt { model.service().applyFocusCommand(if (enabled) FocusPolicy.Command.NOTIFICATIONS_ON else FocusPolicy.Command.NOTIFICATIONS_OFF) }
+        }) {
             Text("OpenRayneo 안경 알림 전송")
         }
         Note("자동 힌트와 일반 알림을 제한합니다. 기록과 직접 요청한 답변은 유지됩니다.")
+        }
         UiDetails("집중 모드·알림 상세", "안경 집중 모드 켜줘 / 안경 집중 모드 꺼줘 / 안경 집중 모드 상태 알려줘 / 안경 알림 꺼줘 / 안경 알림 켜줘 / 안경 알림 상태 알려줘. 변경은 즉시 적용됩니다. 집중 모드는 새 종일 AI 힌트와 일반 앱 알림을 막고, 이미 대기 중인 선제 힌트를 취소합니다. 안경 알림 전송을 끄면 타이머 안경 알림도 끄지만 휴대폰 타이머 알림은 유지합니다. 직접 요청한 답변, 녹음·전사·요약, 실시간 화면, 내비게이션은 그대로입니다. 이미 전송한 알림과 다른 앱·기기 자체 알림·명시적 테스트 알림은 제어하지 않습니다. 제조사 방해 금지 설정이 아닙니다. 수동 연결 해제·새 기기 선택·서비스 종료 시 기본값으로 돌아갑니다.")
         val voiceAlwaysOnStart = drafts["voiceAlwaysOnStart"] == "true"
-        Row {
-            Checkbox(voiceAlwaysOnStart, { drafts["voiceAlwaysOnStart"] = it.toString() })
+        OpticalCheckRow(checked = voiceAlwaysOnStart, onCheckedChange = { drafts["voiceAlwaysOnStart"] = it.toString() }) {
             Text("음성 깨우기에서 종일 기록 시작 허용")
         }
         Note("예: 안경 종일 기록 시작해줘 / 안경 종일 기록 중지해줘. 시작은 이 허용을 저장한 후 음성 대화를 90초 안에 정상 종료해야 적용됩니다. 기존 기록 마무리 후에 시작하며, 음성 명령은 착용자 인증을 보장하지 않습니다. 주변 참여자의 동의 및 장소 보안 규칙을 확인하세요. 중지 명령은 깨우기 때문에 잠시 멈춘 종일 기록의 재개를 취소합니다. 이 명령으로 시작한 기록은 재연결 자동 복구나 재부팅 후 자동 시작을 허용하지 않습니다.")
         val fastRealtimeHints = drafts["fastRealtimeHints"] == "true"
-        Row {
-            Checkbox(fastRealtimeHints, { drafts["fastRealtimeHints"] = it.toString() })
+        OpticalCheckRow(checked = fastRealtimeHints, onCheckedChange = { drafts["fastRealtimeHints"] = it.toString() }) {
             Text("실시간 힌트 화면: 빠른 스트리밍 (도구 없는 답변)")
         }
         Note(if (fastRealtimeHints) "작성 중에도 표시" else "완성된 답변만 표시")
@@ -262,7 +264,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         if (category == 3) {
         SectionLabel("녹음 보존 및 화자 분리")
         val voiceGate = drafts["glassesVoiceGate"] != "false"
-        Row { Checkbox(voiceGate, { drafts["glassesVoiceGate"] = it.toString() }); Text("종일 기록: 안경 음성 감지(VPU/VAD) 구간만 인식") }
+        OpticalCheckRow(checked = voiceGate, onCheckedChange = { drafts["glassesVoiceGate"] = it.toString() }) { Text("종일 기록: 안경 음성 감지(VPU/VAD) 구간만 인식") }
         UiDetails("음성 감지 상세", "안경이 말소리로 표시한 구간만 ASR에 보내고 나머지는 무음 처리해 잡음 전사를 줄입니다. 원본 저장 모드의 오디오는 그대로입니다. 기록 화면의 감지 비율이 0%에 가깝다면 꺼 주세요.")
         ToolOutlinedButton(onClick = { showCalibration = !showCalibration }, modifier = Modifier.fillMaxWidth()) {
             Text(if (showCalibration) "음성 감도 조정 접기" else "음성 감도 및 중복 전사 조정 · 고급")
@@ -284,11 +286,10 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             "본인 말 끝부분이 채널 2에 남으면 늘리고, 바로 이어지는 상대 말이 잘리면 줄이세요.")
         }
         val autoMemory = SummaryDispatchPolicy.autoEnabled(drafts["memoryAutoSummary"].orEmpty())
-        Row { Checkbox(autoMemory, { drafts["memoryAutoSummary"] = it.toString() }); Text("롤링·하루 마감·기록 종료 요약 자동 생성") }
+        OpticalCheckRow(checked = autoMemory, onCheckedChange = { drafts["memoryAutoSummary"] = it.toString() }) { Text("롤링·하루 마감·기록 종료 요약 자동 생성") }
         Note("끄고 음성 설정을 저장하면 새 자동 요약 요청을 보내지 않습니다. 수동 요약은 가능하며 이미 전송된 요청은 취소되지 않을 수 있습니다. ASR·Agent 전송 설정과는 별개입니다.")
         val transcriptOnly = AudioRetentionPolicy.transcriptOnly(drafts["audioRetention"].orEmpty())
-        Row {
-            Checkbox(transcriptOnly, { drafts["audioRetention"] = if (it) "transcript_only" else "raw_audio" })
+        OpticalCheckRow(checked = transcriptOnly, onCheckedChange = { drafts["audioRetention"] = if (it) "transcript_only" else "raw_audio" }) {
             Text("새 대화 기록: 원본 음성을 저장하지 않고 전사만 보존")
         }
         Note("미보존 모드는 기기 내장 ASR이 준비된 경우에만 시작합니다. 완료된 전사와 화자 특징·기억은 기존처럼 보존되며 설정한 Agent·요약 서비스에 텍스트가 전달될 수 있습니다. 휴대폰 절전 모드만으로 직접 시작한 전사를 차단하지 않습니다. 심각한 발열·배터리 부족·처리 오류로 중단되면 누락된 음성은 복구할 수 없습니다. 기존 저장 음성 및 진행 중 기록은 변경하지 않습니다. 번역·목소리 등록에는 별도 처리 경로가 적용됩니다.")
@@ -305,18 +306,23 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         }
         if (category == 4) {
         SectionLabel("기억 추천 및 개인화")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(drafts["memorySuggestOnSend"] == "true", { drafts["memorySuggestOnSend"] = it.toString() })
+        OpticalCheckRow(checked = drafts["memorySuggestOnSend"] == "true", onCheckedChange = { drafts["memorySuggestOnSend"] = it.toString() }) {
             Text("질문 작성 중 관련 기록 자동 추천")
         }
         Note("기본 켜짐. 작성 중 휴대폰 내부 검색으로 관련 기록이 있을 때만 추천 버튼을 표시합니다. 일반 전송은 방해하지 않으며, 선택·동의하지 않은 기록은 AI에 보내지 않습니다.")
         Text("추천할 기록 기간")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AutomaticMemoryPolicy.days.forEach { n -> FilterChip(drafts["memorySuggestionDays"] == n.toString(), { drafts["memorySuggestionDays"] = n.toString() }, label = { Text("${n}일") }) }
+            AutomaticMemoryPolicy.days.forEach { n ->
+                FilterChip(drafts["memorySuggestionDays"] == n.toString(), { drafts["memorySuggestionDays"] = n.toString() },
+                    label = { Text("${n}일") }, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp))
+            }
         }
         Text("최대 추천 개수")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AutomaticMemoryPolicy.limits.forEach { n -> FilterChip(drafts["memorySuggestionLimit"] == n.toString(), { drafts["memorySuggestionLimit"] = n.toString() }, label = { Text("${n}개") }) }
+            AutomaticMemoryPolicy.limits.forEach { n ->
+                FilterChip(drafts["memorySuggestionLimit"] == n.toString(), { drafts["memorySuggestionLimit"] = n.toString() },
+                    label = { Text("${n}개") }, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp))
+            }
         }
         TextButton(onClick = { drafts["memorySuggestOnSend"] = "true"; drafts["memorySuggestionDays"] = "30"; drafts["memorySuggestionLimit"] = "3" }) { Text("기억 추천 기본값 복원") }
         ToolOutlinedButton(onClick = openPersonalization, modifier = Modifier.fillMaxWidth()) {
@@ -339,7 +345,9 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
       HorizontalDivider()
       Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        error?.let { OpticalStateLine(it, OpticalStatusTone.ERROR, Modifier.fillMaxWidth()) }
+        Text("편집한 설정은 저장 버튼으로 적용", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         ToolButton(onClick = {
             val invalid = listOf("speakerThreshold")
                 .firstOrNull { key -> val value = drafts[key].orEmpty(); value.isNotBlank() && value.toDoubleOrNull()?.let { it.isFinite() && it in 0.0..1.0 } != true }
@@ -414,7 +422,7 @@ internal fun VoiceProfilesScreen(model: AppModel) {
     var merge by remember { mutableStateOf<VoicePerson?>(null) }
     var history by remember { mutableStateOf<VoicePerson?>(null) }
     var split by remember { mutableStateOf<VoicePerson?>(null) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         OpticalHeroPanel {
             Text("내 목소리", style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -424,7 +432,7 @@ internal fun VoiceProfilesScreen(model: AppModel) {
             Note("선명한 목소리는 이름 없는 인물 프로필로 자동 생성되고 기록 간 연결을 시도합니다. 이름 지정, 병합, 분리 또는 과거 발화 선택으로 수정할 수 있으며 음성 특징은 휴대폰에만 저장됩니다. 본인 등록 시 혼자 서너 문장을 말하고 문장마다 잠깐 쉬어 주세요.")
         if (state.running && state.mode == ConversationMode.ENROLL) {
             var confirmed by remember { mutableStateOf(false) }
-            Text("음성 ${state.enrollmentTotalSeconds.toInt()}초 · 일관 샘플 ${state.enrollmentSeconds.toInt()}초 · 수신 오디오 ${state.decodedSeconds.toInt()}초 ")
+            Text("음성 ${state.enrollmentTotalSeconds.toInt()}초 · 일관 샘플 ${state.enrollmentSeconds.toInt()}초 · 수신 오디오 ${state.decodedSeconds.toInt()}초", style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
             if (state.enrollmentCanConfirm && !state.enrollmentReady) {
                 Note("모델이 샘플 일관성을 의심합니다. 처음부터 끝까지 본인만 말했다면 이 샘플을 수동으로 표시할 수 있고, 다른 사람이 말했다면 다시 녹음하세요.")
                 OpticalCheckRow(checked = confirmed, onCheckedChange = { confirmed = it }) {
@@ -432,7 +440,7 @@ internal fun VoiceProfilesScreen(model: AppModel) {
                 }
             }
             ToolButton(onClick = { model.service().conversations.saveEnrollment(self?.name ?: "나", true, self?.contactUri, confirmAllSamples = confirmed) }, enabled = !state.stopping && (state.enrollmentReady || state.enrollmentCanConfirm && confirmed)) { Text("내 목소리 저장") }
-            TextButton(onClick = { model.service().conversations.stop() }) { Text("등록 중지") }
+            ToolOutlinedButton(onClick = { model.service().conversations.stop() }, modifier = Modifier.fillMaxWidth()) { Text("등록 중지") }
         } else ToolButton(onClick = { model.attempt { model.service().startConversation(ConversationMode.ENROLL, ConversationSource.REALTIME, self) } },
             enabled = !state.running && state.modelReady && model.state.glasses.link.phase == LinkPhase.FULL) { Text(if (self?.samples?.isNotEmpty() == true) "내 목소리 다시 등록" else "내 목소리 등록") }
         Note(state.status)
@@ -458,25 +466,25 @@ internal fun VoiceProfilesScreen(model: AppModel) {
                     Note(if (person.samples.isEmpty()) "등록된 목소리 없음" else "등록됨: ${person.samples.size}개 목소리 샘플")
                     if (person.contactUri != null) Note("선택한 연락처와 연결됨")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { rename = person }) { Text("이름 지정") }
-                        TextButton(onClick = { merge = person }, enabled = state.people.count { it.mergedInto == null } > 1) { Text("병합") }
-                        TextButton(onClick = { split = person }) { Text("분리") }
+                        TextButton(onClick = { rename = person }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("이름 지정") }
+                        TextButton(onClick = { merge = person }, enabled = state.people.count { it.mergedInto == null } > 1, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("병합") }
+                        TextButton(onClick = { split = person }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("분리") }
                     }
-                    TextButton(onClick = { history = person }) { Text("과거 발화 선택하여 수정") }
-                    if (person.samples.isNotEmpty()) TextButton(onClick = { model.service().conversations.removeVoice(person.id) }) { Text("목소리 제거 (인물 기록 유지)") }
+                    TextButton(onClick = { history = person }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("과거 발화 선택하여 수정") }
+                    if (person.samples.isNotEmpty()) TextButton(onClick = { model.service().conversations.removeVoice(person.id) }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("목소리 제거 (인물 기록 유지)") }
                 }
             }
         }
     }
     rename?.let { person ->
         var name by remember(person.id) { mutableStateOf(person.name) }
-        AlertDialog(onDismissRequest = { rename = null }, title = { Text("인물 이름 지정") }, text = {
+        OpticalDecisionDialog(onDismissRequest = { rename = null }, title = { Text("인물 이름 지정") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("인물 이름") }, singleLine = true)
                 Note("이 인물의 이름과 연결 표시를 업데이트합니다. 관련 요약과 Agent 결과는 새로 고침 필요로 표시됩니다.")
             }
-        }, confirmButton = { TextButton(onClick = { model.attempt { model.service().conversations.renamePerson(person.id, name.trim()) }; rename = null }, enabled = name.isNotBlank()) { Text("이름 저장") } },
-            dismissButton = { TextButton(onClick = { rename = null }) { Text("취소") } })
+        }, confirmButton = { OpticalDialogConfirm(onClick = { model.attempt { model.service().conversations.renamePerson(person.id, name.trim()) }; rename = null }, enabled = name.isNotBlank()) { Text("이름 저장") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { rename = null }) { Text("취소") } })
     }
     merge?.let { PersonMergeDialog(model, it) { merge = null } }
     history?.let { HistoricalSpeakerDialog(model, it.id, dismiss = { history = null }) }
@@ -493,36 +501,41 @@ private fun PersonMergeDialog(model: AppModel, initial: VoicePerson, dismiss: ()
     val records = state.records.filter { record -> record.segments.any { it.personId in sourceIds } }
     val validRecords = records.filter { it.id in recordIds }
     val affected = validRecords.sumOf { record -> record.segments.count { it.personId in sourceIds } }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("인물 프로필 병합") }, text = {
+    OpticalDecisionDialog(onDismissRequest = dismiss, title = { Text("인물 프로필 병합") }, text = {
         Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("병합할 프로필", style = MaterialTheme.typography.titleSmall)
+            Text("1. 병합할 프로필", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
             people.filter { it.id != targetId }.forEach { person ->
-                Row(Modifier.fillMaxWidth()) {
-                    Checkbox(person.id in sourceIds, { checked -> sourceIds = if (checked) sourceIds + person.id else sourceIds - person.id })
-                    Text(person.name, Modifier.padding(top = 12.dp))
+                OpticalCheckRow(checked = person.id in sourceIds,
+                    onCheckedChange = { checked -> sourceIds = if (checked) sourceIds + person.id else sourceIds - person.id }) {
+                    Text(person.name)
                 }
             }
-            Text("병합 대상", style = MaterialTheme.typography.titleSmall)
-            people.filter { it.id !in sourceIds }.forEach { person ->
-                Row(Modifier.fillMaxWidth().clickable { targetId = person.id }) {
-                    RadioButton(targetId == person.id, { targetId = person.id }); Text(person.name, Modifier.padding(top = 12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("2. 병합 대상", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                people.filter { it.id !in sourceIds }.forEach { person ->
+                    OpticalRadioRow(selected = targetId == person.id, onClick = { targetId = person.id }, label = person.name)
                 }
             }
-            Text("과거 귀속 수정 범위", style = MaterialTheme.typography.titleSmall)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("3. 과거 귀속 수정 범위", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+            if (records.isEmpty()) Note("해당 프로필의 수정할 과거 기록이 없습니다.")
             records.forEach { record ->
-                Row(Modifier.fillMaxWidth()) {
-                    Checkbox(record.id in recordIds, { checked -> recordIds = if (checked) recordIds + record.id else recordIds - record.id })
-                    Column(Modifier.weight(1f).padding(top = 8.dp)) {
-                        Text(record.title)
-                        Note(java.text.SimpleDateFormat("M월 d일 HH:mm", java.util.Locale.KOREA).format(java.util.Date(record.createdAt)))
-                    }
+                OpticalCheckRow(checked = record.id in recordIds,
+                    onCheckedChange = { checked -> recordIds = if (checked) recordIds + record.id else recordIds - record.id }) {
+                    Text(record.title)
+                    Note(java.text.SimpleDateFormat("M월 d일 HH:mm", java.util.Locale.KOREA).format(java.util.Date(record.createdAt)))
                 }
             }
-            Note("병합할 목소리 프로필 ${sourceIds.size}개, 수정할 선택 기록 ${validRecords.size}개, ${affected}개 발화. 관련 요약과 Agent 결과는 새로 고침 필요로 표시됩니다. 선택하지 않은 과거 원문은 현재 귀속을 유지합니다.")
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("병합 범위", style = MaterialTheme.typography.labelLarge)
+            Text("프로필 ${sourceIds.size}개 · 기록 ${validRecords.size}개 · 발화 ${affected}개",
+                style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"))
+            Note("관련 요약과 Agent 결과는 새로 고침 필요로 표시됩니다. 선택하지 않은 과거 원문은 현재 귀속을 유지합니다.")
         }
-    }, confirmButton = { TextButton(onClick = {
+    }, confirmButton = { OpticalDialogConfirm(onClick = {
         model.attempt { model.service().conversations.mergePeople(sourceIds, requireNotNull(targetId), validRecords.map { it.id }.toSet()) }
         dismiss()
     }, enabled = sourceIds.isNotEmpty() && targetId != null && targetId !in sourceIds) { Text("병합 확인") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("취소") } })
+        dismissButton = { OpticalDialogDismiss(onClick = dismiss) { Text("취소") } })
 }

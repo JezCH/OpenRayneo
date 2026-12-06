@@ -66,9 +66,13 @@ internal fun RecordMigrationScreen(model: AppModel) {
             if (showInstructions) {
                 Note("기존 OpenRayneo에서 설정 → DSH Go 및 외부 Agent → 기록 동기화를 여세요. 포트와 전용 토큰 또는 복사한 연결 정보를 아래에 입력하세요.")
             }
-            if (!available) Note("서비스 상태 확인 대기")
-            if (targetSync) Note("이전하려면 새 앱의 기록 동기화를 먼저 꺼야 합니다.")
-            if (targetSync) ToolOutlinedButton(onClick = { model.attempt { model.service().recordSync.stop() } }) { Text("새 앱 동기화 끄기") }
+            if (!available) OpticalStateLine("서비스 상태 확인 대기", OpticalStatusTone.NEUTRAL)
+            if (targetSync) {
+                Note("이전하려면 새 앱의 기록 동기화를 먼저 꺼야 합니다.")
+                ToolOutlinedButton(onClick = { model.attempt { model.service().recordSync.stop() } },
+                    modifier = Modifier.fillMaxWidth()) { Text("새 앱 동기화 끄기") }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             OutlinedTextField(port, { port = it.filter(Char::isDigit).take(5) },
                 Modifier.fillMaxWidth().bringIntoViewRequester(portField).onFocusChanged {
                     if (it.isFocused) focusedField = 1 else if (focusedField == 1) focusedField = 0
@@ -77,13 +81,13 @@ internal fun RecordMigrationScreen(model: AppModel) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                 keyboardActions = KeyboardActions(onNext = { tokenFocus.requestFocus() }),
                 isError = port.isNotEmpty() && validPort == null,
-                supportingText = { Text(if (port.isNotEmpty() && validPort == null)
-                    "1024~65535 사이의 포트를 입력하세요." else "1024~65535 사이의 원본 앱 포트") })
+                shape = OpticalControlShape,
+                supportingText = { if (port.isNotEmpty() && validPort == null) Text("1024~65535 사이의 포트를 입력하세요.") })
             OutlinedTextField(token, { token = it.take(1024) },
                 Modifier.fillMaxWidth().focusRequester(tokenFocus).bringIntoViewRequester(tokenField).onFocusChanged {
                     if (it.isFocused) focusedField = 2 else if (focusedField == 2) focusedField = 0
                 }, enabled = !state.busy,
-                label = { Text("기록 동기화 전용 토큰 또는 복사한 정보") },
+                label = { Text("기록 동기화 전용 토큰 또는 복사한 정보") }, shape = OpticalControlShape,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 visualTransformation = PasswordVisualTransformation(),
                 isError = token.isNotBlank() && !validCredential,
@@ -96,19 +100,25 @@ internal fun RecordMigrationScreen(model: AppModel) {
                 model.attempt { model.service().previewMigration(p, credential) }
                 token = ""
             }, enabled = available && !state.busy && ready && !targetSync, modifier = Modifier.fillMaxWidth()) { Text("이전 가능 항목 확인") }
-            if (!ready && !state.busy) Note("원본 앱 포트와 전용 토큰을 입력하면 이전 가능 항목을 확인할 수 있습니다.")
+            if (!state.busy && !ready) Note("포트와 전용 토큰을 확인하세요.")
         }
     }
     val resultsPanel: @Composable () -> Unit = {
         OpticalPanel {
             Text("2. 이전 범위 및 결과", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
-            if (state.busy) OpticalStateLine("이전 처리 중", OpticalStatusTone.ACTIVE)
-            Note(state.status)
+            OpticalStateLine(state.status, when {
+                state.busy -> OpticalStatusTone.ACTIVE
+                state.failed > 0 -> OpticalStatusTone.ERROR
+                else -> OpticalStatusTone.NEUTRAL
+            })
             if (state.busy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 Note("전체 진행률 미확인")
             }
-            if (state.prepared || state.busy || state.records > 0 || state.people > 0) {
+            val hasCounts = state.records > 0 || state.people > 0 || state.importedRecords > 0 ||
+                state.importedPeople > 0 || state.failed > 0
+            if (state.prepared || hasCounts) {
+                Text("이전 대상", style = MaterialTheme.typography.labelLarge)
                 OpticalQuickPair(first = { modifier ->
                     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("대상 기록", style = MaterialTheme.typography.labelMedium)
@@ -121,25 +131,47 @@ internal fun RecordMigrationScreen(model: AppModel) {
                     }
                 })
                 Note("원본 음성 약 ${state.audioBytes / 1_048_576} MiB · 제외/중복 ${state.skipped}개")
-                HorizontalDivider()
-                Text("실제 저장 결과", style = MaterialTheme.typography.titleMedium)
-                Text("기록 ${state.importedRecords}개 · 인물 ${state.importedPeople}명", style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"))
-                OpticalStateLine("실패 ${state.failed}개", if (state.failed > 0) OpticalStatusTone.ERROR else OpticalStatusTone.NEUTRAL)
+                if (!state.prepared) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("실제 저장 결과", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                    OpticalQuickPair(first = { modifier ->
+                        Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("저장된 기록", style = MaterialTheme.typography.labelMedium)
+                            Text("${state.importedRecords}개", style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"))
+                        }
+                    }, second = { modifier ->
+                        Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("저장된 인물", style = MaterialTheme.typography.labelMedium)
+                            Text("${state.importedPeople}명", style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"))
+                        }
+                    })
+                    OpticalStateLine("실패 ${state.failed}개", if (state.failed > 0) OpticalStatusTone.ERROR else OpticalStatusTone.NEUTRAL)
+                }
             }
             if (state.busy) {
                 ToolOutlinedButton(onClick = { model.attempt { model.service().migration.cancel() } }, modifier = Modifier.fillMaxWidth()) { Text("이전 중지") }
             } else if (state.prepared) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("가져오기 범위", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                 OpticalCheckRow(checked = includeAudio, onCheckedChange = { includeAudio = it }) {
                     Text("원본 음성도 함께 가져오기", style = MaterialTheme.typography.titleSmall)
                     Note("끄면 전사·기억·요약만 이전합니다.")
                 }
                 Note("동일 ID의 기록과 인물은 덮어쓰지 않습니다. 미완료 기록은 제외합니다.")
+                if (!available) OpticalStateLine("서비스 상태 확인 대기", OpticalStatusTone.NEUTRAL)
+                if (targetSync) {
+                    Note("이전하려면 새 앱의 기록 동기화를 먼저 꺼야 합니다.")
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().recordSync.stop() } },
+                        modifier = Modifier.fillMaxWidth()) { Text("새 앱 동기화 끄기") }
+                }
                 if (autoSummary) {
                     Note("기록을 옮기는 동안 자동 AI 요약이 실행되지 않도록 먼저 끄세요. 이전이 끝나면 직접 다시 켤 수 있습니다.")
-                    ToolOutlinedButton(onClick = { model.saveConfig(mapOf("memoryAutoSummary" to "false")) }) { Text("자동 요약 끄기") }
+                    ToolOutlinedButton(onClick = { model.saveConfig(mapOf("memoryAutoSummary" to "false")) },
+                        modifier = Modifier.fillMaxWidth()) { Text("자동 요약 끄기") }
                 }
                 ToolButton(onClick = { confirm = true }, enabled = available && !state.busy && !autoSummary && !targetSync, modifier = Modifier.fillMaxWidth()) { Text("선택 범위 가져오기") }
-                TextButton(onClick = { model.attempt { model.service().migration.cancel() } }) { Text("이전 목록 지우기") }
+                TextButton(onClick = { model.attempt { model.service().migration.cancel() } },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = OpticalControlShape) { Text("이전 목록 지우기") }
             }
             Note("음성 지문(화자 학습 데이터), 개인 설정, 토픽/프로필, 연결 키, 외부 서비스 로그인은 이 이전 경로로 옮기지 않습니다. 일부 실패 시 원본은 그대로 두고 다시 시도하세요.")
         }

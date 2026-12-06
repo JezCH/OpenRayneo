@@ -54,8 +54,8 @@ internal object MediaCaptureDiagnostics {
         return ENDS.firstOrNull { reason.startsWith(it.first) }?.second ?: "error"
     }
 
-    fun summary(attempt: MediaCaptureAttempt, final: Long, reason: String?): String =
-        "epoch=${attempt.epochMs} end=${end(reason)} samples=${attempt.samples}" +
+    fun summary(attempt: MediaCaptureAttempt, final: Long, reason: String?, peerClosed: Boolean = false): String =
+        "epoch=${attempt.epochMs} end=${if (peerClosed && reason == null) "peer-closed" else end(reason)} samples=${attempt.samples}" +
             " dropped=${attempt.dropped} accepted=${attempt.accepted}" +
             " firstPcmMs=${attempt.firstPcmMs ?: -1} heard=${attempt.heard} final=$final"
 
@@ -63,9 +63,9 @@ internal object MediaCaptureDiagnostics {
      * the session id cleared, so the next attempt starts from zero rather than from
      * whatever the previous one left behind. */
     fun close(state: MediaCaptionState, epochMs: Long, final: Long, reason: String?): Pair<String, MediaCaptionState> =
-        summary(MediaCaptureAttempt.of(state, epochMs), final, reason) to
+        summary(MediaCaptureAttempt.of(state, epochMs), final, reason, state.peerCloseRequested) to
             MediaCaptionState(phase = if (reason == null) MediaCapturePhase.IDLE else MediaCapturePhase.ERROR,
-                id = null, options = state.options, detail = reason ?: "미디어 자막 종료")
+                id = null, options = state.options, detail = reason ?: if (state.peerCloseRequested) "안경 자막 종료" else "미디어 자막 종료")
 
     /** The `caption` snapshot's media fields. Without an open attempt every counter is
      * reported as zero and `mediaFinal=-1`: a closed attempt's totals live only in its
