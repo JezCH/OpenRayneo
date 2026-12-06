@@ -409,7 +409,7 @@ internal class BridgeService : Service() {
         "${index+1}번 ${place.name.take(30)}" + (if (address.isNotBlank()) " · $address" else "") +
             (place.distanceMeters?.let { " · ${it}m" } ?: "")
     }.joinToString("\n", postfix = if (choice.nativePromptWake != null)
-        "\n번호나 정확한 장소명을 말씀하세요." else "\n선택하려면 '2번 목적지 선택'처럼 말하세요.")
+        "\n번호나 정확한 장소명을 말씀하세요." else "\n목적지 이름과 주소를 확인하고 후보를 선택하세요.")
     private fun pollKakaoChoice() {
         val choice = kakaoChoice ?: return
         if (!validKakaoChoice(choice)) {
@@ -5203,12 +5203,61 @@ internal class BridgeService : Service() {
         } else if ((state.intent as? DisplayIntent.Answer)?.ref?.source == source) dismissAnswer()
     }
 
-    // This is only a reference to the last explicit phone navigation request.
-    // A bare confirmation may read the matching live state, never replay an
-    // earlier route or authorize a new destination from model history.
+    // Short-lived task state, independent of optional shared/long-term memory.
+    // The original user request, not model prose, owns the candidate consent.
     private data class PhoneNavigationContext(val request: NaverVoiceCommand.Request,
-                                              val epoch: String, val deadline: Long)
+        val epoch: String, val deadline: Long, var localQuestion: String? = null,
+        var lastStatus: String? = null, var tracking: Boolean = false,
+        var presentedCandidateToken: String? = null)
     private var phoneNavigationContext: PhoneNavigationContext? = null
+
+    private fun currentPhoneNavigationChoice(): KakaoChoice? {
+        val context = phoneNavigationContext ?: return null
+        if (context.epoch != nativePresetConsentEpoch || SystemClock.elapsedRealtime() >= context.deadline)
+            return null
+        return matchingNativeChoice(context.request)
+    }
+    val phoneNavigationCandidateToken: String
+        get() = currentPhoneNavigationChoice()?.takeIf {
+            phoneNavigationContext?.localQuestion == agent.question &&
+                agent.status == "휴대폰 직접 실행 결과"
+        }?.token.orEmpty()
+    // The token is acknowledged only by the AI conversation's candidate surface.
+    // Rendering is not a selection; a subsequent explicit yes/button is required.
+    fun markPhoneNavigationCandidatePresented(token: String) {
+        if (token.isNotBlank() && token == phoneNavigationCandidateToken)
+            phoneNavigationContext?.presentedCandidateToken = token
+    }
+    private fun refreshPhoneNavigationContext() {
+        val context = phoneNavigationContext ?: return
+        if (context.localQuestion == null) return
+        if (context.epoch != nativePresetConsentEpoch || destroyed || state.disconnecting ||
+            state.link.phase != LinkPhase.FULL) {
+            context.presentedCandidateToken = null
+            context.tracking = false
+            context.lastStatus = "연결 변경 · 이전 길 안내 요청을 계속할 수 없습니다."
+            return
+        }
+        val choice = matchingNativeChoice(context.request)
+        val active = phoneNavigationHandoff?.let { it.epoch == context.epoch && it.request == context.request } == true ||
+            nativePendingMatchesRequest(context.request) ||
+            nativeStartProbe?.live?.route?.let { nativeRouteMatchesRequest(it, context.request) } == true
+        if (choice != null) {
+            context.tracking = true
+            context.lastStatus = kakaoChoiceText(choice)
+        } else {
+            context.presentedCandidateToken = null
+            val competing = phoneNavigationHandoff != null || nativeRouteWaiting || nativeStartProbe != null ||
+                kakaoChoice != null
+            if (active || (context.tracking && !competing)) context.lastStatus = nativeStartTestStatus
+            context.tracking = active
+        }
+    }
+    val phoneNavigationLiveAnswer: String?
+        get() = phoneNavigationContext?.takeIf {
+            it.localQuestion == agent.question && agent.status == "휴대폰 직접 실행 결과"
+        }?.lastStatus
+
 
     // Explicit phone command owns only this bounded transition, never an external page.
     private data class PhoneNavigationHandoff(val request: NaverVoiceCommand.Request, val epoch: String,
@@ -5299,18 +5348,20 @@ internal class BridgeService : Service() {
         requestNativeNavigation(ticket.request)
     }
 
-    private fun phoneNavigationFollowup(context: PhoneNavigationContext): String {
+    private fun phoneNavigationFollowup(context: PhoneNavigationContext, confirm: Boolean = false): String {
         if (context.epoch != nativePresetConsentEpoch || SystemClock.elapsedRealtime() >= context.deadline ||
             destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL)
-            return "이전 길 안내 요청이 만료되었습니다. 목적지를 다시 말씀해 주세요."
-        if (phoneNavigationHandoff?.let { it.epoch == context.epoch && it.request == context.request } == true)
-            return nativeStartTestStatus
-        matchingNativeChoice(context.request)?.let { return kakaoChoiceText(it) }
-        if (nativePendingMatchesRequest(context.request)) return nativeStartTestStatus
-        val live = nativeStartProbe?.takeIf { !it.closing }?.live?.route
-        if (live != null && nativeRouteMatchesRequest(live, context.request) && liveNativeSourceMatches(live))
-            return nativeStartTestStatus
-        return "이전 목적지의 활성 길 안내 요청이 없습니다. 목적지를 다시 말씀해 주세요."
+            return "이전 길 안내 요청이 만료되었거나 연결이 변경되었습니다. 새 요청이 필요합니다."
+        matchingNativeChoice(context.request)?.let { choice ->
+            val single = choice.places.singleOrNull()
+            if (confirm && single != null && context.presentedCandidateToken == choice.token) {
+                context.presentedCandidateToken = null
+                return chooseKakaoCandidate(choice.token, single.id)
+            }
+            return kakaoChoiceText(choice)
+        }
+        refreshPhoneNavigationContext()
+        return context.lastStatus ?: "이전 목적지의 활성 길 안내 요청이 없습니다."
     }
 
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
@@ -5334,8 +5385,9 @@ internal class BridgeService : Service() {
                 !AiModelSelection.legacy(settings.read()), hasNavigationContext = previous != null)
             // Status/confirmation reads must not destroy the accepted navigation context.
             phoneNavigationContext = if (local == PhoneNavigationTurn.Command.Status ||
-                local == PhoneNavigationTurn.Command.Followup) previous else null
-            if (local != null && (local != PhoneNavigationTurn.Command.Followup || previous != null)) {
+                local == PhoneNavigationTurn.Command.Followup || local == PhoneNavigationTurn.Command.Confirm) previous else null
+            if (local != null && ((local != PhoneNavigationTurn.Command.Followup &&
+                    local != PhoneNavigationTurn.Command.Confirm) || previous != null)) {
                 // The explicit phone turn must not reserve an answer display,
                 // which would itself prevent the real native START admission.
                 invalidateAnswer(source)
@@ -5345,17 +5397,20 @@ internal class BridgeService : Service() {
                     is PhoneNavigationTurn.Command.Start -> "start"
                     PhoneNavigationTurn.Command.Status -> "status"
                     PhoneNavigationTurn.Command.Followup -> "followup"
+                    PhoneNavigationTurn.Command.Confirm -> "confirm"
                 })
                 val result = when (local) {
                     is PhoneNavigationTurn.Command.Start -> {
                         val result = startPhoneNativeNavigation(local.request)
                         phoneNavigationContext = PhoneNavigationContext(local.request, nativePresetConsentEpoch,
-                            SystemClock.elapsedRealtime() + 120_000L)
+                            SystemClock.elapsedRealtime() + 120_000L, localQuestion = text, lastStatus = result)
                         result
                     }
-                    PhoneNavigationTurn.Command.Status -> navigationExecutionStatus()
+                    PhoneNavigationTurn.Command.Status -> previous?.let { phoneNavigationFollowup(it) } ?: navigationExecutionStatus()
                     PhoneNavigationTurn.Command.Followup -> phoneNavigationFollowup(checkNotNull(previous))
+                    PhoneNavigationTurn.Command.Confirm -> phoneNavigationFollowup(checkNotNull(previous), confirm = true)
                 }
+                phoneNavigationContext?.let { it.localQuestion = text; it.lastStatus = result }
                 agent.completeLocal(text, result)
                 return
             }
@@ -6045,6 +6100,7 @@ internal class BridgeService : Service() {
     private fun notifyUI() {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { notifyUI() }; return }
         if (initialized && !destroyed) {
+            refreshPhoneNavigationContext()
             collectFeatureDiagnostics()
             updateNotification()
             observers.toList().forEach { it() }

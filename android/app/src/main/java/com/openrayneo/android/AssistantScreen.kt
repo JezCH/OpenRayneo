@@ -585,6 +585,29 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     if (!currentInShared) ConversationTurn(question, answer)
                     else Text("최근 휴대폰 답변 사용", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (mobile && s.phoneNavigationCandidateToken.isNotBlank() &&
+                        s.phoneNavigationCandidateToken == s.kakaoCandidateToken && s.kakaoCandidates.isNotEmpty()) {
+                        val token = s.phoneNavigationCandidateToken
+                        LaunchedEffect(token) { model.service().markPhoneNavigationCandidatePresented(token) }
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (s.kakaoCandidates.size == 1) "이 목적지로 도보 안내할까요?" else "어느 목적지로 안내할까요?",
+                                style = MaterialTheme.typography.titleSmall)
+                            s.kakaoCandidates.forEachIndexed { index, candidate ->
+                                ToolOutlinedButton(onClick = { model.attempt {
+                                    model.service().chooseKakaoCandidate(token, candidate.id)
+                                } }, modifier = Modifier.fillMaxWidth()) {
+                                    Column {
+                                        Text("${index + 1}. ${candidate.name}")
+                                        if (candidate.address.isNotBlank()) Text(candidate.address, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                            TextButton(onClick = { model.attempt { model.service().cancelKakaoChoice() } }) {
+                                Text("목적지 선택 취소")
+                            }
+                        }
+                    }
                     if (mobile) s.phoneMemoryAttachment?.let { trace ->
                         MemoryAttachmentPanel(trace, s, openMemory)
                     }
