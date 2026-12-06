@@ -594,8 +594,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val sharedLabel = "EDITH 공유 대화 · ${s.chatContinuity.turns.size}턴"
                     val phoneLabel = "휴대폰 세션 전체 기록"
-                    val selectShared = { showPhoneSession = false; followLatest = true }
-                    val selectPhone = { showPhoneSession = true; followLatest = true }
+                    val selectShared: () -> Unit = {
+                        if (!sharedView) { showPhoneSession = false; followLatest = true }
+                    }
+                    val selectPhone: () -> Unit = {
+                        if (sharedView) { showPhoneSession = true; followLatest = true }
+                    }
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         if (maxWidth < 320.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f) {
                             Column {
