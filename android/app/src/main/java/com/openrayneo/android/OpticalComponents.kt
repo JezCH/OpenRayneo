@@ -717,10 +717,10 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
                 for ((dy, dx) in listOf(-.42f to -.28f, .42f to .28f)) {
                     val y = c.y + r*dy
                     val x = c.x + r*dx
-                    val gap = r*.26f
+                    val gap = r*.34f
                     drawLine(color, Offset(c.x-r,y), Offset(x-gap,y), stroke, StrokeCap.Round)
                     drawLine(color, Offset(x+gap,y), Offset(c.x+r,y), stroke, StrokeCap.Round)
-                    drawCircle(color, r*.15f, Offset(x,y), style = Stroke(stroke))
+                    drawCircle(color, r*.13f, Offset(x,y), style = Stroke(stroke))
                 }
             }
             OpticalAiPhase.READY, OpticalAiPhase.REQUEST -> {
