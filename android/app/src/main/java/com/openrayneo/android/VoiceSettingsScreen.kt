@@ -404,7 +404,7 @@ internal fun VoiceProfilesScreen(model: AppModel) {
     var merge by remember { mutableStateOf<VoicePerson?>(null) }
     var history by remember { mutableStateOf<VoicePerson?>(null) }
     var split by remember { mutableStateOf<VoicePerson?>(null) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         OpticalHeroPanel {
             Text("내 목소리", style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -414,7 +414,7 @@ internal fun VoiceProfilesScreen(model: AppModel) {
             Note("선명한 목소리는 이름 없는 인물 프로필로 자동 생성되고 기록 간 연결을 시도합니다. 이름 지정, 병합, 분리 또는 과거 발화 선택으로 수정할 수 있으며 음성 특징은 휴대폰에만 저장됩니다. 본인 등록 시 혼자 서너 문장을 말하고 문장마다 잠깐 쉬어 주세요.")
         if (state.running && state.mode == ConversationMode.ENROLL) {
             var confirmed by remember { mutableStateOf(false) }
-            Text("음성 ${state.enrollmentTotalSeconds.toInt()}초 · 일관 샘플 ${state.enrollmentSeconds.toInt()}초 · 수신 오디오 ${state.decodedSeconds.toInt()}초 ")
+            Text("음성 ${state.enrollmentTotalSeconds.toInt()}초 · 일관 샘플 ${state.enrollmentSeconds.toInt()}초 · 수신 오디오 ${state.decodedSeconds.toInt()}초", style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
             if (state.enrollmentCanConfirm && !state.enrollmentReady) {
                 Note("모델이 샘플 일관성을 의심합니다. 처음부터 끝까지 본인만 말했다면 이 샘플을 수동으로 표시할 수 있고, 다른 사람이 말했다면 다시 녹음하세요.")
                 OpticalCheckRow(checked = confirmed, onCheckedChange = { confirmed = it }) {
@@ -422,7 +422,7 @@ internal fun VoiceProfilesScreen(model: AppModel) {
                 }
             }
             ToolButton(onClick = { model.service().conversations.saveEnrollment(self?.name ?: "나", true, self?.contactUri, confirmAllSamples = confirmed) }, enabled = !state.stopping && (state.enrollmentReady || state.enrollmentCanConfirm && confirmed)) { Text("내 목소리 저장") }
-            TextButton(onClick = { model.service().conversations.stop() }) { Text("등록 중지") }
+            ToolOutlinedButton(onClick = { model.service().conversations.stop() }, modifier = Modifier.fillMaxWidth()) { Text("등록 중지") }
         } else ToolButton(onClick = { model.attempt { model.service().startConversation(ConversationMode.ENROLL, ConversationSource.REALTIME, self) } },
             enabled = !state.running && state.modelReady && model.state.glasses.link.phase == LinkPhase.FULL) { Text(if (self?.samples?.isNotEmpty() == true) "내 목소리 다시 등록" else "내 목소리 등록") }
         Note(state.status)
@@ -448,25 +448,25 @@ internal fun VoiceProfilesScreen(model: AppModel) {
                     Note(if (person.samples.isEmpty()) "등록된 목소리 없음" else "등록됨: ${person.samples.size}개 목소리 샘플")
                     if (person.contactUri != null) Note("선택한 연락처와 연결됨")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { rename = person }) { Text("이름 지정") }
-                        TextButton(onClick = { merge = person }, enabled = state.people.count { it.mergedInto == null } > 1) { Text("병합") }
-                        TextButton(onClick = { split = person }) { Text("분리") }
+                        TextButton(onClick = { rename = person }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("이름 지정") }
+                        TextButton(onClick = { merge = person }, enabled = state.people.count { it.mergedInto == null } > 1, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("병합") }
+                        TextButton(onClick = { split = person }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("분리") }
                     }
-                    TextButton(onClick = { history = person }) { Text("과거 발화 선택하여 수정") }
-                    if (person.samples.isNotEmpty()) TextButton(onClick = { model.service().conversations.removeVoice(person.id) }) { Text("목소리 제거 (인물 기록 유지)") }
+                    TextButton(onClick = { history = person }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("과거 발화 선택하여 수정") }
+                    if (person.samples.isNotEmpty()) TextButton(onClick = { model.service().conversations.removeVoice(person.id) }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("목소리 제거 (인물 기록 유지)") }
                 }
             }
         }
     }
     rename?.let { person ->
         var name by remember(person.id) { mutableStateOf(person.name) }
-        AlertDialog(onDismissRequest = { rename = null }, title = { Text("인물 이름 지정") }, text = {
+        OpticalDecisionDialog(onDismissRequest = { rename = null }, title = { Text("인물 이름 지정") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("인물 이름") }, singleLine = true)
                 Note("이 인물의 이름과 연결 표시를 업데이트합니다. 관련 요약과 Agent 결과는 새로 고침 필요로 표시됩니다.")
             }
-        }, confirmButton = { TextButton(onClick = { model.attempt { model.service().conversations.renamePerson(person.id, name.trim()) }; rename = null }, enabled = name.isNotBlank()) { Text("이름 저장") } },
-            dismissButton = { TextButton(onClick = { rename = null }) { Text("취소") } })
+        }, confirmButton = { OpticalDialogConfirm(onClick = { model.attempt { model.service().conversations.renamePerson(person.id, name.trim()) }; rename = null }, enabled = name.isNotBlank()) { Text("이름 저장") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { rename = null }) { Text("취소") } })
     }
     merge?.let { PersonMergeDialog(model, it) { merge = null } }
     history?.let { HistoricalSpeakerDialog(model, it.id, dismiss = { history = null }) }
@@ -483,36 +483,41 @@ private fun PersonMergeDialog(model: AppModel, initial: VoicePerson, dismiss: ()
     val records = state.records.filter { record -> record.segments.any { it.personId in sourceIds } }
     val validRecords = records.filter { it.id in recordIds }
     val affected = validRecords.sumOf { record -> record.segments.count { it.personId in sourceIds } }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("인물 프로필 병합") }, text = {
+    OpticalDecisionDialog(onDismissRequest = dismiss, title = { Text("인물 프로필 병합") }, text = {
         Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("병합할 프로필", style = MaterialTheme.typography.titleSmall)
+            Text("1. 병합할 프로필", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
             people.filter { it.id != targetId }.forEach { person ->
-                Row(Modifier.fillMaxWidth()) {
-                    Checkbox(person.id in sourceIds, { checked -> sourceIds = if (checked) sourceIds + person.id else sourceIds - person.id })
-                    Text(person.name, Modifier.padding(top = 12.dp))
+                OpticalCheckRow(checked = person.id in sourceIds,
+                    onCheckedChange = { checked -> sourceIds = if (checked) sourceIds + person.id else sourceIds - person.id }) {
+                    Text(person.name)
                 }
             }
-            Text("병합 대상", style = MaterialTheme.typography.titleSmall)
-            people.filter { it.id !in sourceIds }.forEach { person ->
-                Row(Modifier.fillMaxWidth().clickable { targetId = person.id }) {
-                    RadioButton(targetId == person.id, { targetId = person.id }); Text(person.name, Modifier.padding(top = 12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("2. 병합 대상", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                people.filter { it.id !in sourceIds }.forEach { person ->
+                    OpticalRadioRow(selected = targetId == person.id, onClick = { targetId = person.id }, label = person.name)
                 }
             }
-            Text("과거 귀속 수정 범위", style = MaterialTheme.typography.titleSmall)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("3. 과거 귀속 수정 범위", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+            if (records.isEmpty()) Note("해당 프로필의 수정할 과거 기록이 없습니다.")
             records.forEach { record ->
-                Row(Modifier.fillMaxWidth()) {
-                    Checkbox(record.id in recordIds, { checked -> recordIds = if (checked) recordIds + record.id else recordIds - record.id })
-                    Column(Modifier.weight(1f).padding(top = 8.dp)) {
-                        Text(record.title)
-                        Note(java.text.SimpleDateFormat("M월 d일 HH:mm", java.util.Locale.KOREA).format(java.util.Date(record.createdAt)))
-                    }
+                OpticalCheckRow(checked = record.id in recordIds,
+                    onCheckedChange = { checked -> recordIds = if (checked) recordIds + record.id else recordIds - record.id }) {
+                    Text(record.title)
+                    Note(java.text.SimpleDateFormat("M월 d일 HH:mm", java.util.Locale.KOREA).format(java.util.Date(record.createdAt)))
                 }
             }
-            Note("병합할 목소리 프로필 ${sourceIds.size}개, 수정할 선택 기록 ${validRecords.size}개, ${affected}개 발화. 관련 요약과 Agent 결과는 새로 고침 필요로 표시됩니다. 선택하지 않은 과거 원문은 현재 귀속을 유지합니다.")
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("병합 범위", style = MaterialTheme.typography.labelLarge)
+            Text("프로필 ${sourceIds.size}개 · 기록 ${validRecords.size}개 · 발화 ${affected}개",
+                style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"))
+            Note("관련 요약과 Agent 결과는 새로 고침 필요로 표시됩니다. 선택하지 않은 과거 원문은 현재 귀속을 유지합니다.")
         }
-    }, confirmButton = { TextButton(onClick = {
+    }, confirmButton = { OpticalDialogConfirm(onClick = {
         model.attempt { model.service().conversations.mergePeople(sourceIds, requireNotNull(targetId), validRecords.map { it.id }.toSet()) }
         dismiss()
     }, enabled = sourceIds.isNotEmpty() && targetId != null && targetId !in sourceIds) { Text("병합 확인") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("취소") } })
+        dismissButton = { OpticalDialogDismiss(onClick = dismiss) { Text("취소") } })
 }
