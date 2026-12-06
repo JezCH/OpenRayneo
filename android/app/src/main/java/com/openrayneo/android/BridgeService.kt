@@ -271,18 +271,21 @@ internal class BridgeService : Service() {
     private fun cancelNativePoiRecovery() {
         val recovery = nativePoiRecovery ?: return
         nativePoiRecovery = null
-        recovery.requestId?.let(agent.harness::cancelRequest)
         recovery.future?.cancel(true)
+        recovery.requestId?.let { runCatching { agent.harness.cancelRequest(it) } }
     }
-    private fun validNativePoiRecovery(recovery: NativePoiRecovery): Boolean =
+    private fun sameNativePoiRecovery(recovery: NativePoiRecovery): Boolean =
         nativePoiRecovery === recovery && nativeRouteCorrection === recovery.ticket &&
             recovery.ticket.wake == nativeSubmittedWake && recovery.ticket.preparation.epoch == nativePresetConsentEpoch &&
-            SystemClock.elapsedRealtime() < recovery.deadline && !destroyed && foreground &&
+            !destroyed && foreground &&
             !state.disconnecting && state.link.phase == LinkPhase.FULL && state.ownership == DisplayOwnership.APP &&
             !nativeRouteWaiting && nativeStartProbe == null && kakaoChoice == null &&
-            selectedNativeProvider() == "kakao" && offlineLocationAvailable() &&
-            recovery.ticket.preparation.settingsCurrent() &&
+            selectedNativeProvider() == "kakao" && recovery.ticket.preparation.settingsCurrent() &&
             runCatching { AiModelSelection.direct(settings.read()) == recovery.profile }.getOrDefault(false)
+
+    private fun validNativePoiRecovery(recovery: NativePoiRecovery): Boolean =
+        sameNativePoiRecovery(recovery) && offlineLocationAvailable() &&
+            SystemClock.elapsedRealtime() < recovery.deadline
 
     private fun clearNativeRouteCorrection() {
         cancelNativePoiRecovery()
@@ -314,7 +317,7 @@ internal class BridgeService : Service() {
         if (!validNativePoiRecovery(recovery)) { nativePoiRecovery = null; return false }
         fun fallback() {
             if (nativePoiRecovery !== recovery) return
-            val current = validNativePoiRecovery(recovery)
+            val current = sameNativePoiRecovery(recovery)
             cancelNativePoiRecovery()
             if (!current) return
             nativeStartTestStatus = "목적지를 찾지 못했습니다. 새 장소로 다시 말씀해 주세요."
@@ -334,7 +337,7 @@ internal class BridgeService : Service() {
                 recovery.requestId = null
                 val proposal = result.getOrNull()?.let { KoreanPoiCorrection.proposal(ticket.preparation.destination, it) }
                 if (proposal == null) { fallback(); return@submit }
-                recovery.future = nativeRouteWorker.submit {
+                recovery.future = runCatching { nativeRouteWorker.submit {
                     val candidates = runCatching {
                         check(!Thread.currentThread().isInterrupted && SystemClock.elapsedRealtime() < recovery.deadline &&
                             ticket.preparation.settingsCurrent() && AiModelSelection.direct(settings.read()) == profile)
@@ -351,26 +354,14 @@ internal class BridgeService : Service() {
                         diagnosticEvent("route-provider", "native correction candidate count=${candidates.size}")
                         notifyUI()
                     }
-                }
+                } }.getOrElse { fallback(); return@submit }
             }
         } catch (_: Exception) {
             cancelNativePoiRecovery()
             return false
         }
-        main.postDelayed({
-            if (nativePoiRecovery === recovery) {
-                // The bounded request may time out while the map worker is still running.
-                cancelNativePoiRecovery()
-                if (nativeRouteCorrection === ticket && ticket.wake == nativeSubmittedWake &&
-                    ticket.preparation.epoch == nativePresetConsentEpoch && !destroyed && foreground &&
-                    state.link.phase == LinkPhase.FULL && !state.disconnecting && state.ownership == DisplayOwnership.APP &&
-                    ticket.preparation.settingsCurrent()) {
-                    nativeStartTestStatus = "목적지를 찾지 못했습니다. 새 장소로 다시 말씀해 주세요."
-                    queueNativeRouteFailureNotice(nativeStartTestStatus)
-                    notifyUI()
-                }
-            }
-        }, 25_000L)
+        // The bounded request may time out while the map worker is still running.
+        main.postDelayed({ fallback() }, 25_000L)
         return true
     }
 
