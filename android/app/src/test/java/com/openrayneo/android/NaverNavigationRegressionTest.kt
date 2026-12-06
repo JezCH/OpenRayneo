@@ -31,6 +31,19 @@ class NaverNavigationRegressionTest {
             DisplayIntent.Answer(AnswerRef(AnswerSource.MOBILE_AGENT, 1L), ReturnTarget.NAVIGATION)), false))
     }
 
+    @Test fun nativeReplyHandoffNeedsOwnedCompletedTurnAndNoCompetingPage() {
+        val idle = GlassesState(link = LinkState(LinkPhase.FULL))
+        val p = NavigationEntryPolicy
+        assertTrue(p.canReleaseNativeReply(idle, true, true))
+        assertFalse(p.canReleaseNativeReply(idle, false, true))
+        assertFalse(p.canReleaseNativeReply(idle, true, false))
+        assertFalse(p.canReleaseNativeReply(idle.copy(ownership = DisplayOwnership.YIELDED), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(nativeNavigationClosePending = true), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(disconnecting = true), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(intent = DisplayIntent.PromptStandby), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(link = LinkState(LinkPhase.DISCONNECTED)), true, true))
+    }
+
     @Test fun routePreparationDeadlineCoversSequentialProviderStages() {
         val timing = NativeRoutePreparationTiming
         val brouter = timing.GPS_WAIT_MS + timing.BIND_WAIT_MS + timing.BROUTER_SECONDS * 1000L

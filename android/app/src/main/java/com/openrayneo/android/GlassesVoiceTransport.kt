@@ -54,6 +54,11 @@ internal class GlassesVoiceTransport(
             navigationExitAllowed = null
         }
     }
+    // Local answer submission is not physical HUD proof. It only limits a
+    // phone-originated transition to a finished, currently owned native turn.
+    fun hasSubmittedReply(id: String): Boolean = nativeActive && peerVoiceOpen &&
+        wakeId == id && finalSent == id && lastReply == id.replace("-", "").lowercase()
+
     fun armNavigationExit(id: String, allowed: () -> Boolean): Boolean {
         if (!nativeActive || wakeId != id || !allowed()) return false
         if (navigationExit.owns(id)) return navigationExitAllowed != null
