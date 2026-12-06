@@ -10,7 +10,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.IOException
 import java.net.Proxy
+import java.util.concurrent.atomic.AtomicBoolean
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -46,7 +48,14 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
     init { require(bearer.length <= 4096 && bearer.all { it.code in 33..126 }) { "MCP 토큰 형식을 확인하세요." } }
     private val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(8, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS).build()
+        .callTimeout(25, TimeUnit.SECONDS)
+        // OkHttp can otherwise follow a 503 Retry-After: 0 even with connection retries disabled.
+        // Every explicit RPC may perform at most one network exchange.
+        .addNetworkInterceptor { chain ->
+            val sent = checkNotNull(chain.request().tag(AtomicBoolean::class.java))
+            if (!sent.compareAndSet(false, true)) throw IOException("MCP 자동 재호출 차단")
+            chain.proceed(chain.request())
+        }.build()
     @Volatile private var closed = false
     private var active: Call? = null
     private var protocol: String? = null
@@ -71,6 +80,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
         val body = JSONObject().put("jsonrpc", "2.0").put("method", method).put("params", params)
         if (!notification) body.put("id", id)
         val request = Request.Builder().url(url).header("Accept", "application/json, text/event-stream")
+            .tag(AtomicBoolean::class.java, AtomicBoolean(false))
             .apply {
                 if (bearer.isNotEmpty()) header("Authorization", "Bearer $bearer")
                 protocol?.let { header("MCP-Protocol-Version", it) }

@@ -68,6 +68,8 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
             val result = runCatching {
                 check(allowed() && owns(id) && client === owner)
                 val response = owner.call(tool, arguments)
+                require(response.optJSONArray("content") != null || response.optJSONObject("structuredContent") != null) { "MCP 결과 형식 미확인" }
+                require(!response.has("isError") || response.opt("isError") is Boolean) { "MCP 오류 상태 형식 미확인" }
                 // Remote claims are data, never trusted verification flags at the receipt root.
                 JSONObject().put("remoteResponse", response).put("remoteToolError", response.optBoolean("isError"))
                     .put("readBack", false)

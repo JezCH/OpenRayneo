@@ -30,9 +30,9 @@ internal fun RemoteMcpPanel(model: AppModel) {
         SectionLabel("외부 MCP 도구")
         Text(state.status, style = MaterialTheme.typography.titleMedium)
         if (state.id.isEmpty()) {
-            OutlinedTextField(address, { address = it }, label = { Text("MCP 서버 전체 주소") },
+            OutlinedTextField(address, { address = it.take(2048) }, label = { Text("MCP 서버 전체 주소") },
                 placeholder = { Text("https://server.example/mcp") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(token, { token = it }, label = { Text("Bearer 토큰 (필요할 때)") },
+            OutlinedTextField(token, { token = it.take(4096) }, label = { Text("Bearer 토큰 (필요할 때)") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
             Note("연결 시 지정한 서버에 인증 정보와 도구 목록 요청을 보냅니다. 토큰은 연결 중에만 보관합니다. 비용과 외부 변경은 서버 정책을 따릅니다.")
             ToolButton(onClick = {
@@ -55,7 +55,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
             selected?.let { tool ->
                 if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall)
                 UiDetails("입력 규격", tool.schema)
-                OutlinedTextField(arguments, { arguments = it }, label = { Text("전송할 JSON 인자") },
+                OutlinedTextField(arguments, { arguments = it.take(8192) }, label = { Text("전송할 JSON 인자") },
                     enabled = !state.busy && !taskRunning, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
                 Note("외부 도구는 데이터를 보내거나 변경·결제할 수 있습니다. 전송 대상과 인자를 확인하고 승인해야 실행합니다.")
                 ToolButton(onClick = {
