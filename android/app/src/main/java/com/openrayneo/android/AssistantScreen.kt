@@ -883,18 +883,19 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
     val attention = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
     val history = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.HISTORY }
     item(key = "agent-receipts") {
-        ContentCard {
-            Text("작업 기록", style = MaterialTheme.typography.titleMedium)
+        OpticalPanel {
+            Text("작업 기록", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() })
             Note("결과 미확인 작업은 자동 재실행하지 않습니다.")
             if (active.isNotEmpty()) {
-                Text("실행 중 ${active.size}건", fontWeight = FontWeight.Medium)
+                OpticalStateLine("실행 중 ${active.size}건", OpticalStatusTone.ACTIVE)
                 Note("남은 실행 취소는 이미 실행된 변경을 되돌리지 않습니다.")
             }
         }
     }
     active.forEach { receipt ->
         item(key = "receipt:${receipt.origin}:${receipt.id}") {
-            ContentCard {
+            OpticalPanel {
                 AgentReceiptLine(receipt)
                 if (receipt.canCancelRemaining) ToolOutlinedButton(onClick = {
                     model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) }
@@ -909,7 +910,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
             }
         }
         (if (attentionExpanded) attention else emptyList()).forEach { receipt ->
-            item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+            item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt) } }
         }
     }
     if (history.isNotEmpty()) {
@@ -924,7 +925,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
             // place the user sees it is also the one place the end of that window is stated.
             item(key = "receipt-history-notice") { Note(TaskReceiptBook.retentionNotice()) }
             history.forEach { receipt ->
-                item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+                item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt) } }
             }
         }
     }
@@ -932,22 +933,45 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
 
 @Composable
 private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt) {
-    Text(SelectedToolApproval.label(receipt.name) + " · " + receipt.status, fontWeight = FontWeight.Medium)
-    Note(receipt.origin + " · " + java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(receipt.createdAt)))
-    if (receipt.detail.isNotBlank()) Note(receipt.detail)
+    // Queue grouping is not proof of successful execution. History stays
+    // neutral even for completed receipts; preserve the authoritative status.
+    val tone = when (receipt.kind) {
+        AiWorkQueuePolicy.Kind.ACTIVE -> OpticalStatusTone.ACTIVE
+        AiWorkQueuePolicy.Kind.ATTENTION -> OpticalStatusTone.WAITING
+        AiWorkQueuePolicy.Kind.HISTORY -> OpticalStatusTone.NEUTRAL
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OpticalStateLine(receipt.status, tone)
+        Text(SelectedToolApproval.label(receipt.name), style = MaterialTheme.typography.titleMedium)
+        Text(receipt.origin + " · " + java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(receipt.createdAt)),
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (receipt.detail.isNotBlank()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SelectionContainer { Text(receipt.detail, style = MaterialTheme.typography.bodyMedium) }
+        }
+    }
 }
 
 @Composable
 private fun AgentWriteReviewCard(model: AppModel, review: LocalAgentServer.Review) {
-    Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+    Surface(modifier = Modifier.fillMaxWidth(), shape = OpticalFrameShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow, contentColor = MaterialTheme.colorScheme.onSurface,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary)) {
       Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalStateLine("승인 대기", OpticalStatusTone.ACTION)
-        Text("작업 실행 확인", style = MaterialTheme.typography.titleLarge)
+        Text("작업 실행 확인", style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.semantics { heading() })
         Note("요청 내용을 확인하세요. 휴대폰에서 승인해야 실행합니다. 거절하거나 40초 이내 승인하지 않으면 실행하지 않습니다.")
         Text(SelectedToolApproval.label(review.name), fontWeight = FontWeight.Medium)
-        SelectionContainer { Text(review.arguments, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+        Surface(modifier = Modifier.fillMaxWidth(), shape = OpticalControlShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            contentColor = MaterialTheme.colorScheme.onSurface) {
+            SelectionContainer {
+                Text(review.arguments, modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+            }
+        }
         Text("승인 기한", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(review.expiresAt)),
             style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
