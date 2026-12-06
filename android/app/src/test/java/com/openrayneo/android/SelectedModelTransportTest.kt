@@ -100,6 +100,35 @@ class SelectedModelTransportTest {
         return buffer.readUtf8()
     }
 
+    // ---- a refused proposal says why in a fixed code the inference loop can recover from
+
+    @Test fun aRefusedProposalCarriesItsCodeAndGuidance() {
+        fun rejected(raw: String, question: String = "청라 버거킹까지 걸어서 길 안내해줘"): ProposalRejected =
+            runCatching { SelectedModelToolTransport.decode(raw, question) }.exceptionOrNull() as? ProposalRejected
+                ?: throw AssertionError("expected a typed rejection for $raw")
+        assertEquals("missing_argument", rejected("""{"tool":"todo_add","arguments":{}}""").code)
+        assertEquals("argument_type", rejected("""{"tool":"device_read","arguments":{"bogus":1}}""").code)
+        assertEquals("arguments_json", rejected("""{"tool":"device_read","arguments":"bogus"}""").code)
+        assertEquals("unknown_tool", rejected("""{"tool":"format_disk","arguments":{}}""").code)
+        assertEquals("envelope", rejected("""{"answer":"답","tool":"device_read"}""").code)
+        assertEquals("envelope", rejected("""{"tool":"device_read","arguments":{}} trailing""").code)
+        // The destination the utterance never states is the case users meet: guidance asks for a
+        // question to the user and forbids guessing the tool call again.
+        val navigation = rejected("""{"tool":"native_navigation_start","arguments":{"destination":"버거킹 청라점"}}""",
+            "어거킹총아점으로 길 안내해줘")
+        assertEquals("navigation_destination", navigation.code)
+        assertTrue(navigation.guidance, navigation.guidance.contains("사용자에게 정확한 목적지나 이동 방식을 한 번 확인"))
+        // An empty or answer-only failure is not a proposal: no recovery round may be spent on it.
+        val empty = runCatching { SelectedModelToolTransport.decode("", "질문") }.exceptionOrNull()
+        assertTrue(empty is IllegalArgumentException)
+        assertNull(empty as? ProposalRejected)
+        // A registered but unadmitted tool keeps its own widen-and-retry path.
+        val outOfScope = runCatching {
+            SelectedModelToolTransport.decode("""{"tool":"device_read","arguments":{}}""", "질문", admitted = setOf())
+        }.exceptionOrNull()
+        assertTrue(outOfScope is ToolSchemaScope.OutOfScope)
+    }
+
     @Test fun providerSizeRejectionKeepsTheDiagnosticPrefix() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(413))

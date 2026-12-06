@@ -420,4 +420,87 @@ class DirectModelInferenceTest {
             server.shutdown()
         }
     }
+
+    // ---- a proposal the app refuses is corrected or asked about, never shown as the user's answer
+
+    private fun modelReply(content: String) = MockResponse().setBody(JSONObject().put("model", "test-model").put("choices",
+        org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+            .put("message", JSONObject().put("content", content)))).toString())
+
+    private fun submitProposal(server: MockWebServer, question: String, id: String,
+                               calls: java.util.concurrent.atomic.AtomicInteger): Pair<DirectModelInference.Answer?, Throwable?> {
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val answer = AtomicReference<DirectModelInference.Answer>()
+            val failure = AtomicReference<Throwable>()
+            inference.submit(id, profile, question, "", null, null, { true },
+                toolExecutor = { _, _, _, completion ->
+                    calls.incrementAndGet()
+                    completion(Result.success(JSONObject().put("status", "실행되면 안 됨")))
+                    val cancel: () -> Unit = {}
+                    cancel
+                }) {
+                it.onSuccess { value -> answer.set(value) }.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            return answer.get() to failure.get()
+        } finally {
+            inference.close()
+        }
+    }
+
+    @Test fun aRejectedNavigationProposalBecomesAConfirmationQuestionInsteadOfAnError() {
+        // A misheard place must never start navigation, and it must not dead-end in a validation
+        // string either: the model gets the app's refusal and asks the user. Measured on the
+        // previous behaviour: one request, no question, IllegalArgumentException to the user.
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"native_navigation_start","arguments":{"destination":"버거킹 청라점"}}"""))
+        server.enqueue(modelReply("""{"answer":"혹시 버거킹 청라점 말씀하신 건가요? 그곳으로 도보 안내를 시작할까요?"}"""))
+        try {
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            val (answer, failure) = submitProposal(server, "어거킹총아점으로 길 안내해줘", "reject-1", calls)
+            assertNull("a refused proposal must not reach the user as an error", failure)
+            assertEquals("no tool may run for a destination the utterance never stated", 0, calls.get())
+            val text = requireNotNull(answer).text
+            assertTrue(text, text.contains("혹시 버거킹 청라점"))
+            assertTrue(text, text.contains("시작되지 않았습니다"))
+            assertEquals("the turn continues with one more model round", 2, server.requestCount)
+            server.takeRequest(2, TimeUnit.SECONDS)
+            val second = JSONObject(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
+            val messages = second.getJSONArray("messages")
+            val refusal = messages.getJSONObject(messages.length() - 1).getString("content")
+            assertTrue(refusal, refusal.contains("도구 검증 거부 안내"))
+            assertTrue(refusal, refusal.contains("navigation_destination"))
+            assertEquals("the user's utterance is still the question, not the model's guess",
+                "어거킹총아점으로 길 안내해줘",
+                messages.getJSONObject(1).getString("content").substringBefore("\n참고 데이터:"))
+            assertTrue(answer.route.orEmpty().contains("rejected=navigation_destination"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aModelThatKeepsProposingTheRefusedDestinationStopsWithoutRunningTheTool() {
+        val server = MockWebServer()
+        repeat(6) {
+            server.enqueue(modelReply("""{"tool":"native_navigation_start","arguments":{"destination":"버거킹 청라점"}}"""))
+        }
+        try {
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            val (answer, failure) = submitProposal(server, "어거킹총아점으로 길 안내해줘", "reject-2", calls)
+            assertNull("a refusal has no answer to show", answer)
+            assertEquals("no tool may run while the proposal stays refused", 0, calls.get())
+            assertEquals("one question, two corrections, then the bounded safe stop", 3, server.requestCount)
+            val text = requireNotNull(failure).message.orEmpty()
+            assertTrue(text, text.contains("도보 목적지"))
+            assertTrue(text, text.contains("시작하지 않았습니다"))
+        } finally {
+            server.shutdown()
+        }
+    }
 }
