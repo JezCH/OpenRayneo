@@ -440,13 +440,13 @@ private fun DashboardLayoutEditor(model: AppModel) {
     fun widgetName(id: Int) = names[id] ?: "기기 위젯$id"
     OpticalHeroPanel {
         Text("홈 레이아웃 편집", style = MaterialTheme.typography.titleMedium)
-        OpticalStateLine(if (changed) "편집값 · 안경에 적용 전" else "최근 읽은 설정과 동일 · 실제 표시 미확인",
+        OpticalStateLine(if (changed) "편집값 · 최근 읽은 설정과 다름" else "최근 읽은 설정과 동일 · 실제 표시 미확인",
             if (changed) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
-        Note("최근 읽은 스타일: " + (styles.getOrNull(reportedMode) ?: "기기 값 $reportedMode"))
+        Note("최근 읽은 스타일: " + if (!config.has("simple_mode") || config.isNull("simple_mode")) "미확인" else (styles.getOrNull(reportedMode) ?: "기기 값 $reportedMode"))
         if (changed) {
-            Note("최근 읽은 순서: " + reportedWidgets.joinToString(" → ") { widgetName(it) }.ifBlank { "없음" })
+            Note("최근 읽은 순서: " + if (config.optJSONArray("widgets") == null) "미확인" else reportedWidgets.joinToString(" → ") { widgetName(it) }.ifBlank { "없음" })
             ToolOutlinedButton(onClick = { mode = reportedMode; widgets = reportedWidgets },
-                modifier = Modifier.fillMaxWidth()) { Text("최근 읽은 설정으로 되돌리기") }
+                enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("최근 읽은 설정으로 되돌리기") }
         }
     }
     SectionLabel("홈 스타일")
