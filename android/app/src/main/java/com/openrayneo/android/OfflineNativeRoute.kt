@@ -220,7 +220,7 @@ internal class OfflineNativeRoute(
         worker.execute {
             val result = runCatching {
                 val assessment = matcher.assess(fix, SystemClock.elapsedRealtime(), previous)
-                diagnostic(if (assessment.progress != null) "gps-route-matched" else if (assessment.confidentlyOffRoute) "gps-off-route-candidate" else "gps-route-match-unavailable reason=${assessment.matchIssue?.name ?: \"UNKNOWN\"}")
+                diagnostic(if (assessment.progress != null) "gps-route-matched" else if (assessment.confidentlyOffRoute) "gps-off-route-candidate" else "gps-route-match-unavailable reason=${assessment.matchIssue?.name ?: "UNKNOWN"}")
                 val guidance = assessment.progress?.let { snapshot(it, wire, fix.speedMpsX100) }
                 if (assessment.progress != null && guidance == null) diagnostic("guidance-encoding-rejected")
                 assessment to guidance
