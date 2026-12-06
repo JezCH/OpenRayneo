@@ -35,6 +35,17 @@ internal object CaptionText {
         return out.toString().trim().replace(Regex(" {2,}"), " ")
     }
 
+    /** Restore only word boundaries evidenced by the recognizer's actual tokens.
+     * The decoded text remains authoritative for every non-space character.
+     * This preserves ITN, punctuation, names and recognition errors rather than
+     * guessing a new transcription. Shared by captions and explicit voice turns. */
+    fun restoreTokenSpacing(decoded: String, tokens: Array<String>): String {
+        val text = decoded.trim()
+        if (tokens.isEmpty() || text.none { it in '가'..'힣' }) return text
+        val rebuilt = fromTokens(tokens)
+        return if (rebuilt.filterNot { it == ' ' } == text.filterNot { it == ' ' }) rebuilt else text
+    }
+
     /** 문장을 끝내지 않는 연결 어미. 뒤에 절이 이어지므로 여기서 자르면 문장이 잘린다. */
     private val CONTINUATIONS = arrayOf(
         "고", "서", "며", "면서", "면", "니까", "는데", "지만", "러", "려고", "도록",
