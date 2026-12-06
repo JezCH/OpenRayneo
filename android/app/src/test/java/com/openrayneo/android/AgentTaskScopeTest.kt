@@ -20,15 +20,17 @@ import org.junit.Test
 class AgentTaskScopeTest {
     private val cause = AgentTaskScope.Cause.LINK_LOSS
     private val endpoint = AgentTaskScope.Cause.ENDPOINT_CLOSED
-
-    @Test fun everyAdvertisedToolHasExactlyOneSide() {
-        val definitions = CompanionTools.definitions()
-        val advertised = (0 until definitions.length()).map {
+    /** Every tool the phone declares to a model, taken from the catalog that renders them. */
+    private val advertised: Set<String> = CompanionTools.definitions().let { definitions ->
+        (0 until definitions.length()).map {
             definitions.getJSONObject(it).getJSONObject("function").getString("name")
         }.toSet()
-        // The advertised catalog and the fixed scope agree; neither can grow alone.
-        assertEquals(advertised, ToolSchemaScope.ALL)
-        assertTrue("phone-only tools must be advertised tools: ${AgentTaskScope.phoneOnly - advertised}",
+    }
+
+    @Test fun everyAdvertisedToolHasExactlyOneSide() {
+        // The deferred index prompts for a subset; it may never name a tool that is not declared.
+        assertTrue(ToolSchemaScope.ALL.all { it in advertised })
+        assertTrue("phone-only tools must be declared tools: ${AgentTaskScope.phoneOnly - advertised}",
             advertised.containsAll(AgentTaskScope.phoneOnly))
         for (name in advertised) {
             assertEquals(name, name in AgentTaskScope.phoneOnly, !AgentTaskScope.cancels(cause, name))
@@ -66,7 +68,7 @@ class AgentTaskScopeTest {
 
     @Test fun closingTheEndpointEndsEverything() {
         // A token change or a stopped endpoint is not a link event: no task may keep running.
-        for (name in ToolSchemaScope.ALL) assertTrue(name, AgentTaskScope.cancels(endpoint, name))
+        for (name in advertised) assertTrue(name, AgentTaskScope.cancels(endpoint, name))
         for (name in listOf("", "future_tool", "memory_reference_v2")) assertTrue(name, AgentTaskScope.cancels(endpoint, name))
     }
 
@@ -80,7 +82,7 @@ class AgentTaskScopeTest {
 
     @Test fun everyWriteStaysBoundToTheDevice() {
         // A write that changed the glasses is never left running after the link it wrote through.
-        for (name in ToolSchemaScope.ALL.filter { CompanionTools.mutates(it) }) {
+        for (name in advertised.filter { CompanionTools.mutates(it) }) {
             assertTrue(name, AgentTaskScope.cancels(cause, name))
         }
     }
