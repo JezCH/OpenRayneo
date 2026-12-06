@@ -55,6 +55,12 @@ internal class DirectModelInference(
         workers.execute {
             val result = runCatching {
                 check(!work.cancelled && valid()) { "모델 요청 만료" }
+                val external = RemoteMcpTurn.request(text)
+                if (external != null && input != null && input.optString("purpose") == "explicit_question" &&
+                    input.optString("source") in setOf("", "NATIVE") && !input.optBoolean("backfill")) {
+                    check(toolExecutor != null && !input.has("references")) { "외부 MCP는 명시적 도구 사용이 허용된 대화에서만 실행하세요." }
+                    return@runCatching runRemoteMcp(profile, external, work, valid, toolExecutor)
+                }
                 val data = JSONObject()
                 // Include only data intentionally supplied to the original tool-free hint route.
                 for (key in listOf("history", "references", "voiceContext", "previousExplicitTurns", "segments", "code", "purpose")) {
@@ -170,6 +176,44 @@ internal class DirectModelInference(
         val call = http.newCall(request); work.call = call
         check(allowed()) { "모델 요청이 취소되었거나 기억 참조 범위가 변경되었습니다" }
         return call.execute().use(SelectedModelTransport::read)
+    }
+
+    private fun runRemoteMcp(profile: AiModelSelection.Profile, question: String, work: Work,
+                             valid: () -> Boolean, executor: SelectedToolExecutor): Answer {
+        fun allowed() = !work.cancelled && valid()
+        fun local(name: String, args: JSONObject): JSONObject {
+            check(allowed()) { "외부 MCP 요청 취소 또는 만료" }
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val result = java.util.concurrent.atomic.AtomicReference<Result<JSONObject>?>()
+            val cancel = executor(name, args, ::allowed) { value -> result.set(value); latch.countDown() }
+            try {
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(125)
+                while (!latch.await(200, TimeUnit.MILLISECONDS)) check(allowed() && System.nanoTime() < deadline) {
+                    "외부 MCP 요청 취소 또는 만료 · 업무 결과를 확인하세요."
+                }
+                check(allowed()) { "외부 MCP 요청 취소 · 업무 결과를 확인하세요." }
+                return checkNotNull(result.get()).getOrThrow()
+            } finally { if (latch.count != 0L) cancel() }
+        }
+        // No ordinary history, automatic memory, or alternate model receives the
+        // explicitly shared external catalog. The existing selected transport
+        // and free-budget admission handle the one inference.
+        val offer = RemoteMcpTurn.offer(local(RemoteMcpTurn.OFFER, JSONObject()))
+        val messages = RemoteMcpTurn.messages(question, offer)
+        val limit = inputBudget(profile, SelectedModelTransport.DEFAULT_ANSWER_TOKENS)
+        val estimate = SelectedModelTransport.payloadTokens(profile, messages, SelectedModelTransport.DEFAULT_ANSWER_TOKENS)
+            ?: SelectedModelTransport.estimate(messages)
+        check(limit == null || estimate <= limit) { "외부 MCP 도구 규격이 선택 AI의 문맥 한도를 넘습니다. 허용 도구를 줄이세요." }
+        val response = callOnce(profile, messages, work, ::allowed)
+        return when (val decision = RemoteMcpTurn.decode(response.text, offer)) {
+            is RemoteMcpTurn.Decision.Ask -> Answer(decision.text, response.reportedModel, usedTools = true, route = "remote-mcp clarification")
+            is RemoteMcpTurn.Decision.Call -> {
+                val proposal = JSONObject().put("offer_id", offer.id).put("tool", decision.proposal.name)
+                    .put("arguments", decision.proposal.arguments)
+                val result = local(RemoteMcpTurn.CALL, proposal)
+                Answer(RemoteMcpTurn.answer(result), response.reportedModel, usedTools = true, route = "remote-mcp reviewed")
+            }
+        }
     }
 
     /** Fixed labels and actual local tool result flags only. Never count a tool reply

@@ -390,6 +390,20 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 check(allowed()) { "업무 요청 취소" }
                 val cleanArgs = JSONObject(args.toString())
                 val authorized = cleanArgs.remove(SelectedToolApproval.INTERNAL_KEY) == true
+                if (name == RemoteMcpTurn.OFFER) {
+                    require(cleanArgs.length() == 0)
+                    completion(Result.success(remoteMcp.aiOffer(AiModelSelection.direct(settings.read()))))
+                    return@post
+                }
+                if (name == RemoteMcpTurn.CALL) {
+                    check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
+                    val proposal = remoteMcp.aiProposal(cleanArgs, AiModelSelection.direct(settings.read()))
+                    val owner = { allowed() && remoteMcp.ownsGrant(proposal, AiModelSelection.direct(settings.read())) }
+                    taskId = submitTool(RemoteMcpWorkspace.TASK, proposal, owner, completion,
+                        ToolTaskReceipts.Channel.SELECTED_MODEL).getString("id")
+                    remoteMcp.rememberTask(checkNotNull(taskId))
+                    return@post
+                }
                 // Missing current-position intent is not an external-code review task.
                 if (!SelectedToolApproval.canSubmitSelected(name, authorized)) throw SelectedLocationIntentMissing()
                 taskId = submitTool(name, cleanArgs, allowed, completion,
