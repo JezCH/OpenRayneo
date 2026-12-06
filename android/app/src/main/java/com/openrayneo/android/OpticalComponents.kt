@@ -604,30 +604,36 @@ internal fun OpticalStateLine(label: String, tone: OpticalStatusTone, modifier: 
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // Anchor the fixed-size marker to the first line, not the middle of wrapped text.
         // Distinguish status by silhouette as well as color and the actual label.
-        Canvas(Modifier.padding(top = markerTop).size(10.dp)) {
-            val stroke = 1.4.dp.toPx()
-            val r = size.minDimension * .36f
-            when (tone) {
-                OpticalStatusTone.ACTIVE -> drawCircle(ink, r)
-                OpticalStatusTone.READY -> {
-                    drawCircle(ink, r, style = Stroke(stroke))
-                    drawCircle(ink, r*.35f)
-                }
-                OpticalStatusTone.WAITING -> drawArc(ink, -90f, 250f, false,
-                    Offset(center.x-r,center.y-r), Size(r*2,r*2), style = Stroke(stroke, cap = StrokeCap.Round))
-                OpticalStatusTone.ACTION -> {
-                    val p = listOf(Offset(center.x,center.y-r), Offset(center.x+r,center.y),
-                        Offset(center.x,center.y+r), Offset(center.x-r,center.y))
-                    p.indices.forEach { i -> drawLine(ink,p[i],p[(i+1)%4],stroke,StrokeCap.Round) }
-                }
-                OpticalStatusTone.ERROR -> {
-                    drawLine(ink,Offset(center.x-r,center.y-r),Offset(center.x+r,center.y+r),stroke,StrokeCap.Round)
-                    drawLine(ink,Offset(center.x+r,center.y-r),Offset(center.x-r,center.y+r),stroke,StrokeCap.Round)
-                }
-                OpticalStatusTone.NEUTRAL -> drawLine(ink,Offset(center.x-r,center.y),Offset(center.x+r,center.y),stroke,StrokeCap.Round)
-            }
-        }
+        OpticalStatusMarker(tone, ink, Modifier.padding(top = markerTop))
         Text(label, color = ink, style = labelStyle, modifier = Modifier.weight(1f))
+    }
+}
+
+/** Shared decorative silhouette for labeled status rows and the global frame. */
+@Composable
+internal fun OpticalStatusMarker(tone: OpticalStatusTone, ink: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(10.dp)) {
+        val stroke = 1.4.dp.toPx()
+        val r = size.minDimension * .36f
+        when (tone) {
+            OpticalStatusTone.ACTIVE -> drawCircle(ink, r)
+            OpticalStatusTone.READY -> {
+                drawCircle(ink, r, style = Stroke(stroke))
+                drawCircle(ink, r*.35f)
+            }
+            OpticalStatusTone.WAITING -> drawArc(ink, -90f, 250f, false,
+                Offset(center.x-r,center.y-r), Size(r*2,r*2), style = Stroke(stroke, cap = StrokeCap.Round))
+            OpticalStatusTone.ACTION -> {
+                val p = listOf(Offset(center.x,center.y-r), Offset(center.x+r,center.y),
+                    Offset(center.x,center.y+r), Offset(center.x-r,center.y))
+                p.indices.forEach { i -> drawLine(ink,p[i],p[(i+1)%4],stroke,StrokeCap.Round) }
+            }
+            OpticalStatusTone.ERROR -> {
+                drawLine(ink,Offset(center.x-r,center.y-r),Offset(center.x+r,center.y+r),stroke,StrokeCap.Round)
+                drawLine(ink,Offset(center.x+r,center.y-r),Offset(center.x-r,center.y+r),stroke,StrokeCap.Round)
+            }
+            OpticalStatusTone.NEUTRAL -> drawLine(ink,Offset(center.x-r,center.y),Offset(center.x+r,center.y),stroke,StrokeCap.Round)
+        }
     }
 }
 

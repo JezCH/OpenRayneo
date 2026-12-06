@@ -379,13 +379,32 @@ internal fun SystemStatusIndicator(model: AppModel, phoneInput: String?, compact
                     capture.phase == Phase.ACTIVE -> Phase.ACTIVE
                     else -> Phase.UNKNOWN
                 }
-                Icon(Icons.Outlined.Info, null, Modifier.size(24.dp), tint = statusColor(tone))
+                OpticalHeaderStatus(tone, glyphSize = 24) { ink ->
+                    Icon(Icons.Outlined.Info, null, Modifier.size(24.dp), tint = ink)
+                }
             } else {
-                OpticalFrameGlyph(4, statusColor(link.phase), Modifier.size(20.dp))
-                Icon(Icons.Outlined.MicNone, null, Modifier.size(20.dp), tint = statusColor(capture.phase))
-                OpticalFrameGlyph(1, statusColor(ai.phase), Modifier.size(20.dp))
+                OpticalHeaderStatus(link.phase) { ink ->
+                    OpticalFrameGlyph(4, ink, Modifier.size(20.dp))
+                }
+                OpticalHeaderStatus(capture.phase) { ink ->
+                    Icon(Icons.Outlined.MicNone, null, Modifier.size(20.dp), tint = ink)
+                }
+                OpticalHeaderStatus(ai.phase) { ink ->
+                    OpticalFrameGlyph(1, ink, Modifier.size(20.dp))
+                }
             }
         }
+    }
+}
+
+/** Domain glyph above its state silhouette; the parent owns the single action and semantics. */
+@Composable
+private fun OpticalHeaderStatus(phase: Phase, glyphSize: Int = 20, glyph: @Composable (Color) -> Unit) {
+    val ink = statusColor(phase)
+    Column(Modifier.width(glyphSize.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        glyph(ink)
+        OpticalStatusMarker(statusTone(phase), ink)
     }
 }
 
@@ -416,8 +435,13 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             attention.forEach { (label, phase) ->
-                Text(label, style = MaterialTheme.typography.labelMedium,
-                    color = if (label == "녹음 중" || label == "마이크 입력 중") MaterialTheme.colorScheme.error else statusColor(phase))
+                val labelStyle = MaterialTheme.typography.labelMedium
+                val ink = if (label == "녹음 중" || label == "마이크 입력 중") MaterialTheme.colorScheme.error else statusColor(phase)
+                val markerTop = ((with(LocalDensity.current) { labelStyle.lineHeight.toDp() } - 10.dp) / 2).coerceAtLeast(0.dp)
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    OpticalStatusMarker(statusTone(phase), ink, Modifier.padding(top = markerTop))
+                    Text(label, style = labelStyle, color = ink, modifier = Modifier.weight(1f, fill = false))
+                }
             }
         }
     }
