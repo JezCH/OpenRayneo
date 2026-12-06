@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -76,7 +77,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 var value by remember(current) { mutableIntStateOf(current) }
                 SettingsSection("표시 밝기") {
                     SettingsValue("밝기", value.toString(), current.toString())
-                    SettingsRange(value, 1, 17, 15, editable) { value = it }
+                    SettingsRange("밝기", value, 1, 17, 15, editable) { value = it }
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.brightness(value) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("밝기 적용") }
                     status.deviceFlag("automaticBrightness")?.let { Note("자동 밝기: ${if (it) "켜짐" else "꺼짐"}") }
                 }
@@ -89,9 +90,9 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 var distance by remember(currentDistance) { mutableIntStateOf(currentDistance) }
                 SettingsSection("화면 위치") {
                     SettingsValue("높이", height.toString(), currentHeight.toString())
-                    SettingsRange(height, 1, 6, 4, editable) { height = it }
+                    SettingsRange("높이", height, 1, 6, 4, editable) { height = it }
                     SettingsValue("거리", distance.toString(), currentDistance.toString())
-                    SettingsRange(distance, 1, 3, 1, editable) { distance = it }
+                    SettingsRange("거리", distance, 1, 3, 1, editable) { distance = it }
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.display(height, distance) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("화면 위치 적용") }
                 }
             }
@@ -111,7 +112,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                     SettingsSection("깨우기 방식") {
                         SettingsToggle("고개 들면 화면 켜기", enabled, editable, reported = current) { enabled = it }
                         SettingsValue("고개 드는 각도", "$angle°", "$currentAngle°")
-                        SettingsRange(angle, 0, 90, 0, editable, unit = "°") { angle = it }
+                        SettingsRange("고개 드는 각도", angle, 0, 90, 0, editable, unit = "°") { angle = it }
                         SettingsChoice("다이얼 화면 끄기 애니메이션", crown, listOf(0 to "꺼짐", 1 to "자이로스코프", 2 to "콕 찌르기", 3 to "구슬"), editable, reported = currentCrown) { crown = it }
                         ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(enabled, angle, crown) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("깨우기 설정 적용") }
                     }
@@ -264,6 +265,7 @@ private fun SettingsToggle(title: String, value: Boolean, enabled: Boolean, repo
 @Composable
 private fun SettingsChoice(title: String, value: Int, choices: List<Pair<Int, String>>, enabled: Boolean, reported: Int, update: (Int) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled) { if (!enabled) expanded = false }
     fun label(id: Int) = choices.firstOrNull { it.first == id }?.second ?: "기기 값 $id"
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall)
@@ -289,16 +291,29 @@ private fun SettingsChoice(title: String, value: Int, choices: List<Pair<Int, St
 
 /** Display physical command bounds without changing the existing slider mapping. */
 @Composable
-private fun SettingsRange(value: Int, min: Int, max: Int, steps: Int, enabled: Boolean,
+private fun SettingsRange(title: String, value: Int, min: Int, max: Int, steps: Int, enabled: Boolean,
                           unit: String = "", update: (Int) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
         Slider(value.toFloat(), { update(it.toInt()) }, valueRange = min.toFloat()..max.toFloat(),
-            steps = steps, enabled = enabled)
+            modifier = Modifier.semantics { contentDescription = title }, steps = steps, enabled = enabled)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("$min$unit", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("$max$unit", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        // Keep the full-width slider for fast movement; step controls edit only the local draft.
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToolOutlinedButton(
+                onClick = { if (value in (min + 1)..max) update(value - 1) },
+                enabled = enabled && value in (min + 1)..max,
+                modifier = Modifier.weight(1f).semantics { contentDescription = "$title 1${unit} 감소" },
+            ) { Text("−1$unit") }
+            ToolOutlinedButton(
+                onClick = { if (value in min until max) update(value + 1) },
+                enabled = enabled && value in min until max,
+                modifier = Modifier.weight(1f).semantics { contentDescription = "$title 1${unit} 증가" },
+            ) { Text("+1$unit") }
         }
     }
 }
