@@ -1736,8 +1736,14 @@ internal class BridgeService : Service() {
     private var nativeSubmittedWake: String? = null
     private var nativeChatGeneration = 0L
     private val nativeChatHistory = mutableListOf<Pair<String, String>>()
+    // Only a previously admitted, consented ordinary question may outlive automatic link loss.
+    // The predicate is main-thread owned; the worker must also see the revoked tool authority.
+    private var nativeChatTryDetach: (() -> Boolean)? = null
+    @Volatile private var nativeChatDetached = false
     private fun cancelNativeChat(clearHistory: Boolean = false) {
         nativeChatGeneration++
+        nativeChatTryDetach = null
+        nativeChatDetached = false
         nativeChatRequest?.let(agent.harness::cancelRequest); nativeChatRequest = null
         if (clearHistory) nativeChatHistory.clear()
     }
@@ -1881,7 +1887,19 @@ internal class BridgeService : Service() {
                     receiveNativeNavigation(frame, source)
                     return@runCatching
                 }
-                if (frame.protocol == 0x0d && ProtocolCodec.message(frame.payload).type == 1) clearEarlyNativeMenu("new assistant wake")
+                if (frame.protocol == 0x0d) {
+                    val message = ProtocolCodec.message(frame.payload)
+                    if (message.type == 1) clearEarlyNativeMenu("new assistant wake")
+                    // A detached answer no longer has a capture source. Terminal control
+                    // frames must invalidate it even before FULL or any new capture.
+                    if (nativeChatDetached && (state.link.phase == LinkPhase.FULL ||
+                            (source == "BLE" && state.link.phase == LinkPhase.CONNECTING)) &&
+                        (message.type == 8 || (message.type == 1 &&
+                            runCatching { JSONObject(message.json ?: "").optInt("rc") }.getOrDefault(0) in 1..6))) {
+                        cancelNativeChat()
+                        notifyUI()
+                    }
+                }
                 if (receiveEarlyAssistant(frame, source)) return@runCatching
                 // Our own document's start/control response must not be
                 // mistaken for a firmware-owned takeover of an idle HUD.
@@ -2238,7 +2256,17 @@ internal class BridgeService : Service() {
                     resumeAlwaysOn = null
                     cancelPrompterLaunch()
                     agentServer.cancelDeviceBound("안경 연결 변경")
-                    resetAmbientWake(); cancelNativeChat(clearHistory = true); nativeWakeStatus = "연결 끊김 · 깨우기 대기 종료"
+                    resetAmbientWake()
+                    if (eligible && active.running && !active.stopping && active.source == ConversationSource.NATIVE &&
+                        nativeChatRequest != null && nativeChatTryDetach?.invoke() == true) {
+                        nativeChatDetached = true
+                        nativeChatTryDetach = null
+                        nativeChatHistory.clear()
+                        nativeWakeStatus = "연결 끊김 · 공유 대화 답변 대기"
+                    } else {
+                        cancelNativeChat(clearHistory = true)
+                        nativeWakeStatus = "연결 끊김 · 깨우기 대기 종료"
+                    }
                     cancelVoiceAlwaysOnStart()
                     conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop()
                     wakeOwnership.linkChanged()
@@ -2968,6 +2996,13 @@ internal class BridgeService : Service() {
         if (pending) { updateNotification(); notifyUI() }
     }
     fun stopConversation() {
+        // A pending capture is also a user-requested session, even before it starts.
+        if (wakeOwnership.deferred(SystemClock.elapsedRealtime()) != null && voiceTransport.source == null) {
+            wakeOwnership.peerExit("user-stop")
+            voiceTransport.declineUnownedWake()
+        }
+        // An explicit stop remains a stop, including during automatic recovery.
+        if (nativeChatRequest != null) cancelNativeChat()
         phoneNavigationHandoff = null
         realtimeNavigationHandoff = null
         cancelNavigationSwitch()
@@ -3056,6 +3091,7 @@ internal class BridgeService : Service() {
     }
 
     private fun nativeWake() {
+        if (nativeChatDetached) cancelNativeChat()
         nativeCloseTicket = null // a fresh firmware wake is competing ownership evidence
         phoneNavigationHandoff = null
         realtimeNavigationHandoff = null
@@ -3203,6 +3239,9 @@ internal class BridgeService : Service() {
         // expiring its wake here would strand the always-on recording it replaced.
         if (conversations.state.running || conversations.state.stopping) return
         val now = SystemClock.elapsedRealtime()
+        // A normal page close need not produce a recording-stopped callback.
+        // Only resume the page waiter here, not either dedicated handoff.
+        if (wakeOwnership.deferredReason(now) == "page-in-use" && resumeDeferredWake()) return
         val expired = wakeOwnership.expire(now) ?: return
         diagnosticEvent("native-gate", wakeOwnership.line(now))
         if (voiceTransport.source != null) return
@@ -3220,9 +3259,14 @@ internal class BridgeService : Service() {
         val waitingFor = wakeOwnership.deferredReason(now)
         if (waitingFor == "always-on-handoff" || waitingFor == "navigation-handoff") return false
         val blocked = destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL || !foreground ||
+            !settings.read().optBoolean("nativeAutoAnswer") ||
+            state.ownership != DisplayOwnership.APP || state.error != null ||
             state.intent != DisplayIntent.Idle || state.session != null || translator.active ||
             mediaCaptionState.busy || prompterReserved || conversations.state.running || conversations.state.stopping ||
-            migration.state.busy || voiceTransport.source != null
+            migration.state.busy || voiceTransport.source != null ||
+            nativeStartProbe != null || nativeRouteWaiting || phoneNavigationHandoff != null ||
+            realtimeNavigationHandoff != null || navigationSwitch != null || kakaoChoice != null ||
+            navigationVoiceHandoff != null || deviceSettings.state.initialization.recorder.occupied
         if (blocked) return false
         if (!voiceTransport.nativeActive || voiceTransport.wakeId != wake) {
             wakeOwnership.peerExit("peer-exit-before-start")
@@ -3231,7 +3275,9 @@ internal class BridgeService : Service() {
         }
         return try {
             startConversation(ConversationMode.DAILY, ConversationSource.NATIVE)
-            nativeWakeStatus = "기존 기록 저장 완료 · 안경 호출 시작"; notifyUI()
+            nativeWakeStatus = if (waitingFor == "page-in-use") "기존 화면 종료 · 안경 호출 시작"
+                else "기존 기록 저장 완료 · 안경 호출 시작"
+            notifyUI()
             true
         } catch (error: Exception) {
             refuseWake(wake, "start-failed")
@@ -3338,7 +3384,7 @@ internal class BridgeService : Service() {
             // Only cancel requests owned by the recording that ended; phone questions,
             // explicit record analysis and independent diagnostics must survive.
             agent.harness.cancel("route"); agent.harness.cancelPassiveHints()
-            if (source == ConversationSource.NATIVE) cancelNativeChat()
+            if (source == ConversationSource.NATIVE && !nativeChatDetached) cancelNativeChat()
             if (source == ConversationSource.REALTIME) {
                 pendingNativeHint = null
                 if (conversationOwnsDisplay) dispatch(GlassesEvent.PauseDisplay)
@@ -3757,14 +3803,25 @@ internal class BridgeService : Service() {
         if (directTools) {
             // Tool permission is also read by the selected-model worker.
             val acceptedVoiceRoute = java.util.concurrent.atomic.AtomicBoolean(false)
+            // 0 = unused, 1 = authority used, 2 = detached. A worker's first
+            // tool admission and the main-thread detach compete for the same state.
+            val toolAuthority = java.util.concurrent.atomic.AtomicInteger(0)
             var routeReplyDelivered = false // main-thread owned
+            // No automatic attachment or work proposal may survive merely because
+            // ordinary dialogue sharing was enabled. Never retry the inference.
+            nativeChatTryDetach = if (continuityTicket != null && auto == null)
+                ({ !acceptedVoiceRoute.get() && toolAuthority.compareAndSet(0, 2) }) else null
             try {
                 nativeChatRequest = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(
                     "현재 명시적 요청에만 답하거나 필요한 앱 기능을 실행하세요. 이전 대화는 참고일 뿐입니다. 현재 안경 내비의 연결, 오류 원인, 실행 가능 여부를 묻는다면 navigation_status로 실제 상태를 조회하고 그 결과에 근거해 답하세요. 설정 누락을 펌웨어 고장으로 단정하지 마세요." +
                         limit + (if (auto != null) "\n" + OrdinaryContextPolicy.INSTRUCTION else ""), cfg.optString("answerLanguage")),
                     kind = "hint", input = input, hintLifetimeMs = MobileAgent.CHAT_TIMEOUT_MS, automaticContext = auto,
-                    toolPermission = { !acceptedVoiceRoute.get() && token == nativeChatGeneration && current() &&
-                        ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L },
+                    toolPermission = {
+                        val allowed = !nativeChatDetached && !acceptedVoiceRoute.get() &&
+                            token == nativeChatGeneration && current() &&
+                            ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L
+                        allowed && (toolAuthority.compareAndSet(0, 1) || toolAuthority.get() == 1)
+                    },
                     observeToolResult = { name, result ->
                         check(Looper.myLooper() == Looper.getMainLooper())
                         if (name == "native_navigation_start" && result.getOrNull()?.optBoolean("acceptedNewRoute") == true &&
@@ -3783,6 +3840,26 @@ internal class BridgeService : Service() {
                     }) { result ->
                     if (token != nativeChatGeneration) { diagnosticEvent("ai-routing", "native callback superseded"); return@submit }
                     nativeChatRequest = null
+                    val detached = nativeChatDetached
+                    nativeChatTryDetach = null
+                    nativeChatDetached = false
+                    if (detached) {
+                        // No wire reply, record annotation or new task: only the original,
+                        // still-consented shared chat turn may be committed.
+                        val reply = result.getOrNull()?.trim()
+                        val saved = if (!destroyed && foreground && toolAuthority.get() == 2 &&
+                            !acceptedVoiceRoute.get() && auto == null &&
+                            settings.read().optString("nativeConversationKey") == contextKey &&
+                            ChatContinuity.reusable(unmixed, input.optBoolean("directUsedTools"), false) &&
+                            !reply.isNullOrBlank() && reply != "[PASS]")
+                            chatContinuity.remember(continuityTicket, "glasses", request.text, reply)
+                        else null
+                        nativeWakeStatus = if (saved != null) "연결 중단 후 공유 대화 답변 저장"
+                            else "연결 중단 후 질문 미완료 · 다시 질문하세요"
+                        diagnosticEvent("ai-routing", "detached ordinary question saved=${saved != null}")
+                        notifyUI()
+                        return@submit
+                    }
                     if (!current()) { diagnosticEvent("ai-routing", "native callback no longer current"); notifyUI(); return@submit }
                     diagnosticEvent("ai-routing", "native callback current success=${result.isSuccess}")
                     if (acceptedVoiceRoute.get()) {
@@ -3814,6 +3891,7 @@ internal class BridgeService : Service() {
                 notifyUI()
             } catch (error: Exception) {
                 nativeChatRequest = null
+                nativeChatTryDetach = null
                 respond(if (error is AssistantQuestionBusy) error.message.orEmpty() else "AI 요청 전송 실패")
                 notifyUI()
             }
