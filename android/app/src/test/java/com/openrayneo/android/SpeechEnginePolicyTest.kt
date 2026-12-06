@@ -41,6 +41,17 @@ class SpeechEnginePolicyTest {
         }
     }
 
+    @Test fun nativeReadinessBlocksNewCaptureBeforeSuspendingRecording() {
+        val policy = SpeechEnginePolicy
+        val checks = mutableListOf<String>()
+        val ready: (String) -> Boolean = { checks.add(it); it == "stream72" }
+        assertEquals(true, policy.blocksNativeStart("stream174", false, ready))
+        assertEquals(false, policy.blocksNativeStart("stream72", false, ready))
+        assertEquals(false, policy.blocksNativeStart("stream174", true, ready))
+        assertEquals(false, policy.blocksNativeStart("", false, ready))
+        assertEquals(listOf("stream174", "stream72"), checks)
+    }
+
     @Test fun aStoredCloudEngineNeverRunsAndIsReportedAsReplaced() {
         // The Bailian/DashScope endpoint is gone; a stored id cannot start any network ASR.
         assertEquals("stream", SpeechEnginePolicy.engine("cloud"))
