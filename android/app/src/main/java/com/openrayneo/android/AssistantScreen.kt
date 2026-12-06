@@ -46,6 +46,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var memoryQuestion by remember { mutableStateOf(false) }
     var autoMemory by remember { mutableStateOf(false) }
     var continuityDialog by remember { mutableStateOf(false) }
+    var showPhoneSession by rememberSaveable { mutableStateOf(false) }
     var confirmNewChat by remember { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showContextOptions by rememberSaveable { mutableStateOf(false) }
@@ -63,7 +64,13 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val question = if (mobile) s.phoneQuestion else s.computerQuestion
     val answer = if (mobile) s.phoneAnswer else s.computerAnswer
     val status = if (mobile) s.phoneStatus else s.computerStatus
-    val history = if (mobile) model.phoneHistory else model.computerHistory
+    // The existing consented context is the shared dialogue, not a second store.
+    // The phone session still holds full answers, local commands and work results.
+    val sharedAvailable = mobile && s.chatContinuity.enabled && s.chatContinuity.turns.isNotEmpty()
+    val sharedView = sharedAvailable && !showPhoneSession
+    val sharedTurns = if (sharedView) s.chatContinuity.turns else emptyList()
+    val currentInShared = sharedTurns.any { it === s.phoneSharedTurn }
+    val history = if (!mobile) model.computerHistory else if (sharedView) emptyList() else model.phoneHistory
     val configured =
         if (mobile)
             model.aiConfigured
@@ -98,7 +105,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // editable draft next to the connection action, before secondary guidance.
     // Existing conversations and approvals retain their original reading order.
     val compactSetup = scrollWorkspace && !configured && (mobile || model.aiLegacy) &&
-        !running && question.isBlank() && history.isEmpty() && !hasWorkQueue
+        !running && question.isBlank() && history.isEmpty() && sharedTurns.isEmpty() && !hasWorkQueue
     val phase = opticalAiPhase(s.available, pendingHere > 0, assistantBusy, inputReady, answer.isNotBlank())
     val statusDetail = when {
         interactive?.fromVoice == true && !running -> "EDITH · 안경 음성 질문 응답 중"
@@ -158,8 +165,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             if (list.layoutInfo.totalItemsCount > workQueueIndex) list.scrollToItem(workQueueIndex)
         }
     }
-    LaunchedEffect(source, answer, question, pendingTotal, scrollWorkspace, keyboardVisible) {
-        if (!model.aiWorkOpenRequested && pendingTotal == 0 && !keyboardVisible && followLatest && (question.isNotBlank() || history.isNotEmpty())) {
+    LaunchedEffect(source, answer, question, sharedTurns, pendingTotal, scrollWorkspace, keyboardVisible) {
+        if (!model.aiWorkOpenRequested && pendingTotal == 0 && !keyboardVisible && followLatest && (question.isNotBlank() || history.isNotEmpty() || sharedTurns.isNotEmpty())) {
             withFrameNanos {}
             val count = list.layoutInfo.totalItemsCount
             if (count > 0) list.scrollToItem(count - 1)
@@ -506,7 +513,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         TextButton(onClick = { configure("computer") }) { Text("연결 설정 확인") }
                     }
                 }
-            else if (question.isBlank() && history.isEmpty())
+            else if (question.isBlank() && history.isEmpty() && sharedTurns.isEmpty())
                 item {
                     OpticalIdleWorkspace(
                         title = if (mobile) "무엇을 도와드릴까요?" else "새 PC 작업",
@@ -538,10 +545,33 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }
                 }
             }
+            if (sharedAvailable) item(key = "shared-dialogue-view") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showPhoneSession = false; followLatest = true }, enabled = !sharedView) {
+                        Text("EDITH 공유 대화 · ${s.chatContinuity.turns.size}턴")
+                    }
+                    TextButton(onClick = { showPhoneSession = true; followLatest = true }, enabled = sharedView) {
+                        Text("휴대폰 세션 전체 기록")
+                    }
+                }
+                if (sharedView) UiDetails("공유 대화 범위", "동의된 일반 대화만 표시합니다. 전체 길이 답변과 업무 결과는 휴대폰 세션에서 확인할 수 있습니다.")
+            }
+            sharedTurns.forEach { turn ->
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(if (turn.source == "glasses") "안경" else "휴대폰",
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        ConversationTurn(turn.question, turn.answer)
+                    }
+                }
+            }
             history.forEach { record -> item { ConversationTurn(record.question, record.answer) } }
             if (question.isNotBlank())
                 item {
-                    ConversationTurn(question, answer)
+                    if (!currentInShared) ConversationTurn(question, answer)
+                    else Text("최근 휴대폰 답변 사용", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (mobile) s.phoneMemoryAttachment?.let { trace ->
                         MemoryAttachmentPanel(trace, s, openMemory)
                     }
