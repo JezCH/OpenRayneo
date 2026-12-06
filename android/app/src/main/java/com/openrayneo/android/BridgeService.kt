@@ -294,7 +294,9 @@ internal class BridgeService : Service() {
         return ticket?.takeIf {
             it.wake == nativeSubmittedWake && it.preparation.epoch == nativePresetConsentEpoch &&
                 SystemClock.elapsedRealtime() < it.deadline && !destroyed && foreground &&
-                state.link.phase == LinkPhase.FULL && !state.disconnecting && state.ownership == DisplayOwnership.APP &&
+                state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+                (state.ownership == DisplayOwnership.APP ||
+                    nativeVoiceOwnsRetiredNavigation(voiceTransport.wakeId)) &&
                 !nativeRouteWaiting && nativeStartProbe == null && kakaoChoice == null &&
                 selectedNativeProvider() == it.preparation.provider && it.preparation.settingsCurrent()
         }
@@ -1841,6 +1843,14 @@ internal class BridgeService : Service() {
             state.intent == DisplayIntent.Idle && state.session == null && !state.navigation.enabled &&
             audioOwner == null && nativeStartProbe == null
     }
+    // Actual capture authority, narrower than admission to start that capture.
+    // This does not grant the new navigation page any display ownership.
+    private fun nativeVoiceOwnsRetiredNavigation(wake: String?) =
+        nativeVoiceOnRetiredNavigation(wake) && wakeOwnership.owns(wake) &&
+            voiceTransport.source == ConversationSource.NATIVE &&
+            conversations.state.running && !conversations.state.stopping &&
+            conversations.state.source == ConversationSource.NATIVE
+
     private fun requireNativeCapturePageFree(source: ConversationSource) {
         if (source != ConversationSource.REALTIME)
             check(state.session == null && state.intent == DisplayIntent.Idle) { "기존 안경 화면을 먼저 종료하세요" }
@@ -4200,7 +4210,9 @@ internal class BridgeService : Service() {
         offlinePreparation?.takeIf { it.peerSid == null && it.epoch == epoch }?.correctionWake = wake
         val allowed = {
             !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
-                state.ownership == DisplayOwnership.APP && (nativeRouteWaiting || kakaoChoice != null ||
+                (state.ownership == DisplayOwnership.APP ||
+                    nativeVoiceOwnsRetiredNavigation(wake)) &&
+                (nativeRouteWaiting || kakaoChoice != null ||
                     nativeRouteFailureNotice?.let(::validNativeRouteFailureNotice) == true) &&
                 nativeVoiceNavigationWake == wake && nativeVoiceNavigationEpoch == epoch &&
                 nativePresetConsentEpoch == epoch && voiceTransport.wakeId == wake
