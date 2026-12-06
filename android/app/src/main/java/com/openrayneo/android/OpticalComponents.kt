@@ -707,9 +707,9 @@ internal fun opticalAiPhase(
 }
 
 /**
- * A small faceted optical mark: a single 180ms alignment change on observed
- * request-state changes, never a looping thinking animation or a progress percentage.
- * Compose respects the system animation duration scale. Text changes immediately.
+ * A single optical instrument with six distinct interior states. The outline
+ * is an identity anchor, not telemetry. Only a real request moves the facets
+ * once; no rotating scanner, simulated thinking or inferred progress.
  */
 @Composable
 internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modifier) {
@@ -723,65 +723,72 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
         OpticalAiPhase.REQUEST, OpticalAiPhase.RESPONSE -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val edgeInk = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier.size(32.dp)) {
-        val stroke = 1.75.dp.toPx()
-        val r = size.minDimension * .35f
-        val c = center
-        val a = if (phase == OpticalAiPhase.REQUEST || phase == OpticalAiPhase.READY) alignment else 0f
+        val u = size.minDimension / 100f
+        val origin = Offset(center.x - 50*u, center.y - 50*u)
+        val stroke = 1.5.dp.toPx()
+        fun p(x: Float, y: Float) = Offset(origin.x + x*u, origin.y + y*u)
+        fun rail(ink: Color, vararg points: Pair<Float, Float>) {
+            val path = Path().apply {
+                moveTo(p(points.first().first, points.first().second).x, p(points.first().first, points.first().second).y)
+                points.drop(1).forEach { (x,y) -> lineTo(p(x,y).x,p(x,y).y) }
+            }
+            drawPath(path, ink, style = Stroke(stroke, cap = StrokeCap.Butt))
+        }
+        // The same split, cut-corner optical boundary in every phase.
+        // Stronger rails on an observed request/approval are categorical only.
+        val edge = when (phase) {
+            OpticalAiPhase.REQUEST, OpticalAiPhase.APPROVAL -> color
+            else -> edgeInk
+        }
+        rail(edge, 42f to 9f, 22f to 9f, 9f to 22f, 9f to 78f, 22f to 91f, 42f to 91f)
+        rail(edge, 58f to 9f, 78f to 9f, 91f to 22f, 91f to 78f, 78f to 91f, 58f to 91f)
         when (phase) {
             OpticalAiPhase.APPROVAL -> {
-                val points = listOf(Offset(c.x, c.y-r), Offset(c.x+r,c.y), Offset(c.x,c.y+r), Offset(c.x-r,c.y))
-                points.indices.forEach { i -> drawLine(color, points[i], points[(i+1)%4], stroke, StrokeCap.Round) }
-                drawCircle(color, stroke, c)
+                rail(color, 50f to 25f, 75f to 50f, 50f to 75f, 25f to 50f, 50f to 25f)
+                drawLine(color, p(50f,39f), p(50f,50f), stroke, StrokeCap.Round)
+                drawCircle(color, stroke*.65f, p(50f,60f))
             }
             OpticalAiPhase.RESPONSE -> {
-                drawLine(color, Offset(c.x-r,c.y-r*.45f), Offset(c.x+r,c.y-r*.45f), stroke, StrokeCap.Round)
-                drawLine(color, Offset(c.x-r,c.y+r*.45f), Offset(c.x+r*.35f,c.y+r*.45f), stroke, StrokeCap.Round)
+                // Completed answer exists, not proof of external task success.
+                rail(color, 27f to 35f, 73f to 35f)
+                rail(color, 27f to 50f, 65f to 50f)
+                rail(color, 27f to 65f, 53f to 65f)
             }
             OpticalAiPhase.UNAVAILABLE -> {
-                // Crossed optical boundary: no observed service state.
-                val points = listOf(Offset(c.x,c.y-r), Offset(c.x+r,c.y),
-                    Offset(c.x,c.y+r), Offset(c.x-r,c.y))
-                points.indices.forEach { i -> drawLine(color,points[i],points[(i+1)%4],stroke,StrokeCap.Round) }
-                drawLine(color,Offset(c.x-r*.35f,c.y+r*.35f),Offset(c.x+r*.35f,c.y-r*.35f),stroke,StrokeCap.Round)
+                rail(color, 29f to 50f, 71f to 50f)
+                rail(color, 61f to 30f, 39f to 70f)
             }
             OpticalAiPhase.SETUP -> {
-                // Two interrupted adjustment rails: distinct from unavailable and approval.
-                for ((dy, dx) in listOf(-.42f to -.28f, .42f to .28f)) {
-                    val y = c.y + r*dy
-                    val x = c.x + r*dx
-                    val gap = r*.34f
-                    drawLine(color, Offset(c.x-r,y), Offset(x-gap,y), stroke, StrokeCap.Round)
-                    drawLine(color, Offset(x+gap,y), Offset(c.x+r,y), stroke, StrokeCap.Round)
-                    drawCircle(color, r*.13f, Offset(x,y), style = Stroke(stroke))
+                // Two independent adjustment rails; distinct from approval.
+                for ((y,x) in listOf(37f to 42f, 63f to 58f)) {
+                    rail(color, 25f to y, (x-8f) to y)
+                    rail(color, (x+8f) to y, 75f to y)
+                    drawCircle(color, 4*u, p(x,y), style = Stroke(stroke))
                 }
             }
             OpticalAiPhase.READY, OpticalAiPhase.REQUEST -> {
-                // Keep the brand facets. On an observed request only, add a
-                // static focus aperture and settle the facets inward once.
-                // Neither geometry nor motion represents a progress percentage.
-                if (phase == OpticalAiPhase.REQUEST) {
-                    val edge = size.minDimension*.40f
-                    val arm = size.minDimension*.12f
-                    for (sx in listOf(-1f,1f)) for (sy in listOf(-1f,1f)) {
-                        val corner = Offset(c.x+sx*edge,c.y+sy*edge)
-                        drawLine(color, corner, Offset(corner.x-sx*arm,corner.y), stroke, StrokeCap.Round)
-                        drawLine(color, corner, Offset(corner.x,corner.y-sy*arm), stroke, StrokeCap.Round)
-                    }
-                }
-                val u = size.minDimension * (.76f - .16f*a) / 100f
-                val origin = Offset(c.x-50*u,c.y-50*u)
+                // Original brand facets stay recognizable; their finite
+                // inward alignment is the only animated geometry.
+                val a = alignment
+                val scale = u * (.59f - .09f*a)
+                val start = Offset(center.x - 50*scale, center.y - 50*scale)
                 val shift = (1f-a) * 2f
                 fun facet(points: List<Pair<Int,Int>>, dy: Float) {
                     val path = Path().apply {
-                        moveTo(origin.x+points.first().first*u, origin.y+(points.first().second+dy)*u)
-                        points.drop(1).forEach { (x,y) -> lineTo(origin.x+x*u, origin.y+(y+dy)*u) }
+                        moveTo(start.x+points.first().first*scale, start.y+(points.first().second+dy)*scale)
+                        points.drop(1).forEach { (x,y) -> lineTo(start.x+x*scale,start.y+(y+dy)*scale) }
                         close()
                     }
                     drawPath(path,color)
                 }
                 facet(listOf(8 to 34,49 to 6,91 to 29,71 to 44,49 to 31,28 to 46,28 to 63,8 to 51),-shift)
                 facet(listOf(92 to 66,51 to 94,9 to 71,29 to 56,51 to 69,72 to 54,72 to 37,92 to 49),shift)
+                if (phase == OpticalAiPhase.REQUEST) {
+                    rail(color, 46f to 9f, 54f to 9f)
+                    rail(color, 46f to 91f, 54f to 91f)
+                }
             }
         }
     }
