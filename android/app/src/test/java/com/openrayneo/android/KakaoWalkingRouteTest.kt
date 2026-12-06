@@ -74,6 +74,23 @@ class KakaoWalkingRouteTest {
             KakaoWalkingRoute.selectKeywordDestination(raw, "버거킹 청라점!")
         }
     }
+    @Test fun presentedCandidatesSupportNaturalRepliesWithoutGuessing() {
+        val a = KakaoWalkingRoute.Candidate("a", "버거킹 청라점", "청라로 10", start, 100)
+        val b = KakaoWalkingRoute.Candidate("b", "버거킹 가정점", "가정로 20", end, 200)
+        val places = listOf(a, b)
+        assertEquals(1, KakaoCandidateVoicePolicy.parsePresented("버거킹청라점으로", places))
+        assertEquals(2, KakaoCandidateVoicePolicy.parsePresented("두 번째", places))
+        assertEquals(2, KakaoCandidateVoicePolicy.parsePresented("2번으로", places))
+        assertEquals(2, KakaoCandidateVoicePolicy.parsePresented("가정로 20", places))
+        assertEquals(1, KakaoCandidateVoicePolicy.parsePresented(java.text.Normalizer.normalize(a.name, java.text.Normalizer.Form.NFD), places))
+        assertEquals(-1, KakaoCandidateVoicePolicy.parsePresented("3번", places))
+        assertEquals(0, KakaoCandidateVoicePolicy.parsePresented(a.name, listOf(a, b.copy(name = a.name))))
+        for (reply in listOf("그래", "응", "거기로", "버거킹", "어거킹 청라점", "버거킹 청라점?", "버거킹 청라점으로 가지 마", "2번 말고", "2번 그리고 검색해줘")) {
+            assertNull(reply, KakaoCandidateVoicePolicy.parsePresented(reply, places))
+        }
+        assertNull(KakaoCandidateVoicePolicy.parsePresented("2번", emptyList()))
+        assertNull(KakaoCandidateVoicePolicy.parse("2번"))
+    }
     @Test fun onlyCompleteEmptySearchHasCorrectionFailureType() {
         val empty = """{"meta":{"is_end":true},"documents":[]}"""
         assertThrows(KakaoWalkingRoute.NoKeywordResults::class.java) {
