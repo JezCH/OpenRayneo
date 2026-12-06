@@ -30,6 +30,34 @@ internal class CodexClient(private val settings: AppSettings, private val change
     var answer = ""; private set
     var question = ""; private set
 
+    // Phone-side evidence for the currently selected PC thread. A queued
+    // WebSocket write or a lost connection is not a remote completion.
+    private enum class WorkEvidence { NONE, SUBMITTED, ACTIVE, COMPLETED, INTERRUPTED, FAILED, UNKNOWN }
+    private var workEvidence = WorkEvidence.NONE
+    fun workStatus(): String {
+        val observed = when (workEvidence) {
+            WorkEvidence.NONE -> if (connected) "확인된 최근 PC 작업 없음" else "PC 작업 상태 미조회"
+            WorkEvidence.SUBMITTED -> "요청 전송 대기열 등록 · 서버 접수 미확인"
+            WorkEvidence.ACTIVE -> if (connected) "서버 작업 접수 · 완료 미확인" else "연결 끊김 · 결과 미확인"
+            WorkEvidence.COMPLETED -> "서버 완료 보고 · 실제 효과 별도 확인"
+            WorkEvidence.INTERRUPTED -> "서버 중지 보고 · 이미 실행된 변경은 별도 확인"
+            WorkEvidence.FAILED -> "서버 실패 보고 · 실제 효과 별도 확인"
+            WorkEvidence.UNKNOWN -> "결과 미확인 · 재연결하여 기존 스레드 확인"
+        }
+        return "PC: " + (if (connected) "연결됨" else "미연결") + " · " + observed +
+            (if (connected) " · 승인·응답 대기 ${requests.size}건" else " · 현재 승인 상태 미확인")
+    }
+    private fun terminalEvidence(status: String): WorkEvidence = when (status) {
+        "completed" -> WorkEvidence.COMPLETED
+        "interrupted" -> WorkEvidence.INTERRUPTED
+        "failed" -> WorkEvidence.FAILED
+        else -> WorkEvidence.UNKNOWN
+    }
+    private fun loseWorkEvidence() {
+        if (workEvidence == WorkEvidence.SUBMITTED || workEvidence == WorkEvidence.ACTIVE)
+            workEvidence = WorkEvidence.UNKNOWN
+    }
+
     fun connect() {
         close()
         val config = settings.read()
@@ -94,7 +122,12 @@ internal class CodexClient(private val settings: AppSettings, private val change
             val turns = thread.optJSONArray("turns")
             val last = turns?.optJSONObject(turns.length() - 1)
             running = last?.optString("status") == "inProgress" || thread.optJSONObject("status")?.optString("type") == "active"
-            turnID = if (running) last?.optString("id") else null
+            turnID = if (running) last?.optString("id")?.takeIf { it.isNotBlank() } else null
+            workEvidence = when {
+                running -> if (turnID != null) WorkEvidence.ACTIVE else WorkEvidence.UNKNOWN
+                last == null -> WorkEvidence.NONE
+                else -> terminalEvidence(last.optString("status"))
+            }
             messages.clear(); answer = ""; question = ""
             last?.optJSONArray("items")?.let { items -> for (i in 0 until items.length()) acceptItem(items.getJSONObject(i)) }
             status = if (running) "컴퓨터에서 실행 중인 작업을 복구함" else "Codex 연결됨, 작업 전송 가능"
@@ -105,9 +138,16 @@ internal class CodexClient(private val settings: AppSettings, private val change
     fun submit(text: String) {
         check(connected && !running) { "컴퓨터를 연결하고 현재 작업이 끝날 때까지 기다리세요" }
         val id = checkNotNull(threadID)
-        question = text; answer = ""; messages.clear(); running = true; status = "컴퓨터에서 처리 중…"; changed()
+        question = text; answer = ""; messages.clear(); running = true; workEvidence = WorkEvidence.SUBMITTED
+        status = "컴퓨터에서 처리 중…"; changed()
         rpc("turn/start", JSONObject().put("threadId", id).put("input", JSONArray().put(JSONObject().put("type", "text").put("text", KoreanLanguage.withAnswerPolicy(text, settings.read().optString("answerLanguage")))))) {
-            turnID = it.getJSONObject("turn").getString("id")
+            val accepted = it.getJSONObject("turn").getString("id")
+            // The terminal notification may have arrived before this RPC reply.
+            if (running && (turnID == null || turnID == accepted)) {
+                turnID = accepted
+                workEvidence = WorkEvidence.ACTIVE
+                changed()
+            }
         }
     }
     fun cancel() {
@@ -127,7 +167,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
     private fun receive(message: JSONObject) {
         if (message.has("id") && !message.has("method")) {
             val callback = pending.remove(message.getInt("id")) ?: return
-            if (message.has("error")) { running = false; status = "Codex：${message.getJSONObject("error").optString("message")}"; changed() }
+            if (message.has("error")) { loseWorkEvidence(); running = false; status = "Codex：${message.getJSONObject("error").optString("message")}"; changed() }
             else callback(message.optJSONObject("result") ?: JSONObject())
             return
         }
@@ -148,7 +188,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         }
         if (params.has("threadId") && params.optString("threadId") != threadID) return
         when (method) {
-            "turn/started" -> { running = true; turnID = params.getJSONObject("turn").getString("id"); status = "컴퓨터에서 처리 중…" }
+            "turn/started" -> { running = true; turnID = params.getJSONObject("turn").getString("id"); workEvidence = WorkEvidence.ACTIVE; status = "컴퓨터에서 처리 중…" }
             "item/agentMessage/delta" -> {
                 val id = params.optString("itemId")
                 messages[id] = (messages[id].orEmpty() + params.optString("delta")).takeLast(24000)
@@ -163,8 +203,11 @@ internal class CodexClient(private val settings: AppSettings, private val change
                 if (method == "item/completed") acceptItem(item)
             }
             "turn/completed" -> {
-                running = false; turnID = null; requests.clear()
                 val turn = params.getJSONObject("turn")
+                // Do not apply an old terminal notification to a newer turn.
+                if (turnID == null || turn.optString("id") != turnID) return
+                running = false; turnID = null; requests.clear()
+                workEvidence = terminalEvidence(turn.optString("status"))
                 status = when (turn.optString("status")) { "completed" -> "컴퓨터 작업 완료"; "interrupted" -> "컴퓨터 작업이 중지됨"; else -> "컴퓨터 작업 실패: ${turn.optJSONObject("error")?.optString("message").orEmpty()}" }
                 if (turn.optString("status") == "completed" && answer.isNotBlank()) finalAnswer(question, answer)
             }
@@ -189,9 +232,9 @@ internal class CodexClient(private val settings: AppSettings, private val change
         if (socket?.send(JSONObject().put("id", id).put("method", method).put("params", params).toString()) != true) {
             pending.remove(id); disconnected("컴퓨터 연결을 사용할 수 없습니다. 다시 연결해 상태를 확인하세요"); return
         }
-        main.postDelayed({ if (pending.remove(id) != null) { status = "컴퓨터 요청 시간 초과: $method. 다시 연결해 상태를 확인하세요"; connected = false; changed() } }, 30_000)
+        main.postDelayed({ if (pending.remove(id) != null) { loseWorkEvidence(); status = "컴퓨터 요청 시간 초과: $method. 다시 연결해 상태를 확인하세요"; connected = false; changed() } }, 30_000)
     }
     private fun send(message: JSONObject) { check(socket?.send(message.toString()) == true) { "컴퓨터 연결을 사용할 수 없음" } }
-    private fun disconnected(message: String) { connected = false; pending.clear(); requests.clear(); status = message; changed() }
+    private fun disconnected(message: String) { loseWorkEvidence(); connected = false; pending.clear(); requests.clear(); status = message; changed() }
     fun close() { generation++; socket?.cancel(); socket = null; running = false; turnID = null; items.clear(); disconnected("컴퓨터 미연결") }
 }
