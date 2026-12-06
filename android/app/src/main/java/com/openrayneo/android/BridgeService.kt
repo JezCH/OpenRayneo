@@ -1467,6 +1467,12 @@ internal class BridgeService : Service() {
     lateinit var agent: MobileAgent; private set
     lateinit var chatContinuity: ChatContinuity; private set
     val assistantQuestion get() = agent.harness.activeInteractiveQuestion()
+    // Shared service/UI admission reason. Reading it never reserves the HUD or microphone.
+    val assistantToolBlock get() = when {
+        translator.active && translator.captionOnly -> "실시간 자막을 먼저 종료하세요"
+        teleprompter.state.smartFollow -> "따라 읽기 프롬프터를 먼저 종료하세요"
+        else -> ""
+    }
     val chatContinuityBusy get() = agent.running || voiceAiPending || assistantQuestion != null
     val voiceAiPending get() = nativeChatRequest != null || ambientWakeRequest != null || wakeRequest != null
     fun configureChatContinuity(enabled: Boolean) {
@@ -4967,8 +4973,8 @@ internal class BridgeService : Service() {
         // A question-only phone request needs neither the glasses microphone nor its page.
         val phoneQuestionOnly = source == AnswerSource.MOBILE_AGENT && !allowTools
         if (!phoneQuestionOnly) {
-            check(!translator.active || !translator.captionOnly) { "실시간 자막을 먼저 종료하세요" }
-            check(!teleprompter.state.smartFollow) { "따라 읽기 프롬프터를 먼저 종료하세요" }
+            val block = assistantToolBlock
+            check(block.isEmpty()) { block }
         }
         check(references == null || (source == AnswerSource.MOBILE_AGENT && !allowTools && !retainHistory && memoryAllowed != null)) { "기억 첨부는 현재 동의가 있는 휴대폰 질문 전용에서만 지원합니다" }
         check(source != AnswerSource.COMPUTER_CODEX || (allowTools && retainHistory)) { "PC 작업은 도구와 세션 기록을 사용합니다. 질문 전용은 휴대폰 AI를 선택하세요" }

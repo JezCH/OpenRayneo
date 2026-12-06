@@ -27,6 +27,8 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     var question = ""; private set
     var ephemeral = false; private set
     var memoryAttachmentTrace: MemoryAttachmentTrace? = null; private set
+    // Only set after the ordinary, consented turn was actually committed to ChatContinuity.
+    var sharedTurn: ChatContinuity.Turn? = null; private set
     val harness = DshRelay(main, repository, restored, settings::read, tool, profileCurrent = profileCurrent) { message -> if (running) { status = message; changed() } }
     fun submit(text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = true, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
@@ -55,6 +57,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         }
         val session = ++generation
         memoryAttachmentTrace = trace
+        sharedTurn = null
         question = text; answer = ""; running = true; ephemeral = !retainHistory
         status = if (directTools) "AI 응답 및 필요한 도구 확인 중…" else if (allowTools) "외부 Agent 작업 수신 대기 중…" else "질문 전용 AI 응답 대기 중…"; changed()
         val kind = if (allowTools && !directTools) "task" else "hint"
@@ -74,7 +77,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
                     if ((reply.isBlank() || reply.trim() == "[PASS]") && !allowTools) { status = "AI가 답변을 반환하지 않았습니다"; changed(); finalAnswer(text, ""); return@fold }
                     val memoryIncluded = auto?.mayIncludeMemory == true
                     if (ChatContinuity.reusable(ordinaryChat, input?.optBoolean("directUsedTools") == true, memoryIncluded)) {
-                        continuity.remember(continuityTicket, "phone", text, reply)
+                        sharedTurn = continuity.remember(continuityTicket, "phone", text, reply)
                         if (!continuity.state.enabled) {
                             chatHistory.add(text.take(1000) to reply.take(1800))
                             while (chatHistory.size > 4) chatHistory.removeAt(0)
@@ -100,6 +103,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         check(!running) { "답변을 기다리거나 먼저 중지하세요" }
         generation++
         requestId = null
+        sharedTurn = null
         question = questionText
         answer = result
         ephemeral = false
@@ -109,7 +113,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         finalAnswer(questionText, result)
     }
     fun cancel() { generation++; requestId?.let(harness::cancelRequest); requestId = null; running = false; status = "중지됨. 이미 실행된 작업은 유지됨"; changed() }
-    fun resetChatHistory() { chatHistory.clear() }
+    fun resetChatHistory() { chatHistory.clear(); sharedTurn = null }
     fun clear() { cancel(); resetChatHistory(); question = ""; answer = ""; memoryAttachmentTrace = null; changed() }
-    fun close() { generation++; harness.closeDirect(); chatHistory.clear(); running = false; memoryAttachmentTrace = null }
+    fun close() { generation++; harness.closeDirect(); resetChatHistory(); running = false; memoryAttachmentTrace = null }
 }

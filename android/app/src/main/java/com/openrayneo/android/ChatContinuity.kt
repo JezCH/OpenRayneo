@@ -61,16 +61,19 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         }.filter { it.second > 0 }.maxByOrNull { it.second }?.first ?: older.lastOrNull()
         return Ticket(epoch, listOfNotNull(relevant) + recent)
     }
-    fun remember(ticket: Ticket?, source: String, question: String, answer: String) {
-        if (ticket == null || ticket.epoch != epoch || !state.enabled) return
-        val turn = turn(source, question, answer) ?: return
+    // Return the actual saved turn for the current UI session, not a text-based match.
+    fun remember(ticket: Ticket?, source: String, question: String, answer: String): Turn? {
+        if (ticket == null || ticket.epoch != epoch || !state.enabled) return null
+        val turn = turn(source, question, answer) ?: return null
         val next = State(true, (state.turns + turn).takeLast(MAX_TURNS))
         try {
             save(next)
             state = next
             error = ""
+            return turn
         } catch (_: Exception) {
             error = "대화 저장 실패 · 이전 저장 맥락만 유지됩니다."
+            return null
         }
     }
 }
