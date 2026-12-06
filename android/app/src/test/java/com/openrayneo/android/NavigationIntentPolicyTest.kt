@@ -177,6 +177,17 @@ class NavigationIntentPolicyTest {
         assertFalse(NavigationIntentPolicy.isVaguePlace("강남역"))
     }
 
+    @Test fun sharedTaskDoesNotTransferCandidateConsentBetweenChannels() {
+        val p = PhoneNavigationTurn
+        assertEquals(1, p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Confirm, 1, true))
+        assertNull(p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Confirm, 1, false))
+        assertNull(p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Confirm, 0, true))
+        assertNull(p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Confirm, 2, true))
+        assertNull(p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Status, 1, true))
+        assertNull(p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Retry, 1, true))
+        assertNull(p.nativeSingletonConfirmation(null, 1, true))
+    }
+
     @Test fun retryAuthorityIsBoundToRecentExplicitScopeAndNeverReplaysReadyOrBusyRoute() {
         val scope = PhoneNavigationTurn.RetryScope("epoch", 300_000L)
         assertTrue(scope.permits(299_999L, "epoch", true, false, false))
