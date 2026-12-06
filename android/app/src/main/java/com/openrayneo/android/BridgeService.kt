@@ -1738,11 +1738,11 @@ internal class BridgeService : Service() {
     private val nativeChatHistory = mutableListOf<Pair<String, String>>()
     // Only a previously admitted, consented ordinary question may outlive automatic link loss.
     // The predicate is main-thread owned; the worker must also see the revoked tool authority.
-    private var nativeChatMayDetach: (() -> Boolean)? = null
+    private var nativeChatTryDetach: (() -> Boolean)? = null
     @Volatile private var nativeChatDetached = false
     private fun cancelNativeChat(clearHistory: Boolean = false) {
         nativeChatGeneration++
-        nativeChatMayDetach = null
+        nativeChatTryDetach = null
         nativeChatDetached = false
         nativeChatRequest?.let(agent.harness::cancelRequest); nativeChatRequest = null
         if (clearHistory) nativeChatHistory.clear()
@@ -2246,9 +2246,9 @@ internal class BridgeService : Service() {
                     agentServer.cancelDeviceBound("안경 연결 변경")
                     resetAmbientWake()
                     if (eligible && active.running && !active.stopping && active.source == ConversationSource.NATIVE &&
-                        nativeChatRequest != null && nativeChatMayDetach?.invoke() == true) {
+                        nativeChatRequest != null && nativeChatTryDetach?.invoke() == true) {
                         nativeChatDetached = true
-                        nativeChatMayDetach = null
+                        nativeChatTryDetach = null
                         nativeChatHistory.clear()
                         nativeWakeStatus = "연결 끊김 · 공유 대화 답변 대기"
                     } else {
@@ -3099,6 +3099,19 @@ internal class BridgeService : Service() {
             notifyUI()
             return
         }
+        // A native-only model can be configured before its files are downloaded.
+        // Refuse a new capture before closing another page or suspending its recording.
+        // An already-running native session continues with its own captured config.
+        val speechCfg = settings.read()
+        val existingNative = conversations.state.running && !conversations.state.stopping &&
+            conversations.state.source == ConversationSource.NATIVE
+        if (SpeechEnginePolicy.blocksNativeStart(speechCfg.optString(SpeechEnginePolicy.NATIVE_ENGINE_KEY),
+                existingNative) { SpeechRounds.ready(this, SpeechEnginePolicy.nativeConfig(speechCfg)) }) {
+            refuseWake(wake, "native-model-missing")
+            nativeWakeStatus += " · " + SpeechRounds.missing(SpeechEnginePolicy.nativeConfig(speechCfg))
+            notifyUI()
+            return
+        }
         if (deviceSettings.state.initialization.recorder.occupied) {
             refuseWake(wake, "recorder-busy")
             nativeWakeStatus += " · 안경 자체 녹음 사용 중"; notifyUI(); return
@@ -3157,7 +3170,13 @@ internal class BridgeService : Service() {
                     if (reconnectCapture.pending) onConversationStopped()
                     else if (resumeAlwaysOn != null && voiceTransport.nativeActive && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                         runCatching { startConversation(ConversationMode.DAILY, ConversationSource.NATIVE) }
-                            .onFailure { resumeAlwaysOn = null; conversations.report(it.message ?: "기본 호출 전환 실패") }
+                            .onFailure {
+                                // Settings/model files can change while the old record flushes.
+                                // Drop only the failed wake and retain the original resume consent.
+                                refuseWake(voiceTransport.wakeId, "start-failed")
+                                conversations.report(it.message ?: "기본 호출 전환 실패")
+                                resumeBackground()
+                            }
                     } else resumeBackground()
                 }
                 return
@@ -3756,12 +3775,14 @@ internal class BridgeService : Service() {
         if (directTools) {
             // Tool permission is also read by the selected-model worker.
             val acceptedVoiceRoute = java.util.concurrent.atomic.AtomicBoolean(false)
-            val toolAuthorityUsed = java.util.concurrent.atomic.AtomicBoolean(false)
+            // 0 = unused, 1 = authority used, 2 = detached. A worker's first
+            // tool admission and the main-thread detach compete for the same state.
+            val toolAuthority = java.util.concurrent.atomic.AtomicInteger(0)
             var routeReplyDelivered = false // main-thread owned
             // No automatic attachment or work proposal may survive merely because
             // ordinary dialogue sharing was enabled. Never retry the inference.
-            nativeChatMayDetach = if (continuityTicket != null && auto == null)
-                ({ !toolAuthorityUsed.get() && !acceptedVoiceRoute.get() }) else null
+            nativeChatTryDetach = if (continuityTicket != null && auto == null)
+                ({ !acceptedVoiceRoute.get() && toolAuthority.compareAndSet(0, 2) }) else null
             try {
                 nativeChatRequest = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(
                     "현재 명시적 요청에만 답하거나 필요한 앱 기능을 실행하세요. 이전 대화는 참고일 뿐입니다. 현재 안경 내비의 연결, 오류 원인, 실행 가능 여부를 묻는다면 navigation_status로 실제 상태를 조회하고 그 결과에 근거해 답하세요. 설정 누락을 펌웨어 고장으로 단정하지 마세요." +
@@ -3771,8 +3792,7 @@ internal class BridgeService : Service() {
                         val allowed = !nativeChatDetached && !acceptedVoiceRoute.get() &&
                             token == nativeChatGeneration && current() &&
                             ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L
-                        if (allowed) toolAuthorityUsed.set(true)
-                        allowed
+                        allowed && (toolAuthority.compareAndSet(0, 1) || toolAuthority.get() == 1)
                     },
                     observeToolResult = { name, result ->
                         check(Looper.myLooper() == Looper.getMainLooper())
@@ -3793,13 +3813,13 @@ internal class BridgeService : Service() {
                     if (token != nativeChatGeneration) { diagnosticEvent("ai-routing", "native callback superseded"); return@submit }
                     nativeChatRequest = null
                     val detached = nativeChatDetached
-                    nativeChatMayDetach = null
+                    nativeChatTryDetach = null
                     nativeChatDetached = false
                     if (detached) {
                         // No wire reply, record annotation or new task: only the original,
                         // still-consented shared chat turn may be committed.
                         val reply = result.getOrNull()?.trim()
-                        val saved = if (!destroyed && foreground && !toolAuthorityUsed.get() &&
+                        val saved = if (!destroyed && foreground && toolAuthority.get() == 2 &&
                             !acceptedVoiceRoute.get() && auto == null &&
                             settings.read().optString("nativeConversationKey") == contextKey &&
                             ChatContinuity.reusable(unmixed, input.optBoolean("directUsedTools"), false) &&
@@ -3843,7 +3863,7 @@ internal class BridgeService : Service() {
                 notifyUI()
             } catch (error: Exception) {
                 nativeChatRequest = null
-                nativeChatMayDetach = null
+                nativeChatTryDetach = null
                 respond(if (error is AssistantQuestionBusy) error.message.orEmpty() else "AI 요청 전송 실패")
                 notifyUI()
             }

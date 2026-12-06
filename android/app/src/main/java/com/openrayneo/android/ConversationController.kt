@@ -189,7 +189,8 @@ internal class ConversationController(private val context: Context, private val 
                 if (System.currentTimeMillis() - lastSummaryAt > 60_000 && SummaryDispatchPolicy.autoEnabled(settings.read().optString("memoryAutoSummary"))) {
                     record?.takeIf { it.segments.isNotEmpty() && !it.processingPending }?.let { lastSummaryAt = System.currentTimeMillis(); enqueueSummary(it.id, "rolling") }
                 }
-                if (constraint == null && deferredProcessing && !liveBackfill && savingAudio && captureChannels > 0 && queuedSamples.get() == 0 && System.currentTimeMillis() >= nextBackfillAt && SpeechRounds.ready(context, settings.read())) resumeLive()
+                if (constraint == null && deferredProcessing && !liveBackfill && savingAudio && captureChannels > 0 && queuedSamples.get() == 0 && System.currentTimeMillis() >= nextBackfillAt && SpeechRounds.ready(context,
+                        if (state.source == ConversationSource.NATIVE) config else settings.read())) resumeLive()
                 drainAgent()
             } else if (!closing && state.modelReady) resumePending()
             scheduleRecordSummaries()
@@ -232,7 +233,11 @@ internal class ConversationController(private val context: Context, private val 
     @Synchronized fun start(mode: ConversationMode, source: ConversationSource, target: VoicePerson? = null, wakeId: String? = null) {
         check(!disposed) { "기록 서비스가 종료되었습니다" }
         check(!state.running && !closing) { "먼저 현재 기록을 중지하세요" }; check(state.modelReady) { state.error ?: "음성 모델이 아직 준비되지 않음" }
-        val cfg = settings.read()
+        val saved = settings.read()
+        val native = source == ConversationSource.NATIVE && mode != ConversationMode.ENROLL
+        val cfg = if (native) SpeechEnginePolicy.nativeConfig(saved) else saved
+        if (native && SpeechEnginePolicy.nativeOverride(saved.optString(SpeechEnginePolicy.NATIVE_ENGINE_KEY)) != null)
+            check(SpeechRounds.ready(context, cfg)) { SpeechRounds.missing(cfg) }
         val only = AudioRetentionPolicy.transcriptOnly(cfg.optString("audioRetention"), mode == ConversationMode.ENROLL)
         if (only) {
             check(SpeechRounds.model(cfg) != null) { "원본 음성 미보존 모드는 기기 내장 ASR을 선택해야 합니다" }
@@ -635,7 +640,11 @@ internal class ConversationController(private val context: Context, private val 
     }
     private fun recoveryStart(): Long = lanes().minOf { record!!.completedFrames(it) }.coerceAtMost(samples)
     private fun beginBackfill(live: Boolean) {
-        val old = record!!; check(!old.transcriptOnly) { "보충할 원본 음성이 없습니다" }; config = settings.read(); cancelASR(); pendingSentences.clear()
+        val old = record!!; check(!old.transcriptOnly) { "보충할 원본 음성이 없습니다" }
+        // Keep the actual native capture's model through live recovery. Historical replay
+        // still uses the ordinary saved setting and can never execute a live command.
+        if (!live || state.source != ConversationSource.NATIVE) config = settings.read()
+        cancelASR(); pendingSentences.clear()
         lanes().forEach { laneStarts[it] = old.completedFrames(it).coerceAtMost(old.audioSamples.takeIf { !old.audioPending } ?: samples); inputThrough[it] = laneStarts.getValue(it) }
         tailSamples = recoveryStart(); roundBaseMS = tailSamples / 16
         prepareChannels(old.audioChannels, recovering = true)
