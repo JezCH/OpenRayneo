@@ -370,14 +370,16 @@ internal fun OpticalCommandBank(
     val slots = listOf(first, second, third, fourth)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
+        // A machined instrument plane, not another rounded floating card.
+        // Keep distinct visible cell separators and the full focus/press edges.
+        shape = OpticalFrameShape,
         color = colors.surfaceContainerLow,
         contentColor = colors.onSurface,
         border = BorderStroke(1.dp, colors.outline),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f
-            Column {
+            Column(Modifier.padding(vertical = 3.dp)) {
                 if (stacked) {
                     slots.forEachIndexed { index, slot ->
                         if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outline)
@@ -421,11 +423,26 @@ internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalC
         border = if (focused || pressed || !banked)
             BorderStroke(if (focused) 2.dp else 1.dp, if (focused || pressed) colors.primary else colors.outline)
         else null) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = if (banked) Alignment.Top else Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
-                OpticalCommandGlyph(symbol, colors.primary, Modifier.size(24.dp))
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // The optical symbol shares a precision datum with the first title
+            // line. The two small corner marks appear only on real input focus
+            // or press, never as idle progress/telemetry.
+            val glyphInk = colors.primary
+            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                if (focused || pressed) Canvas(Modifier.matchParentSize()) {
+                    val inset = 1.dp.toPx()
+                    val rail = 5.dp.toPx()
+                    val stroke = 1.dp.toPx()
+                    drawLine(glyphInk, Offset(inset, inset + rail), Offset(inset, inset), stroke)
+                    drawLine(glyphInk, Offset(inset, inset), Offset(inset + rail, inset), stroke)
+                    drawLine(glyphInk, Offset(size.width - inset - rail, size.height - inset),
+                        Offset(size.width - inset, size.height - inset), stroke)
+                    drawLine(glyphInk, Offset(size.width - inset, size.height - inset),
+                        Offset(size.width - inset, size.height - inset - rail), stroke)
+                }
+                OpticalCommandGlyph(symbol, glyphInk, Modifier.size(24.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
