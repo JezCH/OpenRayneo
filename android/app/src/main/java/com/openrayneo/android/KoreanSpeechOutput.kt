@@ -12,7 +12,6 @@ import android.media.AudioAttributes
 import android.os.Handler
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import java.util.Locale
 
 /** Explicit playback only; never select a network voice or persist spoken text. Main-thread owner. */
 internal class KoreanSpeechOutput(private val context: Context, private val main: Handler, private val changed: () -> Unit) {
@@ -53,7 +52,8 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
         }
     }
     fun speak(text: String, rate: Float = 1f, pitch: Float = 1f, headphonesOnly: Boolean = true) {
-        check(!closed && text.isNotBlank())
+        check(!closed)
+        val parts = SpeechOutputPlan.chunks(text, TextToSpeech.getMaxSpeechInputLength())
         stop()
         guard = headphonesOnly
         if (guard && !safeRoute()) { fail("이어폰 미디어 출력을 확인하세요. 스피커로 자동 재생하지 않습니다"); return }
@@ -67,10 +67,41 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
                 main.post(routeWatch)
             } catch (_: Exception) { fail("이어폰 경로 감시를 시작하지 못했습니다"); return }
         }
-        val spoken = text.take(2000)
-        val utteranceId = "ko-$token"
+        var partIndex = 0
+        var currentId: String? = null
+        var started = false
+        fun current(id: String?): Boolean = !closed && speaking && token == generation && id != null && id == currentId
+        fun armTimeout(delay: Long, id: String?) {
+            timeout?.let { main.removeCallbacks(it) }
+            timeout = Runnable {
+                if (token == generation && speaking && currentId == id)
+                    fail(if (id == null) "음성 엔진 초기화 제한 시간 초과" else
+                        "음성 재생 ${partIndex + 1}/${parts.size} 구간 제한 시간 초과 · 이후 재생 중지")
+            }.also { main.postDelayed(it, delay) }
+        }
+        fun next(tts: TextToSpeech) {
+            if (closed || token != generation || !speaking) return
+            if (guard && !safeRoute()) { fail("이어폰 출력 경로가 변경되어 음성을 중지했습니다"); return }
+            // A blank-only segment carries no audible content; no synthetic
+            // utterance or invented success callback is needed for whitespace.
+            while (partIndex < parts.size && parts[partIndex].isBlank()) partIndex++
+            if (partIndex >= parts.size) {
+                stop(); status = "음성 엔진 재생 완료 · ${parts.size}개 구간"; changed()
+                return
+            }
+            val id = "ko-$token-$partIndex"
+            currentId = id
+            started = false
+            status = "한국어 음성 준비 중 · ${partIndex + 1}/${parts.size}"
+            changed()
+            armTimeout(SpeechOutputPlan.timeoutMillis(parts[partIndex].length, rate), id)
+            if (runCatching { tts.speak(parts[partIndex], TextToSpeech.QUEUE_FLUSH, null, id) }
+                    .getOrDefault(TextToSpeech.ERROR) != TextToSpeech.SUCCESS)
+                fail("한국어 음성 재생 실패 · ${partIndex + 1}/${parts.size} 구간")
+        }
         // The engine must acknowledge the exact attributes used for route
         // prediction. An unavailable/failed engine must never fall back to audio.
+        armTimeout(20_000L, null)
         try {
         engine = TextToSpeech(context) { result -> main.post {
             if (closed || token != generation) return@post
@@ -92,34 +123,35 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
             }
             val listener = object : UtteranceProgressListener() {
                 override fun onStart(id: String?) { main.post {
-                    if (token != generation || id != utteranceId) return@post
+                    if (!current(id)) return@post
                     if (guard && !safeRoute()) fail("이어폰 출력 경로가 변경되어 음성을 중지했습니다")
-                    else { status = "한국어 음성 재생 중"; changed() }
+                    else { started = true; status = "한국어 음성 재생 중 · ${partIndex + 1}/${parts.size}"; changed() }
                 } }
                 override fun onDone(id: String?) { main.post {
-                    if (token == generation && id == utteranceId) {
-                        stop(); status = "음성 재생 완료"; changed()
-                    }
+                    if (!current(id)) return@post
+                    if (!started) { fail("음성 시작 응답이 없어 재생 결과를 확인할 수 없습니다"); return@post }
+                    // Retire the exact utterance before advancing. A delayed or
+                    // duplicated callback from it cannot advance the new part.
+                    currentId = null
+                    timeout?.let { main.removeCallbacks(it) }; timeout = null
+                    partIndex++
+                    next(tts)
                 } }
                 override fun onError(id: String?) { main.post {
-                    if (token == generation && id == utteranceId) fail("한국어 음성 재생 실패")
+                    if (current(id)) fail("한국어 음성 재생 실패 · ${partIndex + 1}/${parts.size} 구간")
                 } }
                 override fun onStop(id: String?, interrupted: Boolean) { main.post {
-                    if (token == generation && id == utteranceId) fail("음성 재생이 중단되었습니다")
+                    if (current(id)) fail("음성 재생이 중단되었습니다 · ${partIndex + 1}/${parts.size} 구간")
                 } }
             }
             if (runCatching { tts.setOnUtteranceProgressListener(listener) }.getOrDefault(TextToSpeech.ERROR) != TextToSpeech.SUCCESS) {
                 fail("음성 재생 상태를 감시할 수 없어 재생하지 않습니다"); return@post
             }
-            if (guard && !safeRoute()) { fail("이어폰 출력 경로가 변경되었습니다"); return@post }
-            if (runCatching { tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, utteranceId) }.getOrDefault(TextToSpeech.ERROR) != TextToSpeech.SUCCESS)
-                fail("한국어 음성 재생 실패")
+            next(tts)
         } }
         } catch (_: Exception) {
             fail("휴대폰 TTS 엔진을 시작하지 못했습니다"); return
         }
-        timeout = Runnable { if (token == generation && speaking) fail("음성 출력 제한 시간 초과") }
-            .also { main.postDelayed(it, 180_000) }
     }
     private fun fail(message: String) { stop(); status = message; changed() }
     fun stop() {

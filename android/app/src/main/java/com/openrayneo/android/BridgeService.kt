@@ -5573,7 +5573,11 @@ internal class BridgeService : Service() {
         }
     }
     fun speakKorean(text: String) {
-        check(!destroyed && !conversations.state.running && !translator.active && !voiceTransport.nativeActive && !teleprompter.state.smartFollow && teleprompter.state.active == null && !teleprompter.state.busy) { "녹음·음성 기능을 먼저 종료하세요" }
+        check(!destroyed && !conversations.state.running && !conversations.state.stopping &&
+            !translator.active && !mediaCaptionState.busy && !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen &&
+            voiceTransport.source == null && !prompterReserved && !migration.state.busy && !wakePending && audioOwner == null) {
+            "녹음·음성·프롬프터 전환을 먼저 종료하세요"
+        }
         val config = settings.read()
         speechOutput.speak(text, config.optString("ttsRate").toFloatOrNull()?.takeIf { it.isFinite() && it in 0.75f..1.5f } ?: 1f,
             config.optString("ttsPitch").toFloatOrNull()?.takeIf { it.isFinite() && it in 0.75f..1.25f } ?: 1f,
