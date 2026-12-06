@@ -185,9 +185,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
      * its own permission gate and reports its own result. A task that already executed is still
      * ended as an unknown outcome and never re-run, exactly as before.
      */
-    fun cancelOutstanding(reason: String) = endMatching(reason, AgentTaskScope.Cause.LINK_LOSS)
-    /** The Agent endpoint itself is going away: every live task ends, phone-only included. */
-    private fun cancelEverything(reason: String) = endMatching(reason, AgentTaskScope.Cause.ENDPOINT_CLOSED)
+    fun cancelDeviceBound(reason: String) = endMatching(reason, AgentTaskScope.Cause.LINK_LOSS)
+    /** Explicit legacy phone stop or Agent endpoint closure: every live task ends, phone-only included. */
+    fun cancelOutstanding(reason: String) = endMatching(reason, AgentTaskScope.Cause.ENDPOINT_CLOSED)
     private fun endMatching(reason: String, cause: AgentTaskScope.Cause) {
         tasks.values.toList().filter { AgentTaskScope.cancels(cause, it.name) }.forEach { end(it, reason) }
     }
@@ -409,7 +409,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         socket?.close(); socket = null; token = ""
         main.removeCallbacks(pollExpiry)
         clients.forEach { it.close() }; clients.clear()
-        cancelEverything("Agent 연결 종료 또는 토큰 변경"); tasks.clear()
+        cancelOutstanding("Agent 연결 종료 또는 토큰 변경"); tasks.clear()
         state = AgentServerState(); changed()
     }
     fun rotate() { stop(); settings.editStored { it.remove("localAgentToken") }; start() }

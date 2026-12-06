@@ -142,7 +142,14 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         if (c.recovery.needsAttention) addRow("음성·기록", "기록 보관", SystemStatusPolicy.archive(c.recovery), c.recovery.notice(), "records")
         addRow("음성·기록", "음성 출력", active(s.speechPlaying), "휴대폰 오디오 경로", "voice-settings")
         addRow("AI·기억", "AI 연결", selectedAiStatus(model), model.aiStatus, "model", model.aiConfigured, !ai)
-        addRow("AI·기억", "AI 질문·업무", active(s.phoneRunning || s.voiceAiPending), if(s.voiceAiPending) "안경 호출 질문 응답 대기" else "휴대폰 AI 처리", "ai")
+        addRow("AI·기억", "AI 질문·업무", active(s.phoneRunning || s.voiceAiPending || s.assistantQuestion != null),
+            when {
+                s.assistantQuestion?.fromVoice == true -> "EDITH · 안경 음성 질문 응답 중"
+                s.assistantQuestion != null -> "EDITH · 휴대폰 질문 응답 중"
+                s.phoneRunning -> "EDITH · 업무 처리 중"
+                s.voiceAiPending -> "EDITH · 음성 응답 정리 중"
+                else -> "EDITH · 대기"
+            }, "ai")
         addRow("AI·기억", "안경 AI 자체 활성화", when (firmwareAI) {
             true -> status(Phase.READY,"기기 설정 켜짐"); false -> off; null -> unknown
         }, "펌웨어 보고값 · 실제 호출과 별도", "korean-wake", firmwareAI, firmwareAI == false)
@@ -310,6 +317,7 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
         }
         appendLine("recording=${s.conversation.running} source=${s.conversation.source} mode=${s.conversation.mode} modelReady=${s.conversation.modelReady} recordError=${s.conversation.error != null} resumePending=${s.alwaysOnResumePending}")
         appendLine("phoneAiRunning=${s.phoneRunning} voiceAiPending=${s.voiceAiPending} computerConnected=${s.computerConnected} approvals=${s.aiApprovalCount} activeTasks=${s.aiActiveToolCount} attentionTasks=${s.aiAttentionCount}")
+        appendLine("assistantQuestionActive=${s.assistantQuestion != null} assistantQuestionInput=${s.assistantQuestion?.let { if (it.fromVoice) "VOICE" else "PHONE" } ?: "NONE"}")
         appendLine("activeLinkTrial=${s.activeLinkTrial ?: "none"} rawLogCount=${s.logs.size} uiErrorPresent=${model.error != null}")
     } else appendLine("Service unavailable: live device facts unknown; retained evidence follows.")
     appendLine("[Recent diagnostic evidence / labelled comparisons]")

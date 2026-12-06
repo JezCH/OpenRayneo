@@ -69,7 +69,19 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             model.aiConfigured
         else model.aiLegacy && listOf("codexUrl", "codexToken").all { model.config.optString(it).isNotBlank() }
     val draft = if (mobile) model.phoneDraft else model.computerDraft
-    val inputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running
+    val interactive = s.assistantQuestion.takeIf { mobile }
+    val assistantBusy = running || interactive != null
+    // A legacy durable task remains a separate execution; only a model question
+    // contends for the shared interactive slot. Preserve the draft in either case.
+    val interactiveBlocked = interactive != null && (!model.aiLegacy || !executeTask)
+    val inputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running && !interactiveBlocked
+    val stopCurrent: () -> Unit = {
+        model.attempt {
+            val target = interactive?.takeIf { !running || !it.fromVoice }
+            if (target != null) model.service().cancelInteractiveQuestion(target.id)
+            else model.service().cancelAnswer(source)
+        }
+    }
     val pendingHere = if (mobile) s.agentReviews.size else s.approvals.size
     val pendingTotal = s.aiApprovalCount
     val activeTools = s.aiActiveToolCount
@@ -87,8 +99,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // Existing conversations and approvals retain their original reading order.
     val compactSetup = scrollWorkspace && !configured && (mobile || model.aiLegacy) &&
         !running && question.isBlank() && history.isEmpty() && !hasWorkQueue
-    val phase = opticalAiPhase(s.available, pendingHere > 0, running, inputReady, answer.isNotBlank())
-    val statusDetail = if (mobile && configured && question.isBlank() && !running) model.aiStatus else status
+    val phase = opticalAiPhase(s.available, pendingHere > 0, assistantBusy, inputReady, answer.isNotBlank())
+    val statusDetail = when {
+        interactive?.fromVoice == true && !running -> "EDITH · 안경 음성 질문 응답 중"
+        mobile && configured && question.isBlank() && !running -> model.aiStatus
+        else -> status
+    }
     val destinationLabel = if (!mobile) "컴퓨터 Codex" else if (model.aiLegacy) "로컬 Agent" else AiModelSelection.label(model.config)
     // Non-legacy AI has no selectable PC execution path. Preserve the selector
     // whenever an existing PC task, conversation or approval needs access.
@@ -206,7 +222,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     bottomStart = 8.dp,
                 ),
             ) {
-                Text(if (s.agentReviews.isNotEmpty()) "AI · 승인 대기" else if (s.phoneRunning) "AI · 처리 중" else "AI 비서")
+                Text(if (s.agentReviews.isNotEmpty()) "AI · 승인 대기" else if (s.phoneRunning || s.assistantQuestion != null) "AI · 처리 중" else "AI 비서")
             }
             SegmentedButton(
                 !mobile,
@@ -230,12 +246,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             if (keyboardVisible) {
                 Text(destinationLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
             } else OpticalAiStatus(phase, if (scrollWorkspace || !configured) "" else statusDetail, Modifier.weight(1f))
-            if (running) IconButton(onClick = { model.attempt { model.service().cancelAnswer(source) } }) {
+            if (assistantBusy) IconButton(onClick = stopCurrent) {
                 Icon(Icons.Outlined.Stop, "현재 AI 요청 취소")
             }
             if (!keyboardVisible) IconButton(
                 onClick = { if (mobile && s.chatContinuity.turns.isNotEmpty()) confirmNewChat = true else model.newConversation(source) },
-                enabled = s.available && !running && (mobile || configured),
+                enabled = s.available && !assistantBusy && (mobile || configured),
             ) {
                 Icon(Icons.Outlined.AddComment, "새 대화")
             }
@@ -298,6 +314,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         !s.available -> "서비스 준비 중 · 초안 유지"
                         !mobile && !model.aiLegacy -> "PC 이력만 확인 가능 · 전송 불가"
                         !configured -> "초안 유지 · 전송 불가"
+                        interactiveBlocked -> "EDITH가 다른 질문에 응답 중 · 초안 유지"
                         mobile && !model.aiReady -> "AI 연결 확인 필요 · 초안 유지"
                         !mobile && !s.computerConnected -> "PC 재연결 필요 · 초안 유지"
                         else -> "전송 불가 · 초안 유지"
@@ -339,9 +356,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             unfocusedIndicatorColor = Color.Transparent,
                         ),
                     )
-                    if (running)
+                    if (running || interactiveBlocked)
                         FilledIconButton(
-                            onClick = { model.attempt { model.service().cancelAnswer(source) } },
+                            onClick = stopCurrent,
                             Modifier.size(48.dp),
                             shape = OpticalControlShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
@@ -376,7 +393,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 ) {
                     if (mobile && !executeTask) {
                         TextButton(onClick = { autoMemory = suggestMemory && draft.isNotBlank(); memoryQuestion = true },
-                            enabled = !running && !s.migration.busy && draft.length <= 2000,
+                            enabled = !assistantBusy && !s.migration.busy && draft.length <= 2000,
                             contentPadding = PaddingValues(horizontal = 4.dp)) {
                             Text(if (suggestionCount > 0) "관련 기억 ${suggestionCount}개" else "기억 첨부", style = MaterialTheme.typography.labelMedium)
                         }
