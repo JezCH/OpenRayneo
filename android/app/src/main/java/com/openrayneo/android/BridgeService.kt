@@ -3948,6 +3948,39 @@ internal class BridgeService : Service() {
             } else diagnosticEvent("ai-tool", "local-read=$statusQuestion rejected: stale or mixed wake")
             return true
         }
+        // Exact local checklist commands use the existing native wake permission and device queue.
+        // Never forward a recognized command to a model when the wake has expired.
+        val todoCommand = LocalTodoPolicy.parse(request.text, request.source, request.backfill)
+        if (todoCommand != null) {
+            val wake = request.wakeId
+            val contextKey = identity.getString("conversationKey")
+            val inheritedPermission = requests.permission()
+            val epoch = linkEpoch
+            val unmixed = request.hintContext?.optJSONArray("segments")?.let { rows ->
+                rows.length() > 0 && (0 until rows.length()).all { rows.optJSONObject(it)?.optBoolean("mixed") == false }
+            } == true
+            val allowed = {
+                val active = conversations.state
+                unmixed && !destroyed && foreground && epoch == linkEpoch && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+                    wake != null && wake == voiceTransport.wakeId && voiceTransport.nativeActive &&
+                    voiceTransport.source == ConversationSource.NATIVE && active.running && !active.stopping &&
+                    active.source == ConversationSource.NATIVE && request.recordId != null && active.activeRecord?.id == request.recordId &&
+                    ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) > 0L &&
+                    runCatching { inheritedPermission() && settings.read().optString("nativeConversationKey") == contextKey }.getOrDefault(false)
+            }
+            if (allowed()) {
+                input.put("derivedId", java.util.UUID.randomUUID().toString())
+                if (content.state.busy) deliverExternalVoice(request.text, "현재 안경 콘텐츠 작업을 기다리세요.", input)
+                else requests.withPermission(allowed) {
+                    content.runWithResult({ content.localTodo(todoCommand, "native-todo:$serviceInstance:$wake") }) { result ->
+                        if (allowed()) deliverExternalVoice(request.text, result.fold(
+                            { it.optString("message", "할 일 결과 확인 필요") },
+                            { "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." }), input)
+                    }
+                }
+            }
+            return true
+        }
         // Exact local commands are consumed even if their native wake has expired.
         // Check permission again when the serialized operation actually sends each wire command.
         val localCommand = LocalDeviceQuery.parse(request.text, request.source, request.backfill)
@@ -5077,6 +5110,37 @@ internal class BridgeService : Service() {
             if (!wasWaiting && nativeRouteWaiting) nativeRouteVoiceEpoch = nativePresetConsentEpoch
             runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
             notifyUI(); return
+        }
+        val todoCommand = LocalTodoPolicy.parseExplicit(question)
+        if (todoCommand != null) {
+            val token = ++wakeGeneration
+            val epoch = linkEpoch
+            val deadline = SystemClock.elapsedRealtime() + 30_000L
+            val inheritedPermission = requests.permission()
+            val allowed = { !destroyed && foreground && token == wakeGeneration && epoch == linkEpoch &&
+                SystemClock.elapsedRealtime() < deadline && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+                state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Idle &&
+                !conversations.state.running && !conversations.state.stopping && !translator.active &&
+                !voiceTransport.nativeActive && !prompterReserved && !migration.state.busy &&
+                runCatching { inheritedPermission() }.getOrDefault(false) }
+            if (!allowed()) return
+            if (content.state.busy) {
+                wakeResult = "현재 안경 콘텐츠 작업을 기다리세요."
+                notifyUI()
+                return
+            }
+            wakeResult = "할 일 직접 처리 중"; notifyUI()
+            requests.withPermission(allowed) {
+                content.runWithResult({ content.localTodo(todoCommand, "korean-todo:$serviceInstance:$token") }) { result ->
+                    if (allowed()) {
+                        wakeResult = result.fold({ it.optString("message", "할 일 결과 확인 필요") },
+                            { "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." })
+                        runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
+                        notifyUI()
+                    }
+                }
+            }
+            return
         }
         val device = LocalDeviceQuery.parseExplicit(question)
         if (device != null) {
