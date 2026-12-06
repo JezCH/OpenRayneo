@@ -19,6 +19,16 @@ class CaptionPipelineTest {
         val rebuilt = CaptionText.fromTokens(tokens)
         assertEquals("안녕하세요 오늘 날씨가 좋네요", rebuilt)
         assertEquals("안녕하세요오늘날씨가좋네요", rebuilt.replace(" ", ""))
+        assertEquals(rebuilt, CaptionText.restoreTokenSpacing("안녕하세요오늘날씨가좋네요", tokens))
+        val place = arrayOf("▁버", "거", "킹", "▁청", "라", "점", "으로", "▁길", "▁안내", "해", "줘")
+        assertEquals("버거킹 청라점으로 길 안내해줘",
+            CaptionText.restoreTokenSpacing("버거킹청라점으로길안내해줘", place))
+        // A mismatch is not an authorization to correct the spelling or an ITN result.
+        assertEquals("어거킹총아점으로길안내해줘",
+            CaptionText.restoreTokenSpacing("어거킹총아점으로길안내해줘", place))
+        assertEquals("3시", CaptionText.restoreTokenSpacing("3시", arrayOf("▁세", "▁시")))
+        assertEquals("안녕하세요", CaptionText.restoreTokenSpacing("안녕하세요", emptyArray()))
+        assertEquals("hello world", CaptionText.restoreTokenSpacing("hello world", arrayOf("▁helloworld")))
     }
 
     @Test
