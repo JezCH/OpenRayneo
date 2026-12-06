@@ -441,7 +441,8 @@ internal class ConversationController(private val context: Context, private val 
                     drainAgent()
                 }
             }
-        } })
+        } }, nativeVocabulary = if (state.source == ConversationSource.NATIVE && wake != null && !replaying && !liveBackfill)
+            SpeechEnginePolicy.nativeVocabulary(config) else emptyList())
         rounds[round] = info; activeASR[channel] = round; round.start()
     }
     private fun commitCursor(channel: Int, frames: Long) {
