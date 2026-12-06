@@ -112,6 +112,12 @@ internal class DirectModelInference(
                     "이번 요청이 무료 모델의 문맥 한도를 넘습니다 · 참고 자료와 이전 대화를 보내지 않았지만 들어가지 않았습니다 · 문장을 나눠 요청해 주세요"
                 }
                 val messages = messagesFor(fitted.data)
+                // A tool turn is fitted once here, before anything is spent, and then grows after
+                // almost every round: a widened schema, a refused proposal's correction round, or
+                // the tool's own result. The turn context repeats that fit on the conversation
+                // that is actually about to be sent, so the second round is not refused on size.
+                val turnContext = if (tools) TurnContext(data, messages,
+                    { payload -> text + "\n참고 데이터: " + payload }, fitted) else null
                 val route = TaskClassifier.direct(input?.optString("purpose").orEmpty(),
                     input?.optString("source").orEmpty(), input?.optString("probeRoute").orEmpty(),
                     tools = tools, promptChars = messages.toString().length,
@@ -126,8 +132,10 @@ internal class DirectModelInference(
                 // reading the user's conversation, so it stays silent.
                 val notice = fitted.notice
                 fun answered(answer: Answer): Answer {
-                    val displayed = if (!explicit || notice == null) answer
-                        else answer.copy(text = answer.text + "\n· " + notice)
+                    // What the model did not see is the whole turn's total, not one round's.
+                    val missed = turnContext?.notice ?: notice
+                    val displayed = if (!explicit || missed == null) answer
+                        else answer.copy(text = answer.text + "\n· " + missed)
                     return if (automatic == null && toolReferences.isEmpty()) displayed else
                         displayed.copy(memoryCurrent = ::memoryCurrent).verifyMemory()
                 }
@@ -135,7 +143,7 @@ internal class DirectModelInference(
                     MemoryConsentPolicy.allowAlternate(data.has("references"), data.has("automaticContext"))
                 val allowedAlternates = if (allowAlternate) alternates else emptyList()
                 if (tools) return@runCatching answered(runTask(id, profile, route, allowedAlternates, instruction, text, messages, plan, work, valid, toolExecutor,
-                    allowAlternate, ::memoryCurrent, ::trackMemory, fitted.summary))
+                    allowAlternate, ::memoryCurrent, ::trackMemory, checkNotNull(turnContext)))
                 val routed = callWithRouting(profile, route, allowedAlternates, messages, work,
                     { !work.cancelled && valid() && memoryCurrent() }, allowFailover = allowAlternate)
                 answered(Answer(if (explicit) terminus(routed.answer.text, text, emptyList()) else routed.answer.text,
@@ -296,11 +304,67 @@ internal class DirectModelInference(
             if (evidence.isEmpty()) "AI 설명: " + answer else withEffectEvidence(answer, evidence)
     }
 
+    /**
+     * The reference payload of one tool turn, kept inside the provider's ceiling as the turn grows.
+     *
+     * [submit] fits the turn once before anything is spent. Afterwards the conversation only gets
+     * longer: a widened tool schema, a refused proposal's correction round, or the tool's own
+     * result. A body over the free per-minute ceiling is refused at admission (413) and narrows that
+     * model's learned ceiling, so the same turn would fail again. This repeats the fit on exactly
+     * the conversation that is about to be sent.
+     *
+     * Only the reference payload inside `messages[1]` may change. The current utterance, the system
+     * prefix and every executed tool call and result stay as they are, and the payload is re-fitted
+     * from the full original data each time, so [PromptContextBudget]'s counts describe what the
+     * model did not see across the whole turn rather than across one round.
+     */
+    private inner class TurnContext(
+        private val original: JSONObject,
+        private val messages: JSONArray,
+        private val userContent: (JSONObject) -> String,
+        initial: PromptContextBudget.Fitted,
+    ) {
+        var fitted: PromptContextBudget.Fitted = initial
+            private set
+        val notice: String? get() = fitted.notice
+        val summary: String get() = fitted.summary
+
+        /** The conversation as it would be sent with [payload] as the current reference data. */
+        private fun turnWith(payload: JSONObject): JSONArray {
+            val turn = JSONArray()
+            for (index in 0 until messages.length()) {
+                if (index == 1) turn.put(JSONObject().put("role", "user").put("content", userContent(payload)))
+                else turn.put(messages.getJSONObject(index))
+            }
+            return turn
+        }
+
+        /**
+         * Fits the whole conversation to [profile]'s input ceiling and rewrites only the reference
+         * payload. False when even an empty payload no longer fits: the caller fails closed rather
+         * than sending a request the provider can only refuse.
+         */
+        fun refit(profile: AiModelSelection.Profile): Boolean {
+            val budget = inputBudget(profile, SelectedModelTransport.DEFAULT_ANSWER_TOKENS) ?: return true
+            val next = PromptContextBudget.fit(original, budget) { payload ->
+                val turn = turnWith(payload)
+                SelectedModelTransport.payloadTokens(profile, turn, SelectedModelTransport.DEFAULT_ANSWER_TOKENS)
+                    ?: SelectedModelTransport.estimate(turn)
+            }
+            fitted = next
+            if (next.overflow) return false
+            val content = userContent(next.data)
+            if (messages.getJSONObject(1).getString("content") != content)
+                messages.getJSONObject(1).put("content", content)
+            return true
+        }
+    }
+
     private fun runTask(taskId: String, profile: AiModelSelection.Profile, requestRoute: TaskClassifier.DirectRoute,
                         alternates: List<AiModelSelection.Profile>, instruction: String, question: String, messages: JSONArray,
                         initialPlan: ToolCatalogIndex.Plan, work: Work,
                         valid: () -> Boolean, executor: SelectedToolExecutor, allowAlternate: Boolean,
-                        memoryCurrent: () -> Boolean, trackMemory: (String, JSONObject) -> Unit, contextLine: String): Answer {
+                        memoryCurrent: () -> Boolean, trackMemory: (String, JSONObject) -> Unit, context: TurnContext): Answer {
         fun allowed() = !work.cancelled && valid()
         // Preserve the main memory-send boundary for every model call, including plan repair.
         fun sendAllowed() = allowed() && memoryCurrent()
@@ -329,13 +393,20 @@ internal class DirectModelInference(
         // it: "why did the model not call the tool" is answered by the admitted count.
         fun routeWithPlan(): String? = route?.let { it +
             (if (rejectionCodes.isEmpty()) "" else " rejected=" + rejectionCodes.joinToString(",")) +
-            " tools=" + plan.signature + " " + contextLine }
+            " tools=" + plan.signature + " " + context.summary }
         var round = 0
         try {
             while (round < SelectedModelToolTransport.MAX_ROUNDS) {
                 check(allowed()) { "AI 요청 취소 또는 만료" }
                 OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
                 check(messages.toString().length <= 600_000) { "AI 문맥 길이 초과" }
+                // Round 0 was fitted before the route was chosen. Every later round carries the
+                // pre-send fit plus whatever the turn added since, and the free admission refuses
+                // a body over the per-minute ceiling (413) while narrowing that model's learned
+                // ceiling, so a turn that can never fit fails here instead of spending it.
+                if (round > 0) check(context.refit(turnProfile)) {
+                    "이번 요청이 무료 모델의 문맥 한도를 넘습니다 · 도구 결과와 이전 대화를 보내지 않아도 들어가지 않았습니다 · 조회 범위를 좁혀 다시 요청해 주세요"
+                }
                 val modelAnswer = if (round == 0) {
                     // Quota failover is allowed only before the first effect: the same turn, one
                     // provider, and no tool has run yet.
