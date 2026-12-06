@@ -2373,8 +2373,14 @@ internal class BridgeService : Service() {
                 // The translator runs only while the glasses show its window; any other page, link loss or yield stops it.
                 // On link loss the intent would otherwise survive and reopen an orphan window after reconnecting.
                 if (mediaCaptionState.busy) {
-                    if (mediaCaptionState.phase != MediaCapturePhase.STOPPING && (!state.mediaCaptionMode || state.link.phase != LinkPhase.FULL || state.disconnecting || state.ownership != DisplayOwnership.APP || state.error != null))
-                        stopMediaCaption(state.error ?: state.link.lastFailure ?: "안경 표시 또는 연결 변경으로 미디어 자막 종료: " + state.link.detail)
+                    if (mediaCaptionState.phase != MediaCapturePhase.STOPPING && (!state.mediaCaptionMode || state.link.phase != LinkPhase.FULL || state.disconnecting || state.ownership != DisplayOwnership.APP || state.error != null)) {
+                        val normalPeerClose = currentEvent is GlassesEvent.SessionSignal &&
+                            currentEvent.signal == PageSignal.PeerSubtitleClosed &&
+                            previous.session?.id == currentEvent.id && previous.mediaCaptionMode &&
+                            state.session == null && state.intent == DisplayIntent.Idle && state.error == null &&
+                            state.link.phase == LinkPhase.FULL && !state.disconnecting
+                        stopMediaCaption(if (normalPeerClose) null else state.error ?: state.link.lastFailure ?: "안경 표시 또는 연결 변경으로 미디어 자막 종료: " + state.link.detail)
+                    }
                 } else if (state.intent == DisplayIntent.Translation && (state.link.phase != LinkPhase.FULL || state.ownership != DisplayOwnership.APP ||
                     (state.error != null || state.audio.phase == AudioPhase.FAILED))) {
                     translator.stop(state.error ?: if (state.audio.phase == AudioPhase.FAILED) state.audio.detail else "연결 또는 화면 변경으로 번역·자막 종료"); events.add(GlassesEvent.PauseDisplay)
