@@ -4030,6 +4030,7 @@ internal class BridgeService : Service() {
                         ?.let { "현재 연결된 안경 펌웨어는 $it 입니다." }
                         ?: "현재 연결에서 펌웨어 버전 회신을 확인하지 못했습니다."
                     NativeStatusQuestion.Kind.NAVIGATION -> nativeNavigationVoiceStatus()
+                    NativeStatusQuestion.Kind.WORK -> sharedWorkStatus()
                 }
                 input.put("derivedId", java.util.UUID.randomUUID().toString())
                 deliverExternalVoice(request.text, answer, input)
@@ -5186,6 +5187,12 @@ internal class BridgeService : Service() {
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting || state.intent != DisplayIntent.Idle ||
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
         clearNativeRouteCorrection()
+        if (NativeStatusQuestion.parseExplicit(question) == NativeStatusQuestion.Kind.WORK) {
+            wakeResult = sharedWorkStatus()
+            runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
+            notifyUI()
+            return
+        }
         val navControl = NaverVoiceCommand.control(question)
         val navCommand = NativeDirectNavigationPolicy.explicitRequest(question) ?: NaverVoiceCommand.parse(question)
         val choiceCommand = KakaoCandidateVoicePolicy.parse(question)
@@ -5736,8 +5743,22 @@ internal class BridgeService : Service() {
         return result
     }
 
+    private fun sharedWorkStatus(): String = agentServer.workStatus() +
+        "\nPC: " + (if (codex.running) "작업 응답 대기" else "현재 앱에서 실행 중인 PC 요청 없음") +
+        " · 승인 대기 ${codex.requests.size}건. 원격 실행 효과는 별도 확인."
+
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
+        if (source == AnswerSource.MOBILE_AGENT && retainHistory && references == null && memoryAllowed == null &&
+            NativeStatusQuestion.parseExplicit(text) == NativeStatusQuestion.Kind.WORK) {
+            check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
+            // Local read only; no HUD reservation, tool call or memory attachment.
+            phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+            invalidateAnswer(source)
+            voiceReply = null
+            agent.completeLocal(text, sharedWorkStatus())
+            return
+        }
         // Tool-capable and PC commands retain the existing capture restrictions.
         // A question-only phone request needs neither the glasses microphone nor its page.
         val phoneQuestionOnly = source == AnswerSource.MOBILE_AGENT && !allowTools
