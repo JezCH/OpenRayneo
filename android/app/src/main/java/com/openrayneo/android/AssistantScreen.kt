@@ -607,7 +607,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                                     }
                                 }
                             }
-                            TextButton(onClick = { model.attempt { model.service().cancelKakaoChoice() } }) {
+                            TextButton(onClick = { model.attempt { model.service().cancelPhoneNavigationChoice(token) } }) {
                                 Text("목적지 선택 취소")
                             }
                         }

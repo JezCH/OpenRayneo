@@ -183,6 +183,7 @@ class NavigationIntentPolicyTest {
         assertTrue(parse("노브랜드버거 청라점으로 길안내해줘") is PhoneNavigationTurn.Command.Start)
         assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안되는거야"))
         assertEquals(PhoneNavigationTurn.Command.Confirm, parse("어 그래"))
+        assertNotEquals(PhoneNavigationTurn.Command.Confirm, parse("어 그래?"))
         assertEquals(PhoneNavigationTurn.Command.Followup, parse("다시 해줘"))
         assertNull(parse("왜 안되는거야", hasContext = false))
         assertNull(parse("어 그래", hasContext = false))

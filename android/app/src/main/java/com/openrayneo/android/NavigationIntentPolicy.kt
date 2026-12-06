@@ -341,7 +341,8 @@ internal object PhoneNavigationTurn {
         val compact = NavigationIntentPolicy.compact(NavigationIntentPolicy.normalize(question))
         // A confirmation is not itself authority: the service must still have a
         // displayed, matching, unexpired singleton candidate token.
-        if (hasNavigationContext && (NavigationIntentPolicy.isFollowup(question) ||
+        if (hasNavigationContext && question.none { it in "?？\"“”‘’" } &&
+            (NavigationIntentPolicy.isFollowup(question) ||
                 compact in setOf("어그래", "그래", "응", "네", "예", "좋아", "맞아")))
             return Command.Confirm
         if (NavigationIntentPolicy.isFollowup(question) ||

@@ -5233,9 +5233,11 @@ internal class BridgeService : Service() {
         if (token.isNotBlank() && token == phoneNavigationCandidateToken)
             phoneNavigationContext?.presentedCandidateToken = token
     }
+    fun cancelPhoneNavigationChoice(token: String) {
+        if (token.isNotBlank() && token == phoneNavigationCandidateToken) cancelKakaoChoice()
+    }
     private fun refreshPhoneNavigationContext() {
         val context = phoneNavigationContext ?: return
-        if (context.localQuestion == null) return
         if (context.epoch != nativePresetConsentEpoch || destroyed || state.disconnecting ||
             state.link.phase != LinkPhase.FULL) {
             context.presentedCandidateToken = null
@@ -5933,7 +5935,7 @@ internal class BridgeService : Service() {
                     (matchingPending || newChoice || matchingProbe != null || matchingHandoff != null)
                 if (phoneAnswer && request != null && (matchingPending || matchingProbe != null || currentChoice != null || matchingHandoff != null))
                     phoneNavigationContext = PhoneNavigationContext(request, nativePresetConsentEpoch,
-                        SystemClock.elapsedRealtime() + 120_000L)
+                        SystemClock.elapsedRealtime() + 120_000L, lastStatus = status)
                 completion(Result.success(JSONObject()
                     .put("acceptedNewRoute", acceptedNewRoute)
                     .put("started", matchingProbe?.readyObserved == true)
