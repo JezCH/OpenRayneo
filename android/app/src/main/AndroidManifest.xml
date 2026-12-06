@@ -50,6 +50,8 @@
             android:enabled="true" android:exported="true" android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
         <service android:name=".BridgeService" android:exported="false" android:foregroundServiceType="connectedDevice|location" />
+        <service android:name=".OfflineMapReaderService" android:exported="false"
+            android:isolatedProcess="true" android:process=":offline_map_reader" />
         <service android:name=".NavigationNotifications" android:exported="true"
             android:label="OpenRayneo 안경 알림 및 길 안내" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
