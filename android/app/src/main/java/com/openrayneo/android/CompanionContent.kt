@@ -178,7 +178,24 @@ internal class CompanionContent(private val context: Context, private val reques
         } else state = state.copy(schedules = rows)
         return rows
     }
-    fun todo(action: String, args: JSONObject, reviewed: TodoHudItem? = null): JSONObject {
+    /** Both voice entry points use the same device list and mutation ledger as the phone UI. */
+    fun localTodo(command: LocalTodoPolicy.Command, requestId: String): JSONObject {
+        if (command.kind == LocalTodoPolicy.Kind.READ) {
+            val items = TodoHudItem.snapshot(events(1))
+            val page = TodoHudPages.build(items).first()
+            return JSONObject().put("readBack", true).put("message", page.text)
+        }
+        val args = JSONObject().put("request_id", requestId)
+        val action = when (command.kind) {
+            LocalTodoPolicy.Kind.ADD -> { args.put("title", command.title); "add" }
+            LocalTodoPolicy.Kind.COMPLETE -> { args.put("completed", true); "update" }
+            LocalTodoPolicy.Kind.RESTORE -> { args.put("completed", false); "update" }
+            LocalTodoPolicy.Kind.READ -> error("unexpected read")
+        }
+        return todo(action, args, voice = command)
+    }
+    fun todo(action: String, args: JSONObject, reviewed: TodoHudItem? = null,
+             voice: LocalTodoPolicy.Command? = null): JSONObject {
         val key = "mutation:" + device() + ":" + args.optString("request_id").ifBlank { UUID.randomUUID().toString() }
         local.getString(key, null)?.let { saved ->
             val old = JSONObject(saved); return JSONObject().put("eventID", old.getLong("id")).put("duplicate", true)
@@ -191,7 +208,24 @@ internal class CompanionContent(private val context: Context, private val reques
                 "검토한 할 일이 변경되었습니다. 목록을 다시 읽으세요."
             }
         }
-        val old = cachedTodos().firstOrNull { it.getLong("eventID") == args.optLong("event_id", -1) }
+        val cached = cachedTodos()
+        if (voice != null) {
+            // Resolve only after the full device read, on the existing serialized queue.
+            // Completed items retained on the phone are usable only when not outcome_unknown.
+            val entries = cached.map { row -> LocalTodoPolicy.Entry(row.getLong("eventID"),
+                row.getString("title"), row.optInt("status", -1), row.optString("syncState") == "outcome_unknown") }
+            when (val selected = LocalTodoPolicy.select(voice, entries)) {
+                is LocalTodoPolicy.Selection.Refused -> return JSONObject().put("readBack", false).put("message", selected.message)
+                is LocalTodoPolicy.Selection.Found -> {
+                    if (voice.kind == LocalTodoPolicy.Kind.COMPLETE) check(before.any {
+                        it.getLong("eventID") == selected.id && it.optInt("status", -1) == 0
+                    }) { "기기 미완료 목록에서 해당 항목을 확인하지 못했습니다." }
+                    args.put("event_id", selected.id)
+                }
+                LocalTodoPolicy.Selection.Add -> check(action == "add")
+            }
+        }
+        val old = cached.firstOrNull { it.getLong("eventID") == args.optLong("event_id", -1) }
         val now = System.currentTimeMillis()
         val id = if (action == "add") {
             val reserved = cachedTodos().map { it.getLong("eventID") }.toSet()
