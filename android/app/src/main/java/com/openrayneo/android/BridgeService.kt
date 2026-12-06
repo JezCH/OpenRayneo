@@ -265,6 +265,7 @@ internal class BridgeService : Service() {
     private fun clearNativeRouteCorrection() {
         nativeRouteCorrection = null
         offlinePreparation?.correctionWake = null
+        kakaoChoice?.nativePromptWake = null
     }
     private fun takeNativeRouteCorrection(): NativeRouteCorrection? {
         val ticket = nativeRouteCorrection
@@ -310,7 +311,8 @@ internal class BridgeService : Service() {
     private class KakaoChoice(val token: String, val places: List<KakaoWalkingRoute.Candidate>,
                               val provider: String, val key: String, val epoch: String,
                               val deadline: Long, var announce: Boolean,
-                              val requestedDestination: String, val settingsCurrent: () -> Boolean)
+                              val requestedDestination: String, val settingsCurrent: () -> Boolean,
+                              var nativePromptWake: String? = null)
     private var kakaoChoice: KakaoChoice? = null
     val kakaoCandidateToken get() = kakaoChoice?.token.orEmpty()
     val kakaoCandidates get() = kakaoChoice?.places.orEmpty()
@@ -337,7 +339,8 @@ internal class BridgeService : Service() {
         val address = place.address.take(30)
         "${index+1}번 ${place.name.take(30)}" + (if (address.isNotBlank()) " · $address" else "") +
             (place.distanceMeters?.let { " · ${it}m" } ?: "")
-    }.joinToString("\n", postfix = "\n선택하려면 '2번 목적지 선택'처럼 말하세요.")
+    }.joinToString("\n", postfix = if (choice.nativePromptWake != null)
+        "\n번호나 정확한 장소명을 말씀하세요." else "\n선택하려면 '2번 목적지 선택'처럼 말하세요.")
     private fun pollKakaoChoice() {
         val choice = kakaoChoice ?: return
         if (!validKakaoChoice(choice)) {
@@ -642,7 +645,8 @@ internal class BridgeService : Service() {
                     if (it is KakaoWalkingRoute.ChoiceRequired && (kakao != null || tmap != null) && pending.peerSid == null && reroute == null) {
                         kakaoChoice = KakaoChoice(java.util.UUID.randomUUID().toString(), it.candidates, provider, (kakao?.key ?: checkNotNull(tmap).key), pending.epoch,
                             SystemClock.elapsedRealtime() + 120_000L, nativeRouteVoiceEpoch == pending.epoch,
-                            pending.destination, pending.settingsCurrent)
+                            pending.destination, pending.settingsCurrent,
+                            pending.correctionWake?.takeIf { it == nativeSubmittedWake && nativeRouteVoiceEpoch == pending.epoch })
                         nativeStartTestStatus = "실제 ${if (provider == "tmap") "TMAP" else "카카오"} 목적지 후보 ${it.candidates.size}개 · 장소 선택 대기"
                         diagnosticEvent("route-provider", "$provider candidate selection count=${it.candidates.size}")
                         notifyUI()
@@ -3524,6 +3528,7 @@ internal class BridgeService : Service() {
         // Backfill is retained by the record controller, not a new authorization to execute work.
         if (request.backfill) { request.retainInAgentContext = false; return true }
         var correction: NativeRouteCorrection? = null
+        var presentedChoice: KakaoChoice? = null
         if (request.source == ConversationSource.NATIVE) {
             val wake = request.wakeId
             val active = conversations.state
@@ -3540,6 +3545,11 @@ internal class BridgeService : Service() {
             }
             // One final question/tool dispatch per native wake. A new genuine wake
             // has a new ID and can supersede the old request; late ASR segments cannot.
+            // Short selection is a reply to one actually queued candidate list, not
+            // an independent navigation command or a reusable permission.
+            presentedChoice = kakaoChoice?.takeIf { !it.announce && it.nativePromptWake != null &&
+                it.nativePromptWake == nativeSubmittedWake && validKakaoChoice(it) &&
+                state.ownership == DisplayOwnership.APP }
             correction = takeNativeRouteCorrection()
             nativeSubmittedWake = wake
             voiceTransport.asr(request.text, checkNotNull(wake))
@@ -3566,7 +3576,11 @@ internal class BridgeService : Service() {
             correction?.let { NavigationIntentPolicy.correctedWalkingRequest(request.text, it.preparation.destination) } else null
         val navCommand = directNavCommand ?: correctedNavCommand
         val navControl = if (request.source == ConversationSource.NATIVE) NaverVoiceCommand.control(request.text) else null
-        val choiceCommand = if (request.source == ConversationSource.NATIVE) KakaoCandidateVoicePolicy.parse(request.text) else null
+        val explicitChoice = if (request.source == ConversationSource.NATIVE) KakaoCandidateVoicePolicy.parse(request.text) else null
+        val contextualChoice = if (explicitChoice == null) presentedChoice?.let {
+            KakaoCandidateVoicePolicy.parsePresented(request.text, it.places)
+        } else null
+        val choiceCommand = explicitChoice ?: contextualChoice
         if (navCommand != null || navControl != null || choiceCommand != null) {
             val active = conversations.state
             val wake = request.wakeId
@@ -3581,13 +3595,21 @@ internal class BridgeService : Service() {
                 state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                 if (unmixed && choiceCommand == 0) {
                     // Provider search data lives only in the current selection session.
-                    val answer = kakaoChoice?.takeIf(::validKakaoChoice)?.let(::kakaoChoiceText) ?: "선택할 최신 목적지 후보가 없습니다."
-                    voiceTransport.reply(answer, request.text, wake)
+                    val choice = kakaoChoice?.takeIf(::validKakaoChoice)
+                    choice?.nativePromptWake = wake
+                    val answer = choice?.let(::kakaoChoiceText) ?: "선택할 최신 목적지 후보가 없습니다."
+                    if (voiceTransport.reply(answer, request.text, wake)) choice?.announce = false
+                    else choice?.nativePromptWake = null
                     return true
                 }
                 val wasWaiting = nativeRouteWaiting
                 diagnosticEvent("ai-navigation", "local command=" + (if (navCommand != null) "start" else if (navControl != null) "control" else "candidate") + " unmixed=$unmixed")
                 val answer = if (!unmixed) "겹친 발화입니다. 다시 요청하세요."
+                    else if (contextualChoice != null) {
+                        val choice = checkNotNull(presentedChoice)
+                        choice.places.getOrNull(contextualChoice - 1)?.let { chooseKakaoCandidate(choice.token, it.id) }
+                            ?: "목적지 후보 번호를 확인하세요."
+                    }
                     else if (choiceCommand != null) chooseKakaoCandidateNumber(choiceCommand)
                     else if (navControl != null) executeNavigationControl(navControl)
                     else if (correctedNavCommand != null) requestNativeNavigation(correctedNavCommand, requireCorrectedChoice = true)
