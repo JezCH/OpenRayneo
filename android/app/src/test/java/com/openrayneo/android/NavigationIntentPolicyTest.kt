@@ -177,6 +177,16 @@ class NavigationIntentPolicyTest {
         assertFalse(NavigationIntentPolicy.isVaguePlace("강남역"))
     }
 
+    @Test fun retryAuthorityIsBoundToRecentExplicitScopeAndNeverReplaysReadyOrBusyRoute() {
+        val scope = PhoneNavigationTurn.RetryScope("epoch", 300_000L)
+        assertTrue(scope.permits(299_999L, "epoch", true, false, false))
+        assertFalse(scope.permits(300_000L, "epoch", true, false, false))
+        assertFalse(scope.permits(1L, "new-link", true, false, false))
+        assertFalse(scope.permits(1L, "epoch", false, false, false))
+        assertFalse(scope.permits(1L, "epoch", true, true, false))
+        assertFalse(scope.permits(1L, "epoch", true, false, true))
+    }
+
     @Test fun phoneNavigationFollowupsAreContextBoundAndDoNotCreateAStart() {
         fun parse(text: String, hasContext: Boolean = true, tools: Boolean = true) =
             PhoneNavigationTurn.parse(text, tools, true, false, true, hasContext)
@@ -184,7 +194,12 @@ class NavigationIntentPolicyTest {
         assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안되는거야"))
         assertEquals(PhoneNavigationTurn.Command.Confirm, parse("어 그래"))
         assertNotEquals(PhoneNavigationTurn.Command.Confirm, parse("어 그래?"))
-        assertEquals(PhoneNavigationTurn.Command.Followup, parse("다시 해줘"))
+        assertEquals(PhoneNavigationTurn.Command.Retry, parse("다시 해줘"))
+        assertEquals(PhoneNavigationTurn.Command.Retry, parse("다시 시도해줘"))
+        assertNull(parse("다시 해줘", hasContext = false))
+        assertNull(parse("다시 해줘", tools = false))
+        assertNotEquals(PhoneNavigationTurn.Command.Retry, parse("다시 해줘?"))
+        assertNotEquals(PhoneNavigationTurn.Command.Retry, parse("다시 하지 마"))
         assertNull(parse("왜 안되는거야", hasContext = false))
         assertNull(parse("어 그래", hasContext = false))
         assertNull(parse("어 그래", tools = false))
