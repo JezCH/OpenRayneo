@@ -586,7 +586,11 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         Text("휴대폰 세션 전체 기록")
                     }
                 }
-                if (sharedView) UiDetails("공유 대화 범위", "동의된 일반 대화만 표시합니다. 전체 길이 답변과 업무 결과는 휴대폰 세션에서 확인할 수 있습니다.")
+                if (sharedView) {
+                    UiDetails("공유 대화 범위", "동의된 일반 대화만 표시합니다. 전체 길이 답변과 업무 결과는 휴대폰 세션에서 확인할 수 있습니다.")
+                    if (s.speechPlaying) TextButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 중지") }
+                    Note(s.speechStatus + " · 기본은 이어폰 경로 확인 후 재생합니다.")
+                }
             }
             sharedTurns.forEach { turn ->
                 item {
@@ -594,6 +598,29 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         Text(if (turn.source == "glasses") "안경" else "휴대폰",
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         ConversationTurn(turn.question, turn.answer)
+                        // The current phone turn already has full-length response actions below.
+                        // Other retained turns use their exact object, not agent.answer.
+                        if (turn !== s.phoneSharedTurn) {
+                            val context = LocalContext.current
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    model.attempt { model.service().revealSharedAnswer(turn) }
+                                }, enabled = s.glasses.link.phase == LinkPhase.FULL &&
+                                    s.glasses.intent != DisplayIntent.NativeNavigation) { Text("안경에 표시") }
+                                TextButton(onClick = {
+                                    model.attempt { model.service().speakSharedAnswer(turn) }
+                                }, enabled = !s.speechPlaying && !s.conversation.running &&
+                                    !s.translationActive && !s.nativeWakeAvailable && !s.teleprompter.smartFollow) { Text("한국어로 듣기") }
+                                TextButton(onClick = {
+                                    model.attempt {
+                                        val selected = model.service().sharedAnswer(turn)
+                                        context.getSystemService(ClipboardManager::class.java)
+                                            .setPrimaryClip(ClipData.newPlainText("답변", selected.answer))
+                                        model.notice = "답변이 복사됨"
+                                    }
+                                }) { Text("복사") }
+                            }
+                        }
                     }
                 }
             }
