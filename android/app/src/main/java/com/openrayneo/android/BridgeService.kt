@@ -3076,17 +3076,15 @@ internal class BridgeService : Service() {
         // A native-only model can be configured before its files are downloaded.
         // Refuse a new capture before closing another page or suspending its recording.
         // An already-running native session continues with its own captured config.
-        if (!conversations.state.running || conversations.state.source != ConversationSource.NATIVE) {
-            val cfg = settings.read()
-            if (SpeechEnginePolicy.nativeOverride(cfg.optString(SpeechEnginePolicy.NATIVE_ENGINE_KEY)) != null) {
-                val native = SpeechEnginePolicy.nativeConfig(cfg)
-                if (!SpeechRounds.ready(this, native)) {
-                    refuseWake(wake, "native-model-missing")
-                    nativeWakeStatus += " · " + SpeechRounds.missing(native)
-                    notifyUI()
-                    return
-                }
-            }
+        val speechCfg = settings.read()
+        val existingNative = conversations.state.running && !conversations.state.stopping &&
+            conversations.state.source == ConversationSource.NATIVE
+        if (SpeechEnginePolicy.blocksNativeStart(speechCfg.optString(SpeechEnginePolicy.NATIVE_ENGINE_KEY),
+                existingNative) { SpeechRounds.ready(this, SpeechEnginePolicy.nativeConfig(speechCfg)) }) {
+            refuseWake(wake, "native-model-missing")
+            nativeWakeStatus += " · " + SpeechRounds.missing(SpeechEnginePolicy.nativeConfig(speechCfg))
+            notifyUI()
+            return
         }
         if (deviceSettings.state.initialization.recorder.occupied) {
             refuseWake(wake, "recorder-busy")
