@@ -3339,7 +3339,7 @@ internal class BridgeService : Service() {
             it.phoneRetrySuspended = true
             it.presentedCandidateToken = null
         }
-        nativeRetryTaskAtWake = phoneNavigationContext
+        nativeRetryTaskIdAtWake = phoneNavigationContext?.taskId
         nativeRetryWakeId = voiceTransport.wakeId
         nativeRouteRecordDrain = null
         if (nativeChatDetached) cancelNativeChat()
@@ -5340,9 +5340,11 @@ internal class BridgeService : Service() {
         var retryScope: PhoneNavigationTurn.RetryScope? = null,
         val retrySettings: List<Any?>? = null, var alreadyReady: Boolean = false,
         var followupDeadline: Long = deadline, var nativeFollowupAllowed: Boolean = true,
-        var phoneRetrySuspended: Boolean = false)
+        var phoneRetrySuspended: Boolean = false) {
+        val taskId: String = java.util.UUID.randomUUID().toString()
+    }
     private var phoneNavigationContext: PhoneNavigationContext? = null
-    private var nativeRetryTaskAtWake: PhoneNavigationContext? = null
+    private var nativeRetryTaskIdAtWake: String? = null
     private var nativeRetryWakeId: String? = null
 
     // Only in-memory equality checks, never export provider credentials or preset values.
@@ -5361,7 +5363,7 @@ internal class BridgeService : Service() {
 
     private fun revokePhoneNavigationRetry() {
         phoneNavigationContext?.retryScope = null
-        nativeRetryTaskAtWake = null
+        nativeRetryTaskIdAtWake = null
         nativeRetryWakeId = null
     }
 
@@ -5620,7 +5622,7 @@ internal class BridgeService : Service() {
     }
 
     private fun nativeRetryOwnsWake(wake: String, context: PhoneNavigationContext): Boolean =
-        nativeRetryWakeId == wake && nativeRetryTaskAtWake === context &&
+        nativeRetryWakeId == wake && nativeRetryTaskIdAtWake == context.taskId &&
             phoneNavigationContext === context && !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
             state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Idle &&
             state.session == null && !state.nativeNavigationClosePending &&
