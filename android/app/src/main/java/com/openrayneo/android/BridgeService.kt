@@ -4302,21 +4302,18 @@ internal class BridgeService : Service() {
             val payload = request.hintContext
             val lifetime = ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt)
             if (payload == null || lifetime == 0L || request.recordId.isNullOrBlank()) return true
-            if (coach) {
-                val rows = payload.optJSONArray("segments")
-                val latest = rows?.optJSONObject(rows.length() - 1)
-                val eligible = coachLimit >= 16 && rows != null && rows.length() > 0 && latest != null &&
-                    !latest.optBoolean("is_self") && latest.optString("speaker") != "본인(채널1 기본값)" &&
-                    (0 until rows.length()).all { rows.optJSONObject(it)?.optBoolean("mixed") == false }
-                if (!eligible) {
-                    request.retainInAgentContext = false
-                    cancelRealtimeStream()
-                    return true
-                }
-            }
             input.put("realtimeHint", true).put("streamHint", stream).put("voiceContext", payload)
                 .put("replyCoach", coach).put("replyCoachLimit", coachLimit)
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
+            if (coach && (coachLimit < 16 || !request.replyCoachEligible)) {
+                // An actual wearer reply invalidates previous advice but does
+                // not launch a model turn. Mono, mixed, overlapping or backfill
+                // input cannot become new advice.
+                val current = isRealtimeStreamCurrent(input, requireCurrentRequest = false)
+                if (current) cancelRealtimeStream()
+                request.retainInAgentContext = current && request.replyCoachContextEligible
+                return true
+            }
             if (!isRealtimeStreamCurrent(input, requireCurrentRequest = false) ||
                 !passiveInputGate.accept("REALTIME", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime())) {
                 request.retainInAgentContext = false; return true
@@ -4619,7 +4616,8 @@ internal class BridgeService : Service() {
             dispatch(GlassesEvent.StandbyText(TranslationView(if (coach) "EDITH · 응답 제안" else "AI 힌트", displayText)))
             if (coach) {
                 realtimeCoachRevision = state.revision
-                val expiry = ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline"))
+                val expiry = minOf(ReplyCoachPolicy.CARD_MAX_AGE_MS,
+                    ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline")))
                 main.postDelayed({
                     if (sequence == latestRealtimeRequest && realtimeCoachRevision >= 0L) cancelRealtimeStream()
                 }, expiry)
