@@ -29,6 +29,8 @@ internal data class MediaCaptionState(
     val rms: Double = 0.0,
     val firstPcmMs: Long? = null,
     val heardNonzero: Boolean = false,
+    // A matching subtitle peer ended this attempt; backend failures still win.
+    val peerCloseRequested: Boolean = false,
 ) {
     val busy get() = phase in setOf(MediaCapturePhase.STARTING, MediaCapturePhase.CAPTURING, MediaCapturePhase.STOPPING)
 }
