@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -307,16 +308,27 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     }
     val composerInteraction = remember { MutableInteractionSource() }
     val composerFocused by composerInteraction.collectIsFocusedAsState()
+    val commandFieldShape = CutCornerShape(topStart = 8.dp, topEnd = 4.dp, bottomEnd = 8.dp, bottomStart = 4.dp)
+    val commandActionShape = CutCornerShape(8.dp)
     val assistantComposer: @Composable () -> Unit = {
         // A fixed composer is a single dock, not a floating card nested above
         // navigation. The input itself keeps its explicit focus/control edge.
         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = if (scrollWorkspace) MaterialTheme.shapes.medium else androidx.compose.ui.graphics.RectangleShape) {
+            shape = if (scrollWorkspace) OpticalFrameShape else androidx.compose.ui.graphics.RectangleShape) {
             Column(
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-            if (!scrollWorkspace) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (!scrollWorkspace) {
+                // Real text focus, not AI progress. The rail occupies the existing
+                // divider height so opening the keyboard never shifts the dock.
+                Box(Modifier.fillMaxWidth().height(1.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant)) {
+                    if (composerFocused) Box(Modifier.align(Alignment.CenterStart)
+                        .padding(start = 16.dp).width(36.dp).fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.primary))
+                }
+            }
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -378,12 +390,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         Modifier.weight(1f).border(
                             width = if (composerFocused) 2.dp else 1.dp,
                             color = if (composerFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                            shape = OpticalControlShape,
+                            shape = commandFieldShape,
                         ),
                         interactionSource = composerInteraction,
                         placeholder = { Text(if (mobile) (if (executeTask) "실행할 업무를 입력하세요…" else "AI에게 질문하세요…") else "컴퓨터에 맡길 작업…") },
                         maxLines = if (constrained && keyboardVisible) 2 else if (keyboardVisible) 3 else 5,
-                        shape = OpticalControlShape,
+                        shape = commandFieldShape,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -395,7 +407,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         FilledIconButton(
                             onClick = stopCurrent,
                             Modifier.size(48.dp),
-                            shape = OpticalControlShape,
+                            shape = commandActionShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.errorContainer,
                                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -413,7 +425,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             },
                             enabled = inputReady && draft.isNotBlank(),
                             modifier = Modifier.size(48.dp),
-                            shape = OpticalControlShape,
+                            shape = commandActionShape,
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.Send,
