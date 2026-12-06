@@ -291,6 +291,7 @@ internal class BridgeService : Service() {
             notice.epoch == nativePresetConsentEpoch && SystemClock.elapsedRealtime() < notice.deadline
 
     private fun pollNativeRouteFailureNotice() {
+        nativeRouteCorrection?.let { if (SystemClock.elapsedRealtime() >= it.deadline) nativeRouteCorrection = null }
         val notice = nativeRouteFailureNotice ?: return
         if (!validNativeRouteFailureNotice(notice)) {
             nativeRouteFailureNotice = null
@@ -516,7 +517,8 @@ internal class BridgeService : Service() {
     private fun requestOfflineNativeRoute(destination: String, mode: NaverVoiceCommand.Mode, peerSid: String? = null,
                                           reroute: OfflineReroute? = null,
                                           selectedKakao: KakaoWalkingRoute.Candidate? = null,
-                                          choiceSettingsCurrent: (() -> Boolean)? = null): String? {
+                                          choiceSettingsCurrent: (() -> Boolean)? = null,
+                                          requireCorrectedChoice: Boolean = false): String? {
         val selection = nativeProviderSelection()
         val provider = selection.provider ?: return selection.problem
         if (selectedKakao != null && (provider !in setOf("kakao", "tmap") || reroute != null ||
@@ -608,7 +610,7 @@ internal class BridgeService : Service() {
                 } else if (provider == "kakao") {
                     val key = checkNotNull(kakao).key
                     if (selectedKakao != null) KakaoWalkingRoute.calculateTo(key, fix.point, selectedKakao.point)
-                    else KakaoWalkingRoute.calculate(key, fix.point, target)
+                    else KakaoWalkingRoute.calculate(key, fix.point, target, requireChoice = requireCorrectedChoice)
                 } else OfflineWalkingRoute.calculate(this, fix.point, checkNotNull(point))
             }
             main.post {
@@ -666,7 +668,7 @@ internal class BridgeService : Service() {
                         "정확한 현재 위치 미확인 · 위치 서비스와 수신 환경 확인 후 다시 요청하세요"
                     else if (provider == "tmap") "TMAP 도보 경로 실패 · " +
                         ((it as? TmapWalkingRoute.Failure)?.message ?: "명확한 좌표 또는 앱에서 목적지 선택 필요")
-                    else if (canCorrect) "목적지를 찾지 못했습니다. 어느 곳으로 갈까요? 새 장소 이름을 말씀해 주세요."
+                    else if (canCorrect) "목적지를 찾지 못했습니다. 어느 곳으로 갈까요? 새 장소로 다시 말씀해 주세요."
                     else if (provider == "kakao") "카카오 도보 경로 실패 · " +
                         ((it as? KakaoWalkingRoute.Failure)?.message ?: "GPS 또는 연결 상태 확인")
                         else "오프라인 경로 계산 실패 · BRouter 설치·데이터·GPS 확인"
@@ -2688,7 +2690,7 @@ internal class BridgeService : Service() {
     private fun matchingNativeChoice(request: NaverVoiceCommand.Request?): KakaoChoice? =
         kakaoChoice?.takeIf { nativeChoiceMatchesRequest(it, request) }
 
-    private fun requestNativeNavigation(request: NaverVoiceCommand.Request?): String {
+    private fun requestNativeNavigation(request: NaverVoiceCommand.Request?, requireCorrectedChoice: Boolean = false): String {
         if (phoneNavigationHandoff != null) return "기존 길 안내 화면 전환 중 · 완료 또는 취소 후 다시 요청하세요."
         realtimeNavigationHandoff = null
         diagnosticEvent("navigation-action", "explicit start; destinationSpecified=${request != null}")
@@ -2728,9 +2730,9 @@ internal class BridgeService : Service() {
                 ?: "순정 내비 목적지와 실제 경로가 필요합니다. 휴대폰 지도 앱은 열지 않았습니다."
             else -> {
                 val prepared = preparedNativeRoute?.takeIf { nativeRouteMatchesRequest(it, request) }
-                if (prepared != null) startPreparedNativeRoute(prepared.parameters.destination)
+                if (prepared != null && !requireCorrectedChoice) startPreparedNativeRoute(prepared.parameters.destination)
                 else if (request.naverRequested) "네이버 실시간 순정 경로 공급 미연동 · 다른 공급자로 자동 전환하지 않음"
-                else requestOfflineNativeRoute(request.destination, request.mode)
+                else requestOfflineNativeRoute(request.destination, request.mode, requireCorrectedChoice = requireCorrectedChoice)
                     ?: nativeNavigationVoiceStatus()
             }
         }
@@ -3554,9 +3556,11 @@ internal class BridgeService : Service() {
         if (request.source == ConversationSource.NATIVE && !request.backfill) {
             input.put("phoneId", identity.getString("phoneId")).put("conversationKey", identity.getString("conversationKey"))
         }
-        val navCommand = if (request.source == ConversationSource.NATIVE)
-            NativeDirectNavigationPolicy.explicitRequest(request.text) ?: NaverVoiceCommand.parse(request.text)
-                ?: correction?.let { NavigationIntentPolicy.correctedWalkingRequest(request.text, it.preparation.destination) } else null
+        val directNavCommand = if (request.source == ConversationSource.NATIVE)
+            NativeDirectNavigationPolicy.explicitRequest(request.text) ?: NaverVoiceCommand.parse(request.text) else null
+        val correctedNavCommand = if (directNavCommand == null)
+            correction?.let { NavigationIntentPolicy.correctedWalkingRequest(request.text, it.preparation.destination) } else null
+        val navCommand = directNavCommand ?: correctedNavCommand
         val navControl = if (request.source == ConversationSource.NATIVE) NaverVoiceCommand.control(request.text) else null
         val choiceCommand = if (request.source == ConversationSource.NATIVE) KakaoCandidateVoicePolicy.parse(request.text) else null
         if (navCommand != null || navControl != null || choiceCommand != null) {
@@ -3582,6 +3586,7 @@ internal class BridgeService : Service() {
                 val answer = if (!unmixed) "겹친 발화입니다. 다시 요청하세요."
                     else if (choiceCommand != null) chooseKakaoCandidateNumber(choiceCommand)
                     else if (navControl != null) executeNavigationControl(navControl)
+                    else if (correctedNavCommand != null) requestNativeNavigation(correctedNavCommand, requireCorrectedChoice = true)
                     else requestVoiceNavigation(checkNotNull(navCommand))
                 input.put("derivedId", java.util.UUID.randomUUID().toString())
                 // A fresh explicit request for the same pending route may own the new wake exit.
