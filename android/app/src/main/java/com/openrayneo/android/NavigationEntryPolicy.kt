@@ -32,6 +32,13 @@ internal object NavigationEntryPolicy {
         }
     }
 
+    fun canReleaseNativeReply(state: GlassesState, ownsCompletedReply: Boolean,
+                              ownedNativeCapture: Boolean): Boolean =
+        ownsCompletedReply && ownedNativeCapture && state.link.phase == LinkPhase.FULL &&
+            !state.disconnecting && state.ownership == DisplayOwnership.APP && state.error == null &&
+            state.intent == DisplayIntent.Idle && state.session == null &&
+            !state.nativeNavigationClosePending && !state.navigation.enabled
+
     fun matches(consent: Consent, current: Snapshot): Boolean {
         val previous = consent.snapshot
         return previous.needsConsent && current.needsConsent &&
