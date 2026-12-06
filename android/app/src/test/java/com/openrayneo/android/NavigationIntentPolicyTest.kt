@@ -196,6 +196,8 @@ class NavigationIntentPolicyTest {
         assertFalse(scope.permits(1L, "epoch", false, false, false))
         assertFalse(scope.permits(1L, "epoch", true, true, false))
         assertFalse(scope.permits(1L, "epoch", true, false, true))
+        assertFalse(scope.permits(1L, "epoch", true, false, false, channelAdmitted = false))
+        assertTrue(scope.permits(1L, "epoch", true, false, false, channelAdmitted = true))
     }
 
     @Test fun phoneNavigationFollowupsAreContextBoundAndDoNotCreateAStart() {

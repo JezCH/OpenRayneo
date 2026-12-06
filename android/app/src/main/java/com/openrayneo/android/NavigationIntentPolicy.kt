@@ -336,12 +336,12 @@ internal object PhoneNavigationTurn {
         data object Retry : Command
     }
 
-    // Retry authority comes only from a recent explicit phone start, not a model
+    // Retry authority comes only from a recent explicit user start, not a model
     // answer, a stale candidate token or an old completed trip.
     data class RetryScope(val epoch: String, val deadline: Long) {
         fun permits(now: Long, currentEpoch: String, settingsMatch: Boolean,
-                    alreadyReady: Boolean, competing: Boolean): Boolean =
-            now < deadline && epoch == currentEpoch && settingsMatch && !alreadyReady && !competing
+                    alreadyReady: Boolean, competing: Boolean, channelAdmitted: Boolean = true): Boolean =
+            now < deadline && epoch == currentEpoch && settingsMatch && !alreadyReady && !competing && channelAdmitted
     }
 
     // Shared status is not shared consent. A spoken yes may select only the
