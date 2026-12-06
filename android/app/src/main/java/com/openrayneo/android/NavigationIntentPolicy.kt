@@ -333,6 +333,15 @@ internal object PhoneNavigationTurn {
         data object Status : Command
         data object Followup : Command
         data object Confirm : Command
+        data object Retry : Command
+    }
+
+    // Retry authority comes only from a recent explicit phone start, not a model
+    // answer, a stale candidate token or an old completed trip.
+    data class RetryScope(val epoch: String, val deadline: Long) {
+        fun permits(now: Long, currentEpoch: String, settingsMatch: Boolean,
+                    alreadyReady: Boolean, competing: Boolean): Boolean =
+            now < deadline && epoch == currentEpoch && settingsMatch && !alreadyReady && !competing
     }
 
     fun parse(question: String, allowTools: Boolean, retainHistory: Boolean,
@@ -345,9 +354,11 @@ internal object PhoneNavigationTurn {
             (NavigationIntentPolicy.isFollowup(question) ||
                 compact in setOf("어그래", "그래", "응", "네", "예", "좋아", "맞아")))
             return Command.Confirm
-        if (NavigationIntentPolicy.isFollowup(question) ||
-            (hasNavigationContext && compact in setOf("다시길안내해줘", "다시해", "다시해줘")))
-            return Command.Followup
+        if (hasNavigationContext && question.none { it in "?？\"“”‘’" } &&
+            compact in setOf("다시길안내해줘", "다시길안내해", "다시해", "다시해줘",
+                "다시시도해", "다시시도해줘", "재시도해", "재시도해줘", "다시실행해", "다시실행해줘"))
+            return Command.Retry
+        if (NavigationIntentPolicy.isFollowup(question)) return Command.Followup
         if (hasNavigationContext && compact in setOf("요청처리중인현황을설명해줘", "어디부분에서중단된건지확인해봐",
                 "지금어디까지진행됐어", "처리현황알려줘", "왜안되는거야", "왜안돼", "왜안되는거지",
                 "왜안되냐", "왜안되는데", "왜안되는지알려줘", "어떻게된거야")) return Command.Status

@@ -400,6 +400,7 @@ internal class BridgeService : Service() {
             else -> false
         }
     fun cancelKakaoChoice() {
+        revokePhoneNavigationRetry()
         nativeRouteRecordDrain = null
         clearNativeRouteCorrection()
         if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
@@ -601,6 +602,8 @@ internal class BridgeService : Service() {
                                           selectedKakao: KakaoWalkingRoute.Candidate? = null,
                                           choiceSettingsCurrent: (() -> Boolean)? = null,
                                           requireCorrectedChoice: Boolean = false): String? {
+        if (peerSid != null || phoneNavigationContext?.request?.destination != destination)
+            revokePhoneNavigationRetry()
         val selection = nativeProviderSelection()
         val provider = selection.provider ?: return selection.problem
         if (selectedKakao != null && (provider !in setOf("kakao", "tmap") || reroute != null ||
@@ -1160,6 +1163,7 @@ internal class BridgeService : Service() {
         main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.WRITE_MS)
     }
     fun cancelNativeStartTest() {
+        revokePhoneNavigationRetry()
         nativeRouteRecordDrain = null
         clearNativeRouteCorrection()
         if (::voiceTransport.isInitialized) voiceTransport.cancelNavigationExit()
@@ -2883,6 +2887,7 @@ internal class BridgeService : Service() {
         kakaoChoice?.takeIf { nativeChoiceMatchesRequest(it, request) }
 
     private fun requestNativeNavigation(request: NaverVoiceCommand.Request?, requireCorrectedChoice: Boolean = false): String {
+        if (phoneNavigationContext?.request != request) revokePhoneNavigationRetry()
         if (phoneNavigationHandoff != null) return "기존 길 안내 화면 전환 중 · 완료 또는 취소 후 다시 요청하세요."
         realtimeNavigationHandoff = null
         diagnosticEvent("navigation-action", "explicit start; destinationSpecified=${request != null}")
@@ -3325,6 +3330,7 @@ internal class BridgeService : Service() {
     }
 
     private fun nativeWake() {
+        revokePhoneNavigationRetry()
         nativeRouteRecordDrain = null
         if (nativeChatDetached) cancelNativeChat()
         // A new voice turn revokes the old write-only retry permission, not
@@ -5240,8 +5246,28 @@ internal class BridgeService : Service() {
     private data class PhoneNavigationContext(val request: NaverVoiceCommand.Request,
         val epoch: String, var deadline: Long, var localQuestion: String? = null,
         var lastStatus: String? = null, var tracking: Boolean = false,
-        var presentedCandidateToken: String? = null)
+        var presentedCandidateToken: String? = null,
+        var retryScope: PhoneNavigationTurn.RetryScope? = null,
+        val retrySettings: List<Any?>? = null, var alreadyReady: Boolean = false)
     private var phoneNavigationContext: PhoneNavigationContext? = null
+
+    // Only in-memory equality checks, never export provider credentials or preset values.
+    private fun phoneRetrySettings(request: NaverVoiceCommand.Request): List<Any?>? = runCatching {
+        val provider = selectedNativeProvider() ?: return null
+        val config: Any = when (provider) {
+            "kakao" -> KakaoNativeRouteSettings.read(this)
+            "tmap" -> TmapNativeRouteSettings.read(this)
+            "brouter" -> OfflineNativeRouteSettings.read(this)
+            else -> return null
+        }
+        val preset = if (request.destination in setOf("집", "회사"))
+            NativeNavigationPresets.read(this).resolve(request.destination) else null
+        listOf(provider, config, preset)
+    }.getOrNull()
+
+    private fun revokePhoneNavigationRetry() {
+        phoneNavigationContext?.retryScope = null
+    }
 
     private fun currentPhoneNavigationChoice(): KakaoChoice? {
         val context = phoneNavigationContext ?: return null
@@ -5273,6 +5299,9 @@ internal class BridgeService : Service() {
             return
         }
         val choice = matchingNativeChoice(context.request)
+        if (nativeStartProbe?.let { probe -> probe.readyObserved &&
+                probe.live?.route?.let { nativeRouteMatchesRequest(it, context.request) } == true } == true)
+            context.alreadyReady = true
         val active = phoneNavigationHandoff?.let { it.epoch == context.epoch && it.request == context.request } == true ||
             nativePendingMatchesRequest(context.request) ||
             nativeStartProbe?.live?.route?.let { nativeRouteMatchesRequest(it, context.request) } == true
@@ -5492,6 +5521,35 @@ internal class BridgeService : Service() {
         return context.lastStatus ?: "이전 목적지의 활성 길 안내 요청이 없습니다."
     }
 
+    private fun retryPhoneNavigation(context: PhoneNavigationContext): String {
+        refreshPhoneNavigationContext()
+        matchingNativeChoice(context.request)?.let { return phoneKakaoChoiceText(it) }
+        val matchingActive = phoneNavigationHandoff?.let { it.request == context.request &&
+            it.epoch == context.epoch } == true || nativePendingMatchesRequest(context.request) ||
+            nativeStartProbe?.let { !it.closing &&
+                it.live?.route?.let { route -> nativeRouteMatchesRequest(route, context.request) } == true } == true
+        if (matchingActive) return context.lastStatus ?: nativeStartTestStatus
+        val competing = phoneNavigationHandoff != null || realtimeNavigationHandoff != null ||
+            nativeRouteWaiting || nativeStartProbe != null || kakaoChoice != null ||
+            preparedNativeRoute != null || pendingPresetHandoff != null || navigation.enabled ||
+            navigation.activeNavigationCount != 0
+        if (competing) return "다른 길 안내 또는 이전 종료 처리 중 · 중복 실행하지 않았습니다."
+        val scope = context.retryScope
+        if (scope == null || !scope.permits(SystemClock.elapsedRealtime(), nativePresetConsentEpoch,
+                context.retrySettings != null && context.retrySettings == phoneRetrySettings(context.request),
+                context.alreadyReady, competing) || destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL)
+            return "이전 길 안내의 재시도 범위가 만료되었거나 변경되었습니다. 새 목적지 요청이 필요합니다."
+        // Retry executes the original request through the same admission path. A
+        // fresh provider lookup never reuses the previous candidate confirmation.
+        context.presentedCandidateToken = null
+        context.deadline = SystemClock.elapsedRealtime() + 120_000L
+        context.tracking = false
+        val result = startPhoneNativeNavigation(context.request)
+        context.lastStatus = result
+        diagnosticEvent("ai-navigation", "explicit scoped phone retry")
+        return result
+    }
+
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         // Tool-capable and PC commands retain the existing capture restrictions.
@@ -5513,9 +5571,10 @@ internal class BridgeService : Service() {
                 !AiModelSelection.legacy(settings.read()), hasNavigationContext = previous != null)
             // Status/confirmation reads must not destroy the accepted navigation context.
             phoneNavigationContext = if (local == PhoneNavigationTurn.Command.Status ||
-                local == PhoneNavigationTurn.Command.Followup || local == PhoneNavigationTurn.Command.Confirm) previous else null
+                local == PhoneNavigationTurn.Command.Followup || local == PhoneNavigationTurn.Command.Confirm ||
+                local == PhoneNavigationTurn.Command.Retry) previous else null
             if (local != null && ((local != PhoneNavigationTurn.Command.Followup &&
-                    local != PhoneNavigationTurn.Command.Confirm) || previous != null)) {
+                    local != PhoneNavigationTurn.Command.Confirm && local != PhoneNavigationTurn.Command.Retry) || previous != null)) {
                 // The explicit phone turn must not reserve an answer display,
                 // which would itself prevent the real native START admission.
                 invalidateAnswer(source)
@@ -5526,17 +5585,23 @@ internal class BridgeService : Service() {
                     PhoneNavigationTurn.Command.Status -> "status"
                     PhoneNavigationTurn.Command.Followup -> "followup"
                     PhoneNavigationTurn.Command.Confirm -> "confirm"
+                    PhoneNavigationTurn.Command.Retry -> "retry"
                 })
                 val result = when (local) {
                     is PhoneNavigationTurn.Command.Start -> {
                         val result = startPhoneNativeNavigation(local.request)
-                        phoneNavigationContext = PhoneNavigationContext(local.request, nativePresetConsentEpoch,
-                            SystemClock.elapsedRealtime() + 120_000L, localQuestion = text, lastStatus = result)
+                        val now = SystemClock.elapsedRealtime()
+                        val epoch = nativePresetConsentEpoch
+                        phoneNavigationContext = PhoneNavigationContext(local.request, epoch,
+                            now + 120_000L, localQuestion = text, lastStatus = result,
+                            retryScope = PhoneNavigationTurn.RetryScope(epoch, now + 300_000L),
+                            retrySettings = phoneRetrySettings(local.request))
                         result
                     }
                     PhoneNavigationTurn.Command.Status -> previous?.let { phoneNavigationFollowup(it) } ?: navigationExecutionStatus()
                     PhoneNavigationTurn.Command.Followup -> phoneNavigationFollowup(checkNotNull(previous))
                     PhoneNavigationTurn.Command.Confirm -> phoneNavigationFollowup(checkNotNull(previous), confirm = true)
+                    PhoneNavigationTurn.Command.Retry -> retryPhoneNavigation(checkNotNull(previous))
                 }
                 phoneNavigationContext?.let { it.localQuestion = text; it.lastStatus = result }
                 agent.completeLocal(text, result)
