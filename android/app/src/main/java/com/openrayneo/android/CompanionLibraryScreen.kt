@@ -54,6 +54,12 @@ internal fun AgentServerScreen(model: AppModel, requestBluetoothPermission: () -
                 model.notice = "주소와 토큰이 복사됨"
             } }) { Text("주소와 액세스 토큰 복사") }
             TextButton(onClick = { confirmAgentToken = true }) { Text("토큰 재설정 (이전 토큰 무효화)") }
+            UiDetails("MCP 연결", "기존 로컬 Agent와 같은 토큰을 사용하는 Streamable HTTP 주소: http://127.0.0.1:${state.port}/v1/mcp. MCP 클라이언트에서 이 주소와 Authorization: Bearer 헤더를 직접 설정하세요. 도구 호출은 기존 업무 대기열에 접수되며, 실행 및 기기 결과는 작업 ID로 edith_task_status를 조회하세요. 토큰은 신뢰할 수 있는 로컬 클라이언트에만 전달하세요.")
+            ToolOutlinedButton(onClick = {
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
+                    ClipData.newPlainText("EDITH MCP URL", "http://127.0.0.1:${state.port}/v1/mcp"))
+                model.notice = "MCP 주소 복사됨 · 토큰은 별도"
+            }) { Text("MCP 주소 복사") }
             UiDetails("DSH Go 연결 방법", "DSH Go: openrayneo-dsh 플러그인을 설치하고, 여기서 주소와 액세스 토큰을 복사한 뒤 DSH 채팅 화면에서 '안경 연결'을 누르고 클립보드 읽기를 허용해 자격 증명을 저장하세요. 포트를 바꿨다면 플러그인의 Service URL도 먼저 수정하세요. 두 앱 모두 백그라운드 실행 권한을 유지하세요.")
             UiDetails("USB 연결 방법", "컴퓨터에서 USB로 접근: adb forward tcp:8766 tcp:${state.port}. 이후 컴퓨터의 127.0.0.1:8766으로 요청하세요. 서비스는 휴대폰 로컬 주소에서만 수신하며 LAN에 직접 노출되지 않습니다.")
         }
