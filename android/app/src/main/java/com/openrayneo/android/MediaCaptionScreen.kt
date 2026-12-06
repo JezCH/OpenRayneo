@@ -7,8 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
 import android.content.pm.PackageManager
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,6 +25,7 @@ internal sealed interface RealtimeCaptionRequest {
     data class Media(val options: MediaCaptionOptions) : RealtimeCaptionRequest
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOptions) -> Unit, voiceSettings: () -> Unit, connect: () -> Unit,
     initialInput: String = "ambient", initialOutput: String = "korean") {
@@ -260,11 +259,11 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     Note(s.mediaAsrStatus)
                     OpticalQuickPair(
                         first = { modifier -> Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("${s.mediaFinalCount}", style = MaterialTheme.typography.headlineSmall)
+                            Text("${s.mediaFinalCount}", style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"))
                             Note("확정 인식 · 문장")
                         } },
                         second = { modifier -> Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("${mt.completed}", style = MaterialTheme.typography.headlineSmall)
+                            Text("${mt.completed}", style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"))
                             Note("번역 · 문장")
                         } },
                     )
@@ -291,8 +290,12 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
             }
             if (!ambient) {
                 SectionLabel("원문 언어")
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    labels.forEach { (code, label) -> FilterChip(sourceLanguage == code, { if (translated) translatedLanguage = code else language = code }, label = { Text(label) }, enabled = editable) }
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    labels.forEach { (code, label) -> FilterChip(sourceLanguage == code,
+                        { if (translated) translatedLanguage = code else language = code },
+                        label = { Text(label) }, enabled = editable, shape = OpticalControlShape,
+                        modifier = Modifier.heightIn(min = 48.dp)) }
                 }
                 Note(if (!translated) "언어에 맞는 내장 ASR을 사용해 번역 없이 원문을 표시합니다." else if (sourceLanguage == "auto") "혼합 언어를 자동 감지합니다." else "선택한 원문 언어의 인식과 한국어 번역 경로만 사용합니다. 다른 언어가 섞이면 자동 감지로 변경하세요.")
                 if (sourceLanguage == "en") {
@@ -413,7 +416,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         }
     }
     confirm?.let { item ->
-        AlertDialog(onDismissRequest = { confirm = null },
+        OpticalDecisionDialog(onDismissRequest = { confirm = null },
             title = { Text("실시간 자막을 시작할까요?") },
             text = { Text(when (item) {
                 is RealtimeCaptionRequest.Media -> "Android 승인 후 휴대폰 재생음을 수집합니다. 보호 콘텐츠는 캡처하지 못할 수 있습니다."
@@ -423,9 +426,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     else "발화가 설정된 외부 음성·AI 서비스로 전달되고 비용이 발생할 수 있습니다. 참여자 동의와 이용량을 확인하세요."
                 else -> "안경 마이크로 들은 원문을 로컬에서 인식합니다. 참여자의 동의와 보안 규칙을 확인하세요."
             }) },
-            confirmButton = { TextButton(onClick = { confirm = null; prepareAndBegin(item) },
+            confirmButton = { OpticalDialogConfirm(onClick = { confirm = null; prepareAndBegin(item) },
                 enabled = !active && linked && problem == null && item == request) { Text("동의하고 시작") } },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("취소") } })
+            dismissButton = { OpticalDialogDismiss(onClick = { confirm = null }) { Text("취소") } })
     }
 }
 
