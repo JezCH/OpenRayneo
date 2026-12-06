@@ -693,7 +693,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         if (request.direct) directInference.cancel(request.id)
         if (request.hintDeadline == 0L && request.kind == "task")
             receipts().ended(request.id, executed = claimed)
-        request.state = RelayOutboxPolicy.stoppedState(claimed)
+        // A transient hint has no durable task outcome to reconcile. Once stopped,
+        // ignore all late Agent answers; otherwise a cancelled question can revive its UI/history.
+        // Durable claimed tasks retain UNKNOWN so their actual outcomes can still be reconciled.
+        request.state = if (request.hintDeadline > 0L) RelayOutboxPolicy.CANCELLED
+            else RelayOutboxPolicy.stoppedState(claimed)
         request.automaticContext = null
         request.memoryAllowed = null
         main.post { request.complete(Result.failure(failure)) }
