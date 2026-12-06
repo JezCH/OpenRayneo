@@ -27,6 +27,7 @@ internal object CompanionRoutePolicy {
         "korean-wake" to "한국어 호출",
         "korean-glyphs" to "한글 표시 검사",
         "phone-notifications" to "휴대폰 알림",
+        "phone-media" to "음악 및 미디어 제어",
         "record-migration" to "기존 기록 가져오기",
     )
 
