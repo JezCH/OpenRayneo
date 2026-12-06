@@ -49,7 +49,10 @@ internal class NativeLiveNavigation(
     @Volatile var locationRecoveryPending = false
         private set
     private var lastWeakStatusAt = -1L
-    private var lastGuidance = -1L
+    // A GPS-loss status is not a position measurement. Its later timestamp
+    // must not suppress a newly matched, still-fresh real fix.
+    private var lastMeasuredGuidance = -1L
+    private var lastWeakGuidance = -1L
     private var lastMapAt = -1L
     private var lastView = -1L
     @Volatile private var inFlight: Write? = null
@@ -75,7 +78,7 @@ internal class NativeLiveNavigation(
         // a route match or render that is still being computed.
         val weak = if (observation == null && guidanceWriteCompleted) route.weakLocationStatus(now) else null
         if (weak != null) locationRecoveryPending = true
-        else if (locationRecoveryPending && observation != null && observation.guidance.observedAtMs > lastGuidance) {
+        else if (locationRecoveryPending && observation != null && observation.guidance.observedAtMs > lastMeasuredGuidance) {
             locationRecoveryPending = false
             lastWeakStatusAt = -1L
             preferRaster = false // restore fresh guidance before refreshing the map
@@ -102,7 +105,7 @@ internal class NativeLiveNavigation(
         // A fresh terminal observation does not send stale image data.
         // Let it finish the route even when an older partial image expired.
         val freshArrival = observation?.guidance?.let {
-            it.arrival && it.observedAtMs > lastGuidance
+            it.arrival && it.observedAtMs > lastMeasuredGuidance
         } == true
         if (!freshArrival && session.rasterState == NativeRasterTransfer.State.SENDING &&
             (lastMapAt < 0 || now - lastMapAt >= NativePhoneGuidance.VALID_FOR_MS)) {
@@ -116,10 +119,10 @@ internal class NativeLiveNavigation(
         if (locationRecoveryPending) {
             // Do not send a prior route observation, old map pixels, fake
             // distances or an arrival while waiting for a newly matched fix.
-            if (weak != null && weak.observedAtMs > lastGuidance &&
+            if (weak != null && weak.observedAtMs > maxOf(lastMeasuredGuidance, lastWeakGuidance) &&
                 (lastWeakStatusAt < 0 || now - lastWeakStatusAt >= WEAK_STATUS_INTERVAL_MS)) {
                 val packet = session.guidanceFrame(sequence, route.generation, route.token, weak, now)
-                lastGuidance = weak.observedAtMs
+                lastWeakGuidance = weak.observedAtMs
                 lastWeakStatusAt = now
                 return Write(packet, weak.observedAtMs, weakLocation = true).also {
                     inFlight = it; deadline = now + 5_000L
@@ -129,10 +132,10 @@ internal class NativeLiveNavigation(
         }
         if (observation == null) return null
         val guidance = observation.guidance
-        val newGuidance = guidance.observedAtMs > lastGuidance
+        val newGuidance = guidance.observedAtMs > lastMeasuredGuidance
         fun guidanceWrite(): Write {
             val packet = session.guidanceFrame(sequence, route.generation, route.token, guidance, now)
-            lastGuidance = guidance.observedAtMs
+            lastMeasuredGuidance = guidance.observedAtMs
             arrivalSent = guidance.arrival
             preferRaster = true
             return Write(packet, guidance.observedAtMs)
@@ -158,7 +161,7 @@ internal class NativeLiveNavigation(
         // image fragments. Afterwards alternate when both are available so
         // a continuously updating provider cannot starve requested map frames.
         val write = when {
-            newGuidance && (lastGuidance < 0 || guidance.arrival || !preferRaster) -> guidanceWrite()
+            newGuidance && (lastMeasuredGuidance < 0 || guidance.arrival || !preferRaster) -> guidanceWrite()
             else -> rasterWrite() ?: if (newGuidance) guidanceWrite() else null
         }
         if (write != null) { inFlight = write; deadline = now + 5_000L }
