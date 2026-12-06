@@ -136,6 +136,25 @@ class ToolCatalogIndexTest {
         assertEquals(ToolSchemaScope.CORE, plan("").names)
         assertEquals(ToolSchemaScope.CORE, plan("그거 삭제해").names)
         assertEquals("core 5/28", plan("그거 삭제해").signature)
+        // A phrase that names no registered alias still sees the capability index.
+        val indirect = plan("너무 눈부셔")
+        assertEquals(ToolSchemaScope.CORE, indirect.names)
+        val discovery = ToolSchemaScope.discovery().substringAfter(": ").trim().split(",")
+        assertEquals(ToolSchemaScope.ALL - ToolSchemaScope.CORE.toSet(), discovery.toSet())
+        assertEquals(discovery.size, discovery.toSet().size)
+        assertTrue(prompt(indirect.names).contains(ToolSchemaScope.discovery()))
+        assertFalse(prompt(indirect.names).contains("\"name\":\"device_brightness\""))
+        val proposal = """{"tool":"device_brightness","arguments":{}}"""
+        val miss = runCatching {
+            SelectedModelToolTransport.decode(proposal, "너무 눈부셔", indirect.admitted)
+        }.exceptionOrNull()
+        assertTrue(miss is ToolSchemaScope.OutOfScope)
+        val widened = requireNotNull(ToolCatalogIndex.repair(indirect, (miss as ToolSchemaScope.OutOfScope).name))
+        // Discovery is not a call: the real schema must reject missing required arguments.
+        assertTrue(runCatching { SelectedModelToolTransport.decode(proposal, "너무 눈부셔", widened.admitted) }.isFailure)
+        assertNotNull(SelectedModelToolTransport.decode(
+            """{"tool":"device_brightness","arguments":{"value":5}}""", "너무 눈부셔", widened.admitted).call)
+
     }
 
     @Test fun theSameUtteranceAlwaysYieldsTheSameNamesInTheSameOrder() {
@@ -191,11 +210,11 @@ class ToolCatalogIndexTest {
             "안경 밝기 올려줘", "위젯 순서 바꿔줘", "내비 시작해줘", "대본 띄워줘", "알림 보내줘"
         )) {
             val planned = estimator.estimateTokens(prompt(plan(question).names))
-            assertTrue("$question planned=$planned", planned * 100 < full * 30)
+            assertTrue("$question planned=$planned", planned * 100 < full * 35)
             assertTrue("$question planned=$planned", roundTrip(planned) < 8_000)
         }
         // Even the safe fallback (a recalled group with no specific wording) is far below the full set.
         val fallback = estimator.estimateTokens(prompt(plan("이거 안경에 띄워줘").names))
-        assertTrue("fallback=$fallback", fallback * 100 < full * 45)
+        assertTrue("fallback=$fallback", fallback * 100 < full * 50)
     }
 }
