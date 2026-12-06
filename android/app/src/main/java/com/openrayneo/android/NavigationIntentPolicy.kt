@@ -206,6 +206,24 @@ internal object NavigationIntentPolicy {
         "그러면안내해", "그러면안내해줘", "그러면길안내해", "그러면길안내해줘")
     fun isFollowup(raw: String): Boolean = compact(normalize(raw)) in FOLLOWUPS
 
+    /** Only the caller holding a current failed-search turn may use this short form.
+     * The new destination must be spoken; history and yes/no never supply it. */
+    fun correctedWalkingRequest(raw: String, failedDestination: String): NaverVoiceCommand.Request? {
+        if (raw.any { it in "?？\"“”‘’" || it.isISOControl() }) return null
+        val text = normalize(raw)
+        val prefix = Regex("^(?:아니요|아니)[, ]+")
+        val suffix = Regex(" +다시$")
+        val body = when {
+            prefix.containsMatchIn(text) -> text.replaceFirst(prefix, "").replace(suffix, "")
+            suffix.containsMatchIn(text) -> text.replace(suffix, "")
+            else -> return null
+        }.trim()
+        if (!Regex("(?:으로|로|까지)$").containsMatchIn(body)) return null
+        val request = NativeDirectNavigationPolicy.explicitRequest("$body 길 안내해줘") ?: return null
+        if (compact(request.destination) == compact(failedDestination)) return null
+        return request
+    }
+
     fun parse(raw: String): Intent {
         // ASR may omit every space. A standalone confirmation is never a place.
         if (isFollowup(raw)) return Intent(fits = false)
