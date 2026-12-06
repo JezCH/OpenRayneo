@@ -167,10 +167,13 @@ internal class OfflineNativeRoute(
     init {
         try {
             diagnostic("gps-watch-start")
-            watch = OfflineRouteLocation.watch(context, diagnostic) { fix ->
+            watch = OfflineRouteLocation.watch(context, diagnostic) { fix, sourceChanged ->
                 if (!closed && !terminal) {
-                    if (fix == null || !fix.accuracyMeters.isFinite() || fix.accuracyMeters !in 0.0..25.0) {
-                        diagnostic("gps-fix-invalid-or-inaccurate")
+                    val invalid = fix == null || !fix.accuracyMeters.isFinite() || fix.accuracyMeters !in 0.0..25.0
+                    val accepted = fix?.takeIf { !invalid && it.observedAtMs >= minimumFixAt && it.observedAtMs > lastSeenAt }
+                    if (invalid || sourceChanged) {
+                        // Retire old matcher/render work before publishing a new source.
+                        // A valid replacement fix is not itself a GPS-loss observation.
                         locationInvalid = true
                         ++revision
                         terminalTracker.reset()
@@ -179,12 +182,19 @@ internal class OfflineNativeRoute(
                         latest = null
                         current = null
                         invalidateRender()
-                        changed()
-                    } else if (fix.observedAtMs >= minimumFixAt && fix.observedAtMs > lastSeenAt) {
+                        if (accepted == null) {
+                            diagnostic("gps-fix-invalid-or-inaccurate")
+                            changed()
+                        }
+                    }
+                    if (accepted != null) {
                         diagnostic("gps-fix-valid")
-                        lastSeenAt = fix.observedAtMs
+                        lastSeenAt = accepted.observedAtMs
                         locationInvalid = false
-                        latest = fix
+                        latest = accepted
+                        // On a valid switch the pump sees the fresh measured fix as
+                        // pending matching, never the intermediate reset as lost GPS.
+                        if (sourceChanged) changed()
                         process()
                     }
                 }
