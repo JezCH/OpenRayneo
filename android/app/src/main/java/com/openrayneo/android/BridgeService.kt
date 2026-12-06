@@ -335,7 +335,7 @@ internal class BridgeService : Service() {
     private fun clearNativeRouteCorrection() {
         nativeRouteCorrection = null
         offlinePreparation?.correctionWake = null
-        kakaoChoice?.nativePromptWake = null
+        kakaoChoice?.let { it.nativePromptWake = null; it.nativeConfirmationWake = null }
     }
     private fun takeNativeRouteCorrection(): NativeRouteCorrection? {
         val ticket = nativeRouteCorrection
@@ -385,7 +385,8 @@ internal class BridgeService : Service() {
                               val provider: String, val key: String, val epoch: String,
                               val deadline: Long, var announce: Boolean,
                               val requestedDestination: String, val settingsCurrent: () -> Boolean,
-                              var nativePromptWake: String? = null)
+                              var nativePromptWake: String? = null,
+                              var nativeConfirmationWake: String? = null)
     private var kakaoChoice: KakaoChoice? = null
     val kakaoCandidateToken get() = kakaoChoice?.token.orEmpty()
     val kakaoCandidates get() = kakaoChoice?.places.orEmpty()
@@ -3806,7 +3807,9 @@ internal class BridgeService : Service() {
         else null
         val contextualChoice = if (explicitChoice == null) presentedChoice?.let {
             KakaoCandidateVoicePolicy.parsePresented(request.text, it.places) ?:
-                PhoneNavigationTurn.nativeSingletonConfirmation(sharedCommand, it.places.size)
+                PhoneNavigationTurn.nativeSingletonConfirmation(sharedCommand, it.places.size,
+                    it.nativeConfirmationWake == it.nativePromptWake && sharedTask != null &&
+                        nativeChoiceMatchesRequest(it, sharedTask.request))
         } else null
         val choiceCommand = explicitChoice ?: contextualChoice
         if (request.source == ConversationSource.NATIVE && navCommand == null && navControl == null &&
@@ -3827,6 +3830,7 @@ internal class BridgeService : Service() {
                     // Provider search data lives only in the current selection session.
                     val choice = kakaoChoice?.takeIf(::validKakaoChoice)
                     choice?.nativePromptWake = wake
+                    choice?.nativeConfirmationWake = null
                     val answer = choice?.let(::kakaoChoiceText) ?: "선택할 최신 목적지 후보가 없습니다."
                     if (voiceTransport.reply(answer, request.text, wake)) choice?.announce = false
                     else choice?.nativePromptWake = null
@@ -3838,10 +3842,13 @@ internal class BridgeService : Service() {
                     val choice = matchingNativeChoice(sharedTask.request)
                     if (choice != null) {
                         choice.nativePromptWake = wake
+                        choice.nativeConfirmationWake = null
                         val prompt = kakaoChoiceText(choice) + if (choice.places.size == 1)
                             "\n이 목적지가 맞으면 네라고 말씀하세요." else ""
-                        if (voiceTransport.reply(prompt, request.text, wake)) choice.announce = false
-                        else choice.nativePromptWake = null
+                        if (voiceTransport.reply(prompt, request.text, wake)) {
+                            choice.announce = false
+                            if (choice.places.size == 1) choice.nativeConfirmationWake = wake
+                        } else choice.nativePromptWake = null
                         return true
                     }
                     val status = phoneNavigationFollowup(sharedTask)
@@ -3883,7 +3890,7 @@ internal class BridgeService : Service() {
                             retryScope = if (explicit) PhoneNavigationTurn.RetryScope(epoch, now + 300_000L) else null,
                             retrySettings = if (explicit) phoneRetrySettings(navCommand) else null)
                         refreshPhoneNavigationContext()
-                    }
+                    } else phoneNavigationContext?.nativeFollowupAllowed = false
                 }
                 input.put("derivedId", java.util.UUID.randomUUID().toString())
                 // A fresh explicit request for the same pending route may own the new wake exit.

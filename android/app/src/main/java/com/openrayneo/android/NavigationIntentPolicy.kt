@@ -346,8 +346,8 @@ internal object PhoneNavigationTurn {
 
     // Shared status is not shared consent. A spoken yes may select only the
     // singleton list presented on the preceding native wake, never a phone token.
-    fun nativeSingletonConfirmation(command: Command?, presentedCount: Int): Int? =
-        if (command == Command.Confirm && presentedCount == 1) 1 else null
+    fun nativeSingletonConfirmation(command: Command?, presentedCount: Int, sameQuestion: Boolean): Int? =
+        if (command == Command.Confirm && presentedCount == 1 && sameQuestion) 1 else null
 
     fun parse(question: String, allowTools: Boolean, retainHistory: Boolean,
               hasReferences: Boolean, selectedModel: Boolean, hasNavigationContext: Boolean = false): Command? {

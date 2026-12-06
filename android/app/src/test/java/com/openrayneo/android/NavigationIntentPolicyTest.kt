@@ -179,12 +179,13 @@ class NavigationIntentPolicyTest {
 
     @Test fun sharedTaskDoesNotTransferCandidateConsentBetweenChannels() {
         val p = PhoneNavigationTurn
-        assertEquals(1, p.nativeSingletonConfirmation(p.Command.Confirm, 1))
-        assertNull(p.nativeSingletonConfirmation(p.Command.Confirm, 0))
-        assertNull(p.nativeSingletonConfirmation(p.Command.Confirm, 2))
-        assertNull(p.nativeSingletonConfirmation(p.Command.Status, 1))
-        assertNull(p.nativeSingletonConfirmation(p.Command.Retry, 1))
-        assertNull(p.nativeSingletonConfirmation(null, 1))
+        assertEquals(1, p.nativeSingletonConfirmation(p.Command.Confirm, 1, true))
+        assertNull(p.nativeSingletonConfirmation(p.Command.Confirm, 1, false))
+        assertNull(p.nativeSingletonConfirmation(p.Command.Confirm, 0, true))
+        assertNull(p.nativeSingletonConfirmation(p.Command.Confirm, 2, true))
+        assertNull(p.nativeSingletonConfirmation(p.Command.Status, 1, true))
+        assertNull(p.nativeSingletonConfirmation(p.Command.Retry, 1, true))
+        assertNull(p.nativeSingletonConfirmation(null, 1, true))
     }
 
     @Test fun retryAuthorityIsBoundToRecentExplicitScopeAndNeverReplaysReadyOrBusyRoute() {
