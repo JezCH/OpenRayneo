@@ -14,15 +14,15 @@ internal object LocalTodoPolicy {
         data class Refused(val message: String) : Selection
         data object Add : Selection
     }
-    private val prefix = Regex("^(?:안경|레이네오)(?:의)?\\s*할\\s*일\\s+")
+    private val prefix = Regex("^(?:안경|레이네오)(?:의)?\\s*할\\s*일\\s*")
     private val read = setOf("안경할일목록", "안경할일목록보여줘", "안경할일목록알려줘",
         "안경할일보여줘", "안경할일알려줘", "안경할일뭐있어",
         "레이네오할일목록", "레이네오할일목록보여줘", "레이네오할일목록알려줘",
         "레이네오할일보여줘", "레이네오할일알려줘")
     private val suffixes = listOf(
-        Regex("\\s+완료\\s*취소(?:해줘|해주세요)$") to Kind.RESTORE,
-        Regex("\\s+완료(?:해줘|해주세요)$") to Kind.COMPLETE,
-        Regex("\\s+추가(?:해줘|해주세요)$") to Kind.ADD)
+        Regex("\\s*완료\\s*취소(?:해\\s*줘|해\\s*주세요)$") to Kind.RESTORE,
+        Regex("\\s*완료(?:해\\s*줘|해\\s*주세요)$") to Kind.COMPLETE,
+        Regex("\\s*추가(?:해\\s*줘|해\\s*주세요)$") to Kind.ADD)
     private val ambiguous = Regex("하지\\s*말|하지\\s*마|하지\\s*않|말고|그리고|대신|아니면|한꺼번에")
     fun parse(text: String, source: ConversationSource, backfill: Boolean): Command? =
         if (source == ConversationSource.NATIVE && !backfill) parseExplicit(text) else null
@@ -30,7 +30,9 @@ internal object LocalTodoPolicy {
     fun parseExplicit(text: String): Command? {
         val clean = KoreanLanguage.normalize(text).trim().trimEnd('.', '!', '。', '！').trim()
         val compact = clean.trimEnd('?', '？').filterNot(Char::isWhitespace)
-        if (compact in read) return Command(Kind.READ)
+        val readKey = compact.replaceFirst("안경의", "안경").replaceFirst("레이네오의", "레이네오")
+            .replace("보여주세요", "보여줘").replace("알려주세요", "알려줘")
+        if (readKey in read) return Command(Kind.READ)
         if (clean.endsWith('?') || clean.endsWith('？') || ambiguous.containsMatchIn(clean) ||
             clean.any { it.isISOControl() || it in charArrayOf('"', '\u201c', '\u201d', '\u2018', '\u2019') }) return null
         val head = prefix.find(clean) ?: return null
@@ -48,6 +50,8 @@ internal object LocalTodoPolicy {
     private fun key(title: String) = KoreanLanguage.normalize(title).filterNot(Char::isWhitespace).lowercase(Locale.ROOT)
     fun select(command: Command, entries: List<Entry>): Selection {
         require(command.kind != Kind.READ && command.title.isNotBlank())
+        if (entries.map { it.id }.distinct().size != entries.size)
+            return Selection.Refused("기기 목록의 항목 ID가 중복되어 변경할 수 없습니다.")
         val same = entries.filter { key(it.title) == key(command.title) }
         if (same.any { it.unknown || it.status !in 0..1 })
             return Selection.Refused("같은 이름의 할 일 변경 결과가 미확인입니다. 목록을 다시 읽으세요.")

@@ -173,8 +173,11 @@ internal class CompanionContent(private val context: Context, private val reques
         check(response.optBoolean("needFullData") && response.getInt(if (eventType == 1) "todoTotal" else "scheduleTotal") == rows.size &&
             rows.map { it.getLong("eventID") }.distinct().size == rows.size) { "기기 목록이 완전히 반환되지 않아 변경하지 않았습니다" }
         if (eventType == 1) {
-            val completed = cachedTodos().filter { it.optInt("status") == 1 && rows.none { row -> row.getLong("eventID") == it.getLong("eventID") } }
-            cache(rows + completed); state = state.copy(todos = rows + completed)
+            // An absent row is not proof that an unconfirmed add/restore was never applied.
+            // Keep unresolved records for explicit recovery instead of permitting a duplicate.
+            val retained = cachedTodos().filter { (it.optInt("status") == 1 || it.optString("syncState") == "outcome_unknown") &&
+                rows.none { row -> row.getLong("eventID") == it.getLong("eventID") } }
+            cache(rows + retained); state = state.copy(todos = rows + retained)
         } else state = state.copy(schedules = rows)
         return rows
     }
@@ -182,8 +185,11 @@ internal class CompanionContent(private val context: Context, private val reques
     fun localTodo(command: LocalTodoPolicy.Command, requestId: String): JSONObject {
         if (command.kind == LocalTodoPolicy.Kind.READ) {
             val items = TodoHudItem.snapshot(events(1))
-            val page = TodoHudPages.build(items).first()
-            return JSONObject().put("readBack", true).put("message", page.text)
+            val unknown = state.todos.count { it.optString("syncState") == "outcome_unknown" }
+            val pages = TodoHudPages.build(items)
+            val message = if (unknown > 0) "기기 미완료 ${items.size}개 · 변경 결과 미확인 ${unknown}개. 휴대폰 목록을 확인하세요."
+                else pages.first().text
+            return JSONObject().put("readBack", true).put("message", message)
         }
         val args = JSONObject().put("request_id", requestId)
         val action = when (command.kind) {
