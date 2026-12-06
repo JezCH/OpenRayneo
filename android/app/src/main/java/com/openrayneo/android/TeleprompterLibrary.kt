@@ -143,10 +143,24 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                                 // A newer cue may replace an expired one, never retry the same
                                 // uncertain write. Pause/resume is an explicit user action.
                                 val latest = session.position()?.let { session.timeline.cueAt(it).byteOffset }
-                                if (timedCurrent(session) && latest != null && latest != cue.byteOffset) {
-                                    session.lastOffset = cue.byteOffset
-                                    timedNote("이전 가사 위치 미확인 · 최신 위치만 반영")
-                                } else haltTimed("가사 위치 전송 미확인 · 중지 후 다시 시작")
+                                when {
+                                    !timedCurrent(session) -> haltTimed("표시 권한 변경 · 동기화 중지, 프롬프터 상태 확인")
+                                    latest == null -> {
+                                        // The existing scheduled tick stops only our own document.
+                                        // Do not leave stale lyrics visible because a track ended
+                                        // while a progress write was in flight.
+                                        timedNote("선택 곡 변경 · 가사 종료 대기")
+                                    }
+                                    state.paused || state.busy -> {
+                                        session.lastOffset = cue.byteOffset
+                                        timedNote("프롬프터 제어 중 · 가사 위치 전송 보류")
+                                    }
+                                    latest != cue.byteOffset -> {
+                                        session.lastOffset = cue.byteOffset
+                                        timedNote("이전 가사 위치 미확인 · 최신 위치만 반영")
+                                    }
+                                    else -> haltTimed("가사 위치 전송 미확인 · 중지 후 다시 시작")
+                                }
                             }
                         }
                     }
