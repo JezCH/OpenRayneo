@@ -114,6 +114,28 @@ internal class CompanionContent(private val context: Context, private val reques
         syncWeather(automatic = true)
     }
     fun refresh() = run { dashboard(); events(1); events(0); JSONObject().put("readBack", true) }
+
+    fun receiptTarget(): ContentReceiptIdentity.Target? =
+        address()?.let { ContentReceiptIdentity.Target(it, linkRevision) }
+
+    /** Explicit read-only lookup of a previously bound item, never a mutation or receipt settlement. */
+    fun verifyReceiptItem(taskId: String, name: String, reference: String, completion: (Result<JSONObject>) -> Unit) {
+        val type = checkNotNull(ContentReceiptIdentity.type(name))
+        val target = checkNotNull(receiptTarget()) { "먼저 안경을 완전히 연결하세요" }
+        runWithResult({
+            check(receiptTarget() == target) { "안경 연결이 변경되었습니다" }
+            val rows = events(type).mapNotNull(ToolTaskReceipts::contentItem)
+            check(receiptTarget() == target) { "안경 연결이 변경되었습니다" }
+            val item = ContentReceiptIdentity.find(taskId, name, target, reference, rows)
+            JSONObject().put("matched", item != null).apply {
+                if (item != null) put("title", item.title)
+                put("message", if (item != null) "현재 기기에서 해당 항목 확인" else "현재 기기 목록에서 해당 항목을 확인하지 못했습니다")
+            }
+        }) { result ->
+            if (receiptTarget() == target) completion(result)
+            else completion(Result.failure(IllegalStateException("안경 연결이 변경되었습니다")))
+        }
+    }
     fun disconnected() {
         linkRevision++; weatherSettingsRevision.incrementAndGet(); initialDeviceSyncFinished = false; weatherAttemptAt = 0; weatherRetryDelay = 30 * 60_000L
         peerHomePending = false; peerDetailPending = false; peerWeatherLastStart = 0

@@ -2311,7 +2311,8 @@ internal class BridgeService : Service() {
         }, { name, args, allowed, completion -> requests.withPermission(allowed) { executeTool(name, args, completion) } },
         { agent.harness }, ::recordAPI, AgentTaskReceipts.initialize(filesDir),
         { text, id -> codex.prepareDelegation(text, id) }, { id -> codex.cancelDelegation(id) },
-        { args, allowed, submitted, completion -> codex.executeDelegation(args, allowed, submitted, completion) })
+        { args, allowed, submitted, completion -> codex.executeDelegation(args, allowed, submitted, completion) },
+        contentTarget = { content.receiptTarget() })
         requests.observe = { protocol, type, body ->
             when (protocol) {
                 15 -> {
