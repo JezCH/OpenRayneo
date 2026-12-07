@@ -404,7 +404,13 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             shape = commandFieldShape,
                         ),
                         interactionSource = composerInteraction,
-                        placeholder = { Text(if (mobile) (if (executeTask) "실행할 업무를 입력하세요…" else "AI에게 질문하세요…") else "컴퓨터에 맡길 작업…") },
+                        placeholder = {
+                            Text(when {
+                                !mobile -> if (constrained) "PC 작업 입력…" else "컴퓨터에 맡길 작업…"
+                                executeTask -> if (constrained) "업무 입력…" else "실행할 업무를 입력하세요…"
+                                else -> if (constrained) "질문 입력…" else "AI에게 질문하세요…"
+                            })
+                        },
                         maxLines = if (constrained && keyboardVisible) 2 else if (keyboardVisible) 3 else 5,
                         shape = commandFieldShape,
                         colors = TextFieldDefaults.colors(
