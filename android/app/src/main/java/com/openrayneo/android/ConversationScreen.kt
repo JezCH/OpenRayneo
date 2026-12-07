@@ -59,7 +59,9 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     var searchAllDates by rememberSaveable { mutableStateOf(true) }
     var modeFilter by rememberSaveable { mutableStateOf<ConversationMode?>(null) }
     val searchQuery = query.trim()
-    val recordSearch = remember(searchQuery) { RecordSearchPolicy.prepare(searchQuery) }
+    val recordSearch = remember(searchQuery, modeFilter) {
+        RecordSearchPolicy.prepare(searchQuery, includeDailyAggregates = modeFilter == null)
+    }
     var personFilterId by rememberSaveable { mutableStateOf<String?>(null) }
     var personMenu by remember { mutableStateOf(false) }
     var dateText by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
