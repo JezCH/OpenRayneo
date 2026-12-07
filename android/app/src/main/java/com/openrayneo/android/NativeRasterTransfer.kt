@@ -253,7 +253,8 @@ internal class NativeRasterTransfer(
 
     /** The transport explicitly confirms that this packet never reached
      * OutputStream.write. A superseded view retires its fragment OR query.
-     * For the current view only an unsent fragment can be replaced.
+     * An unsent status query may retire the unconfirmed image but cannot
+     * invalidate a correlated reply already received while it was queued.
      * This is not an I/O failure or uncertain delivery. */
     fun discardUnsentFragment(write: Write): Boolean {
         if (blockedTransport || outstanding !== write) return false
@@ -261,7 +262,17 @@ internal class NativeRasterTransfer(
             outstanding = null
             return true // a newer peer view already retired this frame/query
         }
-        if (write.statusQuery || state !in setOf(State.SENDING, State.AWAITING_COMMIT)) return false
+        if (write.statusQuery) {
+            when (state) {
+                State.QUERYING, State.AWAITING_COMMIT -> deferUnconfirmedCommit()
+                State.COMMITTED, State.WAITING_IMAGE, State.WAITING_VIEW -> Unit
+                // Keep explicit peer rejection or any actual transport failure terminal.
+                else -> return false
+            }
+            outstanding = null
+            return true
+        }
+        if (state !in setOf(State.SENDING, State.AWAITING_COMMIT)) return false
         outstanding = null
         abandonFrame()
         return true
