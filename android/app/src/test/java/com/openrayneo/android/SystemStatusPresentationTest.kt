@@ -6,6 +6,19 @@ import org.junit.Test
 import com.openrayneo.android.SystemStatusPolicy.Phase
 
 class SystemStatusPresentationTest {
+    @Test fun reportPreviewRequestsAreExplicitAndNeverBackfillOrPassive() {
+        for (q in listOf("개발용 리포트 만들어 줘", "이디스, 지금 발생한 문제를 조사하고 개발용 리포트를 만들어 줘",
+            "대화 포함 개발 리포트 만들어줘")) {
+            assertEquals(NativeStatusQuestion.Kind.DEVELOPMENT_REPORT, NativeStatusQuestion.parseExplicit(q))
+            for (source in ConversationSource.entries) for (backfill in listOf(false, true)) {
+                assertEquals(if (source == ConversationSource.NATIVE && !backfill) NativeStatusQuestion.Kind.DEVELOPMENT_REPORT else null,
+                    NativeStatusQuestion.parse(q, source, backfill))
+            }
+        }
+        for (q in listOf("개발용 리포트 만드는 기능을 개발해줘", "모든 대화를 자동 전송해줘", "진단 이력 삭제해줘"))
+            org.junit.Assert.assertNotEquals(NativeStatusQuestion.Kind.DEVELOPMENT_REPORT, NativeStatusQuestion.parseExplicit(q))
+    }
+
     @Test fun selfStatusOnlyRoutesExplicitNativeRequests() {
         for (q in listOf("현재 네 상태를 파악해 봐", "시스템 상태 알려줘", "자기진단해줘")) {
             assertEquals(NativeStatusQuestion.Kind.SELF_STATUS, NativeStatusQuestion.parseExplicit(q))

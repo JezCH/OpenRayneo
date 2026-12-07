@@ -4209,6 +4209,7 @@ internal class BridgeService : Service() {
                 state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                 diagnosticEvent("ai-tool", "local-read=$statusQuestion")
                 val answer = when (statusQuestion) {
+                    NativeStatusQuestion.Kind.DEVELOPMENT_REPORT -> requestDevelopmentReport()
                     NativeStatusQuestion.Kind.SELF_STATUS -> selfStatusAnswer()
                     NativeStatusQuestion.Kind.FIRMWARE -> deviceSettings.state.initialization.firmwareVersion
                         ?.takeIf { it.matches(Regex("[0-9A-Za-z._-]{1,64}")) }
@@ -4223,7 +4224,8 @@ internal class BridgeService : Service() {
                     NativeStatusQuestion.Kind.SHARED_ANSWER -> chatContinuity.latestAnswer()
                 }
                 if (statusQuestion == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER ||
-                    statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER || statusQuestion == NativeStatusQuestion.Kind.SELF_STATUS) {
+                    statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER || statusQuestion == NativeStatusQuestion.Kind.SELF_STATUS ||
+                    statusQuestion == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
                     // Explicit read in the current native wake only; no derived
                     // record, shared memory, provider context or delayed notification.
                     val accepted = voiceTransport.reply(answer, request.text, wake)
@@ -5330,6 +5332,10 @@ internal class BridgeService : Service() {
             answer(readPhoneBatteryStatus())
             return true
         }
+        if (localRead == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
+            answer("개발 리포트는 안경 기본 호출 또는 전용 한국어 호출에서 요청하세요.")
+            return true
+        }
         if (localRead == NativeStatusQuestion.Kind.SELF_STATUS) {
             answer("시스템 진단은 안경 기본 호출 또는 전용 한국어 호출에서 요청하세요.")
             return true
@@ -5478,6 +5484,11 @@ internal class BridgeService : Service() {
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
         clearNativeRouteCorrection()
         val workRead = NativeStatusQuestion.parseExplicit(question)
+        if (workRead == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
+            wakeResult = requestDevelopmentReport()
+            runCatching { sendCompanionNotification("개발 리포트", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
+            notifyUI(); return
+        }
         if (workRead == NativeStatusQuestion.Kind.SELF_STATUS) {
             wakeResult = selfStatusAnswer()
             runCatching { sendCompanionNotification("시스템 상태", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
@@ -6096,6 +6107,26 @@ internal class BridgeService : Service() {
 
     /** Fixed-vocabulary, phone-side snapshot. No user text, coordinates, IDs, raw logs or credentials.
      * This observes current service state; it does not probe hardware, alter settings or call a model. */
+    // One short-lived local preview request. Nothing is exported or sent by this marker.
+    // Main-thread owned, scoped to this service instance, not persisted.
+    private var reportRequest: Pair<String, Long>? = null
+    val developmentReportRequest: String?
+        get() = reportRequest?.takeIf { SystemClock.elapsedRealtime() < it.second }?.first
+    private fun requestDevelopmentReport(): String {
+        check(!destroyed)
+        if (developmentReportRequest == null) {
+            reportRequest = java.util.UUID.randomUUID().toString() to (SystemClock.elapsedRealtime() + 600_000L)
+        }
+        notifyUI()
+        return "개발 리포트 미리보기 요청됨. 10분 안에 휴대폰 앱에서 확인하세요. 원문 포함·저장은 직접 선택하세요."
+    }
+    fun consumeDevelopmentReportRequest(id: String): Boolean {
+        if (destroyed || developmentReportRequest != id) return false
+        reportRequest = null
+        notifyUI()
+        return true
+    }
+
     private fun selfStatusSnapshot(): JSONObject {
         val c = conversations.state
         val linked = state.link.phase == LinkPhase.FULL && !state.disconnecting
@@ -6167,6 +6198,14 @@ internal class BridgeService : Service() {
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         val workRead = NativeStatusQuestion.parseExplicit(text)
+        if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
+            check(references == null && memoryAllowed == null) { "개발 리포트는 기억 첨부 없이 요청하세요." }
+            check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
+            phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+            invalidateAnswer(source); voiceReply = null
+            agent.completeLocal(text, requestDevelopmentReport(), retainHistory = false)
+            return
+        }
         if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.SELF_STATUS) {
             check(references == null && memoryAllowed == null) { "시스템 상태는 기억 첨부 없이 직접 조회하세요." }
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
@@ -6412,6 +6451,9 @@ internal class BridgeService : Service() {
         val localKind = NativeStatusQuestion.parseExplicit(question)
         check(localKind != NativeStatusQuestion.Kind.SHARED_ANSWER) {
             "공유 답변 재표시는 기억 첨부 없이 요청하세요."
+        }
+        check(localKind != NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
+            "개발 리포트는 기억 첨부 없이 요청하세요."
         }
         check(localKind != NativeStatusQuestion.Kind.SELF_STATUS) {
             "시스템 상태는 기억 첨부 없이 직접 조회하세요."
