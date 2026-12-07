@@ -344,6 +344,84 @@ class NaverNavigationRegressionTest {
         verifyRasterInterleaveAndExpiry(true)
     }
 
+    @Test fun unconfirmedMapCommitDoesNotStopFreshGuidance() {
+        val sid = "0123456789abcdef0123456789abcdef"
+        val params = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
+            2, "ko-KR", "KR", 1, 1, "overseas", "fixture")
+        val limits = NativeNavigationCapabilities.RasterLimits(4096,
+            NativeNavigationCapabilities.ViewLimits(184, 90, 65536, 16),
+            NativeNavigationCapabilities.ViewLimits(540, 220, 262144, 64))
+        for (pendingReply in listOf(false, true)) {
+            val session = NativeNavigationStartup.Session(params, sid)
+            session.configureRaster(NativeNavigationCapabilities(true, false, true, true, limits))
+            session.acceptInitialPresetFrame(1)
+            session.receive(ProtocolCodec.Message(4, params.profileJson().put("sid", sid)
+                .put("runtime_version", "fixture").toString(), null, 1, 0, 2))
+            var stamp = 1000L
+            val png = fixturePng(false)
+            val route = object : NativeLiveNavigation.Route {
+                override val parameters = params
+                override val generation = 1L
+                override val token = "fixture-route"
+                override fun observation() = NativeLiveNavigation.Observation(
+                    NativePhoneGuidance.Snapshot(stamp, 1, 0, 0, 0, -1,
+                        100, 300, -1, "", "", "fixture", false, false), png, null)
+                override fun close() {}
+            }
+            val live = NativeLiveNavigation(session, route)
+            fun message(w: NativeLiveNavigation.Write) =
+                ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(w.packet).single().payload)
+            fun send(seq: Int, now: Long, type: Int): ProtocolCodec.Message {
+                val w = checkNotNull(live.next(seq, now))
+                val m = message(w)
+                assertEquals(type, m.type)
+                assertTrue(live.canWrite(w, now))
+                live.written(w, true, now)
+                return m
+            }
+            send(1, 1100, 0x34)
+            val request = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 1).put("view_mode", "MINI")
+                .put("width", 184).put("height", 90).put("codec", "PNG")
+            session.receive(ProtocolCodec.Message(0x39, request.toString(), null, 1, 0, 2))
+            val header = org.json.JSONObject(send(2, 1200, 0x35).json!!)
+            assertEquals(NativeRasterTransfer.State.AWAITING_COMMIT, session.rasterState)
+            val pending = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 1).put("frame_seq", header.getLong("frame_seq"))
+                .put("crc32", header.getLong("crc32")).put("code", 43)
+            stamp = 6200L
+            send(3, 6200, 0x34)
+            send(4, 6201, 0x3a)
+            if (pendingReply) session.receive(ProtocolCodec.Message(0x37, pending.toString(), null, 1, 0, 1))
+            stamp = 11201L
+            // Query timeout advances QUERYING to AWAITING_COMMIT before
+            // the second bounded query; a Pending reply already did so.
+            send(5, 11201, 0x34)
+            if (!pendingReply) assertNull(live.next(6, 11202))
+            send(7, 11203, 0x3a)
+            if (pendingReply) session.receive(ProtocolCodec.Message(0x37, pending.toString(), null, 1, 0, 1))
+            stamp = 16203L
+            send(8, 16203, 0x34)
+            assertNull(live.next(9, 16204))
+            assertEquals(NativeRasterTransfer.State.WAITING_VIEW, session.rasterState)
+            assertFalse(session.mapCommitObserved)
+            assertTrue(session.displayEvidence.contains("지도 저장 회신 미확인"))
+            assertNull(live.failure)
+            session.receive(ProtocolCodec.Message(0x36, pending.put("code", 0).toString(), null, 1, 0, 1))
+            assertFalse(session.mapCommitObserved) // retired frame, not current proof
+            stamp = 17200L
+            send(10, 17200, 0x34)
+            session.receive(ProtocolCodec.Message(0x39, request.toString(), null, 1, 0, 2))
+            assertNull(live.next(11, 17201)) // duplicate request does not replay
+            session.receive(ProtocolCodec.Message(0x39, request.put("view_generation", 2).toString(), null, 1, 0, 2))
+            val fresh = org.json.JSONObject(send(12, 17202, 0x35).json!!)
+            assertEquals(2L, fresh.getLong("view_generation"))
+            assertEquals(1L, fresh.getLong("frame_seq"))
+            assertFalse(session.displayEvidence.contains("지도 저장 회신 미확인"))
+            live.close()
+        }
+    }
+
     // Standard RGB PNG using only classes on Android's unit-test compile
     // classpath. A constant image fits one fragment; seeded noise spans many.
     private fun fixturePng(noise: Boolean): ByteArray {
