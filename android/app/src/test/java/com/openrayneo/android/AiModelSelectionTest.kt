@@ -48,6 +48,30 @@ class AiModelSelectionTest {
         assertEquals(AiModelSelection.GPT_URL, AiModelSelection.direct(cfg)?.url)
     }
 
+    @Test fun providerSavedModelsPreserveOneRuntimeProfileAndExplicitSelection() {
+        val cfg = JSONObject().put(AiModelSelection.KEY, gpt.id)
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, gpt))
+        assertEquals(listOf(gpt.model), AiModelSelection.savedModels(cfg, gpt.id))
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, custom,
+            listOf(custom.model, "model-b", "model-b", "model/A")))
+        assertEquals(listOf(custom.model, "model-b", "model/A"), AiModelSelection.savedModels(cfg, custom.id))
+        assertEquals(gpt, AiModelSelection.direct(cfg))
+        assertEquals(2, AiModelSelection.profiles(cfg).size)
+        val changed = custom.copy(model = "model-b")
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, changed))
+        cfg.put(AiModelSelection.KEY, changed.id)
+        assertEquals(changed, AiModelSelection.direct(cfg))
+        assertEquals(listOf("model-b", custom.model, "model/A"), AiModelSelection.savedModels(cfg, custom.id))
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, changed, listOf("model-b")))
+        assertEquals(listOf("model-b"), AiModelSelection.savedModels(cfg, custom.id))
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, changed, listOf("model-b", "model/A")))
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, changed.copy(url = "http://localhost:8888/v1")))
+        assertEquals(listOf("model-b"), AiModelSelection.savedModels(cfg, custom.id))
+        assertEquals(listOf(gpt.model), AiModelSelection.savedModels(cfg, gpt.id))
+        assertTrue(runCatching { AiModelSelection.withProfile(cfg, custom, listOf("bad model")) }.isFailure)
+        assertTrue(runCatching { AiModelSelection.withProfile(cfg, custom, (1..32).map { "id-$it" }) }.isFailure)
+    }
+
     @Test fun providerCatalogUsesSameEndpointAndStrictModelIdentity() {
         assertEquals("https://example.test/v1/models", ApiModelCatalog.endpoint("https://example.test/v1", "key"))
         assertEquals("https://example.test/v1/models", ApiModelCatalog.endpoint("https://example.test/v1/chat/completions/", "key"))

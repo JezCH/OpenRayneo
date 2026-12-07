@@ -28,9 +28,7 @@ internal object ApiModelCatalog {
         val ids = linkedSetOf<String>()
         for (i in 0 until rows.length()) {
             val id = rows.optJSONObject(i)?.opt("id") as? String ?: continue
-            if (id.length !in 1..256 || id != id.trim() ||
-                id.any { it.isWhitespace() || it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() } ||
-                id != id.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)) continue
+            if (!AiModelSelection.validModelId(id)) continue
             ids.add(id)
             require(ids.size <= MAX_IDS) { "모델 목록 상한 초과" }
         }

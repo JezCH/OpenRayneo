@@ -22,7 +22,13 @@ internal object AiModelSelection {
     }
     fun selected(config: JSONObject): String = config.optString(KEY).ifBlank { LEGACY }
     fun legacy(config: JSONObject) = selected(config) == LEGACY
-    fun profiles(config: JSONObject): List<Profile> {
+    const val MAX_SAVED_MODELS = 32
+    fun validModelId(id: String): Boolean = id.length in 1..256 && id == id.trim() &&
+        id.none { it.isWhitespace() || it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() } &&
+        id == id.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)
+
+    private data class SavedProfile(val profile: Profile, val models: List<String>)
+    private fun entries(config: JSONObject): List<SavedProfile> {
         val a = runCatching { JSONArray(config.optString(PROFILES, "[]")) }.getOrElse { JSONArray() }
         return (0 until minOf(a.length(), 32)).mapNotNull { i ->
             runCatching {
@@ -33,10 +39,20 @@ internal object AiModelSelection {
                 val url = if (id == GPT || id == CHATGPT_PLAN) GPT_URL else row.getString("url").trim()
                 val model = row.getString("model").trim().take(256)
                 require(label.isNotBlank() && url.length <= 2048)
-                Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"))
+                val profile = Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"))
+                val alternatives = row.optJSONArray("models")
+                val models = if (id == CHATGPT_PLAN) listOf(model) else (listOf(model) +
+                    (0 until minOf(alternatives?.length() ?: 0, MAX_SAVED_MODELS))
+                        .mapNotNull { alternatives?.opt(it) as? String }.filter(::validModelId))
+                    .distinct().take(MAX_SAVED_MODELS)
+                SavedProfile(profile, models)
             }.getOrNull()
-        }.distinctBy { it.id }
+        }.distinctBy { it.profile.id }
     }
+    fun profiles(config: JSONObject): List<Profile> = entries(config).map { it.profile }
+    /** Saved candidates are metadata, not extra inference profiles or authority to fail over. */
+    fun savedModels(config: JSONObject, id: String): List<String> =
+        entries(config).firstOrNull { it.profile.id == id }?.models.orEmpty()
     fun direct(config: JSONObject): Profile? = profiles(config).firstOrNull { it.id == selected(config) && it.configured }
     fun label(config: JSONObject): String = when (val id = selected(config)) {
         LEGACY -> "기존 연결 방식"
@@ -49,11 +65,23 @@ internal object AiModelSelection {
     fun endpoint(config: JSONObject): Profile? = if (legacy(config))
         Profile(LEGACY, "기존 요약 모델", config.optString("modelUrl"), config.optString("modelName"), config.optString("modelKey")).takeIf { it.configured }
         else direct(config)
-    fun withProfile(config: JSONObject, profile: Profile): String {
+    fun withProfile(config: JSONObject, profile: Profile, modelIds: List<String>? = null): String {
         require(profile.configured && ((profile.id == GPT || profile.id == CHATGPT_PLAN) && profile.url == GPT_URL ||
             profile.id.matches(Regex("custom-[a-f0-9-]{36}"))))
-        val all = profiles(config).filterNot { it.id == profile.id } + profile
+        val existing = entries(config)
+        val previous = existing.firstOrNull { it.profile.id == profile.id }
+        val sameConnection = previous?.profile?.let { it.url == profile.url && it.key == profile.key } == true
+        val candidates = if (profile.id == CHATGPT_PLAN) listOf(profile.model) else {
+            val supplied = modelIds ?: if (sameConnection) previous!!.models.filter(::validModelId) else emptyList()
+            require(supplied.size <= MAX_SAVED_MODELS && supplied.all(::validModelId)) { "저장할 모델 ID를 확인하세요." }
+            (listOf(profile.model) + supplied).distinct().also {
+                require(it.size <= MAX_SAVED_MODELS) { "공급자당 모델은 최대 ${MAX_SAVED_MODELS}개입니다." }
+            }
+        }
+        val all = existing.filterNot { it.profile.id == profile.id } + SavedProfile(profile, candidates)
         require(all.size <= 32)
-        return JSONArray(all.map { it.json() }).toString()
+        return JSONArray(all.map { entry -> entry.profile.json().apply {
+            if (entry.profile.id != CHATGPT_PLAN) put("models", JSONArray(entry.models))
+        } }).toString()
     }
 }

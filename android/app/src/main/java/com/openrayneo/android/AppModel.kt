@@ -215,12 +215,12 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         !state.conversation.summarizing && !state.translationActive && !state.wakeActive && !state.wakePending &&
         !state.phoneRunning && !state.computerRunning && !state.migration.busy &&
         !state.teleprompter.busy && state.teleprompter.active == null
-    fun selectAiModel(id: String, profile: AiModelSelection.Profile? = null) = attempt {
+    fun selectAiModel(id: String, profile: AiModelSelection.Profile? = null, modelIds: List<String>? = null) = attempt {
         check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) {
             "진행 중인 AI·기록·번역 작업을 종료한 뒤 모델을 바꾸세요. 기존 기록은 유지됩니다."
         }
         val values = mutableMapOf(AiModelSelection.KEY to id)
-        if (profile != null) values[AiModelSelection.PROFILES] = AiModelSelection.withProfile(config, profile)
+        if (profile != null) values[AiModelSelection.PROFILES] = AiModelSelection.withProfile(config, profile, modelIds)
         val proposed = JSONObject(config.toString())
         values.forEach { (k,v) -> proposed.put(k,v) }
         require(id == AiModelSelection.LEGACY || AiModelSelection.direct(proposed) != null) {
