@@ -848,8 +848,10 @@ def check_content_tasks(root, size, out, case):
         back_to_root(out, case, "content-before-direct")
         _, root = tree()
         root = open_tool(root, size, "일정")
-        _, root = seek_label(root, "일정 목록", size)
-        assert selected_label(root, "일정"), "direct schedule entry did not focus schedule"
+        # An unsaved schedule must reopen its existing editor, not a fresh list.
+        _, root = seek_label(root, "일정 제목", size)
+        _, root = seek_label(root, "OpticalEvent", size)
+        assert matching_nodes(root, "OpticalEvent"), "direct schedule entry lost the existing draft"
         save_check(out, case + "-content-schedule-direct", tree()[0])
         back_to_root(out, case, "content-before-weather")
         _, root = tree()
