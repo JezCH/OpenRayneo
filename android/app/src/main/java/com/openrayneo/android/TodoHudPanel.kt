@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -31,10 +32,10 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
     val revision = owner?.todoReviewRevision
     var snapshot by remember(device, owner, revision) { mutableStateOf<List<TodoHudItem>?>(null) }
     val display = model.todoHudDisplay
-    var page by remember(device, owner, revision, display.mode, display.rows) { mutableIntStateOf(0) }
+    var page by remember(device, owner, revision, display.mode, display.rows, display.focusRows) { mutableIntStateOf(0) }
     var message by remember(device, owner, revision) { mutableStateOf("") }
-    var review by remember(device, owner, revision, display.mode, display.rows) { mutableStateOf<TodoHudItem?>(null) }
-    var lastSent by remember(device, owner, revision, display.mode, display.rows) { mutableStateOf<TodoHudPages.Page?>(null) }
+    var review by remember(device, owner, revision, display.mode, display.rows, display.focusRows) { mutableStateOf<TodoHudItem?>(null) }
+    var lastSent by remember(device, owner, revision, display.mode, display.rows, display.focusRows) { mutableStateOf<TodoHudPages.Page?>(null) }
     var exportReview by remember(device, owner, revision) { mutableStateOf<TodoHudPages.Manuscript?>(null) }
     var fileSnapshot by remember { mutableStateOf<TodoHudPages.Manuscript?>(null) }
     var exporting by remember { mutableStateOf(false) }
@@ -67,7 +68,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
     val currentPending = runCatching { TodoHudItem.snapshot(currentRows) }.getOrNull()
     val unknown = currentRows.count { it.optString("syncState") == "outcome_unknown" }
     val fresh = snapshot != null && snapshot == currentPending && device != null
-    val pages = remember(snapshot, display.mode, display.rows) { runCatching { snapshot?.let { TodoHudPages.build(it, display) }.orEmpty() } }
+    val pages = remember(snapshot, display.mode, display.rows, display.focusRows) { runCatching { snapshot?.let { TodoHudPages.build(it, display) }.orEmpty() } }
     val frame = pages.getOrNull()?.getOrNull(page)
     val canAct = editable && !phoneInputActive && !model.reviewedHudBusy && device != null && owner != null && revision != null
     val hudReady = canAct && runCatching { model.service().checkExternalHudReady() }.isSuccess
@@ -223,13 +224,19 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
                         modifier = Modifier.heightIn(min = 48.dp))
                 }
             }
-            if (display.mode == TodoHudPages.Mode.PAGED) {
+            if (display.mode != TodoHudPages.Mode.FULL) {
+                val focus = display.mode == TodoHudPages.Mode.FOCUS
+                val count = if (focus) display.focusRows else display.rows
+                fun resize(next: Int) = model.setTodoHudDisplay(
+                    if (focus) display.copy(focusRows = next) else display.copy(rows = next))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    ToolOutlinedButton(onClick = { model.setTodoHudDisplay(display.copy(rows = display.rows - 1)) },
-                        enabled = canAct && display.rows > 2) { Text("−") }
-                    Text("페이지당 최대 ${display.rows}개", modifier = Modifier.weight(1f))
-                    ToolOutlinedButton(onClick = { model.setTodoHudDisplay(display.copy(rows = display.rows + 1)) },
-                        enabled = canAct && display.rows < 10) { Text("+") }
+                    ToolOutlinedButton(onClick = { resize(count - 1) },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "표시 항목 수 줄이기" },
+                        enabled = canAct && count > (if (focus) 1 else 2)) { Text("−") }
+                    Text("페이지당 최대 ${count}개", modifier = Modifier.weight(1f))
+                    ToolOutlinedButton(onClick = { resize(count + 1) },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "표시 항목 수 늘리기" },
+                        enabled = canAct && count < (if (focus) 3 else 10)) { Text("+") }
                 }
             }
             if (display.mode == TodoHudPages.Mode.FULL) Note("전체 미완료 항목 · 안경 전송 길이에 맞춰 자동 분할합니다.")

@@ -336,14 +336,15 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         mode = runCatching { TodoHudPages.Mode.valueOf(preferences.getString("todoHudMode", "PAGED").orEmpty()) }
             .getOrDefault(TodoHudPages.Mode.PAGED),
         rows = preferences.getInt("todoHudRows", 3).coerceIn(2, 10),
-        pushOnPage = preferences.getBoolean("todoHudPushOnPage", false)
+        pushOnPage = preferences.getBoolean("todoHudPushOnPage", false),
+        focusRows = preferences.getInt("todoHudFocusRows", 1).coerceIn(1, 3)
     ))
         private set
     fun setTodoHudDisplay(value: TodoHudPages.Display) {
-        val safe = value.copy(rows = value.rows.coerceIn(2, 10))
+        val safe = value.copy(rows = value.rows.coerceIn(2, 10), focusRows = value.focusRows.coerceIn(1, 3))
         todoHudDisplay = safe
         preferences.edit().putString("todoHudMode", safe.mode.name).putInt("todoHudRows", safe.rows)
-            .putBoolean("todoHudPushOnPage", safe.pushOnPage).apply()
+            .putBoolean("todoHudPushOnPage", safe.pushOnPage).putInt("todoHudFocusRows", safe.focusRows).apply()
     }
 
     // The checklist owns its reviewed pages; never overwrite a user's external text draft.

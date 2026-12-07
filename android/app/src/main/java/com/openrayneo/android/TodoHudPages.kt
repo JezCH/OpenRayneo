@@ -22,9 +22,9 @@ internal data class TodoHudItem(val id: Long, val title: String, val modified: L
 
 internal object TodoHudPages {
     enum class Mode(val label: String) { FOCUS("항목 집중"), PAGED("페이지"), FULL("전체 목록") }
-    data class Display(val mode: Mode = Mode.PAGED, val rows: Int = 3, val pushOnPage: Boolean = false) {
+    data class Display(val mode: Mode = Mode.PAGED, val rows: Int = 3, val pushOnPage: Boolean = false, val focusRows: Int = 1) {
         val rowLimit: Int get() = when (mode) {
-            Mode.FOCUS -> 1
+            Mode.FOCUS -> focusRows.coerceIn(1, 3)
             Mode.PAGED -> rows.coerceIn(2, 10)
             Mode.FULL -> Int.MAX_VALUE
         }
@@ -62,7 +62,7 @@ internal object TodoHudPages {
         return Manuscript(title, body.toString(), items.size, unknown)
     }
 
-    /** Focus presents one item, paged mode caps the number of rows, and full mode
+    /** Focus presents up to three items, paged mode caps the number of rows, and full mode
      * packs as many as the verified wire limit permits. Long rows keep their complete
      * text in consecutive pages with the same reviewed identity. */
     fun build(items: List<TodoHudItem>, display: Display = Display()): List<Page> {

@@ -63,6 +63,9 @@ class ExternalHudTextTest {
         val items = (1L..10L).map { TodoHudItem(it, "항목$it", 1L, 1L, false) }
         val focus = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.FOCUS))
         assertEquals(items.map { listOf(it) }, focus.map { it.items })
+        val groupedFocus = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.FOCUS, focusRows = 3))
+        assertEquals(listOf(3, 3, 3, 1), groupedFocus.map { it.items.size })
+        assertEquals(items, groupedFocus.flatMap { it.items })
         val paged = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.PAGED, 2))
         assertEquals(listOf(2, 2, 2, 2, 2), paged.map { it.items.size })
         val all = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.FULL))
