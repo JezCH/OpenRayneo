@@ -42,6 +42,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
     var routeStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val pages = rememberSaveableStateHolder()
     val route = routeStack.lastOrNull().orEmpty()
+    // The shared settings editor can change sections after a focused entry opens.
+    var voiceSection by remember(route) { mutableStateOf(CompanionRoutePolicy.voiceCategory(route)) }
     fun changeRoutes(next: List<String>) {
         // Preserve existing rememberSaveable scroll/selection state only while
         // a detail remains on the back stack. Popped routes start fresh.
@@ -114,7 +116,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 val compactFrame = keyboardVisible || LocalConfiguration.current.screenWidthDp <= 360 ||
                     LocalDensity.current.fontScale > 1.3f
                 OpticalFrameHeader(
-                    title = CompanionRoutePolicy.title(route, AppUpdate.supported)
+                    title = voiceSection?.let(CompanionRoutePolicy::voiceCategoryTitle)
+                        ?: CompanionRoutePolicy.title(route, AppUpdate.supported)
                         ?: listOf("홈", "AI", "기억", "도구", "기기")[tab.coerceIn(0, 4)],
                     isDetail = route.isNotEmpty(), compact = compactFrame,
                     back = { backRoute() }, settings = { openRoute("settings") },
@@ -160,7 +163,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
                 "voice-settings", "voice-asr", "voice-call", "voice-recording", "voice-memory", "voice-summary", "voice-automation" ->
-                    VoiceSettingsScreen(model, actions, initialCategory = checkNotNull(CompanionRoutePolicy.voiceCategory(route))) { openRoute("about-you") }
+                    VoiceSettingsScreen(model, actions, initialCategory = checkNotNull(CompanionRoutePolicy.voiceCategory(route)),
+                        onCategoryChanged = { voiceSection = it }) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model) { devices = true }
                 "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
