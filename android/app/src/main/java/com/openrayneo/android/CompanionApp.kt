@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.collect
 @Composable
 internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: String? = null, statusOpenRequest: Int = 0) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var homeQuestionRequested by rememberSaveable { mutableStateOf(false) }
     var routeStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val pages = rememberSaveableStateHolder()
     val route = routeStack.lastOrNull().orEmpty()
@@ -48,7 +49,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
     fun changeRoutes(next: List<String>) {
         // Preserve existing rememberSaveable scroll/selection state only while
         // a detail remains on the back stack. Popped routes start fresh.
-        CompanionRoutePolicy.removed(routeStack, next).forEach { pages.removeState("route:$it") }
+        CompanionRoutePolicy.removed(routeStack, next).filterNot(CompanionRoutePolicy::retainDetailState)
+            .forEach { pages.removeState(CompanionRoutePolicy.detailStateKey(it)) }
         routeStack = ArrayList(next)
     }
     fun openRoute(target: String) {
@@ -141,19 +143,24 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-            if (route.isNotEmpty()) pages.SaveableStateProvider("route:$route") {
+            if (route.isNotEmpty()) pages.SaveableStateProvider(CompanionRoutePolicy.detailStateKey(route)) {
                 when (route) {
                 "settings" ->
                     SettingsScreen(
                         model,
                         actions,
                         { openRoute(it) },
-                        { tab = it; closeRoutes() },
+                        { destination ->
+                            val detail = CompanionRoutePolicy.searchTabRoute(destination)
+                            if (detail != null) openRoute(detail)
+                            else { tab = destination; closeRoutes() }
+                        },
                         {
                             model.replaySetup()
                             closeRoutes()
                         },
                     )
+                "memory-library" -> ConversationScreen(model, actions, { openRoute(it) })
                 "system-status" -> SystemStatusScreen(model, phoneInput,
                     { tab = it; closeRoutes() }, { openRoute(it) }, { devices = true })
                 "feature-controls" -> LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -199,8 +206,12 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
             } else {
                 pages.SaveableStateProvider(tab) {
                     when (tab) {
-                        0 -> HomeScreen(model, { tab = it }, { openRoute(it) }, { devices = true })
-                        1 -> AssistantScreen(model, actions, keyboardVisible, openMemory = { source ->
+                        0 -> HomeScreen(model, { tab = it }, { openRoute(it) }, { devices = true }) {
+                            homeQuestionRequested = true
+                            tab = 1
+                        }
+                        1 -> AssistantScreen(model, actions, keyboardVisible, homeQuestionRequested = homeQuestionRequested,
+                            onHomeQuestionOpened = { homeQuestionRequested = false }, openMemory = { source ->
                             model.memorySourceOpenRequested = source
                             tab = 2
                         }) { openRoute(it) }
