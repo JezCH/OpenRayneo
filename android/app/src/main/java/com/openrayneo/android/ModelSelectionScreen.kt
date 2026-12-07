@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -21,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
@@ -167,21 +169,59 @@ internal fun ModelSelectionScreen(model: AppModel) {
     }
     editId?.let { id ->
         val candidate = AiModelSelection.Profile(id, label.trim(), url.trim(), name.trim(), key.trim())
+        var showErrors by remember(id) { mutableStateOf(false) }
+        val labelError = when {
+            candidate.label.isBlank() -> "표시 이름을 입력하세요."
+            candidate.label.length > 60 -> "표시 이름은 60자 이내로 입력하세요."
+            else -> null
+        }
+        val urlError = when {
+            candidate.url.isBlank() -> "서비스 주소를 입력하세요."
+            candidate.url.length > 2048 -> "서비스 주소는 2048자 이내로 입력하세요."
+            runCatching { MobileModelEndpoint.resolve(candidate.url, "validation-only") }.isFailure ->
+                "원격 HTTPS 또는 휴대폰 로컬 HTTP 주소를 입력하세요. 주소에 인증 정보·쿼리를 넣지 마세요."
+            else -> null
+        }
+        val modelError = when {
+            candidate.model.isBlank() -> "모델 이름을 입력하세요."
+            candidate.model.length > 256 -> "모델 이름은 256자 이내로 입력하세요."
+            else -> null
+        }
+        val keyError = if (candidate.key.isBlank() && !MobileModelEndpoint.isLocalAddress(candidate.url))
+            "원격 서비스의 API Key를 입력하세요." else null
+        val valid = labelError == null && urlError == null && modelError == null && keyError == null && candidate.configured
         OpticalDecisionDialog(onDismissRequest = { editId = null; key = "" },
             title = { Text(if (id == AiModelSelection.GPT) "GPT 연결" else "AI 모델 추가·수정") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (id != AiModelSelection.GPT) {
-                        OutlinedTextField(label, { label = it }, label = { Text("표시 이름") }, singleLine = true)
-                        OutlinedTextField(url, { url = it }, label = { Text("Chat Completions 호환 서비스 주소") }, singleLine = true)
+                        OpticalOutlinedField(label, { label = it }, "표시 이름",
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            helperText = "최대 60자", errorText = labelError.takeIf { showErrors })
+                        OpticalOutlinedField(url, { url = it }, "Chat Completions 호환 서비스 주소",
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                            errorText = urlError.takeIf { showErrors })
                     }
-                    OutlinedTextField(name, { name = it }, label = { Text("모델 이름") }, singleLine = true)
-                    OutlinedTextField(key, { key = it }, label = { Text("개인 API Key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                    OpticalOutlinedField(name, { name = it }, "모델 이름",
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                        helperText = "제공자가 지정한 모델 ID · 최대 256자", errorText = modelError.takeIf { showErrors })
+                    OpticalOutlinedField(key, { key = it }, "개인 API Key",
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        visualTransformation = PasswordVisualTransformation(),
+                        helperText = if (MobileModelEndpoint.isLocalAddress(candidate.url)) "인증 없는 휴대폰 로컬 서비스는 비워 둘 수 있습니다." else "원격 서비스는 API Key가 필요합니다.",
+                        errorText = keyError.takeIf { showErrors })
+                    if (showErrors && !valid) OpticalStateLine("입력한 연결 정보를 확인하세요. 아직 저장하지 않았습니다.", OpticalStatusTone.ERROR)
                     Note("키는 휴대폰에 암호화 저장합니다. 원격 서비스는 HTTPS, 휴대폰 로컬 서버만 HTTP를 허용합니다. 저장 시 연결 테스트나 결제가 자동 실행되지는 않습니다.")
                 }
             },
-            confirmButton = { OpticalDialogConfirm(enabled = candidate.label.isNotBlank() && candidate.configured && model.aiSwitchAllowed,
-                onClick = { pending = candidate; editId = null; key = "" }) { Text("저장하고 선택") } },
+            confirmButton = { OpticalDialogConfirm(enabled = model.aiSwitchAllowed,
+                onClick = {
+                    if (!valid) showErrors = true
+                    else { pending = candidate; editId = null; key = "" }
+                }) { Text("저장하고 선택") } },
             dismissButton = { OpticalDialogDismiss(onClick = { editId = null; key = "" }) { Text("취소") } })
     }
     pending?.let { profile ->
