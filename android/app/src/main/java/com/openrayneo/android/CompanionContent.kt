@@ -33,6 +33,7 @@ internal class CompanionContent(private val context: Context, private val reques
     @Volatile private var weatherRetryDelay = 30 * 60_000L
     @Volatile private var linkRevision = 0L
     val todoReviewRevision: Long get() = linkRevision
+    @Volatile private var todoVoiceCursor: TodoHudPages.VoiceCursor? = null
     private val weatherSettingsRevision = java.util.concurrent.atomic.AtomicLong()
     private val weatherWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val weatherMain = android.os.Handler(android.os.Looper.getMainLooper())
@@ -137,7 +138,7 @@ internal class CompanionContent(private val context: Context, private val reques
         }
     }
     fun disconnected() {
-        linkRevision++; weatherSettingsRevision.incrementAndGet(); initialDeviceSyncFinished = false; weatherAttemptAt = 0; weatherRetryDelay = 30 * 60_000L
+        linkRevision++; todoVoiceCursor = null; weatherSettingsRevision.incrementAndGet(); initialDeviceSyncFinished = false; weatherAttemptAt = 0; weatherRetryDelay = 30 * 60_000L
         peerHomePending = false; peerDetailPending = false; peerWeatherLastStart = 0
         state = CompanionContentState(); changed()
     }
@@ -206,13 +207,30 @@ internal class CompanionContent(private val context: Context, private val reques
     /** Both voice entry points use the same device list and mutation ledger as the phone UI. */
     fun localTodo(command: LocalTodoPolicy.Command, requestId: String): JSONObject {
         if (command.kind == LocalTodoPolicy.Kind.READ) {
+            val target = checkNotNull(receiptTarget()) { "먼저 안경을 완전히 연결하세요." }
             val items = TodoHudItem.snapshot(events(1))
+            check(receiptTarget() == target) { "안경 연결이 변경되었습니다." }
             val unknown = state.todos.count { it.optString("syncState") == "outcome_unknown" }
-            val pages = TodoHudPages.build(items)
-            val message = if (unknown > 0) "기기 미완료 ${items.size}개 · 변경 결과 미확인 ${unknown}개. 휴대폰 목록을 확인하세요."
-                else pages.first().text
-            return JSONObject().put("readBack", true).put("message", message)
+            if (unknown > 0) {
+                todoVoiceCursor = null
+                return JSONObject().put("readBack", true).put("message",
+                    "기기 미완료 ${items.size}개 · 변경 결과 미확인 ${unknown}개. 휴대폰 목록을 확인하세요.")
+            }
+            val prefs = context.getSharedPreferences("companion_ui", Context.MODE_PRIVATE)
+            val format = TodoHudPages.Display(
+                mode = runCatching { TodoHudPages.Mode.valueOf(prefs.getString("todoHudMode", "PAGED").orEmpty()) }
+                    .getOrDefault(TodoHudPages.Mode.PAGED),
+                rows = prefs.getInt("todoHudRows", 3).coerceIn(2, 10),
+                focusRows = prefs.getInt("todoHudFocusRows", 1).coerceIn(1, 3))
+            val result = TodoHudPages.voicePage(todoVoiceCursor, linkRevision, items, format, command.pageAction)
+            check(receiptTarget() == target) { "안경 연결이 변경되었습니다." }
+            todoVoiceCursor = result.cursor
+            val position = if (result.count > 1) "${result.cursor.index + 1}/${result.count}쪽 · " else ""
+            val message = (if (result.restarted) "첫 페이지 · " else "") + position + result.page.text
+            return JSONObject().put("readBack", true).put("page", result.cursor.index + 1)
+                .put("pages", result.count).put("message", message)
         }
+        todoVoiceCursor = null
         val args = JSONObject().put("request_id", requestId)
         val action = when (command.kind) {
             LocalTodoPolicy.Kind.ADD -> { args.put("title", command.title); "add" }

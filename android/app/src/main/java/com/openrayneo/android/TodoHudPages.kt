@@ -30,6 +30,24 @@ internal object TodoHudPages {
         }
     }
     data class Page(val text: String, val items: List<TodoHudItem>)
+    data class VoiceCursor(val revision: Long, val items: List<TodoHudItem>, val display: Display, val index: Int)
+    data class VoicePage(val cursor: VoiceCursor, val page: Page, val count: Int, val restarted: Boolean)
+    /** Re-read every time, and never advance a cursor whose reviewed contents or device generation changed. */
+    fun voicePage(previous: VoiceCursor?, revision: Long, items: List<TodoHudItem>, display: Display,
+                  action: LocalTodoPolicy.PageAction): VoicePage {
+        val format = display.copy(pushOnPage = false)
+        val pages = build(items, format)
+        val same = previous != null && previous.revision == revision && previous.items == items &&
+            previous.display == format && previous.index in pages.indices
+        val index = if (!same || action == LocalTodoPolicy.PageAction.RESET) 0 else when (action) {
+            LocalTodoPolicy.PageAction.NEXT -> (previous!!.index + 1).coerceAtMost(pages.lastIndex)
+            LocalTodoPolicy.PageAction.PREVIOUS -> (previous!!.index - 1).coerceAtLeast(0)
+            LocalTodoPolicy.PageAction.CURRENT -> previous!!.index
+            LocalTodoPolicy.PageAction.RESET -> 0
+        }
+        return VoicePage(VoiceCursor(revision, items.toList(), format, index), pages[index], pages.size,
+            !same && action != LocalTodoPolicy.PageAction.RESET)
+    }
     data class Manuscript(val title: String, val text: String, val count: Int, val unknown: Int)
 
     /** Export only the reviewed, device-returned pending rows. Cached completed

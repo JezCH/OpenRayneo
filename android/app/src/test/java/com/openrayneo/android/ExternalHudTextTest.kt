@@ -59,6 +59,32 @@ class ExternalHudTextTest {
         assertFalse(failed.busy)
         assertEquals(ExternalHudTransfer.Phase.FAILED, failed.phase)
     }
+    @Test fun explicitTodoVoiceNavigationRechecksSnapshotAndNeverWraps() {
+        val next = LocalTodoPolicy.PageAction.NEXT
+        val prev = LocalTodoPolicy.PageAction.PREVIOUS
+        val reset = LocalTodoPolicy.PageAction.RESET
+        assertEquals(next, LocalTodoPolicy.parseExplicit("안경 할 일 다음 페이지 보여줘")?.pageAction)
+        assertEquals(prev, LocalTodoPolicy.parseExplicit("레이네오의 할 일 이전 쪽")?.pageAction)
+        assertEquals(reset, LocalTodoPolicy.parseExplicit("안경 할 일 목록 다시 읽어줘")?.pageAction)
+        assertNull(LocalTodoPolicy.parseExplicit("다음 페이지"))
+        assertNull(LocalTodoPolicy.parseExplicit("안경 할 일 다음 페이지 말고 삭제해줘"))
+        val items = (1L..4L).map { TodoHudItem(it, "항목$it", 1L, 1L, false) }
+        val format = TodoHudPages.Display(TodoHudPages.Mode.PAGED, rows = 2)
+        val first = TodoHudPages.voicePage(null, 1L, items, format, reset)
+        assertEquals(0, first.cursor.index)
+        val second = TodoHudPages.voicePage(first.cursor, 1L, items, format, next)
+        assertEquals(1, second.cursor.index)
+        assertEquals(items.drop(2), second.page.items)
+        assertEquals(1, TodoHudPages.voicePage(second.cursor, 1L, items, format, next).cursor.index)
+        assertEquals(0, TodoHudPages.voicePage(second.cursor, 1L, items, format, prev).cursor.index)
+        for (changed in listOf(
+            TodoHudPages.voicePage(second.cursor, 2L, items, format, next),
+            TodoHudPages.voicePage(second.cursor, 1L, items.drop(1), format, next),
+            TodoHudPages.voicePage(second.cursor, 1L, items, format.copy(rows = 3), next))) {
+            assertTrue(changed.restarted)
+            assertEquals(0, changed.cursor.index)
+        }
+    }
     @Test fun todoDisplayModesKeepReviewedIdentityAndWireLimit() {
         val items = (1L..10L).map { TodoHudItem(it, "항목$it", 1L, 1L, false) }
         val focus = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.FOCUS))
