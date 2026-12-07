@@ -48,11 +48,12 @@ internal object AgentTaskScope {
     /** The device column the AI work list shows for this tool's row. */
     fun label(tool: String): String = when {
         tool == RemoteMcpWorkspace.TASK -> "외부 MCP"
+        tool == PcDelegation.TASK -> "PC 실행기"
         tool in PHONE_ONLY -> "휴대폰 도구"
         else -> "기기 도구"
     }
 
     /** True when this stop ends the task: the endpoint is closing, or the tool needs the glasses. */
     fun cancels(cause: Cause, tool: String): Boolean =
-        cause == Cause.ENDPOINT_CLOSED || (tool !in PHONE_ONLY && tool != RemoteMcpWorkspace.TASK)
+        cause == Cause.ENDPOINT_CLOSED || (tool !in PHONE_ONLY && tool !in setOf(RemoteMcpWorkspace.TASK, PcDelegation.TASK))
 }

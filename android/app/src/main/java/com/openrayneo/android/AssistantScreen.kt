@@ -61,7 +61,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var receiptAttentionExpanded by rememberSaveable { mutableStateOf(false) }
     val suggestMemory = model.config.optBoolean("memorySuggestOnSend")
     val s = model.state
-    val pcAccessible = model.aiLegacy || s.computerRunning || s.approvals.isNotEmpty() ||
+    val pcConfigured = listOf("codexUrl", "codexToken").all { model.config.optString(it).isNotBlank() }
+    val pcAccessible = model.aiLegacy || model.aiConfigured || pcConfigured || s.computerConnected || s.computerRunning || s.approvals.isNotEmpty() ||
         model.computerHistory.isNotEmpty() || s.computerQuestion.isNotBlank() || model.computerDraft.isNotBlank()
     LaunchedEffect(pcAccessible) { if (!pcAccessible) mobile = true }
     val source = if (mobile) AnswerSource.MOBILE_AGENT else AnswerSource.COMPUTER_CODEX
@@ -124,8 +125,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
         else -> status
     }
     val destinationLabel = if (!mobile) "컴퓨터 Codex" else if (model.aiLegacy) "로컬 Agent" else AiModelSelection.label(model.config)
-    // Non-legacy AI has no selectable PC execution path. Preserve the selector
-    // whenever an existing PC task, conversation or approval needs access.
+    // Selected AI owns new delegation requests. The PC tab configures the
+    // worker and exposes its actual results without opening a second composer.
     val showSourceSelector = pcAccessible || !mobile
     // Search locally after a pause in typing; cancellation prevents stale recommendations.
     var suggestionCount by remember { mutableIntStateOf(0) }
@@ -252,7 +253,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             ) {
                 Text(
                     if (s.approvals.isNotEmpty()) "컴퓨터 · 응답 대기"
-                    else if (s.computerRunning) "컴퓨터 · 처리 중" else if (model.aiLegacy) "PC 작업" else "PC 이력"
+                    else if (s.computerRunning) "컴퓨터 · 처리 중" else if (model.aiLegacy) "PC 작업" else "PC 실행기"
                 )
             }
         }
@@ -358,7 +359,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 val inputStatus: @Composable (Modifier) -> Unit = { field ->
                     if (!inputReady && !running) Text(when {
                         !s.available -> "서비스 준비 중 · 초안 유지"
-                        !mobile && !model.aiLegacy -> "PC 이력만 확인 가능 · 전송 불가"
+                        !mobile && !model.aiLegacy -> "EDITH 대화에서 PC 위임 요청"
                         !configured -> "초안 유지 · 전송 불가"
                         interactiveBlocked -> "EDITH가 다른 질문에 응답 중 · 초안 유지"
                         toolCaptureBlocked -> s.assistantToolBlock + if (mobile) " · 또는 질문 전용 선택" else ""
@@ -465,7 +466,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     OrdinaryContextButton()
                 }
                 if (!keyboardVisible || executeTask) Text(
-                    if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "기존 PC 작업 · 전송 불가",
+                    if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "EDITH 대화에서 PC 위임",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (mobile && s.chatContinuityError.isNotBlank() && !keyboardVisible) Note(s.chatContinuityError)
             }
@@ -518,9 +519,14 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             if (!mobile && !model.aiLegacy)
                 item {
                     OpticalPanel {
-                        Text("기존 PC 작업 이력", style = MaterialTheme.typography.titleMedium)
-                        Note("새 PC 작업 미지원 · 이력·승인 확인 가능")
-                        TextButton(onClick = { configure("model") }) { Text("AI 모델 관리") }
+                        Text("PC 실행기", style = MaterialTheme.typography.titleMedium)
+                        OpticalStateLine(if (s.computerConnected) "연결됨" else "미연결",
+                            if (s.computerConnected) OpticalStatusTone.ACTIVE else OpticalStatusTone.WAITING)
+                        if (!s.computerConnected && pcConfigured) ToolButton(
+                            onClick = { model.attempt { model.service().connectCodex() } }, enabled = s.available && !s.computerRunning
+                        ) { Text("연결／세션 복구") }
+                        TextButton(onClick = { configure("computer") }) { Text("PC 연결 설정") }
+                        Note("EDITH에 ‘PC에 위임해 …’라고 요청하고 승인하세요. PC의 별도 계정·구독 한도를 사용합니다.")
                     }
                 }
             else if (!configured)

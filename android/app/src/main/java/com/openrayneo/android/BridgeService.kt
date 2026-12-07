@@ -2274,8 +2274,11 @@ internal class BridgeService : Service() {
                 .put("phoneId", nativeIdentity().getString("phoneId")).put("link", state.link.phase.name).put("display", state.displayDescription).put("conversationRunning", conversations.state.running)
         }, {
             org.json.JSONArray(conversations.repository.records.map { it.json().apply { remove("speakerSamples") } })
-        }, { name, args, allowed, completion -> requests.withPermission(allowed) { executeTool(name, args, completion) } }, { agent.harness }, ::recordAPI,
-        AgentTaskReceipts.initialize(filesDir))
+        }, { name, args, allowed, completion ->
+            if (name == PcDelegation.TASK) codex.executeDelegation(args, allowed, completion)
+            else requests.withPermission(allowed) { executeTool(name, args, completion) }
+        }, { agent.harness }, ::recordAPI,
+        AgentTaskReceipts.initialize(filesDir), { text, id -> codex.prepareDelegation(text, id) }, { id -> codex.cancelDelegation(id) })
         requests.observe = { protocol, type, body ->
             when (protocol) {
                 15 -> {
