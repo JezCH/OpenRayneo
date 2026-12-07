@@ -3291,13 +3291,15 @@ internal class BridgeService : Service() {
             !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen && audioOwner == null && !translator.active &&
             !mediaCaptionState.busy && !migration.state.busy && !agent.running && !codex.running
 
-    fun startTimedLyrics(track: PhoneMediaSession.Track, raw: String, completion: (Result<JSONObject>) -> Unit) {
+    fun startTimedLyrics(track: PhoneMediaSession.Track, raw: String, completion: (Result<JSONObject>) -> Unit) =
+        startTimedLyrics(track, TimedLyrics.parse(raw), completion)
+
+    fun startTimedLyrics(track: PhoneMediaSession.Track, timeline: TimedLyrics, completion: (Result<JSONObject>) -> Unit) {
         requirePrompterFree()
         requireNativeRecorderFree()
         val epoch = linkEpoch
         check(timedLyricsDisplayAllowed(epoch)) { "안경 연결 및 다른 화면·음성 작업을 먼저 확인하세요." }
         check(track.title.isNotBlank() && (track.mediaId.isNotBlank() || track.artist.isNotBlank())) { "현재 곡을 식별할 정보가 부족합니다." }
-        val timeline = TimedLyrics.parse(raw)
         val inherited = requests.permission()
         val allowed = { timedLyricsDisplayAllowed(epoch) && inherited() }
         val position = {
