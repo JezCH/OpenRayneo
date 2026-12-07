@@ -13,6 +13,13 @@ internal object ExternalHudText {
         if (clean.isBlank()) return emptyList()
         // Preserve extended grapheme clusters, including decomposed Hangul and emoji.
         val boundaries = graphemes.findAll(clean).map { it.range.last + 1 }.toList()
+        // Prefer a complete sentence when the final portion of the page permits it.
+        // Locale-aware sentence boundaries avoid treating a decimal point as a sentence.
+        val sentences = java.text.BreakIterator.getSentenceInstance(java.util.Locale.KOREAN)
+            .apply { setText(clean) }
+        val sentenceEnds = generateSequence(sentences.first()) {
+            sentences.next().takeIf { it != java.text.BreakIterator.DONE }
+        }.toSet()
         val result = mutableListOf<String>()
         var start = 0
         while (start < clean.length) {
@@ -26,7 +33,12 @@ internal object ExternalHudText {
                 // lots of short pages or altering the original spaces.
                 val word = boundaries.lastOrNull { it >= start + PAGE_LENGTH - 20 && it <= end &&
                     clean[it - 1].isWhitespace() && !clean[it].isWhitespace() }
-                if (word != null && clean.substring(start, word).isNotBlank()) end = word
+                val sentence = boundaries.lastOrNull {
+                    it >= start + PAGE_LENGTH - 30 && it <= end && it in sentenceEnds &&
+                        clean.substring(start, it).isNotBlank()
+                }
+                if (sentence != null) end = sentence
+                else if (word != null && clean.substring(start, word).isNotBlank()) end = word
             }
             val page = clean.substring(start, end)
             if (page.isNotBlank()) result.add(page)
