@@ -30,10 +30,15 @@ internal object TodoHudPages {
         }
     }
     data class Page(val text: String, val items: List<TodoHudItem>)
-    data class VoiceCursor(val revision: Long, val items: List<TodoHudItem>, val display: Display, val index: Int)
-    data class VoicePage(val cursor: VoiceCursor, val page: Page, val count: Int, val restarted: Boolean)
+    data class Cursor(val revision: Long, val items: List<TodoHudItem>, val display: Display, val index: Int)
+    data class VoicePage(val cursor: Cursor, val page: Page, val count: Int, val restarted: Boolean)
+    fun selectPage(previous: Cursor, display: Display, index: Int): Cursor {
+        val format = display.copy(pushOnPage = false)
+        require(index in build(previous.items, format).indices) { "표시할 페이지를 확인하세요." }
+        return previous.copy(display = format, index = index)
+    }
     /** Re-read every time, and never advance a cursor whose reviewed contents or device generation changed. */
-    fun voicePage(previous: VoiceCursor?, revision: Long, items: List<TodoHudItem>, display: Display,
+    fun voicePage(previous: Cursor?, revision: Long, items: List<TodoHudItem>, display: Display,
                   action: LocalTodoPolicy.PageAction): VoicePage {
         val format = display.copy(pushOnPage = false)
         val pages = build(items, format)
@@ -45,7 +50,7 @@ internal object TodoHudPages {
             LocalTodoPolicy.PageAction.CURRENT -> previous!!.index
             LocalTodoPolicy.PageAction.RESET -> 0
         }
-        return VoicePage(VoiceCursor(revision, items.toList(), format, index), pages[index], pages.size,
+        return VoicePage(Cursor(revision, items.toList(), format, index), pages[index], pages.size,
             !same && action != LocalTodoPolicy.PageAction.RESET)
     }
     data class Manuscript(val title: String, val text: String, val count: Int, val unknown: Int)

@@ -19,7 +19,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -30,12 +29,13 @@ import java.util.UUID
 internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, phoneInputActive: Boolean) {
     val owner = if (device != null) runCatching { model.service().content }.getOrNull() else null
     val revision = owner?.todoReviewRevision
-    var snapshot by remember(device, owner, revision) { mutableStateOf<List<TodoHudItem>?>(null) }
     val display = model.todoHudDisplay
-    var page by remember(device, owner, revision, display.mode, display.rows, display.focusRows) { mutableIntStateOf(0) }
+    val cursor = model.state.content.todoCursor?.takeIf { device != null && it.revision == revision }
+    val snapshot = cursor?.items
+    val page = cursor?.takeIf { it.display == display.copy(pushOnPage = false) }?.index ?: 0
     var message by remember(device, owner, revision) { mutableStateOf("") }
     var review by remember(device, owner, revision, display.mode, display.rows, display.focusRows) { mutableStateOf<TodoHudItem?>(null) }
-    var lastSent by remember(device, owner, revision, display.mode, display.rows, display.focusRows) { mutableStateOf<TodoHudPages.Page?>(null) }
+    var lastSent by remember(device, owner, revision, display.mode, display.rows, display.focusRows) { mutableStateOf<Pair<TodoHudPages.Cursor, TodoHudPages.Page>?>(null) }
     var exportReview by remember(device, owner, revision) { mutableStateOf<TodoHudPages.Manuscript?>(null) }
     var fileSnapshot by remember { mutableStateOf<TodoHudPages.Manuscript?>(null) }
     var exporting by remember { mutableStateOf(false) }
@@ -67,7 +67,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
     val currentRows = model.state.content.todos
     val currentPending = runCatching { TodoHudItem.snapshot(currentRows) }.getOrNull()
     val unknown = currentRows.count { it.optString("syncState") == "outcome_unknown" }
-    val fresh = snapshot != null && snapshot == currentPending && device != null
+    val fresh = snapshot != null && snapshot == currentPending && device != null && cursor?.display == display.copy(pushOnPage = false)
     val pages = remember(snapshot, display.mode, display.rows, display.focusRows) { runCatching { snapshot?.let { TodoHudPages.build(it, display) }.orEmpty() } }
     val frame = pages.getOrNull()?.getOrNull(page)
     val canAct = editable && !phoneInputActive && !model.reviewedHudBusy && device != null && owner != null && revision != null
@@ -79,14 +79,36 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
         val reviewedRevision = revision ?: return
         val targetFrame = pages.getOrNull()?.getOrNull(target) ?: return
         if (!hudReady || !fresh) return
-        lastSent = targetFrame
+        val currentCursor = reviewedOwner.state.todoCursor ?: return
+        if (currentCursor.index != target || currentCursor.items != reviewed || currentCursor.display != display.copy(pushOnPage = false)) return
+        lastSent = currentCursor to targetFrame
         model.sendTodoHudPage(target, targetFrame.text, expected, reviewedOwner, reviewedRevision, reviewed, display)
     }
     fun movePage(target: Int) {
         if (!canAct || !fresh || target !in pages.getOrNull().orEmpty().indices) return
         if (display.pushOnPage && !hudReady) return
-        page = target
-        if (display.pushOnPage) sendPage(target)
+        val expected = cursor ?: return
+        model.attempt {
+            val service = model.service()
+            check(service.authenticatedNavigationDevice == device && service.content === owner)
+            service.content.selectTodoPage(expected, display, target)
+            review = null
+            if (display.pushOnPage) sendPage(target)
+        }
+    }
+    fun changeDisplay(next: TodoHudPages.Display) {
+        val expected = cursor ?: return
+        model.attempt {
+            check(canAct && fresh)
+            val service = model.service()
+            check(service.authenticatedNavigationDevice == device && service.content === owner)
+            if (expected.display != next.copy(pushOnPage = false)) {
+                service.content.selectTodoPage(expected, next, 0)
+                lastSent = null
+                review = null
+            }
+            model.updateTodoHudDisplay(next)
+        }
     }
     fun read() {
         val expected = device ?: return
@@ -94,21 +116,14 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             val service = model.service()
             check(service.authenticatedNavigationDevice == expected && service.content === owner &&
                 owner?.todoReviewRevision == revision) { "안경 연결이 변경되었습니다." }
-            snapshot = null
             lastSent = null
             review = null
             message = ""
             val content = service.content
             content.runWithResult({
-                JSONObject().put("items", JSONArray(content.events(1))).put("readBack", true)
+                content.readTodoPage(display, LocalTodoPolicy.PageAction.RESET, voice = false)
             }) { result ->
-                result.mapCatching { TodoHudItem.snapshot(it.getJSONArray("items").objects()) }.onSuccess {
-                    if (runCatching { model.service() === service && service.authenticatedNavigationDevice == expected &&
-                            service.content.todoReviewRevision == revision }.getOrDefault(false)) {
-                        snapshot = it
-                        page = 0
-                    }
-                }.onFailure { message = it.message ?: "할 일 조회 실패" }
+                result.onFailure { message = it.message ?: "할 일 조회 실패" }
             }
         }
     }
@@ -176,10 +191,9 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
                         check(service.authenticatedNavigationDevice == expected && service.content === owner &&
                             service.content.todoReviewRevision == revision) { "안경 연결이 변경되었습니다." }
                         val content = service.content
-                        check(!content.state.busy && TodoHudItem.snapshot(content.state.todos) == snapshot) {
+                        check(!content.state.busy && content.state.todoCursor == cursor && TodoHudItem.snapshot(content.state.todos) == snapshot) {
                             "할 일 목록이 변경되었습니다. 다시 읽으세요."
                         }
-                        snapshot = null
                         lastSent = null
                         message = ""
                         val args = JSONObject().put("event_id", item.id).put("completed", true)
@@ -219,7 +233,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TodoHudPages.Mode.entries.forEach { mode ->
                     FilterChip(selected = display.mode == mode,
-                        onClick = { model.updateTodoHudDisplay(display.copy(mode = mode)) },
+                        onClick = { changeDisplay(display.copy(mode = mode)) },
                         enabled = canAct, label = { Text(mode.label) },
                         modifier = Modifier.heightIn(min = 48.dp))
                 }
@@ -227,7 +241,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             if (display.mode != TodoHudPages.Mode.FULL) {
                 val focus = display.mode == TodoHudPages.Mode.FOCUS
                 val count = if (focus) display.focusRows else display.rows
-                fun resize(next: Int) = model.updateTodoHudDisplay(
+                fun resize(next: Int) = changeDisplay(
                     if (focus) display.copy(focusRows = next) else display.copy(rows = next))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     ToolOutlinedButton(onClick = { resize(count - 1) },
@@ -243,10 +257,10 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("페이지 이동 시 바로 전송", modifier = Modifier.weight(1f))
                 Switch(checked = display.pushOnPage,
-                    onCheckedChange = { model.updateTodoHudDisplay(display.copy(pushOnPage = it)) }, enabled = canAct)
+                    onCheckedChange = { changeDisplay(display.copy(pushOnPage = it)) }, enabled = canAct)
             }
             val transfer = model.todoHudTransfer
-            val currentTransfer = lastSent == frame && transfer.page == page &&
+            val currentTransfer = lastSent == (cursor to frame) && transfer.page == page &&
                 transfer.phase != ExternalHudTransfer.Phase.IDLE
             OpticalHeroPanel {
                 Text("${page + 1} / $pageCount 페이지",

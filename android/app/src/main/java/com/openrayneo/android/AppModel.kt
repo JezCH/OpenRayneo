@@ -356,7 +356,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         val current = service()
         check(current.authenticatedNavigationDevice == device) { "안경 연결이 변경되었습니다." }
         check(current.content === owner && owner.todoReviewRevision == revision && !owner.state.busy &&
-            TodoHudItem.snapshot(owner.state.todos) == reviewed) { "할 일 목록이 변경되었습니다. 다시 읽으세요." }
+            TodoHudItem.snapshot(owner.state.todos) == reviewed &&
+            owner.state.todoCursor == TodoHudPages.Cursor(revision, reviewed, display.copy(pushOnPage = false), page)) { "할 일 목록 또는 페이지가 변경되었습니다. 다시 읽으세요." }
         current.checkExternalHudReady()
         todoHudTransfer = ExternalHudTransfer(page, ExternalHudTransfer.Phase.WRITING)
         try {
