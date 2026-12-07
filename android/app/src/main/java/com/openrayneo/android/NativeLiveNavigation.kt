@@ -79,10 +79,11 @@ internal class NativeLiveNavigation(
         val observation = route.observation()?.takeIf { it.guidance.freshAt(now) }
         val observationEpoch = route.observationEpoch
         if (observation != null) lastFreshAt = maxOf(lastFreshAt, observation.guidance.observedAtMs)
-        // Only a route already registered by real guidance may send a status
-        // packet. The producer independently distinguishes missing GPS from
-        // a route match or render that is still being computed.
-        val weak = if (observation == null && guidanceWriteCompleted) route.weakLocationStatus(now) else null
+        // An explicitly observed location loss can use the same bounded
+        // recovery budget even before the first real guidance write. Do not
+        // send a weak-status packet until that route registration succeeds.
+        // Pending matcher/render work alone is not a loss observation.
+        val weak = if (observation == null) route.weakLocationStatus(now) else null
         if (weak != null) locationRecoveryPending = true
         else if (locationRecoveryPending && observation != null && observation.guidance.observedAtMs > lastMeasuredGuidance) {
             locationRecoveryPending = false
@@ -125,7 +126,8 @@ internal class NativeLiveNavigation(
         if (locationRecoveryPending) {
             // Do not send a prior route observation, old map pixels, fake
             // distances or an arrival while waiting for a newly matched fix.
-            if (weak != null && weak.observedAtMs > maxOf(lastMeasuredGuidance, lastWeakGuidance) &&
+            if (guidanceWriteCompleted && weak != null &&
+                weak.observedAtMs > maxOf(lastMeasuredGuidance, lastWeakGuidance) &&
                 (lastWeakStatusAt < 0 || now - lastWeakStatusAt >= WEAK_STATUS_INTERVAL_MS)) {
                 val packet = session.guidanceFrame(sequence, route.generation, route.token, weak, now)
                 lastWeakGuidance = weak.observedAtMs
@@ -169,7 +171,10 @@ internal class NativeLiveNavigation(
         // image fragments. Afterwards alternate when both are available so
         // a continuously updating provider cannot starve requested map frames.
         val write = when {
-            newGuidance && (lastMeasuredGuidance < 0 || guidance.arrival || !preferRaster) -> guidanceWrite()
+            // Building the first frame reserves a local sequence/identity;
+            // an explicitly unsent frame is NOT a route registration.
+            !guidanceWriteCompleted -> if (newGuidance) guidanceWrite() else null
+            newGuidance && (guidance.arrival || !preferRaster) -> guidanceWrite()
             else -> rasterWrite() ?: if (newGuidance) guidanceWrite() else null
         }
         if (write != null) { inFlight = write; deadline = now + 5_000L }
