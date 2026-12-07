@@ -746,7 +746,7 @@ private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
         }
         Note("선택 항목에는 개인 정보가 있을 수 있으므로 미리보기를 확인한 뒤 직접 저장하세요. 기존 로그의 오류 내용에 민감 정보가 남아 있을 수 있습니다. 기록하지 않도록 설정한 질문과 원본 녹음은 새로 저장하지 않습니다.")
         ToolButton(onClick = {
-            model.attempt { preview = model.diagnosticReport(includeDetails, includeAi) }
+            model.attempt { preview = unifiedDiagnosticReport(model, includeDetails = includeDetails, includeAi = includeAi, compact = false) }
         }) { Text("진단 보고서 미리보기") }
         TextButton(enabled = model.state.available, onClick = { confirmClear = true }) { Text("진단 이력만 초기화") }
     }

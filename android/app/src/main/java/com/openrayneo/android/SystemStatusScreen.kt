@@ -273,7 +273,9 @@ internal fun compactDiagnosticEvidence(report: String, budget: Int = 150_000): S
 }
 
 /** Read-only current state plus existing privacy-minimized diagnostic history. */
-internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null): String = buildString {
+internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null,
+    includeDetails: Boolean = false, includeAi: Boolean = false, compact: Boolean = true): String = buildString {
+    require(!compact || (!includeDetails && !includeAi)) { "민감한 내용은 미리보기 후 파일로만 저장하세요." }
     val s = model.state
     appendLine("OpenRayneo unified status v1")
     appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
@@ -321,9 +323,12 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
         appendLine("activeLinkTrial=${s.activeLinkTrial ?: "none"} rawLogCount=${s.logs.size} uiErrorPresent=${model.error != null}")
     } else appendLine("Service unavailable: live device facts unknown; retained evidence follows.")
     appendLine("[Recent diagnostic evidence / labelled comparisons]")
-    append(compactDiagnosticEvidence(model.diagnosticReport(false, false)))
+    val evidence = model.diagnosticReport(includeDetails, includeAi)
+    append(if (compact) compactDiagnosticEvidence(evidence) else evidence)
     appendLine()
-    appendLine("[Privacy] Raw logs, free-text errors, conversation/recording contents, route coordinates and credentials are not requested by this copy. Optional sensitive detail is available in advanced file export.")
+    appendLine("[Export scope] details=$includeDetails ai=$includeAi compact=$compact. Only retained evidence; unavailable and expired history cannot be reconstructed.")
+    if (includeDetails || includeAi) appendLine("[Privacy] Optional text may contain private or sensitive information. Review before sharing. No new recording or automatic upload.")
+    else appendLine("[Privacy] Raw logs, free-text errors, conversation/recording contents, route coordinates and credentials are not requested by this export.")
 }
 
 internal fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {

@@ -6,6 +6,18 @@ import org.junit.Test
 import com.openrayneo.android.SystemStatusPolicy.Phase
 
 class SystemStatusPresentationTest {
+    @Test fun selfStatusOnlyRoutesExplicitNativeRequests() {
+        for (q in listOf("현재 네 상태를 파악해 봐", "시스템 상태 알려줘", "자기진단해줘")) {
+            assertEquals(NativeStatusQuestion.Kind.SELF_STATUS, NativeStatusQuestion.parseExplicit(q))
+            for (source in ConversationSource.entries) for (backfill in listOf(false, true)) {
+                assertEquals(if (source == ConversationSource.NATIVE && !backfill) NativeStatusQuestion.Kind.SELF_STATUS else null,
+                    NativeStatusQuestion.parse(q, source, backfill))
+            }
+        }
+        for (q in listOf("시스템 상태를 삭제해줘", "자기진단 기능을 개발해줘", "내 상태 알려줘"))
+            org.junit.Assert.assertNotEquals(NativeStatusQuestion.Kind.SELF_STATUS, NativeStatusQuestion.parseExplicit(q))
+    }
+
     @Test fun explicitPhoneBatteryQuestionsAreNotGlassesOrAmbientCommands() {
         val phoneQuestions = listOf("휴대폰 배터리 얼마야?", "핸드폰 충전 중이야?", "내 갤럭시 배터리 잔량 알려주세요", "폰 베터리 몇 % 남았어")
         for (speech in phoneQuestions) {
