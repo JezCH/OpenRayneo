@@ -34,7 +34,7 @@ internal object CompanionRoutePolicy {
     // Internal entry variants focus an existing workspace, not new screens or external links.
     // Each entry has its own saveable navigation state; editable data remains ViewModel-owned.
     private val focusedEntries = mapOf("voice-asr" to "voice-settings", "content-tasks" to "content",
-        "voice-alerts" to "voice-settings", "voice-focus" to "voice-settings", "voice-recording" to "voice-settings",
+        "voice-alerts" to "voice-settings", "voice-focus" to "voice-settings", "voice-output" to "voice-settings", "voice-recording" to "voice-settings",
         "voice-memory" to "voice-settings", "voice-summary" to "voice-settings",
         "content-schedule" to "content", "content-weather" to "content",
         "caption-media-start" to "captions", "caption-ambient-start" to "captions", "caption-bilingual-start" to "captions")
@@ -49,6 +49,7 @@ internal object CompanionRoutePolicy {
         "voice-memory" -> 4
         "voice-summary" -> 5
         "voice-focus" -> 6
+        "voice-output" -> 7
         else -> 1
     }
 
@@ -60,6 +61,7 @@ internal object CompanionRoutePolicy {
         4 -> "기억·개인화 설정"
         5 -> "기록 요약 모델"
         6 -> "자동화·집중 모드"
+        7 -> "안경 답변 표시"
         else -> null
     }
 

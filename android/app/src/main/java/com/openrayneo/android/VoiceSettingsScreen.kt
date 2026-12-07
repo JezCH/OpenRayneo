@@ -62,7 +62,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
     Column(Modifier.fillMaxSize().imePadding()) {
       Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val categories = listOf(1 to "언어·재생", 0 to "음성 모델", 2 to "기본 호출",
-            6 to "자동화·알림", 3 to "녹음·화자", 4 to "기억·개인화", 5 to "요약 모델")
+            6 to "자동화·알림", 3 to "녹음·화자", 4 to "기억·개인화", 5 to "요약 모델", 7 to "답변 표시")
         FlowRow(Modifier.fillMaxWidth().selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             categories.forEach { (key, label) ->
@@ -324,22 +324,22 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         GateSlider(drafts, "selfVoiceHoldMs", "말이 끝난 뒤 유지 시간", 300f, 0f..1000f, 9, { "${it.toInt()} ms" },
             "본인 말 끝부분이 채널 2에 남으면 늘리고, 바로 이어지는 상대 말이 잘리면 줄이세요.")
         }
-        val autoMemory = SummaryDispatchPolicy.autoEnabled(drafts["memoryAutoSummary"].orEmpty())
-        OpticalCheckRow(checked = autoMemory, onCheckedChange = { drafts["memoryAutoSummary"] = it.toString() }) { Text("롤링·하루 마감·기록 종료 요약 자동 생성") }
-        Note("끄고 음성 설정을 저장하면 새 자동 요약 요청을 보내지 않습니다. 수동 요약은 가능하며 이미 전송된 요청은 취소되지 않을 수 있습니다. ASR·Agent 전송 설정과는 별개입니다.")
         val transcriptOnly = AudioRetentionPolicy.transcriptOnly(drafts["audioRetention"].orEmpty())
         OpticalCheckRow(checked = transcriptOnly, onCheckedChange = { drafts["audioRetention"] = if (it) "transcript_only" else "raw_audio" }) {
             Text("새 대화 기록: 원본 음성을 저장하지 않고 전사만 보존")
         }
         Note("미보존 모드는 기기 내장 ASR이 준비된 경우에만 시작합니다. 완료된 전사와 화자 특징·기억은 기존처럼 보존되며 설정한 Agent·요약 서비스에 텍스트가 전달될 수 있습니다. 휴대폰 절전 모드만으로 직접 시작한 전사를 차단하지 않습니다. 심각한 발열·배터리 부족·처리 오류로 중단되면 누락된 음성은 복구할 수 없습니다. 기존 저장 음성 및 진행 중 기록은 변경하지 않습니다. 번역·목소리 등록에는 별도 처리 경로가 적용됩니다.")
-        VoiceField(model, "answerClearSeconds", "실시간 힌트 답변 후 화면 지우기까지 초 (0이면 유지)", "0")
-        VoiceField(model, "answerMaxChars", "안경 답변 최대 글자 수 (0이면 제한 없음)", DEFAULT_ANSWER_MAX_CHARS.toString())
-        UiDetails("답변 길이 조정", "답변이 안경 화면 아래로 잘리면 숫자를 줄이세요. Agent에게 이 길이 안에서 답하도록 요청합니다.")
         UiDetails("백그라운드 음성", "백그라운드 음성은 안경 연결 포그라운드 서비스를 사용합니다.")
         SectionLabel("채널 및 식별 판단")
         UiDetails("화자 구분 상세", "일반 2채널 동시 처리: 채널 1은 기본 본인, 채널 2는 별도 식별. 종일 기록과 기타 모노 오디오는 전체 화자 식별. 이 옵션은 직접 등록에만 쓰이며 기록 정책은 바뀌지 않습니다.")
         VoiceField(model, "audioChannel", "등록 진단 채널: 0/1 채널 1, 2 채널 2", "0")
         VoiceField(model, "speakerThreshold", "목소리 매칭 임계값 (내 목소리로 보정 필요)", "0.7")
+        }
+        if (category == 7) {
+        SectionLabel("안경 답변 표시")
+        VoiceField(model, "answerClearSeconds", "실시간 힌트 답변 후 화면 지우기까지 초 (0이면 유지)", "0")
+        VoiceField(model, "answerMaxChars", "안경 답변 최대 글자 수 (0이면 제한 없음)", DEFAULT_ANSWER_MAX_CHARS.toString())
+        UiDetails("답변 길이 조정", "답변이 안경 화면 아래로 잘리면 숫자를 줄이세요. Agent에게 이 길이 안에서 답하도록 요청합니다.")
         }
         if (category == 4) {
         SectionLabel("기억 추천 및 개인화")
@@ -369,6 +369,9 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         }
         if (category == 5) {
         SectionLabel("기록 요약 모델")
+        val autoMemory = SummaryDispatchPolicy.autoEnabled(drafts["memoryAutoSummary"].orEmpty())
+        OpticalCheckRow(checked = autoMemory, onCheckedChange = { drafts["memoryAutoSummary"] = it.toString() }) { Text("롤링·하루 마감·기록 종료 요약 자동 생성") }
+        Note("끄고 음성 설정을 저장하면 새 자동 요약 요청을 보내지 않습니다. 수동 요약은 가능하며 이미 전송된 요청은 취소되지 않을 수 있습니다. ASR·Agent 전송 설정과는 별개입니다.")
         if (model.aiLegacy) {
             VoiceField(model, "modelUrl", "기존 요약 모델 서비스 주소")
             VoiceField(model, "modelName", "기존 요약 모델 이름")
@@ -388,16 +391,22 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         ToolButton(onClick = {
             val invalid = listOf("speakerThreshold")
                 .firstOrNull { key -> val value = drafts[key].orEmpty(); value.isNotBlank() && value.toDoubleOrNull()?.let { it.isFinite() && it in 0.0..1.0 } != true }
-            if (changedVocabularyError != null) error = changedVocabularyError
-            else if (invalid != null) error = "$invalid 값은 0~1 사이여야 함"
-            else if (drafts["audioChannel"].orEmpty().isNotBlank() && drafts["audioChannel"]?.toIntOrNull() !in 0..2) error = "채널은 0, 1, 2 중 하나여야 함"
-            else if (drafts["answerMaxChars"].orEmpty().isNotBlank() && drafts["answerMaxChars"]?.toIntOrNull() !in 0..1000) error = "답변 최대 글자 수는 0~1000이어야 함"
-            else if (drafts["selfVoiceMarginDb"].orEmpty().isNotBlank() && drafts["selfVoiceMarginDb"]?.toDoubleOrNull()?.let { it in 0.0..30.0 } != true) error = "본인 목소리 판단 기준은 0~30 dB여야 함"
-            else if (drafts["answerClearSeconds"].orEmpty().isNotBlank() && drafts["answerClearSeconds"]?.toIntOrNull() !in 0..3600) error = "화면 지우기 지연은 0~3600초여야 함"
-            else { error = null; model.saveVoiceDrafts(voiceKeys + listOf("modelUrl", "modelName", "modelKey")) }
-            if (error != null) {
-                category = if (changedVocabularyError != null) 0 else 3
-                if (changedVocabularyError == null) showCalibration = true
+            // One validation decision chooses both the message and the category
+            // that actually owns the field. Saving still uses the original shared draft.
+            val problem = when {
+                changedVocabularyError != null -> 0 to changedVocabularyError
+                invalid != null -> 3 to "$invalid 값은 0~1 사이여야 함"
+                drafts["audioChannel"].orEmpty().isNotBlank() && drafts["audioChannel"]?.toIntOrNull() !in 0..2 -> 3 to "채널은 0, 1, 2 중 하나여야 함"
+                drafts["answerMaxChars"].orEmpty().isNotBlank() && drafts["answerMaxChars"]?.toIntOrNull() !in 0..1000 -> 7 to "답변 최대 글자 수는 0~1000이어야 함"
+                drafts["selfVoiceMarginDb"].orEmpty().isNotBlank() && drafts["selfVoiceMarginDb"]?.toDoubleOrNull()?.let { it in 0.0..30.0 } != true -> 3 to "본인 목소리 판단 기준은 0~30 dB여야 함"
+                drafts["answerClearSeconds"].orEmpty().isNotBlank() && drafts["answerClearSeconds"]?.toIntOrNull() !in 0..3600 -> 7 to "화면 지우기 지연은 0~3600초여야 함"
+                else -> null
+            }
+            error = problem?.second
+            if (problem == null) model.saveVoiceDrafts(voiceKeys + listOf("modelUrl", "modelName", "modelKey"))
+            else {
+                category = problem.first
+                if (category == 3) showCalibration = true
                 jumpScope.launch { scroll.scrollTo(0) }
             }
         }, modifier = Modifier.fillMaxWidth()) { Text("변경한 음성·기억 설정 저장") }

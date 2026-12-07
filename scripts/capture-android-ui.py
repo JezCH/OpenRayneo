@@ -695,8 +695,21 @@ def check_settings_tasks(root, size, out, case):
         # Restore the test draft without invoking persistent save.
         node, _ = seek_label(root, "기본 한국어로 복원", size)
         tap_node(node)
+        _, root = tree()
+        for chip, label, evidence in (
+            ("답변 표시", "안경 답변 최대 글자 수", "voice-answer-output"),
+            ("요약 모델", "롤링·하루 마감·기록 종료 요약 자동 생성", "voice-auto-summary"),
+            ("기본 호출", "음성 깨우기로 깨우면 자동 응답", "voice-native-wake"),
+            ("자동화·알림", "OpenRayneo 안경 알림 전송", "voice-focus"),
+        ):
+            node, _ = seek_exact_action(root, chip, size, direction=-1)
+            tap_node(node)
+            _, root = tree()
+            assert selected_label(root, chip), f"wrong voice category: {chip}"
+            _, root = seek_label(root, label, size)
+            save_check(out, case + "-" + evidence, tree()[0])
         return {"model_browse_without_change": True, "credential_editor_cancelled": True,
-                "voice_category_switch": True, "voice_draft_preserved": True}
+                "voice_category_switch": True, "voice_draft_preserved": True, "purpose_sections": True}
     except (AssertionError, RuntimeError, subprocess.SubprocessError):
         raw, _ = tree()
         save_check(out, case + "-voice-failure-before-back", raw)

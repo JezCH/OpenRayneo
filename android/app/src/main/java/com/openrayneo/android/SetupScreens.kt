@@ -283,13 +283,14 @@ internal fun SettingsScreen(
         "기억 및 개인정보" to listOf(
             route("기억 추천 및 개인화", "기억 추천 범위", Icons.Outlined.People, "voice-memory", "자동 추천 기억 활용 동의"),
             route("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People, "about-you", "About You 나에 대한 정보"),
-            route("녹음 보존 및 화자 분리", "기록 · 음성 보존", Icons.Outlined.Mic, "voice-recording", "녹음 보존 화자 분리 답변 길이"),
-            route("기록 요약 모델", "요약 모델 및 기억 정리", Icons.Outlined.Description, "voice-summary", "기억 귀속 프롬프트"),
+            route("녹음 보존 및 화자 분리", "기록 · 음성 보존", Icons.Outlined.Mic, "voice-recording", "녹음 보존 화자 분리"),
+            route("기록 요약 모델", "요약 모델 · 기억 정리 · 자동 요약", Icons.Outlined.Description, "voice-summary", "기억 귀속 프롬프트 자동 요약"),
             route("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People, "voice-profiles"),
             route("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen, "record-migration", "백업 복원 이전"),
         ),
         "안경" to listOf(
             route("안경 설정", "밝기 · 화면 위치 · 깨우기", Icons.Outlined.Settings, "device-settings"),
+            route("안경 답변 표시", "최대 글자 수 · 화면 지우기 지연", Icons.Outlined.Visibility, "voice-output", "답변 길이 글자 수 화면 지우기 HUD 실시간 힌트"),
             route("홈 화면 및 콘텐츠", "위젯 · 할 일 · 일정 · 날씨", Icons.Outlined.Dashboard, "content", "안경 홈 위젯"),
             route("프롬프터 원고함", "", Icons.Outlined.Description, "teleprompter", "원고 읽기"),
             route("기기 및 진단", "연결 문제 해결 및 복구", Icons.Outlined.Tune, "diagnostics", "통합 복사 로그"),

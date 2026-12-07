@@ -167,7 +167,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "local-clock" -> LocalClockScreen(model)
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
-                "voice-settings", "voice-asr", "voice-alerts", "voice-recording", "voice-memory", "voice-summary", "voice-focus" ->
+                "voice-settings", "voice-asr", "voice-alerts", "voice-recording", "voice-memory", "voice-summary", "voice-focus", "voice-output" ->
                     VoiceSettingsScreen(model, actions, initialCategory = CompanionRoutePolicy.voiceCategory(route),
                         focusRequest = if (voiceFocusTarget == route) voiceFocusRequest else 0,
                         onCategoryChanged = { voiceSection = it }) { openRoute("about-you") }
