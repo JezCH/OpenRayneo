@@ -9,7 +9,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 import java.io.IOException
 import java.net.Proxy
 import java.util.concurrent.atomic.AtomicBoolean
@@ -35,13 +34,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
             }
             return text.toHttpUrl().toString()
         }
-        fun objectJson(text: String): JSONObject {
-            require(text.length <= 16_384) { "인자 길이 초과" }
-            val parser = JSONTokener(text)
-            val value = parser.nextValue() as? JSONObject ?: error("JSON 객체를 입력하세요.")
-            require(parser.nextClean() == '\u0000') { "JSON 객체 뒤에 다른 내용이 있습니다." }
-            return value
-        }
+        fun objectJson(text: String): JSONObject = StrictCommandJson.objectValue(text, 16_384)
     }
     data class Tool(val name: String, val description: String, val schema: String)
     val url = endpoint(address)
@@ -111,7 +104,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
                 }
                 if (type == "application/json") {
                     check(!source.request(MAX_BYTES + 1)) { "MCP 응답 길이 초과" }
-                    return result(JSONObject(source.readUtf8())) ?: error("MCP 응답 없음")
+                    return result(StrictCommandJson.objectValue(source.readUtf8(), MAX_BYTES.toInt())) ?: error("MCP 응답 없음")
                 }
                 check(type == "text/event-stream") { "지원되지 않는 MCP 응답 형식" }
                 var remaining = MAX_BYTES
@@ -123,7 +116,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
                     check(remaining >= 0) { "MCP 스트림 길이 초과" }
                     if (line.isEmpty()) {
                         if (data.isNotEmpty()) {
-                            val message = JSONObject(data.toString())
+                            val message = StrictCommandJson.objectValue(data.toString(), MAX_BYTES.toInt())
                             data.setLength(0)
                             result(message)?.let { return it }
                         }
