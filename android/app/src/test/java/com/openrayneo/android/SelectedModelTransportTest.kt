@@ -129,6 +129,38 @@ class SelectedModelTransportTest {
         assertTrue(outOfScope is ToolSchemaScope.OutOfScope)
     }
 
+    @Test fun commandJsonDoesNotNormalizeAmbiguousOrMalformedInput() {
+        val malformed = listOf(
+            """{"tool":"todo_add","tool":"device_read","arguments":{}}""",
+            """{"tool":"device_read","arguments":{},"\u0074ool":"device_read"}""",
+            """{"tool":"device_read","arguments":{"x":{"a":1,"a":2}}}""",
+            """{'tool':'device_read','arguments':{}}""",
+            """{tool:"device_read",arguments:{}}""",
+            """{"tool":"device_read","arguments":{},}""",
+            """{"tool":"device_read","arguments":{"x":01}}""",
+            """{"tool":"device_read","arguments":{"x":1.}}""",
+            """{"tool":"device_read","arguments":{"x":1e999}}""",
+            """{"tool":"device_read","arguments":{"x":"\uD800"}}""",
+            """{"tool":"device_read","arguments":{"x":[1,,2]}}""",
+            """{"tool":"device_read","arguments":{/* comment */}}""",
+            """{"tool":"device_read","arguments":{}}""" + '\u0000' + "{}",
+            """{"tool":"device_read","arguments":{"x":""" + "[".repeat(33) + "0" + "]".repeat(33) + "}}"
+        )
+        for (raw in malformed) {
+            val failure = runCatching { SelectedModelToolTransport.decode(raw, "상태") }.exceptionOrNull()
+            assertEquals("envelope", (failure as? ProposalRejected)?.code)
+            assertTrue(runCatching { RemoteMcpClient.objectJson(raw) }.isFailure)
+        }
+        val valid = """{"tool":"device_read","arguments":{}}"""
+        assertEquals("device_read", SelectedModelToolTransport.decode(valid, "상태").call?.name)
+        assertEquals("device_read", SelectedModelToolTransport.decode("```json\n" + valid + "\n```", "상태").call?.name)
+        assertEquals("안녕", SelectedModelToolTransport.decode("안녕", "질문").answer)
+        val nested = RemoteMcpClient.objectJson("""{"a":[{"x":1},true,null,-0.25,2e3],"b":"한글\uD83D\uDE00"}""")
+        assertEquals("한글😀", nested.getString("b"))
+        assertEquals(5, nested.getJSONArray("a").length())
+        assertEquals("a", RemoteMcpClient.objectJson("""{"a":"a"}""").getString("a"))
+    }
+
     @Test fun providerSizeRejectionKeepsTheDiagnosticPrefix() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(413))
