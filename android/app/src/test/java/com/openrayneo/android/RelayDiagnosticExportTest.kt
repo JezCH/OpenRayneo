@@ -104,6 +104,14 @@ class RelayDiagnosticExportTest {
         assertTrue(RelayDiagnosticExport.Evidence(true).render("other").contains("restored-no-live-trace"))
     }
 
+    @Test fun mixedOrUnknownNativeSpeechStaysMetadataOnlyDespiteHistoryEnvelope() {
+        assertFalse(RelayDiagnosticExport.exportable("hint", true, "NATIVE", false, "explicit_question", true, textAllowed = false))
+        assertTrue(RelayDiagnosticExport.exportable("hint", true, "NATIVE", false, "explicit_question", true, textAllowed = true))
+        assertFalse(RelayDiagnosticExport.exportable("task", true, "NATIVE", false, "", false, textAllowed = false))
+        assertTrue(RelayDiagnosticExport.exportable("task", false, "", false, "", false))
+        assertFalse(RelayDiagnosticExport.exportable("task", true, "AGENT", false, "", false))
+    }
+
     @Test fun explicitExportRejectsBackfillAndNonExplicitSourceEvenWithHistory() {
         assertFalse(RelayDiagnosticExport.exportable("hint", true, "NATIVE", true, "explicit_question", true))
         assertFalse(RelayDiagnosticExport.exportable("hint", true, "REALTIME", false, "explicit_question", true))

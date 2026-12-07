@@ -20,13 +20,14 @@ internal object RelayDiagnosticExport {
     const val ANSWER_CHARS = 6000
 
     /**
-     * Which rows the explicit export may show. Kept identical to the previous inline predicate:
-     * a native task, or an explicit question the caller chose to keep history for. Passive and
-     * ambient hints, no-retention questions and backfill never appear with their text.
+     * Which rows the explicit export may show: a native task, or an explicit question
+     * with a history envelope and a permitted local entry path. The history envelope
+     * alone is not consent: native mixed/unknown speech also uses an empty history.
+     * Passive/ambient hints, no-retention questions and backfill stay metadata-only.
      */
     fun exportable(kind: String, hasInput: Boolean, source: String, backfill: Boolean,
-                   purpose: String, hasHistory: Boolean): Boolean =
-        !backfill && ((kind == "task" && (!hasInput || source == "NATIVE")) ||
+                   purpose: String, hasHistory: Boolean, textAllowed: Boolean = true): Boolean =
+        textAllowed && !backfill && ((kind == "task" && (!hasInput || source == "NATIVE")) ||
             (purpose == "explicit_question" && hasHistory && source in setOf("", "NATIVE")))
 
     /** Labels describe the actual entry path, not inferred speakers or provider identity. */

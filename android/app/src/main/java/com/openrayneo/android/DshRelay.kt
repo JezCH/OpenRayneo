@@ -36,7 +36,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false,
         /** Whether an answer may be kept at all: memory-attached and no-history questions never are. */
         var answerRetained: Boolean = true, private val restoredRow: Boolean = false,
-        private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null) {
+        private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null,
+        val diagnosticTextAllowed: Boolean = true) {
         val evidence = RelayDiagnosticExport.Evidence(restoredRow)
         fun diagnosticMetadata() = evidence.render(RelayDiagnosticExport.source(kind, input != null,
             input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty(), wakeEntry))
@@ -171,8 +172,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                memoryAllowed: (() -> Boolean)? = null,
                observeToolResult: ((String, Result<JSONObject>) -> Unit)? = null,
                diagnosticWakeEntry: RelayDiagnosticExport.WakeEntry? = null,
+               diagnosticTextAllowed: Boolean = true,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
+        // This exclusion is a live-only policy; never admit an excluded row to durable storage.
+        require(diagnosticTextAllowed || (kind == "hint" && hintLifetimeMs > 0L))
         // Ordinary explicit chat may need a longer reasoning window; passive hints still expire in 60s.
         val ordinaryChat = kind == "hint" && input?.optString("purpose") == "explicit_question" && input.optJSONArray("history") != null
         require(automaticContext == null || OrdinaryContextPolicy.eligible(kind, input?.optString("purpose").orEmpty(),
@@ -211,7 +215,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val request = Request(id, text, context, complete, kind, input,
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
             automaticContext = automaticContext, memoryAllowed = memoryAllowed, direct = useDirect,
-            state = if (useDirect) "running" else "queued", answerRetained = answerRetained, wakeEntry = diagnosticWakeEntry)
+            state = if (useDirect) "running" else "queued", answerRetained = answerRetained && diagnosticTextAllowed,
+            wakeEntry = diagnosticWakeEntry, diagnosticTextAllowed = diagnosticTextAllowed)
         synchronized(lock) {
             check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
             expireHints()
@@ -670,7 +675,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val input = r.input
             RelayDiagnosticExport.exportable(r.kind, input != null, input?.optString("source").orEmpty(),
                 input?.optBoolean("backfill") == true, input?.optString("purpose").orEmpty(),
-                input?.optJSONArray("history") != null)
+                input?.optJSONArray("history") != null, r.diagnosticTextAllowed)
         }
         buildString {
             appendLine("[AI request evidence] retained=${requests.size} window=${rows.size} exported=${selected.size} " +
