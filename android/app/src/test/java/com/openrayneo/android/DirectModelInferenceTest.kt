@@ -142,33 +142,53 @@ class DirectModelInferenceTest {
     }
 
     @Test fun aQuotaRefusalMovesTheSameTurnToTheNextFreeConnection() {
-        val (port, profiles) = freeRouter()
-        ModelRouter.usePortForTest(port)
-        val limited = MockWebServer().apply { enqueue(MockResponse().setResponseCode(429)) }
-        val free = MockWebServer().apply { enqueue(MockResponse().setBody(
-            """{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"두 번째 답"}}]}""")) }
-        val inference = DirectModelInference()
-        limited.start(); free.start()
-        try {
-            val done = CountDownLatch(1)
-            val answer = AtomicReference<DirectModelInference.Answer>()
-            val failure = AtomicReference<Throwable>()
-            inference.submit("route-1", profiles[0].copy(url = limited.url("/v1").toString()), "질문", "", null, null, { true },
-                alternates = listOf(profiles[1].copy(url = free.url("/v1").toString()))) {
-                it.onSuccess { value -> answer.set(value) }.onFailure { error -> failure.set(error) }
-                done.countDown()
+        // The existing no-context fallback stays available, including an empty
+        // ordinary history. Prior dialogue must not be sent to another recipient.
+        for (historyKey in listOf(null, "empty", "history", "previousExplicitTurns")) {
+            val (port, profiles) = freeRouter()
+            ModelRouter.usePortForTest(port)
+            val limited = MockWebServer().apply { enqueue(MockResponse().setResponseCode(429)) }
+            val free = MockWebServer().apply { enqueue(MockResponse().setBody(
+                """{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"두 번째 답"}}]}""")) }
+            val inference = DirectModelInference()
+            limited.start(); free.start()
+            try {
+                val prior = JSONObject().put("question", "이전 질문").put("answer", "이전 답변")
+                val input = when (historyKey) {
+                    null -> null
+                    "empty" -> JSONObject().put("purpose", "explicit_question").put("history", org.json.JSONArray())
+                    else -> JSONObject().put("purpose", if (historyKey == "previousExplicitTurns") "korean_wake" else "explicit_question")
+                        .put(historyKey, org.json.JSONArray().put(prior))
+                }
+                val protected = historyKey == "history" || historyKey == "previousExplicitTurns"
+                val done = CountDownLatch(1)
+                val answer = AtomicReference<DirectModelInference.Answer>()
+                val failure = AtomicReference<Throwable>()
+                inference.submit("route-1", profiles[0].copy(url = limited.url("/v1").toString()), "질문", "", input, null, { true },
+                    alternates = listOf(profiles[1].copy(url = free.url("/v1").toString()))) {
+                    it.onSuccess { value -> answer.set(value) }.onFailure { error -> failure.set(error) }
+                    done.countDown()
+                }
+                assertTrue("history=$historyKey", done.await(10, TimeUnit.SECONDS))
+                assertEquals(1, limited.requestCount)
+                if (protected) {
+                    assertNull(answer.get())
+                    assertTrue(failure.get()?.message.orEmpty().contains("HTTP 429"))
+                    assertEquals("prior dialogue must not cross recipients: $historyKey", 0, free.requestCount)
+                    val payload = receivedPayload(limited)
+                    assertEquals("이전 질문", payload.getJSONArray(checkNotNull(historyKey)).getJSONObject(0).getString("question"))
+                } else {
+                    assertNull(failure.get())
+                    assertEquals("두 번째 답", answer.get()?.text)
+                    assertEquals(1, free.requestCount)
+                    assertEquals("질문", receivedQuestion(limited))
+                    assertEquals("질문", receivedQuestion(free))
+                    assertTrue(answer.get()?.route.orEmpty().contains("QUOTA_FAILOVER"))
+                    assertTrue(answer.get()?.route.orEmpty().contains("b:model-b"))
+                }
+            } finally {
+                inference.close(); ModelRouter.usePortForTest(null); limited.shutdown(); free.shutdown()
             }
-            assertTrue(done.await(10, TimeUnit.SECONDS))
-            assertNull(failure.get())
-            assertEquals("두 번째 답", answer.get()?.text)
-            assertEquals(1, limited.requestCount)
-            assertEquals(1, free.requestCount)
-            assertEquals("질문", receivedQuestion(limited))
-            assertEquals("질문", receivedQuestion(free))
-            assertTrue(answer.get()?.route.orEmpty().contains("QUOTA_FAILOVER"))
-            assertTrue(answer.get()?.route.orEmpty().contains("b:model-b"))
-        } finally {
-            inference.close(); ModelRouter.usePortForTest(null); limited.shutdown(); free.shutdown()
         }
     }
 

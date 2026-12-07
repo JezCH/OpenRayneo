@@ -1797,6 +1797,11 @@ internal class BridgeService : Service() {
         }
         notifyUI()
     }
+    fun configureWakeArchive(enabled: Boolean) {
+        check(!chatContinuityBusy) { "현재 AI 질문을 마친 뒤 변경하세요" }
+        chatContinuity.configureWakeArchive(enabled)
+        notifyUI()
+    }
     lateinit var codex: CodexClient; private set
     lateinit var translator: LiveTranslator; private set
     var mediaCaptionState = MediaCaptionState(); private set
@@ -5639,6 +5644,9 @@ internal class BridgeService : Service() {
             notifyUI(); return
         }
         val token = ++wakeGeneration
+        // Only this dedicated, explicit wake path can archive its successful reply.
+        // Ambient wake, mixed transcripts, local commands and PC work never use it.
+        val archiveTicket = chatContinuity.wakeArchiveTicket()
         wakeResult = "질문 전용 AI 응답 대기 중"; notifyUI()
         try {
             wakeRequest = agent.harness.submit(question, KoreanLanguage.withAnswerPolicy("간결하게 답변하세요. 도구를 호출하거나 작업을 실행하지 말고, 질문에만 답변하세요. 안경 표시를 위해 100자 이내로 답변하세요.", settings.read().optString("answerLanguage")),
@@ -5646,7 +5654,9 @@ internal class BridgeService : Service() {
                 if (destroyed || token != wakeGeneration) return@submit
                 wakeRequest = null
                 val failure = result.exceptionOrNull()
-                wakeResult = result.getOrNull()?.takeIf { it.isNotBlank() }
+                val reply = result.getOrNull()?.trim()?.takeIf { it.isNotBlank() && it != "[PASS]" }
+                if (reply != null) chatContinuity.rememberWake(archiveTicket, question, reply)
+                wakeResult = reply
                     ?: if (failure is AssistantQuestionCancelled) failure.message.orEmpty() else "AI 응답 실패 또는 만료"
                 if (state.link.phase == LinkPhase.FULL && !state.disconnecting && state.intent == DisplayIntent.Idle &&
                     !conversations.state.running && !translator.active && !voiceTransport.nativeActive) {
@@ -7043,6 +7053,10 @@ internal class BridgeService : Service() {
                 appendLine("[Optional saved ordinary conversation]")
                 chatContinuity.state.turns.forEach { t ->
                     appendLine("source=${t.source}\nQ: ${t.question}\nA: ${t.answer}")
+                }
+                appendLine("[Optional dedicated Korean wake archive — local only, not AI context; enabled=${chatContinuity.state.wakeArchiveEnabled} retained=${chatContinuity.state.wakeTurns.size} max=${ChatContinuity.MAX_TURNS}]")
+                chatContinuity.state.wakeTurns.forEach { t ->
+                    appendLine("source=glasses-korean-wake\nQ: ${t.question}\nA: ${t.answer}")
                 }
                 appendLine("[Optional recent explicit glasses conversation]")
                 nativeChatHistory.forEach { (q, a) -> appendLine("Q: $q\nA: $a") }

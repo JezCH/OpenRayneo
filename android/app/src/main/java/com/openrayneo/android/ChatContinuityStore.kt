@@ -16,13 +16,25 @@ internal object ChatContinuityStore {
                 check(row.opt("version") == 1 && row.opt("enabled") is Boolean)
                 val items = row.getJSONArray("turns")
                 require(items.length() <= ChatContinuity.MAX_TURNS)
-                ChatContinuity.State(row.getBoolean("enabled"), List(items.length()) { i ->
-                    val item = items.getJSONObject(i)
-                    ChatContinuity.Turn(item.getString("source"), item.getString("question"), item.getString("answer"))
-                })
+                fun readTurns(list: JSONArray): List<ChatContinuity.Turn> {
+                    require(list.length() <= ChatContinuity.MAX_TURNS)
+                    return List(list.length()) { i ->
+                        val item = list.getJSONObject(i)
+                        ChatContinuity.Turn(item.getString("source"), item.getString("question"), item.getString("answer"))
+                    }
+                }
+                // v1 files without the optional local archive load unchanged.
+                // Old readers ignore the new field, so it never becomes reusable context.
+                val wakeEnabled = if (row.has("wakeArchiveEnabled")) {
+                    check(row.opt("wakeArchiveEnabled") is Boolean)
+                    row.getBoolean("wakeArchiveEnabled")
+                } else false
+                val wakeItems = if (row.has("wakeTurns")) row.getJSONArray("wakeTurns") else JSONArray()
+                ChatContinuity.State(row.getBoolean("enabled"), readTurns(items), wakeEnabled, readTurns(wakeItems))
             }
         }, { state ->
-            storage.save(JSONObject().put("version", 1).put("enabled", state.enabled).put("turns", json(state.turns)))
+            storage.save(JSONObject().put("version", 1).put("enabled", state.enabled).put("turns", json(state.turns))
+                .put("wakeArchiveEnabled", state.wakeArchiveEnabled).put("wakeTurns", json(state.wakeTurns)))
         })
     }
     fun json(turns: List<ChatContinuity.Turn>): JSONArray = JSONArray(turns.map {

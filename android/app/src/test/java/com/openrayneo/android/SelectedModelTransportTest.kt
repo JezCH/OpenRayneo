@@ -190,7 +190,8 @@ class SelectedModelTransportTest {
             "x-ratelimit-remaining-tokens" to "118",
             "x-ratelimit-limit-requests" to "30",
             "x-ratelimit-reset-requests" to "12.5s",
-            "x-ratelimit-reset-tokens" to "1m30.5s"))
+            "x-ratelimit-reset-tokens" to "1m30.5s",
+            "x-ratelimit-limit-tokens" to "6000"))
         server.start()
         try {
             OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/v1")).build())
@@ -203,6 +204,8 @@ class SelectedModelTransportTest {
                     assertEquals(30, headers.limitRequests)
                     assertEquals(13L, headers.resetRequestsSeconds)
                     assertEquals(91L, headers.resetTokensSeconds)
+                    // The token bucket's own size: 6,000 TPM, not the sheet's guessed number.
+                    assertEquals(6_000, headers.limitTokens)
                 }
         } finally {
             server.shutdown()

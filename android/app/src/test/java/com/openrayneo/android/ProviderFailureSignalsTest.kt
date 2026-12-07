@@ -25,10 +25,11 @@ class ProviderFailureSignalsTest {
         remainingTokens: Int? = null,
         limitRequests: Int? = null,
         resetRequestsSeconds: Long? = null,
-        resetTokensSeconds: Long? = null
+        resetTokensSeconds: Long? = null,
+        limitTokens: Int? = null
     ) = ProviderFailureSignals.RateLimitHeaders(
         retryAfterSeconds, remainingRequests, remainingTokens, limitRequests,
-        resetRequestsSeconds, resetTokensSeconds)
+        resetRequestsSeconds, resetTokensSeconds, limitTokens)
 
     // ---------------------------------------------------------------- duration units
 
@@ -146,6 +147,8 @@ class ProviderFailureSignalsTest {
     @Test fun aReplyWithoutHeaderNumbersSaysSoInsteadOfReportingZeros() {
         assertTrue(header().isEmpty)
         assertFalse(header(remainingRequests = 0).isEmpty)
+        assertFalse("the token bucket size is a learned number too", header(limitTokens = 6_000).isEmpty)
         assertNull(header().remainingRequests)
+        assertNull(header().limitTokens)
     }
 }

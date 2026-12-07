@@ -21,13 +21,19 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         }
     }
     data class Turn(val source: String, val question: String, val answer: String)
-    data class State(val enabled: Boolean = false, val turns: List<Turn> = emptyList()) {
+    // Dedicated wake archive is local-only, separately opted in and never part of ticket().
+    data class State(val enabled: Boolean = false, val turns: List<Turn> = emptyList(),
+        val wakeArchiveEnabled: Boolean = false, val wakeTurns: List<Turn> = emptyList()) {
         init {
             require(turns.size <= MAX_TURNS && (enabled || turns.isEmpty()))
             require(turns.all { turn(it.source, it.question, it.answer) == it })
+            require(!wakeArchiveEnabled || enabled)
+            require(wakeTurns.size <= MAX_TURNS && (wakeArchiveEnabled || wakeTurns.isEmpty()))
+            require(wakeTurns.all { it.source == "glasses" && turn(it.source, it.question, it.answer) == it })
         }
     }
     data class Ticket(val epoch: Long, val turns: List<Turn>)
+    data class WakeArchiveTicket internal constructor(val epoch: Long)
     private var epoch = 0L
     var error = ""; private set
     var state: State = try { load() } catch (_: Exception) {
@@ -40,9 +46,25 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         replace(State(enabled))
     }
     fun clear() {
-        if (state.turns.isEmpty() && error.isEmpty()) { epoch++; return }
-        replace(State(state.enabled))
+        if (state.turns.isEmpty() && state.wakeTurns.isEmpty() && error.isEmpty()) { epoch++; return }
+        replace(State(state.enabled, wakeArchiveEnabled = state.wakeArchiveEnabled))
     }
+    fun configureWakeArchive(enabled: Boolean) {
+        require(!enabled || state.enabled) { "먼저 대화 이어가기를 켜 주세요." }
+        if (state.wakeArchiveEnabled == enabled && error.isEmpty()) return
+        replace(state.copy(wakeArchiveEnabled = enabled, wakeTurns = emptyList()))
+    }
+    fun wakeArchiveTicket(): WakeArchiveTicket? =
+        if (state.enabled && state.wakeArchiveEnabled) WakeArchiveTicket(epoch) else null
+
+    // No context ticket is ever constructed from these rows. A clear, revoke or
+    // consent change invalidates late callbacks, including OFF→ON.
+    fun rememberWake(ticket: WakeArchiveTicket?, question: String, answer: String): Turn? {
+        if (ticket == null || ticket.epoch != epoch || !state.enabled || !state.wakeArchiveEnabled) return null
+        val item = turn("glasses", question, answer) ?: return null
+        return rememberState(state.copy(wakeTurns = (state.wakeTurns + item).takeLast(MAX_TURNS)), item)
+    }
+
     private fun replace(next: State) {
         save(next)
         state = next
@@ -78,7 +100,11 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     fun remember(ticket: Ticket?, source: String, question: String, answer: String): Turn? {
         if (ticket == null || ticket.epoch != epoch || !state.enabled) return null
         val turn = turn(source, question, answer) ?: return null
-        val next = State(true, (state.turns + turn).takeLast(MAX_TURNS))
+        val next = state.copy(turns = (state.turns + turn).takeLast(MAX_TURNS))
+        return rememberState(next, turn)
+    }
+
+    private fun rememberState(next: State, turn: Turn): Turn? {
         try {
             save(next)
             state = next
