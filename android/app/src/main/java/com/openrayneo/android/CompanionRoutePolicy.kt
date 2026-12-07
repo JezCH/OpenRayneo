@@ -135,6 +135,37 @@ internal object CompanionRoutePolicy {
                 (it.tool == null || !matchesTool(it, terms))
         }
 
+    // A receipt names a fixed local tool, not a model-supplied route or command.
+    // Link only workspaces where the user can inspect current state.
+    data class ReceiptDestination(val route: String, val label: String)
+    fun receiptDestination(toolName: String): ReceiptDestination? {
+        val featureId = when (toolName) {
+            "todo_read", "todo_add", "todo_update", "todo_delete" -> "content-tasks"
+            "schedule_read", "schedule_add", "schedule_update", "schedule_delete" -> "content-schedule"
+            "device_read", "device_brightness", "device_display" -> "device-settings"
+            "dashboard_read", "dashboard_update" -> "content"
+            "navigation_status", "native_navigation_start", "stop_navigation_mirroring" -> "navigation"
+            "weather_push" -> "content-weather"
+            "teleprompter_start", "teleprompter_control" -> "teleprompter"
+            "display_clear", "show_notification" -> "display-controls"
+            else -> return null
+        }
+        val feature = features.singleOrNull { it.id == featureId } ?: return null
+        val route = feature.route ?: return null
+        val label = when (featureId) {
+            "content-tasks" -> "현재 할 일 보기"
+            "content-schedule" -> "현재 일정 보기"
+            "device-settings" -> "현재 안경 설정 보기"
+            "content" -> "현재 안경 위젯 보기"
+            "navigation" -> "현재 길 안내 상태 보기"
+            "content-weather" -> "현재 안경 날씨 보기"
+            "teleprompter" -> "현재 프롬프터 보기"
+            "display-controls" -> "현재 화면·오디오 상태 보기"
+            else -> return null
+        }
+        return ReceiptDestination(route, label)
+    }
+
     fun title(target: String, validation: Boolean = false): String? =
         titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
 
