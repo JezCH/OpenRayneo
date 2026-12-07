@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -9,6 +10,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
@@ -23,10 +26,82 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+/** Home-only optical instrument inspired by the approved concentric HUD reference.
+ * Geometry is static artwork; all real readiness/active state remains in adjacent text.
+ * It is deliberately not the global EDITH brand mark.
+ */
+@Composable
+private fun OpticalHomeCommandCore(modifier: Modifier = Modifier) {
+    val ink = MaterialTheme.colorScheme.primary
+    val rail = MaterialTheme.colorScheme.outline
+    val face = MaterialTheme.colorScheme.surfaceContainerHigh
+    Canvas(modifier) {
+        val radius = size.minDimension * .43f
+        val line = OpticalMetrics.idleStroke.toPx()
+        val accent = OpticalMetrics.focusStroke.toPx()
+        drawCircle(rail, radius, style = Stroke(line, pathEffect =
+            PathEffect.dashPathEffect(floatArrayOf(radius * .08f, radius * .09f))))
+        drawCircle(rail, radius * .78f, style = Stroke(line))
+        drawCircle(rail, radius * .52f, style = Stroke(line))
+        val bounds = Size(radius * 1.9f, radius * 1.9f)
+        val corner = Offset(center.x - bounds.width / 2f, center.y - bounds.height / 2f)
+        listOf(-90f, 90f).forEach { start ->
+            drawArc(ink, start, 90f, false, topLeft = corner, size = bounds, style = Stroke(accent))
+        }
+        drawCircle(face, radius * .23f)
+        drawCircle(ink, radius * .23f, style = Stroke(line))
+        drawCircle(ink, radius * .065f)
+        val inner = radius * 1.18f
+        val outer = size.width / 2f - line
+        if (outer > inner) {
+            drawLine(rail, Offset(center.x - outer, center.y), Offset(center.x - inner, center.y), line)
+            drawLine(rail, Offset(center.x + inner, center.y), Offset(center.x + outer, center.y), line)
+        }
+    }
+}
+
+/** Equal-weight daily shortcuts at normal width; readable full-width controls
+ * at narrow widths or expanded font scale. No query or device write on entry.
+ */
+@Composable
+private fun OpticalHomeToday(open: (String) -> Unit) {
+    val destinations = listOf(
+        Triple("할 일", "content-tasks", Icons.Outlined.Checklist),
+        Triple("일정", "content-schedule", Icons.Outlined.CalendarToday),
+        Triple("날씨", "content-weather", Icons.Outlined.WbSunny),
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= OpticalMetrics.pairedLayoutWidth &&
+            LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                destinations.forEach { (title, route, icon) ->
+                    ToolOutlinedButton(onClick = { open(route) }, modifier = Modifier.weight(1f)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(icon, null, modifier = Modifier.size(18.dp))
+                            Text(title, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                destinations.forEach { (title, route, icon) ->
+                    OpticalQuickTile(title, "", icon, Modifier.fillMaxWidth()) { open(route) }
+                }
+            }
+        }
+    }
+}
 
 private data class HomeActivityAction(
     val title: String,
@@ -36,7 +111,9 @@ private data class HomeActivityAction(
 )
 
 @Composable
-internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String) -> Unit, connect: () -> Unit) {
+internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String) -> Unit, connect: () -> Unit, openQuestion: () -> Unit) {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val s = model.state
     val linked = s.hasFullLink
     val c = s.conversation
@@ -135,29 +212,50 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     val primaryLabel = primaryAction?.action ?: dailyLabel
     val primaryEnabled = primaryAction?.let { it.enabled && s.available } ?: !c.stopping
     val runPrimary: () -> Unit = primaryAction?.run ?: { enterRecording(ConversationMode.DAILY) }
-    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val idleCommand = primaryAction == null && s.available && !c.summarizing && dailyEntry.kind == SystemStatusPolicy.HomeEntryKind.CONSENT
+    LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "current-activity") {
             OpticalHeroPanel {
-                // Identity is a static optical mark; activity is the actual policy
-                // label. Keep the action independent from both, including ready idle.
+                // The command core is optical artwork, not fabricated telemetry.
+                // Preserve a compact recovery/activity surface when a task owns the device.
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
-                    val artSize = if (maxWidth >= 300.dp) 76.dp else 64.dp
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("EDITH", style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 2.sp),
-                                color = MaterialTheme.colorScheme.primary)
-                            Text("현재 활동", style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(activity, style = MaterialTheme.typography.headlineSmall,
+                    val wide = maxWidth >= OpticalMetrics.pairedLayoutWidth &&
+                        LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
+                    if (idleCommand && wide) {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OpticalHomeCommandCore(Modifier.fillMaxWidth().height(88.dp))
+                            Text("무엇을 도와드릴까요?", style = MaterialTheme.typography.titleLarge,
                                 modifier = Modifier.semantics { heading() })
+                            Text(activity, style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (wide) OpticalSignature(Modifier.size(artSize))
+                    } else {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("EDITH", style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 2.sp),
+                                    color = MaterialTheme.colorScheme.primary)
+                                Text("현재 활동", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(activity, style = MaterialTheme.typography.headlineSmall,
+                                    modifier = Modifier.semantics { heading() })
+                            }
+                            if (wide) OpticalHomeCommandCore(Modifier.size(76.dp))
+                        }
                     }
                 }
-                ToolButton(onClick = runPrimary, enabled = primaryEnabled,
+                // Stop/recovery stays first. The Home and AI surfaces share one
+                // draft; the arrow opens the actual composer without sending.
+                if (!idleCommand) ToolButton(onClick = runPrimary, enabled = primaryEnabled,
                     modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
+                OpticalOutlinedField(model.phoneDraft, { model.phoneDraft = it },
+                    "EDITH 질문 초안", modifier = Modifier.fillMaxWidth(), maxLines = 2,
+                    trailingIcon = {
+                        IconButton(onClick = { focus.clearFocus(); keyboard?.hide(); openQuestion() }) {
+                            Icon(Icons.Outlined.ArrowForward, "AI에서 이어서")
+                        }
+                    })
                 if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -196,7 +294,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item(key = "core-launch-bank") {
             OpticalCommandBank(first = { tileModifier ->
-                OpticalLaunchTile("AI에게 질문", "질문 · PC 작업", OpticalCommand.QUESTION, tileModifier, banked = true) { navigate(1) }
+                OpticalLaunchTile("일상 기록", entryHint(false, "전사 · 기억"), OpticalCommand.RECORD, tileModifier, banked = true) {
+                    enterRecording(ConversationMode.DAILY)
+                }
             }, second = { tileModifier ->
                 OpticalLaunchTile("회의 기록", entryHint(false, "전사 · 요약"), OpticalCommand.RECORD, tileModifier, banked = true) {
                     enterRecording(ConversationMode.MEETING)
@@ -208,6 +308,10 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             }, fourth = { tileModifier ->
                 OpticalLaunchTile("한국어 호출", "", OpticalCommand.WAKE, tileModifier, banked = true) { open("korean-wake") }
             })
+        }
+        item(key = "today-tools") {
+            SectionLabel("오늘")
+            OpticalHomeToday(open)
         }
         item(key = "caption-launch-heading") {
             Text("실시간 자막 · 휴대폰에서 시작", style = MaterialTheme.typography.titleMedium,

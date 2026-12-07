@@ -44,6 +44,7 @@ import org.json.JSONObject
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisible: Boolean = false,
+    homeQuestionRequested: Boolean = false, onHomeQuestionOpened: () -> Unit = {},
     openMemory: (MemoryAttachmentTrace.Source) -> Unit, configure: (String) -> Unit) {
     var mobile by rememberSaveable { mutableStateOf(true) }
     var executeTask by remember(model.aiLegacy) { mutableStateOf(false) }
@@ -75,6 +76,14 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val pcAccessible = model.aiLegacy || model.aiConfigured || pcConfigured || s.computerConnected || s.computerRunning || s.approvals.isNotEmpty() ||
         model.computerHistory.isNotEmpty() || s.computerQuestion.isNotBlank() || model.computerDraft.isNotBlank()
     LaunchedEffect(pcAccessible) { if (!pcAccessible) mobile = true }
+    // Explicit home draft handoff selects the mobile conversation, never the PC
+    // executor. All existing mode, provider, memory and send guards remain.
+    LaunchedEffect(homeQuestionRequested) {
+        if (homeQuestionRequested) {
+            mobile = true
+            onHomeQuestionOpened()
+        }
+    }
     val source = if (mobile) AnswerSource.MOBILE_AGENT else AnswerSource.COMPUTER_CODEX
     val running = if (mobile) s.phoneRunning else s.computerRunning
     val question = if (mobile) s.phoneQuestion else s.computerQuestion
