@@ -245,14 +245,19 @@ class NaverNavigationRegressionTest {
         assertEquals(2, reply.type)
         assertEquals(sid, org.json.JSONObject(reply.json!!).getString("sid"))
         assertFalse(session.startAccepted)
-        val snapshot = NativePhoneGuidance.Snapshot(1000L, 1, 0, 0, 0, -1,
+        var snapshot = NativePhoneGuidance.Snapshot(1000L, 1, 0, 0, 0, -1,
             100, 300, -1, "", "", "fixture", false, false)
+        var unmatched = false
+        var epoch = 0L
         var closed = false
         val route = object : NativeLiveNavigation.Route {
             override val parameters = params
             override val generation = 1L
             override val token = "fixture-route"
-            override fun observation() = NativeLiveNavigation.Observation(snapshot, null, null)
+            override val observationEpoch get() = epoch
+            override fun observation() = if (unmatched) null else NativeLiveNavigation.Observation(snapshot, null, null)
+            override fun weakLocationStatus(now: Long) = if (unmatched)
+                NativePhoneGuidance.locationUnavailable(now, routeMatchUncertain = true) else null
             override fun close() { closed = true }
         }
         val live = NativeLiveNavigation(session, route)
@@ -306,8 +311,29 @@ class NaverNavigationRegressionTest {
         assertFalse(session.mapCommitObserved)
         session.receive(ackMsg)
         assertTrue(session.mapCommitObserved)
-        assertNull(live.next(7, 5000))
-        assertNull(live.next(8, 12000))
+        unmatched = true
+        epoch++
+        val uncertain = checkNotNull(live.next(7, 5000))
+        assertTrue(uncertain.weakLocation)
+        val uncertainBody = org.json.JSONObject(ProtocolCodec.message(
+            ProtocolCodec.StreamDecoder().append(uncertain.packet).single().payload).json!!)
+        assertEquals(-1, uncertainBody.getInt("route_remain_distance_m"))
+        assertFalse(uncertainBody.getBoolean("arrival"))
+        live.written(uncertain, true, 5010)
+        val stillUncertain = checkNotNull(live.next(8, 12000))
+        assertTrue(stillUncertain.weakLocation)
+        assertNull(live.failure)
+        live.written(stillUncertain, true, 12010)
+        unmatched = false
+        epoch++
+        snapshot = NativePhoneGuidance.Snapshot(13000L, 1, 0, 0, 0, -1,
+            90, 290, -1, "", "", "fresh", false, false)
+        val recovered = checkNotNull(live.next(9, 13100))
+        assertFalse(recovered.weakLocation)
+        assertFalse(live.locationRecoveryPending)
+        live.written(recovered, true, 13110)
+        assertNull(live.next(10, 17000))
+        assertNull(live.next(11, 24000))
         assertNotNull(live.failure)
         live.close()
         assertTrue(closed)
@@ -736,6 +762,19 @@ class NaverNavigationRegressionTest {
             NaverWalkingCourse.Course(listOf(points[0],points[1],points[0])),
             emptyList(),null,null)
         assertNull(OfflineRouteProgress.match(crossing,fix,1200L))
+        val ambiguous = OfflineRouteProgress.assess(crossing,fix,1200L)
+        assertEquals(OfflineRouteProgress.MatchIssue.AMBIGUOUS, ambiguous.matchIssue)
+        assertTrue(ambiguous.matchIssue!!.recoverable)
+        assertEquals(OfflineRouteProgress.MatchIssue.INVALID_INPUT,
+            OfflineRouteProgress.assess(route,fix,4000L).matchIssue)
+        assertFalse(OfflineRouteProgress.MatchIssue.INVALID_INPUT.recoverable)
+        val unavailable = NativePhoneGuidance.locationUnavailable(1200L, routeMatchUncertain = true)
+        assertEquals("경로상 위치 확인 중", unavailable.instruction)
+        assertTrue(unavailable.gpsSignalWeak)
+        assertFalse(unavailable.arrival)
+        assertEquals(-1, unavailable.nextActionDistanceM)
+        assertEquals(-1, unavailable.routeRemainDistanceM)
+        assertEquals(-1, unavailable.etaSeconds)
         // A route crossing with a unique approach: preserve only a physically
         // reachable branch from the previous actual fix. A stale/wrong-route
         // anchor must not break the original ambiguity rule.
