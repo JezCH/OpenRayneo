@@ -271,7 +271,10 @@ internal class ToolTaskReceipts(
         fun contentItem(row: JSONObject): ContentReceiptIdentity.Item? {
             val type = integer(row.opt("eventType"))?.takeIf { it in 0L..1L }?.toInt() ?: return null
             val id = integer(row.opt("eventID")) ?: return null
-            val created = integer(row.opt("createTime")) ?: return null
+            // Full schedule replies in the examined stock firmware omit createTime.
+            // Missing is not zero identity; only a schedule locator may use this sentinel.
+            val created = if (type == 0 && !row.has("createTime")) 0L
+                else integer(row.opt("createTime"))?.takeIf { it > 0 } ?: return null
             val title = row.opt("title") as? String ?: return null
             val state = if (type == 1) {
                 val status = integer(row.opt("status"))?.takeIf { it in 0L..1L }

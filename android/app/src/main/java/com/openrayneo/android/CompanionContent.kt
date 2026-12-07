@@ -135,7 +135,9 @@ internal class CompanionContent(private val context: Context, private val reques
                     put("title", item.title)
                     ContentReceiptIdentity.requestedStateMatches(reference, item)?.let { put("requestedStateMatches", it) }
                 }
-                put("message", if (item != null) "현재 기기에서 해당 항목 확인" else "현재 기기 목록에서 해당 항목을 확인하지 못했습니다")
+                put("message", if (item == null) "현재 기기 목록에서 해당 항목을 확인하지 못했습니다"
+                    else if (ContentReceiptIdentity.isScheduleObservation(reference)) "현재 기기에서 동일 일정 ID 확인 · 생성 신원 미확인"
+                    else "현재 기기에서 해당 항목 확인")
             }
         }) { result ->
             if (receiptTarget() == target) completion(result)
@@ -323,9 +325,12 @@ internal class CompanionContent(private val context: Context, private val reques
         requests.request(22, 5, JSONObject().put("scheduleTotal", items.size).put("isLastBatch", true).put("eventList", JSONArray(items)), wait = false)
         val actual = events(0); val row = actual.firstOrNull { it.getLong("eventID") == id }
         val confirmed = if (action == "delete") row == null
-            else if (prepare != null) ContentReceiptIdentity.confirmsWrite(expected, row?.let(ToolTaskReceipts::contentItem))
+            else if (prepare != null) ContentReceiptIdentity.confirmsScheduleValues(expected, row?.let(ToolTaskReceipts::contentItem))
             else row != null && listOf("title", "startTime", "endTime").all { row.opt(it) == target.opt(it) }
-        return JSONObject().put("eventID", id).put("readBack", confirmed).put("items", JSONArray(actual))
+        return JSONObject().put("eventID", id).put("readBack", confirmed).put("items", JSONArray(actual)).apply {
+            if (prepare != null && action in setOf("add", "update") && confirmed)
+                put("message", "현재 일정 ID 및 요청값 재조회 일치 · 생성 신원은 별도 확인")
+        }
     }
     fun searchCities(query: String): JSONObject {
         fun search(name: String) = get("https://geocoding-api.open-meteo.com/v1/search?name=" +

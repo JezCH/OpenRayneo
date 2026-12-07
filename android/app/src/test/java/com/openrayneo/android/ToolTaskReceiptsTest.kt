@@ -105,6 +105,36 @@ class ToolTaskReceiptsTest {
         assertFalse(ContentReceiptIdentity.confirmsWrite(expectedSchedule, ToolTaskReceipts.contentItem(JSONObject(schedule.toString()).put("startTime", "100"))))
     }
 
+    @Test fun stockScheduleReadbackOmitsCreationButCanCompareRequestedValues() {
+        val target = ContentReceiptIdentity.Target("device-a", 1)
+        val row = JSONObject().put("eventType", 0).put("eventID", 42L)
+            .put("createTime", now).put("title", "회의").put("startTime", 100L).put("endTime", 200L)
+        val expected = checkNotNull(ToolTaskReceipts.contentItem(row))
+        val full = JSONObject(row.toString()).apply { remove("createTime") }
+        val actual = checkNotNull(ToolTaskReceipts.contentItem(full))
+        assertTrue(ContentReceiptIdentity.confirmsScheduleValues(expected, actual))
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expected, actual))
+        assertFalse(ContentReceiptIdentity.confirmsScheduleValues(expected,
+            ToolTaskReceipts.contentItem(JSONObject(full.toString()).put("endTime", 201L))))
+        assertFalse(ContentReceiptIdentity.confirmsScheduleValues(expected,
+            ToolTaskReceipts.contentItem(JSONObject(full.toString()).put("createTime", now + 1))))
+        assertNull(ToolTaskReceipts.contentItem(JSONObject(full.toString()).put("createTime", "invalid")))
+        val ref = checkNotNull(ContentReceiptIdentity.prepare(requestId, "schedule_add", target, expected))
+        assertTrue(ContentReceiptIdentity.isScheduleObservation(ref))
+        assertEquals(actual, ContentReceiptIdentity.find(requestId, "schedule_add", target, ref, listOf(actual)))
+        assertEquals(true, ContentReceiptIdentity.requestedStateMatches(ref, actual))
+        assertNull(ContentReceiptIdentity.find(requestId, "schedule_add", target.copy(device = "device-b"), ref, listOf(actual)))
+        assertNull(ContentReceiptIdentity.find(requestId, "todo_add", target, ref, listOf(actual)))
+        assertNull(ContentReceiptIdentity.find(requestId, "schedule_add", target, ref, listOf(actual, actual)))
+        val changed = checkNotNull(ToolTaskReceipts.contentItem(JSONObject(full.toString()).put("title", "변경")))
+        assertEquals(changed, ContentReceiptIdentity.find(requestId, "schedule_add", target, ref, listOf(changed)))
+        assertEquals(false, ContentReceiptIdentity.requestedStateMatches(ref, changed))
+        // The older exact identity scheme remains strict: no silent weaker fallback.
+        val legacy = checkNotNull(ContentReceiptIdentity.bind(requestId, "schedule_add", target, target,
+            true, false, expected.id, listOf(expected)))
+        assertNull(ContentReceiptIdentity.find(requestId, "schedule_add", target, legacy, listOf(actual)))
+    }
+
     @Test fun preparedContentIntentSurvivesInterruptedExecutionWithoutReplayingIt() {
         val store = MemoryStore()
         val first = runner(store)
