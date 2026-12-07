@@ -184,6 +184,16 @@ internal class FreeModelAdmission(
     private val ledgers = mutableMapOf<String, ArrayDeque<Charge>>()
     private val coolingUntil = mutableMapOf<String, Long>()
     private val inputCeiling = mutableMapOf<String, Int>()
+    /**
+     * Requests per day a provider's own header named below the sheet's number, per scope.
+     *
+     * A free limit can shrink without the sheet changing (Groq announced a 12–14 RPD cut), and the
+     * only place that is said is the `x-ratelimit-limit-requests` of a reply. Keeping the lower
+     * number here makes the next admission of that scope respect it. It is never raised above the
+     * sheet and it is dropped by [clearFailures] and [resetAfterUserAction]; it is re-learned from
+     * the next reply, so the stored ledger keeps its format and an older payload loads unchanged.
+     */
+    private val learnedDailyRequests = mutableMapOf<String, Int>()
     private val ineligible = mutableMapOf<String, String>()
     private val usageUnknown = mutableMapOf<String, Int>()
     /**
@@ -298,9 +308,10 @@ internal class FreeModelAdmission(
             if (limit.requestsPerMinute > 0 && spend.minuteRequests + 1 > limit.requestsPerMinute)
                 return Outcome.Refused("requests-minute",
                     "무료 요청 한도(분당 ${limit.requestsPerMinute}회)에 도달했습니다. 잠시 후 다시 시도합니다 · 유료 대체 호출 없음")
-            if (limit.requestsPerDay > 0 && spend.dayRequests + 1 > limit.requestsPerDay)
+            val requestsPerDay = dailyRequests(key, limit)
+            if (requestsPerDay > 0 && spend.dayRequests + 1 > requestsPerDay)
                 return Outcome.Refused("requests-day",
-                    "무료 일일 요청 한도(${limit.requestsPerDay}회)에 도달했습니다${recoveryNote(scope, now)} · 유료 대체 호출 없음")
+                    "무료 일일 요청 한도(${requestsPerDay}회)에 도달했습니다${recoveryNote(scope, now)} · 유료 대체 호출 없음")
             if (limit.tokensPerMinute > 0 && spend.minuteTokens + reserved > limit.tokensPerMinute)
                 return Outcome.Refused("tokens-minute",
                     "이번 요청이 무료 분당 토큰 한도를 넘습니다(예상 ${spend.minuteTokens + reserved} / 한도 ${limit.tokensPerMinute}). 문맥을 줄이거나 잠시 후 다시 시도하세요")
@@ -380,12 +391,13 @@ internal class FreeModelAdmission(
      * 402/401/403/404/410 fail closed for that model until the user acts.
      */
     fun noteFailure(route: Route?, status: Int, retryAfterSeconds: Long? = null,
-                    errorBody: String? = null): String? {
+                    errorBody: String? = null,
+                    headers: ProviderFailureSignals.RateLimitHeaders? = null): String? {
         if (route == null || route.limit == null || route.kind != Kind.FREE) return null
         val limit = route.limit
         val scope = route.scope ?: QuotaScope(route.provider, route.provider, null, limit, DayWindow.Rolling24h)
         val key = scope.id
-        val signal = ProviderFailureSignals.classify(status, retryAfterSeconds, errorBody)
+        val signal = ProviderFailureSignals.classify(status, retryAfterSeconds, errorBody, headers)
         val now = clock()
         val code = when (signal.kind) {
             ProviderFailureSignals.Kind.REQUEST_TOO_LARGE -> "too-large"
@@ -425,6 +437,55 @@ internal class FreeModelAdmission(
     }
 
     /**
+     * Records what a reply — usually a successful one — says about the bucket it just spent.
+     *
+     * Two facts are worth keeping, and only these two:
+     *  - `remainingRequests == 0` with a reset: the provider says this scope has nothing left, so
+     *    the next admission of *this* scope waits until the reset it named. Without this the app
+     *    only learns at the 429, which is one refused request later.
+     *  - a `limitRequests` **below** the sheet's `requestsPerDay`, learned only when the reset is a
+     *    daily window (`> 120s`): a per-minute bucket publishes a small limit too (30 requests a
+     *    minute), and reading that as a day would starve a model that has a full day left. The
+     *    learned number never raises the sheet's limit and never touches another scope.
+     *
+     * A header that says nothing, an endpoint outside the free policy and a null route are no-ops.
+     */
+    fun noteRateLimitHeaders(route: Route?, headers: ProviderFailureSignals.RateLimitHeaders?) {
+        if (route == null || route.limit == null || route.kind != Kind.FREE || headers == null) return
+        val limit = route.limit
+        val scope = route.scope ?: QuotaScope(route.provider, route.provider, null, limit, DayWindow.Rolling24h)
+        val key = scope.id
+        val reset = headers.resetRequestsSeconds?.takeIf { it > 0 }
+        val now = clock()
+        synchronized(lock) {
+            if (ledgerBroken) return
+            var cooled = false
+            if (headers.remainingRequests == 0 && reset != null) {
+                // The provider's own reset, clamped like every other wait so a garbled header
+                // cannot close a bucket for longer than a day.
+                cool(key, now + minOf(reset, MAX_DAY_WAIT / 1_000L) * 1_000L)
+                cooled = true
+            }
+            val learned = headers.limitRequests?.takeIf { it > 0 }
+            if (learned != null && reset != null && reset > DAILY_WINDOW_MIN_RESET_SECONDS &&
+                (limit.requestsPerDay <= 0 || learned < limit.requestsPerDay))
+                learnedDailyRequests[key] = learned
+            // Only the cooldown is part of the stored payload; a learned ceiling is re-read from
+            // the next reply and must not make this write a different format.
+            if (cooled) persist(now)
+        }
+    }
+
+    /**
+     * The day requests this scope may spend: the sheet's number, narrowed by a limit the provider
+     * itself published. Never larger than the sheet when the sheet names one.
+     */
+    private fun dailyRequests(key: String, limit: Limit): Int {
+        val learned = learnedDailyRequests[key] ?: return limit.requestsPerDay
+        return if (limit.requestsPerDay <= 0) learned else minOf(limit.requestsPerDay, learned)
+    }
+
+    /**
      * Extends a cooldown but never shortens one. A minute 429 that arrives after a day wait was
      * learned must not open the bucket before the provider's reset.
      */
@@ -451,6 +512,7 @@ internal class FreeModelAdmission(
         fun belongs(key: String) = targets.any { key == it || key.startsWith("$it/") || key.startsWith("$it#") }
         coolingUntil.keys.filter(::belongs).forEach { coolingUntil.remove(it) }
         inputCeiling.keys.filter(::belongs).forEach { inputCeiling.remove(it) }
+        learnedDailyRequests.keys.filter(::belongs).forEach { learnedDailyRequests.remove(it) }
         ineligible.keys.filter(::belongs).forEach { ineligible.remove(it) }
         persist(clock())
     }
@@ -461,7 +523,7 @@ internal class FreeModelAdmission(
      */
     fun resetAfterUserAction() = synchronized(lock) {
         ledgers.clear(); coolingUntil.clear(); inputCeiling.clear(); ineligible.clear();
-        usageUnknown.clear(); settled.clear(); providerWide.clear()
+        learnedDailyRequests.clear(); usageUnknown.clear(); settled.clear(); providerWide.clear()
         generation++
         ledgerBroken = false
         persist(clock())
@@ -525,7 +587,8 @@ internal class FreeModelAdmission(
             if (limit.tokensPerMinute > 0 && reserved > limit.tokensPerMinute) return Long.MAX_VALUE
             val spend = spendOf(key, scope, now)
             if (limit.tokensPerDay > 0 && spend.dayTokens + reserved > limit.tokensPerDay) return Long.MAX_VALUE
-            if (limit.requestsPerDay > 0 && spend.dayRequests + 1 > limit.requestsPerDay) return Long.MAX_VALUE
+            val requestsPerDay = dailyRequests(key, limit)
+            if (requestsPerDay > 0 && spend.dayRequests + 1 > requestsPerDay) return Long.MAX_VALUE
             val minuteBlocked = (limit.tokensPerMinute > 0 && spend.minuteTokens + reserved > limit.tokensPerMinute) ||
                 (limit.requestsPerMinute > 0 && spend.minuteRequests + 1 > limit.requestsPerMinute)
             if (!minuteBlocked) return 0
@@ -582,7 +645,10 @@ internal class FreeModelAdmission(
         val now = clock()
         val spend = spendOf(scope.id, scope, now)
         val cooling = (coolingUntil[scope.id] ?: 0L).let { if (it > now) it - now else 0L }
-        Quota(row.id, scope.limit, spend.minuteTokens, spend.minuteRequests, spend.dayTokens,
+        // A limit the provider published below the sheet is what the router must see, or it picks
+        // a model whose day the app already knows is smaller.
+        val limit = scope.limit.let { it.copy(requestsPerDay = dailyRequests(scope.id, it)) }
+        Quota(row.id, limit, spend.minuteTokens, spend.minuteRequests, spend.dayTokens,
             spend.dayRequests, cooling, if (ledgerBroken) "ledger" else ineligible[scope.id],
             scope.id, scope.model, scope.dayWindowLabel, scope.nextReset(now))
     }
@@ -783,6 +849,8 @@ internal class FreeModelAdmission(
         private const val MAX_UNAVAILABLE_COOLDOWN = 300_000L
         /** Re-probe interval for a rolling day bucket, which publishes no reset instant. */
         private const val DAY_PROBE_SECONDS = 3_600L
+        /** A reset longer than this is a day window, not the per-minute bucket some providers publish. */
+        private const val DAILY_WINDOW_MIN_RESET_SECONDS = 120L
         /** A calendar day plus the longest daylight-saving hour. */
         private const val MAX_DAY_WAIT = 93_600_000L
         private const val LEDGER_MESSAGE =

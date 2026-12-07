@@ -145,8 +145,11 @@ internal object SelectedModelTransport : LlmPort {
             val detail = runCatching {
                 response.peekBody(ProviderFailureSignals.MAX_BODY_SCAN.toLong()).string()
             }.getOrNull()
-            val reason = admission.noteFailure(route, response.code,
-                runCatching { response.header("Retry-After")?.trim()?.toLong() }.getOrNull(), detail)
+            // The provider's own Retry-After (seconds, a decimal or an HTTP date) and its
+            // x-ratelimit-reset-* window decide whether this was a minute or a day. Reading only
+            // an integer Retry-After is what used to turn a 2.5-second minute bucket into a day.
+            val headers = rateLimitHeaders(response)
+            val reason = admission.noteFailure(route, response.code, headers.retryAfterSeconds, detail, headers)
             // Keep the fixed prefix DshRelay maps to a diagnostic category, and add only the
             // operational next step - never a provider body, URL, key or conversation text.
             throw ModelCallRefusal(TransportFailure.ofHttp(response.code) ?: TransportFailure.SERVER,
@@ -157,11 +160,16 @@ internal object SelectedModelTransport : LlmPort {
         val body = JSONObject(source.readUtf8())
         val usage = body.optJSONObject("usage")?.let { row ->
             FreeModelAdmission.Usage(
-                if (row.has("prompt_tokens")) row.optInt("prompt_tokens") else null,
-                if (row.has("completion_tokens")) row.optInt("completion_tokens") else null
+                // `has` is true for a JSON null too, and optInt would read that as 0 tokens — a
+                // spend of nothing, which hands the reserved budget back to the next request.
+                if (!row.isNull("prompt_tokens")) row.optInt("prompt_tokens") else null,
+                if (!row.isNull("completion_tokens")) row.optInt("completion_tokens") else null
             )
         }
         admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), usage)
+        // A successful reply is where a provider says its bucket is spent before refusing: the
+        // remaining counters and the reset it names are learned here, not only at the 429.
+        admission.noteRateLimitHeaders(route, rateLimitHeaders(response))
         val choice = body.getJSONArray("choices").getJSONObject(0)
         val finish = choice.optString("finish_reason")
         check(finish == "stop") {
@@ -172,6 +180,27 @@ internal object SelectedModelTransport : LlmPort {
         return LlmPort.Answer(choice.getJSONObject("message").getString("content").trim().ifBlank { error("빈 AI 답변") },
             body.optString("model").takeIf { it.isNotBlank() }, usage)
     }
+
+    /**
+     * Reads the numbers a provider publishes beside its answer, or nulls when it publishes none.
+     *
+     * `Retry-After` is resolved to a wait here, because its units are the provider's choice:
+     * seconds, a decimal number of seconds, or an HTTP date. The `x-ratelimit-*` fields are the
+     * counters Groq, OpenRouter and Cloudflare send on every reply; only these five are read, in
+     * fixed spellings, so no other header ever reaches the free-budget policy. Counters are read
+     * as integers and a value that does not parse is treated as absent rather than as zero.
+     */
+    internal fun rateLimitHeaders(response: Response): ProviderFailureSignals.RateLimitHeaders =
+        ProviderFailureSignals.RateLimitHeaders(
+            retryAfterSeconds = ProviderFailureSignals.parseRetryAfterSeconds(
+                response.header("Retry-After"), System.currentTimeMillis()),
+            remainingRequests = response.header("x-ratelimit-remaining-requests")?.trim()?.toIntOrNull(),
+            remainingTokens = response.header("x-ratelimit-remaining-tokens")?.trim()?.toIntOrNull(),
+            limitRequests = response.header("x-ratelimit-limit-requests")?.trim()?.toIntOrNull(),
+            resetRequestsSeconds = ProviderFailureSignals.parseDurationSeconds(
+                response.header("x-ratelimit-reset-requests")),
+            resetTokensSeconds = ProviderFailureSignals.parseDurationSeconds(
+                response.header("x-ratelimit-reset-tokens")))
 
     private fun failureMessage(status: Int, reason: String?): String =
         "선택 모델 응답 실패 (HTTP $status)" + when (reason) {
