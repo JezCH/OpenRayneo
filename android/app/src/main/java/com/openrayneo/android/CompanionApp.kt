@@ -526,6 +526,12 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
     val ready = s.glasses.link.phase in setOf(LinkPhase.FULL, LinkPhase.BLE_ONLY)
     val connecting =
         s.glasses.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
+    val scanning = s.glasses.link.phase == LinkPhase.SCANNING
+    val releasing = s.glasses.disconnecting || s.glasses.link.phase == LinkPhase.CLOSING
+    val canScan = !ready && !connecting && !scanning && !releasing
+    // Scanning can discover selectable devices before it completes. Only the
+    // repeated scan action is blocked; the existing selection flow stays open.
+    val canSelect = s.available && model.bluetoothAllowed && !ready && !connecting && !releasing
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 24.dp),
@@ -540,30 +546,37 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
         Text(s.glasses.link.detail, color = MaterialTheme.colorScheme.primary)
         s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
         if (s.glasses.link.reconnectWaiting) Note("현재 안경은 미연결 상태입니다. 자동 재연결을 기다리거나 아래에서 다시 스캔하세요.")
-                if (ready || connecting)
-                    ToolOutlinedButton(onClick = { model.attempt { model.service().disconnect() } }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (ready) "안경 연결 해제" else "연결 취소")
+                if (ready || connecting || scanning || releasing || s.glasses.link.reconnectWaiting)
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().disconnect() } },
+                        enabled = s.available && !releasing, modifier = Modifier.fillMaxWidth()) {
+                        Text(when {
+                            releasing -> "연결 해제 중…"
+                            s.glasses.link.reconnectWaiting -> "자동 재연결 중지"
+                            scanning -> "스캔 취소"
+                            ready -> "안경 연결 해제"
+                            else -> "연결 취소"
+                        })
                     }
             }
         }
         item {
         if (!model.bluetoothAllowed) {
-            ToolButton(onClick = actions.scan, modifier = Modifier.fillMaxWidth()) {
+            ToolButton(onClick = actions.scan, enabled = canScan, modifier = Modifier.fillMaxWidth()) {
                 Text("근처 기기 허용 후 스캔")
             }
             TextButton(onClick = actions.appSettings) { Text("앱 권한 설정으로 이동") }
         } else {
             ToolButton(
                 onClick = actions.scan,
-                enabled = !ready && !connecting && s.available,
+                enabled = canScan && s.available,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(Icons.AutoMirrored.Outlined.BluetoothSearching, null)
                 Spacer(Modifier.width(8.dp))
-                Text("안경 스캔")
+                Text(if (scanning) "안경 검색 중…" else "안경 스캔")
             }
         }
-        if (connecting || s.glasses.link.phase == LinkPhase.SCANNING)
+        if (connecting || scanning || releasing)
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         if (!ready && !connecting) {
@@ -571,7 +584,7 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
             items(s.devices, key = { it.bluetooth.address }) { device ->
                 OutlinedCard(
                     onClick = { model.connect(device, false) },
-                    enabled = s.available && model.bluetoothAllowed && !ready && !connecting,
+                    enabled = canSelect,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     ListItem(
@@ -583,7 +596,7 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
                 }
             }
         }
-        if (s.devices.isEmpty() && model.bluetoothAllowed && !connecting && !ready)
+        if (s.devices.isEmpty() && model.bluetoothAllowed && canScan)
             item { Note("안경이 보이지 않으면 안경을 깨운 뒤 다시 스캔하세요.") }
     }
 }
