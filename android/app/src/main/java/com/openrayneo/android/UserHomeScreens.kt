@@ -132,9 +132,14 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             add(HomeActivityAction("안경 기본 호출 처리 중", "호출 상태 확인") { open("korean-wake") })
     }
     val primaryAction = activityActions.firstOrNull()
-    val primaryLabel = primaryAction?.action ?: dailyLabel
-    val primaryEnabled = primaryAction?.let { it.enabled && s.available } ?: !c.stopping
-    val runPrimary: () -> Unit = primaryAction?.run ?: { enterRecording(ConversationMode.DAILY) }
+    // The command center prioritizes active controls and recovery. When idle
+    // and ready, EDITH's conversation is the primary entry, not a recording.
+    val questionFirst = primaryAction == null && s.available && !c.summarizing &&
+        dailyEntry.kind == SystemStatusPolicy.HomeEntryKind.CONSENT
+    val primaryLabel = if (questionFirst) "AI에게 질문" else primaryAction?.action ?: dailyLabel
+    val primaryEnabled = if (questionFirst) true else primaryAction?.let { it.enabled && s.available } ?: !c.stopping
+    val runPrimary: () -> Unit = if (questionFirst) ({ navigate(1) })
+        else primaryAction?.run ?: { enterRecording(ConversationMode.DAILY) }
     LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "current-activity") {
             OpticalHeroPanel {
@@ -158,6 +163,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 }
                 ToolButton(onClick = runPrimary, enabled = primaryEnabled,
                     modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
+                if (!questionFirst) ToolOutlinedButton(onClick = { navigate(1) },
+                    modifier = Modifier.fillMaxWidth()) { Text("AI에게 질문") }
                 if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -196,7 +203,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item(key = "core-launch-bank") {
             OpticalCommandBank(first = { tileModifier ->
-                OpticalLaunchTile("AI에게 질문", "질문 · PC 작업", OpticalCommand.QUESTION, tileModifier, banked = true) { navigate(1) }
+                OpticalLaunchTile("일상 기록", entryHint(false, "전사 · 기억"), OpticalCommand.RECORD, tileModifier, banked = true) {
+                    enterRecording(ConversationMode.DAILY)
+                }
             }, second = { tileModifier ->
                 OpticalLaunchTile("회의 기록", entryHint(false, "전사 · 요약"), OpticalCommand.RECORD, tileModifier, banked = true) {
                     enterRecording(ConversationMode.MEETING)
@@ -418,7 +427,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     var query by rememberSaveable { mutableStateOf("") }
     val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     val groups = listOf(
-        "자막" to listOf(
+        "대화 지원" to listOf(
             ToolDestination("실시간 자막", "안경 마이크 · YouTube · 미디어 · 원문 · 번역 · 통역", Icons.Outlined.GraphicEq, symbol = OpticalCommand.CAPTION, capabilities = "주변 대화 · 영상 · 번역 · 통역",
                 status = when {
                     !visible -> null
@@ -426,27 +435,31 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                     s.mediaTranslation.preparing || s.offlinePreparing -> "번역 준비 중"
                     else -> null
                 }) { open("captions") },
+            ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, capabilities = "원고 · 음성 따라 읽기", status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
         ),
-        "AI 및 기록" to listOf(
-                ToolDestination("한국어 호출", "내 호출어 설정 · 듣기 시작/중지", Icons.Outlined.Mic, symbol = OpticalCommand.WAKE, status = when {
-                    !visible -> null
-                    s.wakeActive -> "호출 대기 중"
-                    s.wakePending -> "질문 응답 대기 중"
-                    s.nativeWakeAvailable -> "기본 호출 처리 중"
-                    else -> null
-                }) { open("korean-wake") },
-                ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus, symbol = OpticalCommand.RECORD, capabilities = "전사 · 요약 · 기억") { navigate(2) },
-            ),
-        "생활 및 업무" to listOf(
-                ToolDestination("음악 및 미디어 제어", "현재 곡 · 재생 · 일시 정지 · 이전 · 다음", Icons.Outlined.GraphicEq, capabilities = "음악 · 미디어 · 플레이어 · 음성 제어") { open("phone-media") },
-                ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, capabilities = "원고 · 음성 따라 읽기", status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
-                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, capabilities = "네이버지도 · 카카오 · TMAP · GPX · BRouter", status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
-                ToolDestination("할 일 · 일정 · 날씨", "할 일 목록 · 일정 확인 · 날씨 관리", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
-                ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
-            ),
-        "안경 확인" to listOf(
-                ToolDestination("안경 화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility, symbol = OpticalCommand.DISPLAY) { open("display-controls") },
-            ),
+        "생활" to listOf(
+            ToolDestination("길 안내", "네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로 · 내비게이션", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, capabilities = "네이버지도 · 카카오 · TMAP · GPX · BRouter", status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
+            ToolDestination("날씨", "기온 · 현재 위치 · 날씨 관리", Icons.Outlined.Dashboard) { open("content-weather") },
+            ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
+        ),
+        "업무 및 기록" to listOf(
+            ToolDestination("할 일", "할 일 목록 · 일정 · 날씨 관리 · 할 일 · 일정 · 날씨", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
+            ToolDestination("일정", "캘린더 · 약속 · 일정 확인", Icons.Outlined.DateRange) { open("content-schedule") },
+            ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus, symbol = OpticalCommand.RECORD, capabilities = "전사 · 요약 · 기억") { navigate(2) },
+        ),
+        "미디어" to listOf(
+            ToolDestination("음악 및 미디어 제어", "현재 곡 · 재생 · 일시 정지 · 이전 · 다음 · 가사", Icons.Outlined.GraphicEq, capabilities = "음악 · 재생 · 가사") { open("phone-media") },
+        ),
+        "AI 및 기기 바로가기" to listOf(
+            ToolDestination("한국어 호출", "내 호출어 설정 · 듣기 시작/중지", Icons.Outlined.Mic, symbol = OpticalCommand.WAKE, status = when {
+                !visible -> null
+                s.wakeActive -> "호출 대기 중"
+                s.wakePending -> "질문 응답 대기 중"
+                s.nativeWakeAvailable -> "기본 호출 처리 중"
+                else -> null
+            }) { open("korean-wake") },
+            ToolDestination("안경 화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility, symbol = OpticalCommand.DISPLAY) { open("display-controls") },
+        ),
     )
     val matches = groups.mapNotNull { (group, destinations) ->
         val results = destinations.filter { destination ->
@@ -458,7 +471,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("전체 도구 ${groups.sumOf { it.second.size }}개",
+            Text("도구 및 바로가기 ${groups.sumOf { it.second.size }}개",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
             OpticalSearchField(query, { query = it }, "도구 찾기")
