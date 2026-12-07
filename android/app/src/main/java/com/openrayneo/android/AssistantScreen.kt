@@ -61,6 +61,16 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var receiptAttentionExpanded by rememberSaveable { mutableStateOf(false) }
     val suggestMemory = model.config.optBoolean("memorySuggestOnSend")
     val s = model.state
+    // These are the visible prerequisites only. BridgeService remains authoritative
+    // for transient native/audio ownership and request acceptance.
+    val hudBlock = when {
+        !s.available -> "휴대폰 서비스 연결 필요"
+        s.glasses.link.phase != LinkPhase.FULL || s.glasses.disconnecting -> "안경 완전 연결 필요"
+        s.glasses.intent == DisplayIntent.NativeNavigation -> "순정 내비 종료 필요"
+        s.conversation.running -> "현재 기록 종료 필요"
+        s.translationActive -> "번역 종료 필요"
+        else -> null
+    }
     val pcConfigured = listOf("codexUrl", "codexToken").all { model.config.optString(it).isNotBlank() }
     val pcAccessible = model.aiLegacy || model.aiConfigured || pcConfigured || s.computerConnected || s.computerRunning || s.approvals.isNotEmpty() ||
         model.computerHistory.isNotEmpty() || s.computerQuestion.isNotBlank() || model.computerDraft.isNotBlank()
@@ -626,6 +636,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 }
                 if (sharedView) {
                     UiDetails("공유 대화 범위", "동의된 일반 대화만 표시합니다. 전체 길이 답변과 업무 결과는 휴대폰 세션에서 확인할 수 있습니다.")
+                    if (hudBlock != null) OpticalStateLine("안경 출력 · $hudBlock", OpticalStatusTone.ACTION)
                     if (s.speechPlaying) TextButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 중지") }
                     Note(s.speechStatus + " · 기본은 이어폰 경로 확인 후 재생합니다.")
                 }
@@ -642,8 +653,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ToolOutlinedButton(onClick = {
                                     model.attempt { model.service().revealSharedAnswer(turn) }
-                                }, enabled = s.glasses.link.phase == LinkPhase.FULL &&
-                                    s.glasses.intent != DisplayIntent.NativeNavigation) { Text("안경에 표시") }
+                                }, enabled = hudBlock == null) { Text("안경에 표시") }
                                 TextButton(onClick = {
                                     model.attempt { model.service().speakSharedAnswer(turn) }
                                 }, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp),
@@ -718,12 +728,13 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             Text("답변 사용", style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (hudBlock != null) OpticalStateLine("안경 출력 · $hudBlock", OpticalStatusTone.ACTION)
                             OpticalQuickPair(first = { control ->
                                 ToolButton(
                                     onClick = {
                                         model.attempt { model.service().revealAnswer(source) }
                                     },
-                                    enabled = s.glasses.link.phase == LinkPhase.FULL,
+                                    enabled = hudBlock == null,
                                     modifier = control,
                                 ) { Text("안경에 표시") }
                             }, second = { control ->
@@ -750,17 +761,26 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }) { Text("이 질문 다시 편집") }
                 }
             if ((s.glasses.intent as? DisplayIntent.Answer)?.ref?.source == source)
-                item {
-                    ContentCard {
-                        Text("안경 출력", style = MaterialTheme.typography.titleSmall)
+                item(key = "assistant-hud-output") {
+                    OpticalHeroPanel {
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Outlined.Visibility, contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                            Text("안경 답변 출력", style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.semantics { heading() })
+                        }
+                        OpticalStateLine("휴대폰 측 출력 상태 · 실제 렌즈 미확인", OpticalStatusTone.NEUTRAL)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         GlassesOutputPreview(s.glasses)
                         if (
                             (s.glasses.intent as? DisplayIntent.Answer)?.returnTo ==
                                 ReturnTarget.NAVIGATION
                         )
-                            Note("약 12초 후 길 안내로 돌아갑니다.")
-                        TextButton(
-                            onClick = { model.attempt { model.service().dismissAnswer() } }
+                            Note("약 12초 후 길 안내로 복귀 예정")
+                        ToolOutlinedButton(
+                            onClick = { model.attempt { model.service().dismissAnswer() } },
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("안경 답변 종료")
                         }
@@ -812,7 +832,9 @@ private fun HudRemoteCard(model: AppModel, source: AnswerSource) {
     val eligible = s.available && s.glasses.link.phase == LinkPhase.FULL &&
         !s.glasses.disconnecting && s.glasses.ownership == DisplayOwnership.APP
     val canHide = (s.glasses.intent as? DisplayIntent.Answer)?.ref?.source == source
-    ContentCard {
+    OpticalPanel {
+        SectionLabel("안경 무음 조작")
+        if (!eligible) OpticalStateLine("완전 연결 및 화면 제어 상태 확인", OpticalStatusTone.ACTION)
         ScopedHudKeyControls(
             scopeKey = listOf(source, question, answer), mode = HudKeyMode.ANSWER,
             eligible = eligible, busy = false, canShow = !running && answer.isNotBlank(),
