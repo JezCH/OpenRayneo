@@ -283,8 +283,13 @@ private fun ConnectionManagementScreen(
     connect: () -> Unit,
     diagnostics: () -> Unit,
 ) {
-    val state = model.state.glasses
+    val snapshot = model.state
+    val state = snapshot.glasses
     val linked = state.link.phase == LinkPhase.FULL
+    // A disconnected transport can still have an armed reconnect.
+    val released = snapshot.available && state.link.phase == LinkPhase.DISCONNECTED &&
+        !state.disconnecting && !state.link.reconnectWaiting
+    val canRequestRelease = snapshot.available && !state.disconnecting && state.link.phase != LinkPhase.CLOSING
     var handoff by rememberSaveable { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val busy =
@@ -325,10 +330,14 @@ private fun ConnectionManagementScreen(
                 if (linked || state.link.phase == LinkPhase.BLE_ONLY || busy || state.link.reconnectWaiting) {
                     ToolOutlinedButton(
                         onClick = { model.attempt { model.service().disconnect() } },
-                        enabled = !state.disconnecting && state.link.phase != LinkPhase.CLOSING,
+                        enabled = canRequestRelease,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (state.disconnecting) "연결 해제 중…" else "연결 해제")
+                        Text(when {
+                            state.disconnecting || state.link.phase == LinkPhase.CLOSING -> "연결 해제 중…"
+                            state.link.reconnectWaiting -> "자동 재연결 중지"
+                            else -> "연결 해제"
+                        })
                     }
                     Note("연결을 해제하면 표시와 음성 수신이 끝나고 자동 재연결이 중지되며 페어링 기록은 유지됩니다. 이후 다른 기기로 연결을 전환할 수 있습니다.")
                 }
@@ -341,26 +350,30 @@ private fun ConnectionManagementScreen(
                 ToolOutlinedButton(
                     onClick = {
                         handoff = true
-                        if (state.link.phase != LinkPhase.DISCONNECTED || state.disconnecting)
-                            model.attempt { model.service().disconnect() }
+                        // disconnect() also forgets any pending recovery.
+                        if (!released) model.attempt { model.service().disconnect() }
                     },
-                    enabled = !state.disconnecting && state.link.phase != LinkPhase.CLOSING,
+                    enabled = canRequestRelease,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("공식 앱으로 전환 준비") }
                 if (handoff) {
-                    if (state.link.phase == LinkPhase.DISCONNECTED && !state.disconnecting) {
-                        Note("OpenRayneo 연결이 종료되었습니다. 공식 앱의 근처 기기 권한을 허용한 뒤 공식 앱을 직접 열어 연결하세요.")
+                    if (released) {
+                        Note("OpenRayneo 연결 및 자동 재연결 종료 상태입니다. 공식 앱의 근처 기기 권한을 허용한 뒤 공식 앱을 직접 열어 연결하세요.")
                         ToolOutlinedButton(onClick = {
                             context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS))
                         }) { Text("휴대폰 앱 설정 열기") }
-                    } else Note("연결 종료를 확인한 후 공식 앱을 여세요.")
+                    } else Note(when {
+                        !snapshot.available -> "휴대폰 서비스 상태 미확인 · 연결 종료를 확인하세요."
+                        state.link.reconnectWaiting -> "자동 재연결 대기 중 · 재연결 중지 후 전환하세요."
+                        else -> "연결 종료를 확인한 후 공식 앱을 여세요."
+                    })
                 }
                 ToolOutlinedButton(
                     onClick = {
                         handoff = false
                         context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS))
                     },
-                    enabled = state.link.phase == LinkPhase.DISCONNECTED && !state.disconnecting,
+                    enabled = released,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("OpenRayneo로 돌아오기 준비") }
                 Note("돌아올 때는 공식 앱(기존 검증 앱 포함)의 시스템 앱 정보에서 강제 종료하고, 필요하면 근처 기기 권한을 일시적으로 끄세요. 이후 이 앱으로 돌아와 연결 버튼을 누르세요. 공식 앱 내부의 기기 삭제·바인딩 해제는 하지 마세요.")
