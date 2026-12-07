@@ -53,25 +53,66 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-/** One optical search surface; queries remain caller-owned and update as typed. */
+/** Shared input surface. The caller owns draft/validation; error feedback takes
+ * precedence over help. Material retains input, focus, error and IME semantics.
+ */
 @Composable
-internal fun OpticalSearchField(value: String, onValueChange: (String) -> Unit, label: String) {
-    val focus = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    OutlinedTextField(value, onValueChange, modifier = Modifier.fillMaxWidth(),
-        label = { Text(label) }, singleLine = true, shape = OpticalControlShape,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); keyboard?.hide() }),
-        leadingIcon = { Icon(Icons.Outlined.Search, null) },
-        trailingIcon = { if (value.isNotEmpty()) IconButton(onClick = { onValueChange("") }) {
-            Icon(Icons.Outlined.Clear, "검색어 지우기")
-        } },
+internal fun OpticalOutlinedField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    visualTransformation: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    helperText: String? = null,
+    errorText: String? = null,
+) {
+    val error = errorText?.takeIf { it.isNotBlank() }
+    val message = error ?: helperText?.takeIf { it.isNotBlank() }
+    val support: (@Composable () -> Unit)? = if (message != null) {
+        { Text(message) }
+    } else null
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        label = { Text(label) },
+        singleLine = singleLine,
+        shape = OpticalControlShape,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        visualTransformation = visualTransformation,
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
+        isError = error != null,
+        supportingText = support,
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
             focusedBorderColor = MaterialTheme.colorScheme.primary,
             unfocusedBorderColor = MaterialTheme.colorScheme.outline,
         ),
+    )
+}
+
+/** One optical search surface; queries remain caller-owned and update as typed. */
+@Composable
+internal fun OpticalSearchField(value: String, onValueChange: (String) -> Unit, label: String) {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    OpticalOutlinedField(
+        value, onValueChange, label, modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); keyboard?.hide() }),
+        leadingIcon = { Icon(Icons.Outlined.Search, null) },
+        trailingIcon = { if (value.isNotEmpty()) IconButton(onClick = { onValueChange("") }) {
+            Icon(Icons.Outlined.Clear, "검색어 지우기")
+        } },
     )
 }
 
