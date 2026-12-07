@@ -159,7 +159,7 @@ internal class ToolTaskReceipts(
     fun completed(id: String, result: JSONObject?, contentResultRef: String? = null): String? {
         val current = book.receipt(id) ?: return "unknown-task"
         val verification = if (current.verification == TaskReceiptBook.Verification.NOT_CHECKED)
-            verificationOf(result) else null
+            verificationOf(result, current.contextId.substringAfter(':')) else null
         val delivery = if (current.delivery == TaskReceiptBook.Delivery.PENDING) deliveryOf(result) else null
         val execution = if (current.contextId == "model:" + PcDelegation.TASK) when (result?.optString("pcStatus")) {
             "completed" -> TaskReceiptBook.Execution.COMPLETED
@@ -294,8 +294,14 @@ internal class ToolTaskReceipts(
          * pending (`started`). Anything else stays unchecked; a re-read that did not confirm is
          * unknown rather than failed, because the device state was not established.
          */
-        fun verificationOf(result: JSONObject?): TaskReceiptBook.Verification? = when {
+        fun verificationOf(result: JSONObject?, name: String? = null): TaskReceiptBook.Verification? = when {
             result == null -> null
+            name in setOf("timer_start", "timer_control") -> when {
+                result.opt("scope") != "phone_process" -> TaskReceiptBook.Verification.UNKNOWN
+                result.opt("localApplied") == true -> TaskReceiptBook.Verification.VERIFIED
+                result.opt("localApplied") == false -> TaskReceiptBook.Verification.FAILED
+                else -> TaskReceiptBook.Verification.UNKNOWN
+            }
             result.has("queued") && result.opt("queued") != true ->
                 TaskReceiptBook.Verification.UNKNOWN
             result.has("readBack") ->

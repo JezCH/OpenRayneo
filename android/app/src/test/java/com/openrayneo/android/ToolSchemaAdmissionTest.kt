@@ -60,6 +60,8 @@ class ToolSchemaAdmissionTest {
             "내일 비 와?" to "core+context",
             "할 일 추가해줘" to "core+organizer",
             "오늘 일정 알려줘" to "core+organizer",
+            "타이머 5분 시작해줘" to "core+clock",
+            "타이머 남은 시간 알려줘" to "core+clock",
             "안경 밝기 올려줘" to "core+device",
             "배터리 몇 퍼센트야" to "core+device",
             "이거 안경에 띄워줘" to "core+display",
@@ -122,7 +124,7 @@ class ToolSchemaAdmissionTest {
         // The fixed discovery index adds only names, not full definitions.
         // Bound its overhead separately and preserve the actual free-minute limit.
         val indexTokens = estimator.estimateTokens(ToolSchemaScope.discovery())
-        assertTrue("index=$indexTokens", indexTokens < 290)
+        assertTrue("index=$indexTokens", indexTokens < 260)
         assertTrue("full=$full", full > 4_500)
         assertTrue("core=$core", core in 800..1_400)
         assertEquals(core, weather)

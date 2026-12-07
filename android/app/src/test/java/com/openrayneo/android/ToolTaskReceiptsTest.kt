@@ -221,6 +221,19 @@ class ToolTaskReceiptsTest {
             ToolTaskReceipts.verificationOf(JSONObject().put("started", false).put("pending", false)))
     }
 
+    @Test fun localTimerEvidenceIsBoundToItsOwnExecutor() {
+        val result = JSONObject().put("scope", "phone_process").put("localApplied", true).put("hudConfirmed", false)
+        assertEquals(TaskReceiptBook.Verification.VERIFIED, ToolTaskReceipts.verificationOf(result, "timer_start"))
+        assertEquals(TaskReceiptBook.Verification.FAILED,
+            ToolTaskReceipts.verificationOf(JSONObject(result.toString()).put("localApplied", false), "timer_control"))
+        assertEquals(TaskReceiptBook.Verification.UNKNOWN,
+            ToolTaskReceipts.verificationOf(JSONObject(result.toString()).put("localApplied", "true"), "timer_start"))
+        assertEquals(TaskReceiptBook.Verification.UNKNOWN,
+            ToolTaskReceipts.verificationOf(JSONObject(result.toString()).put("scope", "external"), "timer_control"))
+        assertNull(ToolTaskReceipts.verificationOf(result, "record_query"))
+        assertNull(ToolTaskReceipts.verificationOf(result))
+    }
+
     @Test fun aToolWithoutEvidenceLeavesVerificationUnchecked() {
         assertNull(ToolTaskReceipts.verificationOf(JSONObject().put("following", false)))
         assertNull(ToolTaskReceipts.verificationOf(null))

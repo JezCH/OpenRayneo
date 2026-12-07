@@ -33,7 +33,7 @@ import org.json.JSONObject
  */
 internal object ToolSchemaScope {
     /** Admitted groups. Declaration order is the canonical prompt order. */
-    enum class Group { CORE, DEVICE, ORGANIZER, CONTEXT, DISPLAY }
+    enum class Group { CORE, DEVICE, ORGANIZER, CONTEXT, DISPLAY, CLOCK }
 
     /**
      * The read-only state tools the fixed policy orders the model to consult before guessing (device
@@ -79,7 +79,7 @@ internal object ToolSchemaScope {
         Group.ORGANIZER to listOf(
             "할 일", "할일", "투두", "to-do", "todo", "일정", "스케줄", "스캐줄", "schedule",
             "캘린더", "calendar", "약속", "미팅", "회의", "예약", "리마인더", "reminder", "체크리스트",
-            "완료 처리", "마감", "타이머", "카운트다운", "포모도로", "timer", "pomodoro"
+            "완료 처리", "마감"
         ),
         Group.CONTEXT to listOf(
             "날씨", "기온", "온도", "미세먼지", "공기", "습도", "바람", "비 와", "비가", "비 오",
@@ -91,7 +91,8 @@ internal object ToolSchemaScope {
             "띄워", "띄우", "띄어", "표시", "알림", "notification", "텔레프롬프터", "프롬프터",
             "대본", "원고", "스크롤", "지워", "지우", "화면 지", "녹음", "메모 남", "기록에",
             "annotate", "teleprompter", "display clear"
-        )
+        ),
+        Group.CLOCK to listOf("타이머", "카운트다운", "포모도로", "timer", "pomodoro")
     )
 
     /**
