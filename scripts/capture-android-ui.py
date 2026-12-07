@@ -138,7 +138,7 @@ def visible_exact_action(root, token, size):
 
 def check_home(root, size, scale, out, case):
     targets = ("AI에게 질문", "회의 기록", "실시간 힌트", "한국어 호출",
-               "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내")
+               "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내", "일상 기록")
     def visible_shortcuts(tree_root):
         return {target for target in targets
                 if visible_exact_action(tree_root, target, size) is not None}
@@ -669,7 +669,21 @@ def check_settings_tasks(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
     _, root = tree()
-    node, _ = seek_label(root, "내장 음성 모델 · 언어 · 기억 및 요약", size)
+    # Search aliases must open the requested section, rather than the default.
+    root = type_field(root, size, "설정 찾기", "ASR")
+    node, root = seek_label(root, "음성 인식 모델", size)
+    tap_node(node)
+    _, root = tree()
+    _, root = seek_label(root, "안경 음성 인식 모델", size)
+    assert selected_label(root, "음성 모델"), "search did not focus ASR category"
+    save_check(out, case + "-settings-search-asr", tree()[0])
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(.8)
+    _, root = tree()
+    node, _ = seek_label(root, "검색어 지우기", size, direction=-1)
+    tap_node(node)
+    _, root = tree()
+    node, _ = seek_label(root, "언어 및 음성 재생", size)
     tap_node(node)
     try:
         _, root = tree()
@@ -813,10 +827,10 @@ def check_notifications(root, size, out, case):
         back_to_root(out, case, "notifications")
 
 def check_content_tasks(root, size, out, case):
-    root = open_tool(root, size, "할 일 · 일정 · 날씨")
+    root = open_tool(root, size, "할 일")
     try:
-        root = action(root, "할 일", size)
         _, root = seek_label(root, "할 일 목록", size)
+        assert selected_label(root, "할 일"), "direct todo entry did not focus todo"
         assert not matching_nodes(root, "할 일 제목"), "editor unexpectedly visible in list"
         root = action(root, "새 할 일 작성", size)
         root = type_field(root, size, "할 일 제목", "OpticalTodo")
@@ -831,7 +845,19 @@ def check_content_tasks(root, size, out, case):
         root = action(root, "편집 중인 일정으로 이동", size, direction=-1)
         _, root = seek_label(root, "OpticalEvent", size)
         save_check(out, case + "-content-schedule-draft", tree()[0])
-        return {"todo_draft_retained": True, "schedule_draft_retained": True}
+        back_to_root(out, case, "content-before-direct")
+        _, root = tree()
+        root = open_tool(root, size, "일정")
+        _, root = seek_label(root, "일정 목록", size)
+        assert selected_label(root, "일정"), "direct schedule entry did not focus schedule"
+        save_check(out, case + "-content-schedule-direct", tree()[0])
+        back_to_root(out, case, "content-before-weather")
+        _, root = tree()
+        root = open_tool(root, size, "날씨")
+        _, root = seek_label(root, "현재 위치 날씨", size)
+        assert selected_label(root, "날씨"), "direct weather entry did not focus weather"
+        save_check(out, case + "-content-weather-direct", tree()[0])
+        return {"todo_draft_retained": True, "schedule_draft_retained": True, "direct_content_entries": True}
     except Exception:
         # Capture the failing workspace before back navigation can hide it.
         try:
