@@ -110,7 +110,7 @@ internal class TaskReceiptBook(
             if (receiptBroken) return Admission.Rejected("receipt-store",
                 "작업 영수증을 읽을 수 없어 실행하지 않습니다 · 자동으로 지우지 않음")
             receipts[taskId]?.let { existing ->
-                return if (existing.executor == executor && existing.fingerprint == fingerprint)
+                return if (existing.contextId == contextId && existing.executor == executor && existing.fingerprint == fingerprint)
                     Admission.Existing(existing)
                 else Admission.Rejected("conflict",
                     "같은 작업 ID에 다른 요청이 기록되어 있습니다 · 실행하지 않습니다")
@@ -231,6 +231,8 @@ internal class TaskReceiptBook(
             if (receiptBroken) return false
             val current = receipts[taskId] ?: return false
             if (current.execution != Execution.OUTCOME_UNKNOWN) return false
+            // Re-query may settle only the bound execution, never substitute another result.
+            if (current.resultRef != null && resultRef != null && current.resultRef != resultRef) return false
             val next = current.copy(
                 execution = if (completed) Execution.COMPLETED else Execution.FAILED,
                 resultRef = resultRef ?: current.resultRef, updatedAt = now, finishedAt = now)
