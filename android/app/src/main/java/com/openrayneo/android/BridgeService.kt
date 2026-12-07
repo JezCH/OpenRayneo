@@ -6159,7 +6159,7 @@ internal class BridgeService : Service() {
                 phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
                 val result = PhoneMediaSession.execute(this, media, { !destroyed && foreground && !agent.running },
                     searchTarget = LocalMediaPolicy.searchTarget(text))
-                agent.completeLocal(text, result.message)
+                agent.completeLocal(text, result.message, retainHistory = media != LocalMediaPolicy.Action.SEARCH)
                 return
             }
             // The old action can still explain its last result after selection expires.
@@ -6335,6 +6335,9 @@ internal class BridgeService : Service() {
     }
     fun submitMemoryQuestion(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String>,
         topicId: String?, consent: MemoryConsentPolicy.Consent) {
+        check(LocalMediaPolicy.parse(question) != LocalMediaPolicy.Action.SEARCH) {
+            "음악 검색 재생은 기억 첨부 없이 업무 실행 모드 또는 미디어 화면에서 요청하세요."
+        }
         check(NativeStatusQuestion.parseExplicit(question) != NativeStatusQuestion.Kind.SHARED_ANSWER) {
             "공유 답변 재표시는 기억 첨부 없이 요청하세요."
         }

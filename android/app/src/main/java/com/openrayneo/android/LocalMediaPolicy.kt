@@ -21,6 +21,8 @@ internal object LocalMediaPolicy {
         if (text.length > 100 || text.any { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() ||
                 Character.getType(it) == Character.LINE_SEPARATOR.toInt() || Character.getType(it) == Character.PARAGRAPH_SEPARATOR.toInt() }) return null
         val value = Normalizer.normalize(text.trim(), Normalizer.Form.NFC)
+        // Reject malformed surrogate input instead of silently changing a search term.
+        if (value != value.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)) return null
         return value.takeIf { it.isNotBlank() && it.any(Char::isLetterOrDigit) &&
             it.length <= 100 && it.toByteArray(Charsets.UTF_8).size <= 400 }
     }

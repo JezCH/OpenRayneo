@@ -119,8 +119,12 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                         OpticalOutlinedField(value = songQuery, onValueChange = {
                             if (it.length > 100) rejectedSearch = true
                             else { songQuery = it; rejectedSearch = false }
-                        }, label = "곡 또는 가수", modifier = Modifier.fillMaxWidth(), maxLines = 1,
-                            errorText = if (rejectedSearch) "검색어는 100자 이하로 입력하세요. 이전 입력 유지." else null)
+                        }, label = "곡 또는 가수", modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            errorText = when {
+                                rejectedSearch -> "검색어는 100자 이하로 입력하세요. 이전 입력 유지."
+                                songQuery.isNotBlank() && LocalMediaPolicy.validSearchTarget(songQuery) == null -> "검색어 형식을 확인하세요."
+                                else -> null
+                            })
                         Note("선택한 재생 앱에 검색어를 전달합니다. 앱의 스트리밍·계정 정책이 적용됩니다.")
                         ToolOutlinedButton(onClick = { send(LocalMediaPolicy.Action.SEARCH, songQuery) },
                             enabled = !rejectedSearch && LocalMediaPolicy.validSearchTarget(songQuery) != null,
