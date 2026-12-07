@@ -6167,7 +6167,8 @@ internal class BridgeService : Service() {
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         val workRead = NativeStatusQuestion.parseExplicit(text)
-        if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.SELF_STATUS && references == null && memoryAllowed == null) {
+        if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.SELF_STATUS) {
+            check(references == null && memoryAllowed == null) { "시스템 상태는 기억 첨부 없이 직접 조회하세요." }
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
             phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
             invalidateAnswer(source); voiceReply = null
@@ -6408,8 +6409,12 @@ internal class BridgeService : Service() {
     }
     fun submitMemoryQuestion(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String>,
         topicId: String?, consent: MemoryConsentPolicy.Consent) {
-        check(NativeStatusQuestion.parseExplicit(question) != NativeStatusQuestion.Kind.SHARED_ANSWER) {
+        val localKind = NativeStatusQuestion.parseExplicit(question)
+        check(localKind != NativeStatusQuestion.Kind.SHARED_ANSWER) {
             "공유 답변 재표시는 기억 첨부 없이 요청하세요."
+        }
+        check(localKind != NativeStatusQuestion.Kind.SELF_STATUS) {
+            "시스템 상태는 기억 첨부 없이 직접 조회하세요."
         }
         val references = memoryReferences(question, selected, profile, topicId)
         fun authorized(): Boolean = runCatching {
