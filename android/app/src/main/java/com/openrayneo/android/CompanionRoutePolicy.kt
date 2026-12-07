@@ -33,7 +33,11 @@ internal object CompanionRoutePolicy {
 
     // Internal entry variants focus an existing workspace, not new screens or external links.
     // Each entry has its own saveable navigation state; editable data remains ViewModel-owned.
-    private val focusedEntries = mapOf("voice-asr" to "voice-settings", "content-tasks" to "content",
+    // Focused settings links use the existing VoiceSettingsScreen and shared form drafts.
+    val voiceSettingsCategories = mapOf("voice-settings" to 1, "voice-asr" to 0,
+        "voice-attention" to 2, "voice-recording" to 3, "voice-memory" to 4, "voice-summary" to 5)
+    private val focusedEntries = mapOf("voice-asr" to "voice-settings", "voice-attention" to "voice-settings",
+        "voice-recording" to "voice-settings", "voice-memory" to "voice-settings", "voice-summary" to "voice-settings", "content-tasks" to "content",
         "caption-media-start" to "captions", "caption-ambient-start" to "captions", "caption-bilingual-start" to "captions")
 
     fun title(target: String, validation: Boolean = false): String? =
