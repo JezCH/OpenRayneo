@@ -144,4 +144,91 @@ class SelectedModelTransportTest {
             server.shutdown()
         }
     }
+
+    // ---- the reply's own numbers are what the free budget learns from
+
+    private fun headersOf(vararg headers: Pair<String, String>) =
+        headers.fold(MockResponse().setResponseCode(429)) { row, (name, value) -> row.addHeader(name, value) }
+
+    @Test fun aDecimalRetryAfterAndTheResetWindowsAreReadFromTheReply() {
+        val server = MockWebServer()
+        server.enqueue(headersOf(
+            "Retry-After" to "2.5",
+            "x-ratelimit-remaining-requests" to "0",
+            "x-ratelimit-remaining-tokens" to "118",
+            "x-ratelimit-limit-requests" to "30",
+            "x-ratelimit-reset-requests" to "12.5s",
+            "x-ratelimit-reset-tokens" to "1m30.5s"))
+        server.start()
+        try {
+            OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/v1")).build())
+                .execute().use { response ->
+                    val headers = SelectedModelTransport.rateLimitHeaders(response)
+                    // 2.5 seconds is a wait, and an integer-only reader loses it and reads a day.
+                    assertEquals(3L, headers.retryAfterSeconds)
+                    assertEquals(0, headers.remainingRequests)
+                    assertEquals(118, headers.remainingTokens)
+                    assertEquals(30, headers.limitRequests)
+                    assertEquals(13L, headers.resetRequestsSeconds)
+                    assertEquals(91L, headers.resetTokensSeconds)
+                }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun anHttpDateRetryAfterBecomesASecondsWait() {
+        val at = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(30)
+        val asDate = java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(at)
+        val server = MockWebServer()
+        server.enqueue(headersOf("Retry-After" to asDate))
+        server.start()
+        try {
+            OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/v1")).build())
+                .execute().use { response ->
+                    val wait = requireNotNull(SelectedModelTransport.rateLimitHeaders(response).retryAfterSeconds)
+                    assertTrue("HTTP-date 는 남은 초로 읽힙니다: $wait", wait in 28..30)
+                }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aReplyWithoutTheseHeadersReportsNothing() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"model":"m","choices":[{"finish_reason":"stop",""" +
+            """"message":{"content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"""))
+        server.start()
+        try {
+            OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/v1")).build())
+                .execute().use { response ->
+                    assertTrue(SelectedModelTransport.rateLimitHeaders(response).isEmpty)
+                }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aNullUsageCountIsNotReadAsZeroTokens() {
+        val server = MockWebServer()
+        // has("prompt_tokens") is true here; reading it as 0 would report a spend of nothing and
+        // hand the reservation back to the next request.
+        val raw = """{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"ok"}}],""" +
+            """"usage":{"prompt_tokens":null,"completion_tokens":null}}"""
+        server.enqueue(MockResponse().setBody(raw))
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString())
+            val request = SelectedModelTransport.request(chosen,
+                JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
+            OkHttpClient().newCall(request).execute().use { response ->
+                val usage = SelectedModelTransport.read(response).usage
+                assertNull(usage?.promptTokens)
+                assertNull(usage?.completionTokens)
+                assertNull(usage?.total)
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
 }
