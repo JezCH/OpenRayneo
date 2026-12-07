@@ -467,9 +467,23 @@ def check_recovery(root, size, out, case):
         node, _ = seek_label(root, "고급 내보내기 및 진단 이력 관리", size)
         tap_node(node)
         _, root = tree()
-        _, root = seek_label(root, "진단 보고서 미리보기", size)
+        preview, root = seek_exact_action(root, "진단 보고서 미리보기", size, steps=12)
+        assert preview is not None, "diagnostic preview action unavailable"
         raw, _ = tree()
         save_check(out, case + "-recovery-export", raw)
+        # Exercise the real report instead of only checking the disclosure.
+        # Never launch the file picker or transmit data.
+        tap_node(preview)
+        raw, root = tree()
+        assert matching_nodes(root, "전송 전 보고서 확인"), "diagnostic preview did not open"
+        assert matching_nodes(root, "OpenRayneo unified status v1"), "unified report header missing"
+        assert matching_nodes(root, "파일 저장"), "explicit save action missing"
+        save_check(out, case + "-recovery-report-preview", raw)
+        close, _ = seek_exact_action(root, "닫기", size, steps=3)
+        assert close is not None, "diagnostic preview close action unavailable"
+        tap_node(close)
+        _, root = tree()
+        assert not matching_nodes(root, "전송 전 보고서 확인"), "diagnostic preview did not close"
         node, _ = seek_label(root, "고급 내보내기 접기", size, direction=-1)
         tap_node(node)
         _, root = tree()
@@ -481,7 +495,7 @@ def check_recovery(root, size, out, case):
         raw, _ = tree()
         save_check(out, case + "-recovery-trial", raw)
         assert not matching_nodes(root, "A/B/C/D 연결 진단 전체 복사"), "legacy trial copy still exposed"
-        return {"normal_recovery": True, "unified_copy_action": True, "report_disclosure": True, "trial_disclosure": True}
+        return {"normal_recovery": True, "unified_copy_action": True, "report_disclosure": True, "report_preview_opened_closed": True, "trial_disclosure": True}
     finally:
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
