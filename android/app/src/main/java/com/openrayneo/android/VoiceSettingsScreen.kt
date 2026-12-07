@@ -3,6 +3,7 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectableGroup
@@ -20,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,6 +32,16 @@ import org.json.JSONObject
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
     val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
+    val vocabularyDraft = drafts[vocabularyKey].orEmpty()
+    val vocabularyValidation = remember(vocabularyDraft) {
+        runCatching { SpeechEnginePolicy.parseNativeVocabulary(vocabularyDraft) }
+    }
+    val vocabularyError = vocabularyValidation.exceptionOrNull()?.let {
+        if (vocabularyDraft.length > 1500) "1500자 이내로 줄여 주세요. 입력한 내용은 유지했습니다."
+        else it.message ?: "한글 용어의 형식을 확인하세요."
+    }
+    val changedVocabularyError = vocabularyError?.takeIf { vocabularyDraft != model.config.optString(vocabularyKey) }
     var error by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableIntStateOf(initialCategory) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
@@ -195,16 +208,24 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             local.message?.takeIf { !local.downloading }?.let { Note(it) }
         }
         UiDetails("호출 모델 적용 범위", "저장 후 새 안경 기본 AI 대화 세션부터 적용됩니다. 한국어 모델 비교용이며 자막·종일 기록·휴대폰 음성 입력은 변경하지 않습니다. 전용 모델이 준비되지 않으면 호출을 시작하지 않으며 다른 모델이나 클라우드로 자동 전환하지 않습니다. 항상 메모리에 유지 및 자동 응답을 켠 경우 준비된 호출용 모델을 우선 유지하고 다른 기능은 공통 모델을 필요할 때 불러옵니다. 72M·174M의 실제 안경 정확도는 아직 검증되지 않았습니다.")
-        if (nativeEngine?.let(SpeechEnginePolicy::experimentalKorean) == true) {
+        if (nativeEngine?.let(SpeechEnginePolicy::experimentalKorean) == true || changedVocabularyError != null) {
             SectionLabel("고유명사·전문용어 인식 강화 (실험)")
-            val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
-            val terms = drafts[vocabularyKey].orEmpty()
-            val count = runCatching { SpeechEnginePolicy.parseNativeVocabulary(terms).size }.getOrNull()
-            OutlinedTextField(terms, { drafts[vocabularyKey] = it.take(1500) },
+            val count = vocabularyValidation.getOrNull()?.size
+            OutlinedTextField(vocabularyDraft, {
+                if (error == changedVocabularyError) error = null
+                drafts[vocabularyKey] = it
+            },
                 modifier = Modifier.fillMaxWidth(), label = { Text("강화할 한글 용어 (한 줄에 하나)") },
                 placeholder = { Text("상호명, 지명, 업무 용어") }, minLines = 2, maxLines = 6,
-                isError = count == null)
-            Text(if (count == null) "한글 2~24음절 · 최대 24개" else if (count == 0) "꺼짐 · 입력 후 저장하면 사용" else "$count/24개 · 새 AI 대화에 적용")
+                shape = OpticalControlShape, isError = vocabularyError != null,
+                supportingText = { Text(vocabularyError ?: "한글 2~24음절 · 최대 24개 · 1500자 이내") },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                ))
+            if (count != null) Text(if (count == 0) "꺼짐 · 입력 후 저장하면 사용" else "$count/24개 · 새 AI 대화에 적용")
             UiDetails("인식 강화 적용 범위", "직접 입력한 용어만 72M·174M의 새 안경 기본 AI 대화에서 약하게 우선합니다. 모델 토큰에 없는 용어는 적용하지 않습니다. 자막·기록·휴대폰 입력은 그대로이며 등록한 용어는 음성 인식기로만 전달됩니다. 비워 저장하면 끌 수 있습니다. 실제 정확도는 아직 검증 전입니다.")
         }
         SectionLabel("안경 순정 자막")
@@ -357,15 +378,16 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         ToolButton(onClick = {
             val invalid = listOf("speakerThreshold")
                 .firstOrNull { key -> val value = drafts[key].orEmpty(); value.isNotBlank() && value.toDoubleOrNull()?.let { it.isFinite() && it in 0.0..1.0 } != true }
-            if (invalid != null) error = "$invalid 값은 0~1 사이여야 함"
+            if (changedVocabularyError != null) error = changedVocabularyError
+            else if (invalid != null) error = "$invalid 값은 0~1 사이여야 함"
             else if (drafts["audioChannel"].orEmpty().isNotBlank() && drafts["audioChannel"]?.toIntOrNull() !in 0..2) error = "채널은 0, 1, 2 중 하나여야 함"
             else if (drafts["answerMaxChars"].orEmpty().isNotBlank() && drafts["answerMaxChars"]?.toIntOrNull() !in 0..1000) error = "답변 최대 글자 수는 0~1000이어야 함"
             else if (drafts["selfVoiceMarginDb"].orEmpty().isNotBlank() && drafts["selfVoiceMarginDb"]?.toDoubleOrNull()?.let { it in 0.0..30.0 } != true) error = "본인 목소리 판단 기준은 0~30 dB여야 함"
             else if (drafts["answerClearSeconds"].orEmpty().isNotBlank() && drafts["answerClearSeconds"]?.toIntOrNull() !in 0..3600) error = "화면 지우기 지연은 0~3600초여야 함"
             else { error = null; model.saveVoiceDrafts(voiceKeys + listOf("modelUrl", "modelName", "modelKey")) }
             if (error != null) {
-                category = 3
-                showCalibration = true
+                category = if (changedVocabularyError != null) 0 else 3
+                if (changedVocabularyError == null) showCalibration = true
                 jumpScope.launch { scroll.scrollTo(0) }
             }
         }, modifier = Modifier.fillMaxWidth()) { Text("변경한 음성·기억 설정 저장") }
@@ -387,9 +409,11 @@ private fun GateSlider(drafts: MutableMap<String, String>, key: String, label: S
 @Composable
 private fun VoiceField(model: AppModel, key: String, label: String, fallback: String = "", secret: Boolean = false) {
     val value = model.formDrafts[key].orEmpty()
-    if (secret) OutlinedTextField(value, { model.formDrafts[key] = it }, Modifier.fillMaxWidth(), label = { Text(label) },
-        visualTransformation = PasswordVisualTransformation(), singleLine = true)
-    else OutlinedTextField(value, { model.formDrafts[key] = it }, Modifier.fillMaxWidth(), label = { Text(label) }, placeholder = { Text(fallback) }, singleLine = true)
+    OpticalOutlinedField(value, { model.formDrafts[key] = it }, label,
+        modifier = Modifier.fillMaxWidth(), singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text, autoCorrectEnabled = false),
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        helperText = if (secret) "입력 내용은 화면에서 가려집니다." else fallback.takeIf { it.isNotBlank() })
 }
 
 @Composable
