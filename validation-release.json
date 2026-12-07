@@ -1,71 +1,71 @@
 {
-  "tag_name": "validation-v2589",
+  "tag_name": "validation-v2598",
   "draft": false,
   "prerelease": true,
-  "body": "## What's Changed\n* Use substantially more accurate fresh GPS fixes without source oscillation by @JezCH in https://github.com/JezCH/OpenRayneo/pull/487\n* Reject ambiguous folded routes using the full plausible position span by @JezCH in https://github.com/JezCH/OpenRayneo/pull/490\n* Preserve bounded location recovery before the first real guidance write by @JezCH in https://github.com/JezCH/OpenRayneo/pull/491\n* EDITH: enforce one unambiguous JSON contract at tool boundaries by @JezCH in https://github.com/JezCH/OpenRayneo/pull/486\n* EDITH: optical answer output and visible HUD prerequisites by @JezCH in https://github.com/JezCH/OpenRayneo/pull/473\n* Isolate locally oversized map frames from native guidance by @JezCH in https://github.com/JezCH/OpenRayneo/pull/494\n* Render each native map within the peer's negotiated PNG limits by @JezCH in https://github.com/JezCH/OpenRayneo/pull/497\n* EDITH: recall a shared conversation answer without another model turn by @JezCH in https://github.com/JezCH/OpenRayneo/pull/496\n* EDITH: verify final model answers and complete provider usage by @JezCH in https://github.com/JezCH/OpenRayneo/pull/500\n* EDITH: preserve the focused teleprompter editor on small screens by @JezCH in https://github.com/JezCH/OpenRayneo/pull/498\n* EDITH: direct tool and settings destinations by user purpose by @JezCH in https://github.com/JezCH/OpenRayneo/pull/502\n* EDITH: searchable settings catalogue on the canonical IA destinations by @JezCH in https://github.com/JezCH/OpenRayneo/pull/505\n* EDITH: integrate multiline optical input and verify lyric error recovery by @JezCH in https://github.com/JezCH/OpenRayneo/pull/478\n* EDITH IA: separate connection management from display and audio by @JezCH in https://github.com/JezCH/OpenRayneo/pull/501\n* EDITH: keep prior dialogue on the selected inference recipient by @JezCH in https://github.com/JezCH/OpenRayneo/pull/493\n* EDITH: fence task receipt reuse and recovery by original identity by @JezCH in https://github.com/JezCH/OpenRayneo/pull/495\n* EDITH: unify existing tool and settings destinations with cross-workspace search by @JezCH in https://github.com/JezCH/OpenRayneo/pull/504\n* Bind approved PC delegation to the server-reported workspace and standard service tier by @JezCH in https://github.com/JezCH/OpenRayneo/pull/488\n* EDITH: learn per-minute limits and token exhaustion from free reply headers by @JezCH in https://github.com/JezCH/OpenRayneo/pull/511\n* EDITH: align connection and settings destinations with user tasks by @JezCH in https://github.com/JezCH/OpenRayneo/pull/503\n* EDITH: correlate retained AI dialogue with request-local tool and failure evidence by @JezCH in https://github.com/JezCH/OpenRayneo/pull/508\n* EDITH: correlate verified content mutations with exact device items by @JezCH in https://github.com/JezCH/OpenRayneo/pull/512\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v2479...validation-v2589",
+  "body": "## What's Changed\n* EDITH: measure every free failover candidate against its own context ceiling by @JezCH in https://github.com/JezCH/OpenRayneo/pull/516\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v2589...validation-v2598",
   "assets": [
     {
-      "name": "delta-2400-to-2589.orp",
+      "name": "delta-2404-to-2598.orp",
       "state": "uploaded",
       "size": 11401250,
-      "digest": "sha256:8a82367317670f8a8c10b2bc164092773c096bb67c345ce8fa5a8e5fa1b4cc2f",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2589/delta-2400-to-2589.orp"
+      "digest": "sha256:91c07defbde8fc2de06845b5d528d1dc12d43a4a3e33666177a2947157f1c1ec",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2598/delta-2404-to-2598.orp"
     },
     {
-      "name": "delta-2404-to-2589.orp",
+      "name": "delta-2479-to-2598.orp",
       "state": "uploaded",
       "size": 11401250,
-      "digest": "sha256:93c99f6e732d777bfd76f7758966dd381aa51c50eb87abb0d8afaca365b857e5",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2589/delta-2404-to-2589.orp"
+      "digest": "sha256:585ea9e8608674e4b5aa245d47a717dca35ef3a13e25b90478a1ce68712431d5",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2598/delta-2479-to-2598.orp"
     },
     {
-      "name": "delta-2479-to-2589.orp",
+      "name": "delta-2589-to-2598.orp",
       "state": "uploaded",
       "size": 11401250,
-      "digest": "sha256:0b60b925dcc5d5088a86319fe9ba2371a1a909581c43f3608b645e4607edfdf3",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2589/delta-2479-to-2589.orp"
+      "digest": "sha256:f90da8473c72f9c9e4d4010d7ade083143c1f105d8eecd1c9bf2d44f06beea8b",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2598/delta-2589-to-2598.orp"
     },
     {
       "name": "mozilla-native-8eada038-r2.sources.tar.gz",
       "state": "uploaded",
       "size": 22653302,
       "digest": "sha256:befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2589/mozilla-native-8eada038-r2.sources.tar.gz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2598/mozilla-native-8eada038-r2.sources.tar.gz"
     },
     {
       "name": "openrayneo-badging.txt",
       "state": "uploaded",
       "size": 7470,
-      "digest": "sha256:9814be0b11acedbb782b19f113bab53018fbff2a064cac480e6ce935759a2120",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2589/openrayneo-badging.txt"
+      "digest": "sha256:39888ab6e3fef5d0a795171e4f40dbde759f12164b496e81512ce2c1c9e5a60f",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2598/openrayneo-badging.txt"
     },
     {
       "name": "openrayneo-certs.txt",
       "state": "uploaded",
       "size": 961,
       "digest": "sha256:502d49893d48652ce89b20428533ad5def8c99036be5624f65cef70b8562178d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2589/openrayneo-certs.txt"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2598/openrayneo-certs.txt"
     },
     {
       "name": "openrayneo-dsh-0.1.12.tgz",
       "state": "uploaded",
       "size": 19625,
       "digest": "sha256:a30b3983af0c16db2efa55f392fa983393464e4b8f97271cf5ef779d08effcec",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2589/openrayneo-dsh-0.1.12.tgz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2598/openrayneo-dsh-0.1.12.tgz"
     },
     {
       "name": "OpenRayneo-validation.apk",
       "state": "uploaded",
       "size": 1342837852,
-      "digest": "sha256:9eb1cbdf80a8febe1d1be49b988b05b3e78430ae24446212b35b2b449b21d23c",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2589/OpenRayneo-validation.apk"
+      "digest": "sha256:f2a41039704415f88f2a6af83d0df07fedf1de855004cf4512649b3db3a6f775",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2598/OpenRayneo-validation.apk"
     },
     {
       "name": "update-manifest.json",
       "state": "uploaded",
       "size": 1643,
-      "digest": "sha256:8ad8fe20f0f6ba97217ad38b52f960d2dda309629bd34cb1103bd86cb50afa73",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2589/update-manifest.json"
+      "digest": "sha256:3f7070f2d592bd4e72700ca2dda2fb136dcdd34f8342e3cb1f35f43911f5bddb",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2598/update-manifest.json"
     }
   ]
 }
