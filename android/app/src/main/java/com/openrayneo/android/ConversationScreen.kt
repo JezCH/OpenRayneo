@@ -534,6 +534,11 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                 ToolOutlinedButton(onClick = { scope.launch { list.scrollToItem(timelineIndex) } }, modifier = control) { Text("원문 ${record.segments.size}개 보기") }
             })
             TextButton(onClick = { scope.launch { list.scrollToItem(2) } }) { Text("기록 관리") }
+            val firstMemo = ordinaryDerived.indexOfFirst { it.kind == "note" }
+            if (firstMemo >= 0) {
+                // Four fixed items, then the derived section heading and its rows.
+                TextButton(onClick = { scope.launch { list.scrollToItem(5 + firstMemo) } }) { Text("메모 보기") }
+            }
         }
         item(key = "record-summary") {
             if (record.summary.isBlank() && record.summaries.none { it.kind != "rolling" } && !record.summaryStale)
