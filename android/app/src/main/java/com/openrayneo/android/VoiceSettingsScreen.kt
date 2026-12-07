@@ -51,8 +51,8 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
     val jumpScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().imePadding()) {
       Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val categories = listOf(1 to "언어·재생", 0 to "음성 모델", 2 to "호출·알림",
-            3 to "녹음·화자", 4 to "기억·개인화", 5 to "요약 모델")
+        val categories = listOf(1 to "언어·재생", 0 to "음성 모델", 2 to "음성 호출",
+            3 to "녹음·화자", 4 to "기억·개인화", 5 to "요약 모델", 6 to "자동화·알림")
         FlowRow(Modifier.fillMaxWidth().selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             categories.forEach { (key, label) ->
@@ -236,7 +236,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         UiDetails("이중 자막 상세", "다음 안경 자막 시작부터 적용됩니다. 설치된 로컬 음성 모델로만 동작하며, 번역 모델 준비 중에는 원문을 표시합니다. 준비된 로컬 인식 모델이 없으면 기존 자막 모드를 유지합니다. 별도 음성 전송이나 자동 다운로드는 하지 않습니다.")
         }
         if (category == 2) {
-        SectionLabel("기본 호출 및 알림")
+        SectionLabel("기본 음성 호출")
         val auto = drafts["nativeAutoAnswer"] == "true"
         OpticalCheckRow(checked = auto, onCheckedChange = { drafts["nativeAutoAnswer"] = it.toString() }) { Text("음성 깨우기로 깨우면 자동 응답") }
         ToolOutlinedButton(onClick = { showExamples = !showExamples }, modifier = Modifier.fillMaxWidth()) {
@@ -250,6 +250,8 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         UiDetails("배터리·밝기 명령 예시", "예: 안경 배터리 얼마야 / 안경 밝기 몇 단계야 / 안경 밝기 올려줘 / 안경 밝기 내려줘 / 안경 밝기 7단계로 설정해줘. 밝기는 한 단계씩 또는 1~17단계로 조절하며, 안경의 재조회 결과를 확인합니다.")
         Note("종일 기록의 현재 발화는 도구 없는 짧은 선제 힌트로만 처리합니다. 필요할 때만 표시하며 오래된 힌트는 폐기합니다. 기억 조회·실시간 검색·작업이 필요하면 기본 음성 깨우기 후 원하는 내용을 직접 말하세요. 연결된 Agent의 도구 지원 여부와 기존 승인 절차가 적용됩니다. 힌트 추론은 연결한 DSH Go 모델을 사용합니다.")
         }
+        }
+        if (category == 6) {
         SectionLabel("앱 집중 모드 · 알림")
         val controlsReady = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
         OpticalHeroPanel {
@@ -323,9 +325,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         VoiceField(model, "answerClearSeconds", "실시간 힌트 답변 후 화면 지우기까지 초 (0이면 유지)", "0")
         VoiceField(model, "answerMaxChars", "안경 답변 최대 글자 수 (0이면 제한 없음)", DEFAULT_ANSWER_MAX_CHARS.toString())
         UiDetails("답변 길이 조정", "답변이 안경 화면 아래로 잘리면 숫자를 줄이세요. Agent에게 이 길이 안에서 답하도록 요청합니다.")
-        SectionLabel("현재 위치 및 날씨")
-        Note("로컬 Agent는 도구로 날씨를 조회할 수 있으며 위치 도구에는 위치 권한이 필요합니다. 백그라운드 음성은 안경 연결 포그라운드 서비스를 사용합니다.")
-        TextButton(onClick = actions.locationPermission) { Text("위치 접근 허용") }
+        Note("백그라운드 음성은 안경 연결 포그라운드 서비스를 사용합니다.")
         SectionLabel("채널 및 식별 판단")
         UiDetails("화자 구분 상세", "일반 2채널 동시 처리: 채널 1은 기본 본인, 채널 2는 별도 식별. 종일 기록과 기타 모노 오디오는 전체 화자 식별. 이 옵션은 직접 등록에만 쓰이며 기록 정책은 바뀌지 않습니다.")
         VoiceField(model, "audioChannel", "등록 진단 채널: 0/1 채널 1, 2 채널 2", "0")
