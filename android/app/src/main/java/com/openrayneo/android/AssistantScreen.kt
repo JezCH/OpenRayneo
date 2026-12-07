@@ -104,7 +104,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val hasWorkQueue = pendingTotal > 0 || s.agentReceipts.isNotEmpty()
     val showWorkQueue = hasWorkQueue && (workQueueExpanded || pendingTotal > 0 || activeTools > 0)
     // Enlarged text or a short screen must have a scrollable header and composer.
-    val constrained = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f ||
+    val constrained = androidx.compose.ui.platform.LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale ||
         androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
     // Keep the same composer location during normal connection/request changes.
     // Small/large-font viewports scroll instead of reserving a fixed tall composer.
@@ -272,13 +272,13 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     color = MaterialTheme.colorScheme.primary)
                 OpticalAiStatus(phase, if (scrollWorkspace || !configured) "" else statusDetail)
             }
-            if (assistantBusy) IconButton(onClick = stopCurrent, modifier = Modifier.size(48.dp)) {
+            if (assistantBusy) IconButton(onClick = stopCurrent, modifier = Modifier.size(OpticalMetrics.touchTarget)) {
                 Icon(Icons.Outlined.Stop, "현재 AI 요청 취소")
             }
             if (!keyboardVisible) IconButton(
                 onClick = { if (mobile && s.chatContinuity.turns.isNotEmpty()) confirmNewChat = true else model.newConversation(source) },
                 enabled = s.available && !assistantBusy && (mobile || configured),
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(OpticalMetrics.touchTarget),
             ) {
                 Icon(Icons.Outlined.AddComment, "새 대화")
             }
@@ -369,8 +369,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }, modifier = field, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    if (mobile && !inputReady && !running && maxWidth >= 300.dp &&
-                        androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f) {
+                    if (mobile && !inputReady && !running && maxWidth >= OpticalMetrics.pairedLayoutWidth &&
+                        androidx.compose.ui.platform.LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             modeControl()
@@ -389,7 +389,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         draft,
                         { if (mobile) model.phoneDraft = it else model.computerDraft = it },
                         Modifier.weight(1f).border(
-                            width = if (composerFocused) 2.dp else 1.dp,
+                            width = if (composerFocused) OpticalMetrics.focusStroke else OpticalMetrics.idleStroke,
                             color = if (composerFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                             shape = commandFieldShape,
                         ),
@@ -407,7 +407,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     if (running || interactiveBlocked)
                         FilledIconButton(
                             onClick = stopCurrent,
-                            Modifier.size(48.dp),
+                            Modifier.size(OpticalMetrics.touchTarget),
                             shape = commandActionShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -425,7 +425,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                                 if (mobile && model.phoneDraft.isBlank()) executeTask = false
                             },
                             enabled = inputReady && draft.isNotBlank(),
-                            modifier = Modifier.size(48.dp),
+                            modifier = Modifier.size(OpticalMetrics.touchTarget),
                             shape = commandActionShape,
                         ) {
                             Icon(
@@ -607,7 +607,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         if (sharedView) { showPhoneSession = true; followLatest = true }
                     }
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        if (maxWidth < 320.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f) {
+                        if (maxWidth < 320.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale) {
                             Column {
                                 OpticalRadioRow(sharedView, selectShared, sharedLabel)
                                 OpticalRadioRow(!sharedView, selectPhone, phoneLabel)
@@ -698,13 +698,16 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         MemoryAttachmentPanel(trace, s, openMemory)
                     }
                     if (running) {
-                        Row(
+                        if (pendingHere > 0) {
+                            OpticalStateLine("사용자 확인 대기", OpticalStatusTone.ACTION,
+                                Modifier.fillMaxWidth().padding(top = 12.dp))
+                        } else Row(
                             Modifier.padding(top = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Note(if (pendingHere > 0) "사용자 확인 대기" else status.ifBlank { "요청 처리 중" })
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = OpticalMetrics.focusStroke)
+                            Note(status.ifBlank { "요청 처리 중" })
                         }
                     } else if (mobile && s.phoneNavigationPending) {
                         if (s.phoneNavigationCandidateToken.isBlank()) Note("길 안내 작업 진행 중 · 실제 시작 확인 대기")
@@ -1085,16 +1088,12 @@ private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
                                 Note(option.optString("description"))
                         }
                     }
-                    OutlinedTextField(
+                    OpticalOutlinedField(
                         answers[id].orEmpty(),
                         { answers[id] = it },
-                        Modifier.fillMaxWidth(),
-                        label = { Text("내 응답") },
-                        shape = OpticalControlShape,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                        ),
+                        label = if (questions.length() > 1) "응답 ${index + 1}" else "내 응답",
+                        modifier = Modifier.fillMaxWidth(),
+                        helperText = if (question.optBoolean("isSecret")) "입력한 내용은 화면에서 가려집니다." else null,
                         keyboardOptions =
                             KeyboardOptions(
                                 keyboardType =
