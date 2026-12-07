@@ -162,6 +162,32 @@ class FreeBudgetHeaderLearningTest {
         assertEquals(1_000, a.quota("examplefree", "beta-1")!!.limit.requestsPerDay)
     }
 
+    @Test fun aProviderThatPutsTheLimitBackLiftsTheLearnedNumber() {
+        val a = admission()
+        a.noteRateLimitHeaders(route(a, "alpha-1"), header(limitRequests = 3, resetRequestsSeconds = 3_600))
+        assertEquals(3, a.quota("examplefree", "alpha-1")!!.limit.requestsPerDay)
+        // The account's bucket was raised again and the reply publishes the sheet's own number:
+        // the earlier 3 must not stay for the life of the ledger.
+        a.noteRateLimitHeaders(route(a, "alpha-1"), header(limitRequests = 1_000, resetRequestsSeconds = 3_600))
+        assertEquals(1_000, a.quota("examplefree", "alpha-1")!!.limit.requestsPerDay)
+        repeat(5) { admitted(a, "alpha-1") }
+        // Its sibling still carries nothing learned.
+        assertEquals(1_000, a.quota("examplefree", "beta-1")!!.limit.requestsPerDay)
+    }
+
+    @Test fun theLearnedDailyLimitAndItsRecoverySurviveARestart() {
+        val store = MemoryStore()
+        val first = admission(store)
+        first.noteRateLimitHeaders(route(first, "alpha-1"), header(limitRequests = 2, resetRequestsSeconds = 3_600))
+        assertEquals(2, admission(store).quota("examplefree", "alpha-1")!!.limit.requestsPerDay)
+
+        val second = admission(store)
+        second.noteRateLimitHeaders(route(second, "alpha-1"), header(limitRequests = 1_000, resetRequestsSeconds = 3_600))
+        assertEquals(1_000, second.quota("examplefree", "alpha-1")!!.limit.requestsPerDay)
+        // The recovery is stored too, so the next start does not resurrect the old number.
+        assertEquals(1_000, admission(store).quota("examplefree", "alpha-1")!!.limit.requestsPerDay)
+    }
+
     // ---------------------------------------------------------------- forgetting and staying
 
     @Test fun theUsersResetForgetsTheLearnedLimitToo() {
@@ -188,9 +214,11 @@ class FreeBudgetHeaderLearningTest {
         a.noteRateLimitHeaders(route(a, "alpha-1"), header(remainingRequests = 0, resetRequestsSeconds = 600,
             limitRequests = 2))
         val saved = checkNotNull(store.payload)
-        // A strict decoder is the format contract: an added field here would break every upgrade.
+        // The strict decoder is the format contract: whatever a build adds must read back through
+        // it, and a file written before the field existed must still load as it did.
         val state = FreeBudgetLedgerCodec.decode(saved)
         assertTrue(state.coolingUntil.containsKey("examplefree/alpha-1"))
+        assertEquals(mapOf("examplefree/alpha-1" to 2), state.dailyLimit)
         // A file written before this change (no learned field at all) still loads and behaves.
         val older = FreeBudgetLedgerCodec.encode(FreeBudgetLedgerCodec.State(
             now, mapOf("examplefree/alpha-1" to listOf(FreeBudgetLedgerCodec.Record(now - 1_000, 500, 1))),

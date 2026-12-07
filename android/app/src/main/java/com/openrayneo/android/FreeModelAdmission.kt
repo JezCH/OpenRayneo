@@ -189,9 +189,10 @@ internal class FreeModelAdmission(
      *
      * A free limit can shrink without the sheet changing (Groq announced a 12–14 RPD cut), and the
      * only place that is said is the `x-ratelimit-limit-requests` of a reply. Keeping the lower
-     * number here makes the next admission of that scope respect it. It is never raised above the
-     * sheet and it is dropped by [clearFailures] and [resetAfterUserAction]; it is re-learned from
-     * the next reply, so the stored ledger keeps its format and an older payload loads unchanged.
+     * number here makes the next admission of that scope respect it, including the first one after
+     * a restart: it is part of the stored ledger, as a `daily=` line. It is never raised above the
+     * sheet; a reply that publishes the sheet's number again drops it back to the sheet, and
+     * [clearFailures] and [resetAfterUserAction] drop it too.
      */
     private val learnedDailyRequests = mutableMapOf<String, Int>()
     private val ineligible = mutableMapOf<String, String>()
@@ -448,6 +449,12 @@ internal class FreeModelAdmission(
      *    minute), and reading that as a day would starve a model that has a full day left. The
      *    learned number never raises the sheet's limit and never touches another scope.
      *
+     * A reply that names a `limitRequests` at or **above** the sheet is the provider saying the
+     * lower number it published earlier no longer holds (a raised free tier, a new plan, a rolled
+     * back cut): the learned number is dropped so the sheet governs again, and that recovery is
+     * stored like the learning was. Without it a scope that once learned 14 RPD would stay at 14
+     * for the life of the ledger, however many replies said 1,000.
+     *
      * A header that says nothing, an endpoint outside the free policy and a null route are no-ops.
      */
     fun noteRateLimitHeaders(route: Route?, headers: ProviderFailureSignals.RateLimitHeaders?) {
@@ -467,12 +474,21 @@ internal class FreeModelAdmission(
                 cooled = true
             }
             val learned = headers.limitRequests?.takeIf { it > 0 }
-            if (learned != null && reset != null && reset > DAILY_WINDOW_MIN_RESET_SECONDS &&
-                (limit.requestsPerDay <= 0 || learned < limit.requestsPerDay))
-                learnedDailyRequests[key] = learned
-            // Only the cooldown is part of the stored payload; a learned ceiling is re-read from
-            // the next reply and must not make this write a different format.
-            if (cooled) persist(now)
+            var changed = false
+            if (learned != null && reset != null && reset > DAILY_WINDOW_MIN_RESET_SECONDS) {
+                if (limit.requestsPerDay <= 0 || learned < limit.requestsPerDay) {
+                    if (learnedDailyRequests[key] != learned) {
+                        learnedDailyRequests[key] = learned
+                        changed = true
+                    }
+                } else if (learnedDailyRequests.remove(key) != null) {
+                    // The provider publishes at least the sheet's number again: a lower number it
+                    // stated earlier is stale, so the sheet governs and the stored line goes.
+                    changed = true
+                }
+            }
+            // A cooldown and a learned (or recovered) daily number both belong to the payload.
+            if (cooled || changed) persist(now)
         }
     }
 
@@ -778,6 +794,10 @@ internal class FreeModelAdmission(
                 coolingUntil[key] = minOf(until, now + limit)
             }
             inputCeiling.putAll(state.inputCeiling)
+            // A daily number learned before the restart governs the first request after it, which
+            // is exactly the one the sheet's larger number used to let through to a 429. An entry
+            // that is not below the current sheet is harmless: [dailyRequests] takes the smaller.
+            learnedDailyRequests.putAll(state.dailyLimit)
             ineligible.putAll(state.ineligible)
             usageUnknown.putAll(state.usageUnknown)
             // Rewrite the clamped ledger so a second restart does not clamp the same records
@@ -793,7 +813,8 @@ internal class FreeModelAdmission(
         val state = FreeBudgetLedgerCodec.State(
             now,
             ledgers.mapValues { (_, rows) -> rows.map { FreeBudgetLedgerCodec.Record(it.at, it.tokens, it.requests) } },
-            coolingUntil.toMap(), inputCeiling.toMap(), ineligible.toMap(), usageUnknown.toMap())
+            coolingUntil.toMap(), inputCeiling.toMap(), ineligible.toMap(), usageUnknown.toMap(),
+            learnedDailyRequests.toMap())
         return try {
             store.write(FreeBudgetLedgerCodec.encode(state))
             true
