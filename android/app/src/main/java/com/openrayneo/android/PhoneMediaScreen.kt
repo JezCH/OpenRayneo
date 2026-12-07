@@ -19,6 +19,20 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
     var mediaNotice by remember { mutableStateOf("") }
     var lyricsNotice by remember { mutableStateOf("") }
     var lrc by remember { mutableStateOf("") }
+    // Do not silently truncate a pasted lyric: retain the previous draft and
+    // require an edit or explicit acknowledgement before submitting it.
+    var rejectedPaste by remember { mutableStateOf(false) }
+    val formatError = remember(lrc) {
+        if (lrc.isBlank()) null else try {
+            TimedLyrics.parse(lrc)
+            null
+        } catch (e: IllegalArgumentException) {
+            e.message ?: "LRC 원고의 시간표와 형식을 확인하세요."
+        }
+    }
+    val lyricsError = if (rejectedPaste)
+        "LRC는 UTF-8 64KB까지 지원합니다. 이전 입력을 유지했습니다. 원고를 줄여 다시 붙여넣으세요."
+    else formatError
     val prompter = model.state.teleprompter
     var refreshAfterWrite by remember { mutableIntStateOf(0) }
     fun refresh() { snapshot = PhoneMediaSession.snapshot(context) }
@@ -119,23 +133,52 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                     }, enabled = model.state.available && !prompter.busy && prompter.active != null,
                         modifier = Modifier.fillMaxWidth()) { Text("가사 표시 중지") }
                 } else {
-                    val lyricsGate = when {
+                    val blocker = when {
                         item == null -> "재생 세션 선택 필요"
                         !model.state.available -> "서비스 연결 필요"
                         model.state.glasses.link.phase != LinkPhase.FULL || model.state.glasses.disconnecting -> "안경 연결 필요"
                         prompter.active != null || prompter.busy -> "현재 프롬프터 작업 종료 필요"
+                        lyricsError != null -> "가사 원고 수정 필요"
                         lrc.isBlank() -> "가사 원고 입력 필요"
-                        else -> "동기화 요청 가능"
+                        else -> null
                     }
-                    val canStart = item != null && lrc.isNotBlank() && model.state.available && model.state.glasses.link.phase == LinkPhase.FULL &&
-                        !model.state.glasses.disconnecting && prompter.active == null && !prompter.busy
-                    OpticalStateLine(lyricsGate, if (canStart) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
+                    val canStart = blocker == null
+                    OpticalStateLine(blocker ?: "원고 형식 확인 · 동기화 요청 가능",
+                        when {
+                            canStart -> OpticalStatusTone.READY
+                            lyricsError != null && blocker == "가사 원고 수정 필요" -> OpticalStatusTone.ERROR
+                            else -> OpticalStatusTone.ACTION
+                        })
                     Text(item?.label() ?: "가사를 연결할 현재 곡 선택", style = MaterialTheme.typography.titleMedium)
                     Text("사용 권한이 있는 가사를 현재 곡과 확인하세요. 원고는 휴대폰·안경 프롬프터에 저장됩니다.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(lrc, { lrc = it.take(65_536) }, label = { Text("보유한 LRC 가사 붙여넣기") }, shape = OpticalControlShape,
+                    OutlinedTextField(
+                        value = lrc,
+                        onValueChange = {
+                            if (it.length > 65_536) rejectedPaste = true
+                            else { lrc = it; rejectedPaste = false }
+                            lyricsNotice = ""
+                        },
+                        label = { Text("보유한 LRC 가사 붙여넣기") },
+                        shape = OpticalControlShape,
                         placeholder = { Text("[00:01.50] 첫 줄\n[00:05.20] 다음 줄") },
-                        minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth())
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                        isError = lyricsError != null,
+                        supportingText = { Text(lyricsError ?: "줄마다 재생 시간표를 입력하세요 · UTF-8 최대 64KB") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                        ),
+                    )
+                    if (rejectedPaste && lrc.isNotBlank()) {
+                        TextButton(onClick = { rejectedPaste = false },
+                            modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget),
+                            shape = OpticalControlShape) { Text("이전 입력 사용") }
+                    }
                     ToolButton(onClick = {
                         val track = item ?: return@ToolButton
                         model.attempt {
