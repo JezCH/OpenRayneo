@@ -258,7 +258,8 @@ internal fun SettingsScreen(
     // One visible entry definition owns its destination, aliases and live summary.
     // The search and ordinary menu use the very same actions.
     var query by rememberSaveable { mutableStateOf("") }
-    val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    fun searchKey(value: String) = value.filter { it.isLetterOrDigit() }.lowercase()
+    val terms = query.trim().split(Regex("\\s+")).map(::searchKey).filter { it.isNotBlank() }
     fun route(title: String, summary: String, icon: ImageVector, target: String, aliases: String = "") =
         SettingsDestination(title, summary, icon, aliases) { open(target) }
     val groups = listOf(
@@ -269,8 +270,8 @@ internal fun SettingsScreen(
             route("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub, "agent-api", "DSH Go MCP Agent USB 토큰"),
         ),
         "음성 및 호출" to listOf(
-            route("음성 인식 모델", "안경 마이크 · 자막 · 전문용어", Icons.Outlined.Mic, "voice-asr", "ASR 한국어 인식"),
-            route("언어 및 음성 재생", "질문·답변 언어 및 출력 경로", Icons.Outlined.Mic, "voice-settings", "TTS 이어폰 속도 음성·기억 설정"),
+            route("음성 인식 모델", "안경 마이크 · 자막 · 전문용어", Icons.Outlined.Mic, "voice-asr", "ASR 한국어 인식 안경 마이크 자막 전문용어"),
+            route("언어 및 음성 재생", "질문·답변 언어 및 출력 경로", Icons.Outlined.Mic, "voice-settings", "TTS 이어폰 속도 음성 출력 음성·기억 설정"),
             route("한국어 호출어", "", Icons.Outlined.Mic, "korean-wake", "깨우기 듣기 시작 중지"),
         ),
         "자동화 및 알림" to listOf(
@@ -310,10 +311,13 @@ internal fun SettingsScreen(
         },
     )
     val matches = groups.mapNotNull { (group, rows) ->
-        val filtered = rows.filter { row -> terms.all { "$group ${row.title} ${row.aliases}".contains(it, ignoreCase = true) } }
+        val filtered = rows.filter { row ->
+            val searchable = searchKey("$group ${row.title} ${row.aliases}")
+            terms.all { searchable.contains(it) }
+        }
         if (filtered.isEmpty()) null else group to filtered
     }
-    val showAppearance = terms.isEmpty() || terms.all { "시스템 화면 모드 테마 다크 라이트 색상".contains(it, ignoreCase = true) }
+    val showAppearance = terms.isEmpty() || terms.all { searchKey("시스템 화면 모드 테마 다크 라이트 색상").contains(it) }
     Column(
         Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp),
