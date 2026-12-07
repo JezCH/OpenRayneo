@@ -99,7 +99,10 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val interactiveBlocked = interactive != null && (!model.aiLegacy || !executeTask)
     val phoneQuestionOnly = mobile && (if (model.aiLegacy) !executeTask else directQuestionOnly)
     val toolCaptureBlocked = !phoneQuestionOnly && s.assistantToolBlock.isNotBlank()
-    val localPhoneRead = mobile && NativeStatusQuestion.parseExplicit(draft) == NativeStatusQuestion.Kind.PHONE_BATTERY
+    val localReadKind = if (mobile) NativeStatusQuestion.parseExplicit(draft) else null
+    val localPhoneRead = localReadKind == NativeStatusQuestion.Kind.PHONE_BATTERY ||
+        localReadKind == NativeStatusQuestion.Kind.SHARED_ANSWER
+    val localReplay = localReadKind == NativeStatusQuestion.Kind.SHARED_ANSWER
     val providerInputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running && !interactiveBlocked && !toolCaptureBlocked
     // Local reads don't require a configured model, but preserve the existing service and
     // interactive/capture guards. Model readiness stays independent of local availability.
@@ -453,7 +456,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.Send,
-                                if (localPhoneRead) "휴대폰 배터리 직접 조회" else "$destinationLabel(으)로 보내기",
+                                if (localReplay) "최근 공유 답변 불러오기" else if (localPhoneRead) "휴대폰 배터리 직접 조회" else "$destinationLabel(으)로 보내기",
                             )
                         }
                 }
@@ -489,7 +492,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     OrdinaryContextButton()
                 }
                 if (!keyboardVisible || executeTask) Text(
-                    if (localPhoneRead) "휴대폰 상태 조회 · 외부 전송 없음" else if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "EDITH 대화에서 PC 위임",
+                    if (localReplay) "공유 대화 저장본 조회 · AI 재호출 없음" else if (localPhoneRead) "휴대폰 상태 조회 · 외부 전송 없음" else if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "EDITH 대화에서 PC 위임",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (mobile && s.chatContinuityError.isNotBlank() && !keyboardVisible) Note(s.chatContinuityError)
             }
@@ -648,7 +651,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }
                 }
                 if (sharedView) {
-                    UiDetails("공유 대화 범위", "동의된 일반 대화만 표시합니다. 전체 길이 답변과 업무 결과는 휴대폰 세션에서 확인할 수 있습니다.")
+                    UiDetails("공유 대화 범위", "동의된 일반 대화만 표시합니다. 안경 기본 호출이나 휴대폰 입력에서 ‘마지막 공유 답변 보여줘’라고 하면 저장본을 재표시합니다. 전체 길이 답변과 업무 결과는 휴대폰 세션에서 확인할 수 있습니다.")
                     if (hudBlock != null) OpticalStateLine("안경 출력 · $hudBlock", OpticalStatusTone.ACTION)
                     if (s.speechPlaying) TextButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 중지") }
                     Note(s.speechStatus + " · 기본은 이어폰 경로 확인 후 재생합니다.")

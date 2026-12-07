@@ -19,6 +19,39 @@ class SystemStatusPresentationTest {
             org.junit.Assert.assertNotEquals(NativeStatusQuestion.Kind.PHONE_BATTERY, NativeStatusQuestion.parseExplicit(speech))
     }
 
+    @Test fun sharedAnswerReplayIsExplicitAndNeverPassive() {
+        for (text in listOf("마지막 공유 답변 보여줘", "공유 대화 마지막 답변 다시 보여줘!", "최근 공유 답변 알려줘")) {
+            assertEquals(NativeStatusQuestion.Kind.SHARED_ANSWER, NativeStatusQuestion.parseExplicit(text))
+            for (source in ConversationSource.values()) for (backfill in listOf(false, true))
+                assertEquals(if (source == ConversationSource.NATIVE && !backfill) NativeStatusQuestion.Kind.SHARED_ANSWER else null,
+                    NativeStatusQuestion.parse(text, source, backfill))
+        }
+        for (text in listOf("마지막 답변 보여줘", "최근 공유 답변 알려줘 그리고 보내줘", "공유 답변 삭제해줘", "마지막 공유 답변 보여줘라고 말했다"))
+            org.junit.Assert.assertNotEquals(NativeStatusQuestion.Kind.SHARED_ANSWER, NativeStatusQuestion.parseExplicit(text))
+    }
+
+    @Test fun sharedAnswerReplayReadsOnlyConsentedLatestStoredTurn() {
+        var stored = ChatContinuity.State()
+        val chat = ChatContinuity({ stored }, { stored = it })
+        assertEquals("대화 이어가기를 먼저 켜 주세요.", chat.latestAnswer())
+        chat.configure(true)
+        assertEquals("저장된 공유 대화 답변이 없습니다.", chat.latestAnswer())
+        chat.remember(chat.ticket("첫 질문"), "phone", "첫 질문", "첫 답변")
+        chat.remember(chat.ticket("다음 질문"), "glasses", "다음 질문", "한글😀".repeat(150))
+        val before = stored
+        val full = chat.latestAnswer()
+        org.junit.Assert.assertTrue(full.startsWith("안경 공유 답변 · 저장본\n한글😀"))
+        org.junit.Assert.assertFalse(full.contains("첫 답변"))
+        val preview = chat.latestAnswer(100)
+        org.junit.Assert.assertTrue(preview.length <= 100 && preview.endsWith("전체 저장본: 휴대폰 공유 대화"))
+        assertEquals(preview, preview.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8))
+        assertEquals(before, stored)
+        chat.clear()
+        assertEquals("저장된 공유 대화 답변이 없습니다.", chat.latestAnswer())
+        chat.configure(false)
+        assertEquals("대화 이어가기를 먼저 켜 주세요.", chat.latestAnswer())
+    }
+
     @Test fun phoneBatteryReadbackPreservesUnknownAndValidZero() {
         val charge = NativeStatusQuestion.PhoneCharge.CHARGING
         assertEquals("휴대폰 배터리 25% · 충전 중", NativeStatusQuestion.phoneBatteryAnswer(50, 200, charge))
