@@ -40,8 +40,12 @@ internal object CompanionRoutePolicy {
         "voice-recording" to "voice-settings", "voice-memory" to "voice-settings", "voice-summary" to "voice-settings", "content-tasks" to "content",
         "caption-media-start" to "captions", "caption-ambient-start" to "captions", "caption-bilingual-start" to "captions")
 
+    private val focusedSettingsTitles = mapOf(
+        "voice-attention" to "호출·알림 설정", "voice-recording" to "녹음·화자 설정",
+        "voice-memory" to "기억 추천 설정", "voice-summary" to "기록 요약 모델",
+    )
     fun title(target: String, validation: Boolean = false): String? =
-        titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
+        focusedSettingsTitles[target] ?: titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
 
     fun open(stack: List<String>, target: String, validation: Boolean = false): List<String> {
         if (title(target, validation) == null) return stack
