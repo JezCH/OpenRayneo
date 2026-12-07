@@ -481,7 +481,7 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
     val s = model.state
     val ready = s.glasses.link.phase in setOf(LinkPhase.FULL, LinkPhase.BLE_ONLY)
     val connecting =
-        s.glasses.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
+        s.glasses.link.phase in setOf(LinkPhase.SCANNING, LinkPhase.CONNECTING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 24.dp),
@@ -496,9 +496,11 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
         Text(s.glasses.link.detail, color = MaterialTheme.colorScheme.primary)
         s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
         if (s.glasses.link.reconnectWaiting) Note("현재 안경은 미연결 상태입니다. 자동 재연결을 기다리거나 아래에서 다시 스캔하세요.")
-                if (ready || connecting)
-                    ToolOutlinedButton(onClick = { model.attempt { model.service().disconnect() } }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (ready) "안경 연결 해제" else "연결 취소")
+                if (ready || connecting || s.glasses.link.reconnectWaiting)
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().disconnect() } },
+                        enabled = s.available && !s.glasses.disconnecting && s.glasses.link.phase != LinkPhase.CLOSING,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(if (s.glasses.link.reconnectWaiting) "자동 재연결 중지" else if (ready) "안경 연결 해제" else "연결 취소")
                     }
             }
         }

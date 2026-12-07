@@ -299,6 +299,7 @@ internal fun SettingsScreen(
                         SettingsRow("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People) { open("voice-profiles") }
                         SettingsRow("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
                     }
+                    else -> Unit
                 }
             }
         }

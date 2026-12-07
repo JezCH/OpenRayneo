@@ -65,6 +65,10 @@ class CompanionRoutePolicyTest {
         assertEquals(listOf(1, 0, 2, 3, 4, 5), settings.map { CompanionRoutePolicy.voiceCategory(checkNotNull(it.route)) })
         assertTrue(tools.single { it.id == "navigation" }.matches(listOf("지도", "GPX")))
         assertTrue(tools.single { it.id == "captions" }.matches(listOf("영상", "자막")))
+        assertEquals(listOf("weather"), tools.filter { it.matches(listOf("날씨")) }.map { it.id })
+        assertEquals(setOf("tasks", "schedule", "weather"), tools.filter {
+            it.matches(listOf("할", "일", "·", "일정", "·", "날씨"))
+        }.map { it.id }.toSet())
         assertEquals(CompanionRoutePolicy.Owner.MEMORY, tools.single { it.id == "records" }.owner)
         assertEquals(CompanionRoutePolicy.Owner.DEVICE, tools.single { it.id == "display" }.owner)
         val stack = listOf("settings", "content-tasks")

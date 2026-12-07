@@ -59,17 +59,22 @@ internal object CompanionRoutePolicy {
     data class Feature(val id: String, val title: String, val owner: Owner, val group: String,
                        val keywords: String, val detail: String, val route: String? = null, val tab: Int? = null) {
         init { require((route == null) != (tab == null)) }
-        fun matches(terms: List<String>): Boolean =
-            terms.all { "$group $title $keywords $detail".contains(it, ignoreCase = true) }
+        fun matches(terms: List<String>): Boolean {
+            // Preserve the former combined entry as a whole-query alias only.
+            // Searching weather alone must not return todo and schedule.
+            if (id in setOf("tasks", "schedule", "weather") &&
+                terms.filterNot { it == "·" }.joinToString(" ") == "할 일 일정 날씨") return true
+            return terms.all { "$group $title $keywords $detail".contains(it, ignoreCase = true) }
+        }
     }
     val tools = listOf(
         Feature("captions", "실시간 자막", Owner.TOOLS, "대화 지원", "안경 마이크 · YouTube · 미디어 · 원문 · 번역 · 통역 · 영상 자막 · 주변 대화 자막", "주변 대화 · 영상 · 번역 · 통역", "captions"),
         Feature("teleprompter", "프롬프터", Owner.TOOLS, "대화 지원", "원고 가져오기 · 안경에서 읽기 · 대본 · 가사", "원고 · 음성 따라 읽기", "teleprompter"),
         Feature("navigation", "길 안내", Owner.TOOLS, "생활", "네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로 · 내비게이션 · 지도", "네이버지도 · 카카오 · TMAP · GPX · BRouter", "navigation"),
-        Feature("weather", "날씨", Owner.TOOLS, "생활", "할 일 · 일정 · 날씨 · 기온 · 현재 위치 · 동기화", "현재 위치 날씨 · 동기화", "content-weather"),
+        Feature("weather", "날씨", Owner.TOOLS, "생활", "기온 · 현재 위치 · 동기화", "현재 위치 날씨 · 동기화", "content-weather"),
         Feature("clock", "타이머 · 스톱워치", Owner.TOOLS, "생활", "직접 시작 · 남은 시간 · 정지 · 시간 측정", "", "local-clock"),
-        Feature("tasks", "할 일", Owner.TOOLS, "업무", "할 일 · 일정 · 날씨 · 할 일 목록 · 체크리스트 · TODO", "할 일 목록 · 편집", "content-tasks"),
-        Feature("schedule", "일정", Owner.TOOLS, "업무", "할 일 · 일정 · 날씨 · 일정 확인 · 캘린더 · 약속", "일정 목록 · 편집", "content-schedule"),
+        Feature("tasks", "할 일", Owner.TOOLS, "업무", "할 일 목록 · 체크리스트 · TODO", "할 일 목록 · 편집", "content-tasks"),
+        Feature("schedule", "일정", Owner.TOOLS, "업무", "일정 확인 · 캘린더 · 약속", "일정 목록 · 편집", "content-schedule"),
         Feature("records", "일상·회의 기록", Owner.MEMORY, "업무", "대화 기록 시작 · 원문 및 요약 보기", "기억 바로가기 · 전사 · 요약", tab = 2),
         Feature("media", "음악 및 미디어 제어", Owner.TOOLS, "미디어", "현재 곡 · 재생 · 일시 정지 · 이전 · 다음", "음악 · 미디어 · 플레이어 · 음성 제어", "phone-media"),
         Feature("wake", "한국어 호출", Owner.SETTINGS, "다른 작업공간", "내 호출어 설정 · 듣기 시작/중지", "음성 및 호출 바로가기", "korean-wake"),
