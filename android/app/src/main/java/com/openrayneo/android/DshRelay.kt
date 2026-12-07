@@ -35,7 +35,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var memoryAllowed: (() -> Boolean)? = null,
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false,
         /** Whether an answer may be kept at all: memory-attached and no-history questions never are. */
-        var answerRetained: Boolean = true, restoredRow: Boolean = false) {
+        var answerRetained: Boolean = true, private val restoredRow: Boolean = false) {
         val evidence = RelayDiagnosticExport.Evidence(restoredRow)
         fun diagnosticMetadata() = evidence.render(RelayDiagnosticExport.source(kind, input != null,
             input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty()))
