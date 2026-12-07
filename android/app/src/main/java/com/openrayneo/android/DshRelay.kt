@@ -668,7 +668,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val rows = requests.values.toList().takeLast(40)
         val selected = if (!includeText) rows else rows.filter { r ->
             val input = r.input
-            RelayDiagnosticExport.exportable(r.kind, input == null, input?.optString("source").orEmpty(),
+            RelayDiagnosticExport.exportable(r.kind, input != null, input?.optString("source").orEmpty(),
                 input?.optBoolean("backfill") == true, input?.optString("purpose").orEmpty(),
                 input?.optJSONArray("history") != null)
         }
