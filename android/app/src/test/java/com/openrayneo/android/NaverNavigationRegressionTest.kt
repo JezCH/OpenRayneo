@@ -339,6 +339,89 @@ class NaverNavigationRegressionTest {
         assertTrue(closed)
     }
 
+    @Test fun initialLocationLossWaitsForRealRouteRegistrationWithoutWeakOrRasterWrites() {
+        val sid = "0123456789abcdef0123456789abcdef"
+        val params = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
+            2, "ko-KR", "KR", 1, 1, "overseas", "fixture")
+        val limits = NativeNavigationCapabilities.RasterLimits(4096,
+            NativeNavigationCapabilities.ViewLimits(184, 90, 65536, 16),
+            NativeNavigationCapabilities.ViewLimits(540, 220, 262144, 64))
+        for (recover in listOf(true, false)) {
+            val session = NativeNavigationStartup.Session(params, sid)
+            session.configureRaster(NativeNavigationCapabilities(true, false, true, true, limits))
+            session.acceptInitialPresetFrame(1)
+            session.receive(ProtocolCodec.Message(4, params.profileJson().put("sid", sid)
+                .put("runtime_version", "fixture").toString(), null, 1, 0, 2))
+            var stamp: Long? = null
+            var epoch = 0L
+            val png = fixturePng(false)
+            val route = object : NativeLiveNavigation.Route {
+                override val parameters = params
+                override val generation = 1L
+                override val token = "fixture-route"
+                override val observationEpoch get() = epoch
+                override fun observation() = stamp?.let {
+                    NativeLiveNavigation.Observation(NativePhoneGuidance.Snapshot(it,
+                        1, 0, 0, 0, -1, 100, 300, -1, "", "", "fixture", false, false), png, null)
+                }
+                override fun weakLocationStatus(now: Long) =
+                    if (stamp == null) NativePhoneGuidance.locationUnavailable(now) else null
+                override fun close() {}
+            }
+            val live = NativeLiveNavigation(session, route)
+            fun message(w: NativeLiveNavigation.Write) =
+                ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(w.packet).single().payload)
+            assertNull(live.next(2, 1100L))
+            assertTrue(live.locationRecoveryPending)
+            assertNull(live.next(3, 12100L))
+            assertNull(live.failure)
+            assertFalse(live.guidanceWriteCompleted)
+            if (!recover) {
+                assertNull(live.next(4, 61100L))
+                assertEquals("GPS 위치 복구 시간 초과", live.failure)
+                live.close()
+                continue
+            }
+            stamp = 13000L
+            val queued = checkNotNull(live.next(4, 13100L))
+            assertEquals(0x34, message(queued).type)
+            assertFalse(live.guidanceWriteCompleted)
+            // First measured frame expires before actual socket submission.
+            stamp = null
+            epoch++
+            assertNull(live.next(5, 16000L))
+            assertFalse(live.canWrite(queued, 16000L))
+            live.written(queued, false, 16000L, notSubmitted = true)
+            assertNull(live.next(6, 16010L))
+            assertNull(live.failure)
+            assertFalse(live.guidanceWriteCompleted)
+            // Even if a locally correlated view request exists, no raster
+            // may precede the successful registration of real guidance.
+            val view = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 1).put("view_mode", "MINI")
+                .put("width", 184).put("height", 90).put("codec", "PNG")
+            session.receive(ProtocolCodec.Message(0x39, view.toString(), null, 1, 0, 2))
+            stamp = 17000L
+            epoch++
+            val first = checkNotNull(live.next(7, 17100L))
+            assertEquals(0x34, message(first).type)
+            assertFalse(first.weakLocation)
+            assertTrue(live.canWrite(first, 17100L))
+            live.written(first, true, 17110L)
+            assertTrue(live.guidanceWriteCompleted)
+            assertFalse(live.locationRecoveryPending)
+            val raster = checkNotNull(live.next(8, 17120L))
+            assertEquals(0x35, message(raster).type)
+            live.written(raster, true, 17130L)
+            stamp = null
+            epoch++
+            val weak = checkNotNull(live.next(9, 20100L))
+            assertTrue(weak.weakLocation)
+            assertEquals(0x34, message(weak).type)
+            live.close()
+        }
+    }
+
     @Test fun freshGuidanceCannotStarveRequestedRasterFragments() {
         verifyRasterInterleaveAndExpiry(false)
         verifyRasterInterleaveAndExpiry(true)
