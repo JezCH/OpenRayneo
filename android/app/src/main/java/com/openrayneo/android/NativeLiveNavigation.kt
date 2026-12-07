@@ -60,6 +60,10 @@ internal class NativeLiveNavigation(
     private var lastMapAt = -1L
     private var lastView = -1L
     private var lastRasterEpoch = -1L
+    // An oversized locally rejected observation is not a transmitted frame.
+    // Do not consume the bounded replacement budget repeatedly for its bytes.
+    private var lastRejectedMapAt = -1L
+    private var lastRejectedView = -1L
     @Volatile private var inFlight: Write? = null
     private var deadline = 0L
     @Volatile private var closed = false
@@ -151,12 +155,20 @@ internal class NativeLiveNavigation(
         fun rasterWrite(): Write? {
             val view = session.rasterView
             if (view != null && observation.mapFreshAt(now) &&
-                (view.generation != lastView || observation.mapObservedAtMs > lastMapAt)) {
+                (view.generation != lastView || observation.mapObservedAtMs > lastMapAt) &&
+                (view.generation != lastRejectedView || observation.mapObservedAtMs > lastRejectedMapAt)) {
                 val png = if (view.view == NativeRasterFrame.View.MINI) observation.miniPng else observation.overviewPng
-                if (png != null && session.submitRaster(view, png)) {
-                    lastView = view.generation
-                    lastMapAt = observation.mapObservedAtMs
-                    lastRasterEpoch = observationEpoch
+                if (png != null) when (session.submitLiveRaster(view, png)) {
+                    NativeRasterTransfer.Submission.ACCEPTED -> {
+                        lastView = view.generation
+                        lastMapAt = observation.mapObservedAtMs
+                        lastRasterEpoch = observationEpoch
+                    }
+                    NativeRasterTransfer.Submission.TOO_LARGE -> {
+                        lastRejectedView = view.generation
+                        lastRejectedMapAt = observation.mapObservedAtMs
+                    }
+                    NativeRasterTransfer.Submission.NOT_READY -> Unit
                 }
             }
             return session.nextRasterWrite(sequence, now)?.let {

@@ -23,6 +23,7 @@ internal class NativeRasterTransfer(
     }
 
     enum class State { WAITING_VIEW, WAITING_IMAGE, SENDING, AWAITING_COMMIT, QUERYING, COMMITTED, FAILED, CLOSED }
+    enum class Submission { ACCEPTED, NOT_READY, TOO_LARGE }
     var state = State.WAITING_VIEW
         private set
     // Published to the transport worker solely for the pre-write view fence.
@@ -38,11 +39,15 @@ internal class NativeRasterTransfer(
     private var abandonedFrames = 0
     val recoveryStatus: String? get() = when {
         state == State.WAITING_VIEW && commitUnconfirmed -> "지도 저장 회신 미확인 · 방향 안내 유지 · 새 뷰 요청 대기"
+        imageSizeLimited -> if (state == State.WAITING_VIEW)
+            "지도 PNG 크기 제한 · 방향 안내 유지 · 새 뷰 요청 대기"
+            else "지도 PNG 크기 제한 · 새 이미지 대기 · 방향 안내 유지"
         abandonedFrames == 0 -> null
         state == State.WAITING_VIEW -> "지도 갱신 보류 · 새 뷰 요청 대기"
         else -> "지도 갱신 중 · 이전 프레임 미완료"
     }
     private var commitUnconfirmed = false
+    private var imageSizeLimited = false
     // An outstanding transport callback survives a superseding view. Do not
     // issue a new frame until the old write has completed.
     private var outstanding: Write? = null
@@ -123,6 +128,7 @@ internal class NativeRasterTransfer(
             failureCode = null
             abandonedFrames = 0
             commitUnconfirmed = false
+            imageSizeLimited = false
             state = State.WAITING_IMAGE
             return true
         }
@@ -154,10 +160,22 @@ internal class NativeRasterTransfer(
     /** The renderer must return the exact current request, with bytes for that
      * route and view. A newer request invalidates any asynchronous render result.
      * Additional fresh images may be submitted after a positive commit. */
-    fun submit(request: ViewRequest, png: ByteArray): Boolean {
+    fun submit(request: ViewRequest, png: ByteArray): Boolean =
+        submitResult(request, png) == Submission.ACCEPTED
+
+    fun submitResult(request: ViewRequest, png: ByteArray): Submission {
         if (blockedTransport || request !== viewRequest ||
             state !in setOf(State.WAITING_IMAGE, State.COMMITTED) || outstanding != null ||
-            nextFrameSequence !in 1..0xffffffffL) return false
+            nextFrameSequence !in 1..0xffffffffL) return Submission.NOT_READY
+        val size = if (request.view == NativeRasterFrame.View.MINI) limits.mini else limits.overview
+        // A renderer may obey the fixed stock dimensions/maximum yet exceed
+        // a smaller peer-negotiated byte or fragment limit. Reject locally,
+        // before allocating a frame sequence or producing any wire bytes.
+        if (png.size > size.maxBytes || png.size.toLong() > size.maxFragments.toLong() * limits.fragmentBytes) {
+            abandonFrame()
+            imageSizeLimited = true
+            return Submission.TOO_LARGE
+        }
         val key = NativeRasterFrame.Key(route, request.generation, nextFrameSequence)
         val frame = NativeRasterFrame.encode(limits, key, request.view, png)
         encoded = frame
@@ -166,8 +184,9 @@ internal class NativeRasterTransfer(
         statusQueries = 0
         deadline = 0
         failureCode = null
+        imageSizeLimited = false
         state = State.SENDING
-        return true
+        return Submission.ACCEPTED
     }
 
     /** At most one packet outstanding. Timeout is a conservative phone-side

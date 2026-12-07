@@ -217,6 +217,8 @@ internal object NativeNavigationStartup {
         val rasterMapReport get() = raster?.mapReport
         fun submitRaster(request: NativeRasterTransfer.ViewRequest, png: ByteArray): Boolean =
             raster?.submit(request, png) == true
+        fun submitLiveRaster(request: NativeRasterTransfer.ViewRequest, png: ByteArray) =
+            raster?.submitResult(request, png) ?: NativeRasterTransfer.Submission.NOT_READY
         fun nextRasterWrite(sequence: Int, nowMs: Long) = raster?.nextWrite(sequence, nowMs)
         fun discardExpiredPartialRaster(): Boolean = raster?.discardExpiredPartial() == true
         fun discardUnsentRasterFragment(write: NativeRasterTransfer.Write): Boolean =
