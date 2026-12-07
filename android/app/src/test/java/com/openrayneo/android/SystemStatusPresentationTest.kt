@@ -6,6 +6,46 @@ import org.junit.Test
 import com.openrayneo.android.SystemStatusPolicy.Phase
 
 class SystemStatusPresentationTest {
+    @Test fun dedicatedWakeArchiveIsSeparateConsentedAndNeverReusableContext() {
+        var saved = ChatContinuity.State()
+        val chat = ChatContinuity({ saved }, { saved = it })
+        chat.configure(true)
+        assertEquals(null, chat.wakeArchiveTicket())
+        chat.configureWakeArchive(true)
+        val ticket = chat.wakeArchiveTicket()
+        chat.rememberWake(ticket, "비공개 전용 질문", "전용 답변")
+        chat.remember(chat.ticket("일반"), "phone", "일반 질문", "일반 답변")
+        assertEquals(1, saved.wakeTurns.size)
+        assertEquals(1, saved.turns.size)
+        assertEquals(listOf("일반 질문"), chat.ticket("비공개 전용 질문")?.turns?.map { it.question })
+        assertEquals(saved, ChatContinuity({ saved }, { saved = it }).state)
+        chat.configureWakeArchive(false)
+        assertEquals(emptyList<ChatContinuity.Turn>(), saved.wakeTurns)
+        assertEquals(1, saved.turns.size)
+        chat.configureWakeArchive(true)
+        assertEquals(null, chat.rememberWake(ticket, "늦은 질문", "늦은 답변"))
+    }
+
+    @Test fun dedicatedWakeArchiveClearsAndBoundsWithoutChangingOrdinaryTurns() {
+        var saved = ChatContinuity.State()
+        val chat = ChatContinuity({ saved }, { saved = it })
+        chat.configure(true)
+        chat.configureWakeArchive(true)
+        val ticket = chat.wakeArchiveTicket()
+        assertEquals(null, chat.rememberWake(ticket, "질문", "[PASS]"))
+        repeat(34) { chat.rememberWake(ticket, "질문 $it", "답변 $it") }
+        assertEquals(30, saved.wakeTurns.size)
+        assertEquals("질문 4", saved.wakeTurns.first().question)
+        assertEquals(emptyList<ChatContinuity.Turn>(), chat.ticket("질문")?.turns)
+        chat.clear()
+        assertEquals(true, saved.wakeArchiveEnabled)
+        assertEquals(emptyList<ChatContinuity.Turn>(), saved.wakeTurns)
+        assertEquals(null, chat.rememberWake(ticket, "이전 질문", "답"))
+        chat.rememberWake(chat.wakeArchiveTicket(), "새 질문", "답")
+        chat.configure(false)
+        assertEquals(ChatContinuity.State(), saved)
+    }
+
     @Test fun explicitPhoneBatteryQuestionsAreNotGlassesOrAmbientCommands() {
         val phoneQuestions = listOf("휴대폰 배터리 얼마야?", "핸드폰 충전 중이야?", "내 갤럭시 배터리 잔량 알려주세요", "폰 베터리 몇 % 남았어")
         for (speech in phoneQuestions) {

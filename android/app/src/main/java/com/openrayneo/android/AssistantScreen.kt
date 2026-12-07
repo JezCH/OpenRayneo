@@ -213,8 +213,32 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 Note("켜면 이후 성공한 일반 AI 질문과 답변을 최대 30턴까지 휴대폰에 암호화 저장합니다. 앱 재시작 후에도 두 기기가 공유하며, 질문마다 최근 3턴과 관련 과거 1턴(없으면 직전 1턴)을 설정된 AI로 전송할 수 있습니다.")
                 Note("업무 실행·주변 녹음·별도 기억 첨부 질문과 자동 기억 자료를 첨부한 답변은 재전송용 대화 맥락에 저장하지 않습니다. 기존 저장 맥락에는 첨부 여부를 구별할 정보가 없으므로 민감한 내용이 있었다면 직접 초기화하세요.")
                 Note("안경 호출과 화자 구분은 본인 인증이 아닙니다. 민감한 질문은 공유하지 마세요. 새 대화 또는 공유 해제 시 이 저장 맥락을 초기화합니다. 기존 녹음 기록에는 영향이 없습니다.")
+                if (s.chatContinuity.enabled) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("한국어 전용 호출 기록", style = MaterialTheme.typography.titleSmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = s.chatContinuity.wakeArchiveEnabled,
+                            enabled = s.available && !s.chatContinuityBusy,
+                            onCheckedChange = { enabled -> model.attempt { model.service().configureWakeArchive(enabled) } })
+                        Text(if (s.chatContinuity.wakeArchiveEnabled) "보존 켜짐 · ${s.chatContinuity.wakeTurns.size}턴" else "별도 보존 동의")
+                    }
+                    Note("전용 호출의 성공한 질문·답변만 별도로 최대 30턴 암호화 저장합니다. 다음 AI 질문에 자동 첨부하지 않습니다. 끄면 이 보존본을 삭제하며, 새 대화나 공유 해제 시에도 초기화됩니다. 안경 호출은 본인 인증이 아닙니다.")
+                    Note("기존 진단 파일에서 AI 원문 포함을 선택하면 내보낼 수 있습니다.")
+                }
                 if (s.chatContinuityError.isNotBlank()) Text(s.chatContinuityError, color = MaterialTheme.colorScheme.error)
                 }
+                }
+                if (s.chatContinuity.wakeTurns.isNotEmpty()) {
+                    item { Text("전용 호출 보존본 · ${s.chatContinuity.wakeTurns.size}턴", style = MaterialTheme.typography.titleSmall) }
+                    s.chatContinuity.wakeTurns.asReversed().forEach { turn ->
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(turn.question, style = MaterialTheme.typography.bodyMedium)
+                                Text(turn.answer, style = MaterialTheme.typography.bodySmall)
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                    }
                 }
                 if (s.chatContinuity.turns.isNotEmpty()) {
                     item { Text("저장된 맥락 ${s.chatContinuity.turns.size}턴", style = MaterialTheme.typography.titleSmall) }
@@ -294,7 +318,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 Icon(Icons.Outlined.Stop, "현재 AI 요청 취소")
             }
             if (!keyboardVisible) IconButton(
-                onClick = { if (mobile && s.chatContinuity.turns.isNotEmpty()) confirmNewChat = true else model.newConversation(source) },
+                onClick = { if (mobile && (s.chatContinuity.turns.isNotEmpty() || s.chatContinuity.wakeTurns.isNotEmpty())) confirmNewChat = true else model.newConversation(source) },
                 enabled = s.available && !assistantBusy && (mobile || configured),
                 modifier = Modifier.size(OpticalMetrics.touchTarget),
             ) {
