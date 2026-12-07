@@ -270,7 +270,7 @@ internal fun SettingsScreen(
             SettingsEntry("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub, "에이전트 동기화 서버") { open("agent-api") },
         ),
         "음성 및 호출" to listOf(
-            SettingsEntry("음성·기억 설정", "언어 · 음성 재생", Icons.Outlined.Mic, "TTS 답변 언어 이어폰 음성 출력") { open("voice-settings") },
+            SettingsEntry("언어 및 음성 재생", "", Icons.Outlined.Mic, "음성·기억 설정 TTS 답변 언어 이어폰 음성 출력") { open("voice-settings") },
             SettingsEntry("음성 인식 모델", "안경 음성 인식 · 자막", Icons.Outlined.Mic, "ASR STT 오프라인 다운로드 전문용어") { open("voice-asr") },
             SettingsEntry("한국어 호출어", "", Icons.Outlined.Mic, "웨이크 깨우기 Hey RayNeo") { open("korean-wake") },
             SettingsEntry("기본 호출 및 알림", "", Icons.Outlined.Mic, "음성 자동 답변 집중 모드") { open("voice-call") },
@@ -351,7 +351,7 @@ internal fun SettingsScreen(
 private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.small,
+        shape = OpticalFrameShape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
