@@ -293,7 +293,7 @@ internal fun SettingsScreen(
             else -> Icons.Outlined.Settings
         }
         // Match the same stable catalogue fields as settingShortcuts; never index live status.
-        return SettingsDestination(entry.title, summary, icon, listOf(entry.aliases, entry.detail).joinToString(" "), id = feature.id) {
+        return SettingsDestination(entry.title, summary, icon, entry.aliases, id = feature.id, searchDetail = entry.detail) {
             open(checkNotNull(feature.route))
         }
     }
@@ -320,7 +320,7 @@ internal fun SettingsScreen(
     )
     val matches = groups.mapNotNull { (group, rows) ->
         val filtered = rows.filter { row ->
-            CompanionRoutePolicy.matches(terms, group, row.title, row.aliases)
+            CompanionRoutePolicy.matches(terms, group, row.title, row.aliases, row.searchDetail)
         }
         if (filtered.isEmpty()) null else group to filtered
     }
@@ -389,6 +389,7 @@ private data class SettingsDestination(
     val icon: ImageVector,
     val aliases: String,
     val id: String = title,
+    val searchDetail: String = "",
     val open: () -> Unit,
 )
 
