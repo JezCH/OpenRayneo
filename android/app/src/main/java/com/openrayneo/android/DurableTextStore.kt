@@ -65,7 +65,8 @@ internal class FileDurableTextStore(private val file: File) : DurableTextStore {
  * Text form of the free budget ledger. Deliberately line based and strict: every line is either a
  * known field or the whole payload is rejected, so a truncated or edited file can never be read
  * as "no spend yet". Nothing here holds a key, a conversation, a URL with credentials or a person:
- * only an opaque provider id, timestamps, token counts and the fixed failure codes.
+ * only an opaque provider id, timestamps, token counts, request counts, a request-per-day number a
+ * provider's own header stated, and the fixed failure codes.
  */
 internal object FreeBudgetLedgerCodec {
     const val HEADER = "openrayneo-free-budget/1"
@@ -83,13 +84,19 @@ internal object FreeBudgetLedgerCodec {
     /** One reserved or settled request inside a provider's sliding day window. */
     data class Record(val at: Long, val tokens: Int, val requests: Int)
 
+    /**
+     * [dailyLimit] is the request-per-day number a provider's own reply header published below the
+     * sheet, per quota scope. It is empty for a payload written before this field existed, so an
+     * older ledger decodes exactly as it did and no `daily=` line is written for it.
+     */
     data class State(
         val writtenAt: Long,
         val records: Map<String, List<Record>>,
         val coolingUntil: Map<String, Long>,
         val inputCeiling: Map<String, Int>,
         val ineligible: Map<String, String>,
-        val usageUnknown: Map<String, Int>
+        val usageUnknown: Map<String, Int>,
+        val dailyLimit: Map<String, Int> = emptyMap()
     )
 
     fun encode(state: State): String = buildString {
@@ -119,6 +126,11 @@ internal object FreeBudgetLedgerCodec {
             require(validProvider(provider))
             append("unknown=").append(provider).append(',').append(count).append('\n')
         }
+        for ((provider, limit) in state.dailyLimit) {
+            require(validProvider(provider))
+            require(limit > 0)
+            append("daily=").append(provider).append(',').append(limit).append('\n')
+        }
     }
 
     /** Throws [IllegalArgumentException] for anything that is not exactly a ledger we wrote. */
@@ -131,6 +143,7 @@ internal object FreeBudgetLedgerCodec {
         val ceilings = mutableMapOf<String, Int>()
         val ineligible = mutableMapOf<String, String>()
         val unknown = mutableMapOf<String, Int>()
+        val daily = mutableMapOf<String, Int>()
         var total = 0
         for (line in lines.drop(1)) {
             if (line.isBlank()) continue
@@ -183,14 +196,21 @@ internal object FreeBudgetLedgerCodec {
                     require(count in 0..MAX_CHARGES)
                     unknown[providerOf(parts[0])] = count
                 }
+                "daily" -> {
+                    val parts = value.split(',')
+                    require(parts.size == 2) { "daily 항목이 손상되었습니다" }
+                    val limit = parts[1].toIntOrNull() ?: throw IllegalArgumentException("daily 값이 손상되었습니다")
+                    require(limit > 0)
+                    daily[providerOf(parts[0])] = limit
+                }
                 else -> throw IllegalArgumentException("알 수 없는 예산 장부 항목: $key")
             }
         }
         require(writtenAt >= 0) { "예산 장부에 기록 시각이 없습니다" }
-        require(records.size + cooling.size + ceilings.size + ineligible.size + unknown.size <= MAX_PROVIDERS * 4) {
+        require(records.size + cooling.size + ceilings.size + ineligible.size + unknown.size + daily.size <= MAX_PROVIDERS * 4) {
             "예산 장부 공급자가 너무 많습니다"
         }
-        return State(writtenAt, records, cooling, ceilings, ineligible, unknown)
+        return State(writtenAt, records, cooling, ceilings, ineligible, unknown, daily)
     }
 
     private fun providerOf(raw: String): String {

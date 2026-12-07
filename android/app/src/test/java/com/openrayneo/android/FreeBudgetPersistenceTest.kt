@@ -132,6 +132,50 @@ class FreeBudgetPersistenceTest {
         assertEquals("too-large", refused(restarted, "가".repeat(ceiling + 10)))
     }
 
+    @Test fun aLearnedDailyLimitSurvivesRestartAndStillRefusesAtThatNumber() {
+        val store = MemoryStore()
+        val first = admission(store)
+        first.noteRateLimitHeaders(route(first),
+            ProviderFailureSignals.RateLimitHeaders(limitRequests = 2, resetRequestsSeconds = 3_600))
+        assertEquals(2, first.quota("groq", "openai/gpt-oss-120b")!!.limit.requestsPerDay)
+
+        // The first request after a restart is exactly the one the sheet's 100 used to let
+        // through to a 429, so the learned number has to be in the stored payload.
+        val restarted = admission(store)
+        assertEquals(2, restarted.quota("groq", "openai/gpt-oss-120b")!!.limit.requestsPerDay)
+        managed(restarted)
+        managed(restarted)
+        assertEquals("requests-day", refused(restarted))
+    }
+
+    @Test fun aDailyLimitTheProviderRestoredIsForgottenAndStaysForgottenAfterRestart() {
+        val store = MemoryStore()
+        val first = admission(store)
+        first.noteRateLimitHeaders(route(first),
+            ProviderFailureSignals.RateLimitHeaders(limitRequests = 2, resetRequestsSeconds = 3_600))
+        assertEquals(2, first.quota("groq", "openai/gpt-oss-120b")!!.limit.requestsPerDay)
+
+        // The free tier was raised again: the reply publishes the sheet's own number.
+        first.noteRateLimitHeaders(route(first),
+            ProviderFailureSignals.RateLimitHeaders(limitRequests = 100, resetRequestsSeconds = 3_600))
+        assertEquals(100, first.quota("groq", "openai/gpt-oss-120b")!!.limit.requestsPerDay)
+        assertFalse(checkNotNull(store.payload).contains("daily="))
+
+        assertEquals(100, admission(store).quota("groq", "openai/gpt-oss-120b")!!.limit.requestsPerDay)
+    }
+
+    @Test fun aPayloadWrittenBeforeTheLearnedDailyLineStillLoads() {
+        val older = FreeBudgetLedgerCodec.encode(FreeBudgetLedgerCodec.State(
+            now, mapOf("groq" to listOf(FreeBudgetLedgerCodec.Record(now - 1_000, 500, 1))),
+            emptyMap(), emptyMap(), emptyMap(), emptyMap()))
+        assertFalse(older.contains("daily="))
+
+        val restored = admission(MemoryStore(older))
+        assertEquals(1, restored.snapshot("groq").dayRequests)
+        assertEquals(100, restored.quota("groq", "openai/gpt-oss-120b")!!.limit.requestsPerDay)
+        managed(restored)
+    }
+
     @Test fun aCorruptLedgerFailsClosedInsteadOfResettingTheDay() {
         val store = MemoryStore("openrayneo-free-budget/1\nwritten=1\n이건 우리가 쓴 장부가 아님\n")
         val a = admission(store)
@@ -239,7 +283,8 @@ class FreeBudgetPersistenceTest {
             mapOf("groq" to now + 60_000),
             mapOf("groq" to 4_000),
             mapOf("gemini" to "auth"),
-            mapOf("openrouter" to 2))
+            mapOf("openrouter" to 2),
+            mapOf("groq" to 14))
         assertEquals(state, FreeBudgetLedgerCodec.decode(FreeBudgetLedgerCodec.encode(state)))
         for (broken in listOf(
             "",
@@ -248,6 +293,9 @@ class FreeBudgetPersistenceTest {
             "openrayneo-free-budget/1\nwritten=1\ncharge=groq,1,2",
             "openrayneo-free-budget/1\nwritten=1\ncool=groq,-1",
             "openrayneo-free-budget/1\nwritten=1\nineligible=groq,unknown",
+            "openrayneo-free-budget/1\nwritten=1\ndaily=groq,0",
+            "openrayneo-free-budget/1\nwritten=1\ndaily=groq",
+            "openrayneo-free-budget/1\nwritten=1\ndaily=groq,99999999999",
             "openrayneo-free-budget/2\nwritten=1"
         )) {
             assertTrue("거절되어야 합니다: $broken", runCatching { FreeBudgetLedgerCodec.decode(broken) }.isFailure)
@@ -255,5 +303,13 @@ class FreeBudgetPersistenceTest {
         assertTrue(runCatching {
             FreeBudgetLedgerCodec.encode(state.copy(records = mapOf("a,b" to emptyList())))
         }.isFailure)
+        assertTrue("한도 0은 쓸 수 없습니다", runCatching {
+            FreeBudgetLedgerCodec.encode(state.copy(dailyLimit = mapOf("groq" to 0)))
+        }.isFailure)
+        val tooMany = buildString {
+            append(FreeBudgetLedgerCodec.HEADER).append('\n').append("written=1\n")
+            repeat(FreeBudgetLedgerCodec.MAX_PROVIDERS * 4 + 1) { append("daily=p").append(it).append(",5\n") }
+        }
+        assertTrue("공급자 상한을 넘으면 거절합니다", runCatching { FreeBudgetLedgerCodec.decode(tooMany) }.isFailure)
     }
 }
