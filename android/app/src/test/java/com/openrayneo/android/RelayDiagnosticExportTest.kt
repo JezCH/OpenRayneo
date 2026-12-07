@@ -76,6 +76,43 @@ class RelayDiagnosticExportTest {
         assertFalse(RelayDiagnosticExport.exportable("hint", true, "NATIVE", false, "record_followup", true))
     }
 
+    @Test fun requestEvidenceKeepsToolResultAndFailureOnTheSameRowWithoutPayload() {
+        val evidence = RelayDiagnosticExport.Evidence()
+        val step = evidence.startTool("native_navigation_start", true)
+        evidence.toolReturned(step, true, mapOf("started" to false, "pending" to true, "private" to true))
+        evidence.failed(IllegalStateException("HTTP 429 secret server body"))
+        val metadata = evidence.render("glasses-native")
+        val row = RelayDiagnosticExport.turn(1L, "hint", "failed", true, false, "질문", null, true, metadata)
+        assertTrue(row.contains("source=glasses-native"))
+        assertTrue(row.contains("directFailure=http-429"))
+        assertTrue(row.contains("native_navigation_start:returned(started=false,pending=true)"))
+        assertFalse(row.contains("secret"))
+        assertFalse(row.contains("private"))
+        assertTrue(row.endsWith("A: ${RelayDiagnosticExport.UNKEPT} · 요청 실패"))
+    }
+
+    @Test fun evidenceBoundAndUnknownToolDoNotExposeTextOrClaimExecution() {
+        val evidence = RelayDiagnosticExport.Evidence()
+        val step = evidence.startTool("private payload", false)
+        evidence.toolReturned(step, false, emptyMap())
+        repeat(14) { evidence.startTool("device_read", true) }
+        val line = evidence.render("phone-explicit")
+        assertTrue(line.contains("toolSteps=12 toolStepsOmitted=3"))
+        assertTrue(line.contains("other:failure-or-rejected"))
+        assertTrue(line.contains("device_read:pending-or-unobserved"))
+        assertFalse(line.contains("private payload"))
+        assertTrue(RelayDiagnosticExport.Evidence(true).render("other").contains("restored-no-live-trace"))
+    }
+
+    @Test fun explicitExportRejectsBackfillAndNonExplicitSourceEvenWithHistory() {
+        assertFalse(RelayDiagnosticExport.exportable("hint", true, "NATIVE", true, "explicit_question", true))
+        assertFalse(RelayDiagnosticExport.exportable("hint", true, "REALTIME", false, "explicit_question", true))
+        assertTrue(RelayDiagnosticExport.exportable("hint", true, "", false, "explicit_question", true))
+        assertEquals("glasses-korean-wake", RelayDiagnosticExport.source("hint", true, "", "korean_wake"))
+        assertEquals("phone-explicit", RelayDiagnosticExport.source("hint", true, "", "explicit_question"))
+        assertEquals("task-no-source", RelayDiagnosticExport.source("task", false, "", ""))
+    }
+
     @Test fun theStageLineKeepsItsFixedVocabulary() {
         assertEquals("at=1796315000000 kind=hint state=completed direct=true delivered=true",
             RelayDiagnosticExport.stage(1_796_315_000_000L, "hint", "completed", true, true))

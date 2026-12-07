@@ -684,7 +684,7 @@ def check_settings_tasks(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
     _, root = tree()
-    node, _ = seek_label(root, "내장 음성 모델 · 언어 · 기억 및 요약", size)
+    node, _ = seek_label(root, "언어 및 음성 재생", size)
     tap_node(node)
     try:
         _, root = tree()
@@ -710,8 +710,21 @@ def check_settings_tasks(root, size, out, case):
         # Restore the test draft without invoking persistent save.
         node, _ = seek_label(root, "기본 한국어로 복원", size)
         tap_node(node)
+        _, root = tree()
+        for chip, label, evidence in (
+            ("답변 표시", "안경 답변 최대 글자 수", "voice-answer-output"),
+            ("요약 모델", "롤링·하루 마감·기록 종료 요약 자동 생성", "voice-auto-summary"),
+            ("기본 호출", "음성 깨우기로 깨우면 자동 응답", "voice-native-wake"),
+            ("자동화·알림", "OpenRayneo 안경 알림 전송", "voice-focus"),
+        ):
+            node, _ = seek_exact_action(root, chip, size, direction=-1)
+            tap_node(node)
+            _, root = tree()
+            assert selected_label(root, chip), f"wrong voice category: {chip}"
+            _, root = seek_label(root, label, size)
+            save_check(out, case + "-" + evidence, tree()[0])
         return {"model_browse_without_change": True, "credential_editor_cancelled": True,
-                "voice_category_switch": True, "voice_draft_preserved": True}
+                "voice_category_switch": True, "voice_draft_preserved": True, "purpose_sections": True}
     except (AssertionError, RuntimeError, subprocess.SubprocessError):
         raw, _ = tree()
         save_check(out, case + "-voice-failure-before-back", raw)
@@ -857,9 +870,8 @@ def check_notifications(root, size, out, case):
         back_to_root(out, case, "notifications")
 
 def check_content_tasks(root, size, out, case):
-    root = open_tool(root, size, "할 일 · 일정 · 날씨")
+    root = open_tool(root, size, "할 일")
     try:
-        root = action(root, "할 일", size)
         _, root = seek_label(root, "할 일 목록", size)
         assert not matching_nodes(root, "할 일 제목"), "editor unexpectedly visible in list"
         root = action(root, "새 할 일 작성", size)
