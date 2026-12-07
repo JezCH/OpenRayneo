@@ -796,8 +796,8 @@ def check_lyrics_input(root, size, out, case):
     # Real editor only: no notification grant, media session spoof or HUD write.
     root = open_tool(root, size, "음악 및 미디어 제어")
     try:
-        field = "보유한 LRC 가사 붙여넣기"
-        start = "가사 원고 저장 및 안경 동기화"
+        field = "LRC 가사 원고"
+        start = "저장·안경 동기화"
         invalid = "NoTimestamp"
         root = type_field(root, size, field, invalid)
         _, root = seek_label(root, "시간표가 없는 LRC 줄", size, steps=24)
@@ -807,7 +807,7 @@ def check_lyrics_input(root, size, out, case):
         _, root = seek_label(root, "가사 HUD", size, direction=-1, steps=24)
         root = type_field(root, size, field, "[00:01]", prepend=True)
         _, root = seek_label(root, "[00:01]NoTimestamp", size, direction=-1, steps=24)
-        _, root = seek_label(root, "줄마다 재생 시간표를 입력하세요", size, steps=24)
+        _, root = seek_label(root, "줄마다 시간표 입력", size, steps=24)
         assert not matching_nodes(root, "시간표가 없는 LRC 줄"), "stale field error after correction"
         save_check(out, case + "-lyrics-corrected", tree()[0])
         _, root = seek_label(root, start, size, steps=24)
