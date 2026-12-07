@@ -270,7 +270,7 @@ internal fun SettingsScreen(
             route("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub, "agent-api", "DSH Go MCP Agent USB 토큰"),
         ),
         "음성 및 호출" to listOf(
-            route("음성 인식 모델", "안경 마이크 · 자막 · 전문용어", Icons.Outlined.Mic, "voice-asr", "ASR 한국어 인식 안경 마이크 자막 전문용어"),
+            route("음성 인식 모델", "안경 마이크 · 자막 · 전문용어", Icons.Outlined.Mic, "voice-asr", "ASR STT 한국어 인식 안경 마이크 자막 전문용어"),
             route("언어 및 음성 재생", "질문·답변 언어 및 출력 경로", Icons.Outlined.Mic, "voice-settings", "TTS 이어폰 속도 음성 출력 음성·기억 설정"),
             route("한국어 호출어", "", Icons.Outlined.Mic, "korean-wake", "깨우기 듣기 시작 중지"),
         ),
@@ -289,10 +289,8 @@ internal fun SettingsScreen(
         ),
         "안경" to listOf(
             route("안경 설정", "밝기 · 화면 위치 · 깨우기", Icons.Outlined.Settings, "device-settings", "밝기 화면 위치 제스처 다이얼 절전 마이크 언어"),
-            route("홈 화면 및 콘텐츠", "위젯 · 할 일 · 일정 · 날씨", Icons.Outlined.Dashboard, "content", "안경 홈 위젯"),
+            route("홈 화면 및 콘텐츠", "위젯 · 할 일 · 일정 · 날씨", Icons.Outlined.Dashboard, "content", "안경 홈 위젯 레이아웃 할 일 일정 날씨"),
             route("프롬프터 원고함", "", Icons.Outlined.Description, "teleprompter", "원고 읽기"),
-            route("길 안내", "경로 공급자", Icons.Outlined.NearMe, "navigation", "내비게이션 지도 GPX BRouter TMAP 네이버 카카오"),
-            route("날씨", "위치 · 갱신", Icons.Outlined.Dashboard, "content-weather", "기온 날씨"),
             route("기기 및 진단", "연결 문제 해결 및 복구", Icons.Outlined.Tune, "diagnostics", "통합 복사 로그"),
         ),
         "휴대폰 권한" to listOf(
@@ -312,9 +310,17 @@ internal fun SettingsScreen(
             add(SettingsDestination("사용 안내 다시 보기", "", Icons.Outlined.Explore, "온보딩 앱 정보", replay))
         },
     )
-    val matches = groups.mapNotNull { (group, rows) ->
+    // Direct tool entries are useful search results but not additional
+    // settings categories. Keep one canonical workspace per feature.
+    val searchGroups = if (terms.isEmpty()) groups else groups + ("관련 도구 바로가기" to listOf(
+        route("길 안내", "경로 공급자", Icons.Outlined.NearMe, "navigation", "내비게이션 지도 GPX BRouter TMAP 네이버 카카오"),
+        route("날씨", "위치 · 갱신", Icons.Outlined.Dashboard, "content-weather", "기온 날씨"),
+        route("할 일", "", Icons.Outlined.Dashboard, "content-tasks", "TODO 체크리스트"),
+        route("일정", "", Icons.Outlined.DateRange, "content-schedule", "캘린더 달력"),
+    ))
+    val matches = searchGroups.mapNotNull { (group, rows) ->
         val filtered = rows.filter { row ->
-            val searchable = searchKey("$group ${row.title} ${row.summary} ${row.aliases}")
+            val searchable = searchKey("$group ${row.title} ${row.aliases}")
             terms.all { searchable.contains(it) }
         }
         if (filtered.isEmpty()) null else group to filtered
