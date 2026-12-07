@@ -100,7 +100,7 @@ internal fun OpticalPanel(content: @Composable ColumnScope.() -> Unit) {
 internal fun opticalPressFill(pressed: Boolean, idle: Color, down: Color): Color {
     val fill by animateColorAsState(
         targetValue = if (pressed) down else idle,
-        animationSpec = tween(durationMillis = if (pressed) 0 else 120, easing = LinearOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (pressed) 0 else OpticalMetrics.pressReleaseMillis, easing = LinearOutSlowInEasing),
         label = "optical-press-surface",
     )
     return fill
@@ -121,9 +121,9 @@ internal fun OpticalSwitchRow(
     val shape = OpticalControlShape
     val fill = opticalPressFill(enabled && pressed, Color.Transparent, colors.surfaceContainerHigh)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
+        Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget).clip(shape)
             .background(if (enabled) fill else Color.Transparent)
-            .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+            .then(if (enabled && focused) Modifier.border(OpticalMetrics.focusStroke, colors.primary, shape) else Modifier)
             .toggleable(value = checked, enabled = enabled, role = Role.Switch,
                 interactionSource = interaction, indication = LocalIndication.current,
                 onValueChange = onCheckedChange)
@@ -154,10 +154,10 @@ internal fun OpticalCheckRow(
     val idle = if (checked) colors.surfaceContainerHigh else Color.Transparent
     val face = opticalPressFill(enabled && pressed, idle, colors.surfaceContainerHighest)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget)
             .clip(shape)
             .background(if (enabled) face else idle)
-            .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+            .then(if (enabled && focused) Modifier.border(OpticalMetrics.focusStroke, colors.primary, shape) else Modifier)
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox,
                 interactionSource = interaction, indication = LocalIndication.current,
                 onValueChange = onCheckedChange)
@@ -210,10 +210,10 @@ internal fun OpticalDialogConfirm(
         Button(
             onClick = onClick,
             enabled = enabled,
-            modifier = Modifier.heightIn(min = 48.dp),
+            modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget),
             shape = OpticalControlShape,
             colors = ButtonDefaults.buttonColors(containerColor = colors.errorContainer, contentColor = colors.onErrorContainer),
-            border = if (enabled && focused) BorderStroke(2.dp, colors.onErrorContainer) else null,
+            border = if (enabled && focused) BorderStroke(OpticalMetrics.focusStroke, colors.onErrorContainer) else null,
             interactionSource = interaction,
             content = content,
         )
@@ -222,8 +222,16 @@ internal fun OpticalDialogConfirm(
 
 @Composable
 internal fun OpticalDialogDismiss(onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.heightIn(min = 48.dp),
-        shape = OpticalControlShape, content = content)
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget)
+            .then(if (focused) Modifier.border(OpticalMetrics.focusStroke, MaterialTheme.colorScheme.primary, OpticalControlShape) else Modifier),
+        shape = OpticalControlShape,
+        interactionSource = interaction,
+        content = content,
+    )
 }
 
 /** A single radio target including the full label; callers own selection. */
@@ -242,9 +250,9 @@ internal fun OpticalRadioRow(
     val idle = if (selected) colors.surfaceContainerHigh else Color.Transparent
     val face = opticalPressFill(enabled && pressed, idle, colors.surfaceContainerHighest)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
+        Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget).clip(OpticalControlShape)
             .background(if (enabled) face else idle)
-            .then(if (enabled && focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
+            .then(if (enabled && focused) Modifier.border(OpticalMetrics.focusStroke, colors.primary, OpticalControlShape) else Modifier)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton,
                 interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -298,7 +306,7 @@ internal fun DrawScope.drawEdithPrism(ink: Color, fraction: Float = 1f, highligh
 @Composable
 internal fun OpticalActivityHeader(activity: String) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
+        val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
         val artSize = if (maxWidth >= 288.dp) 68.dp else 56.dp
         if (wide) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -317,7 +325,7 @@ internal fun OpticalActivityHeader(activity: String) {
 @Composable
 internal fun OpticalQuickPair(first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f) {
+        if (maxWidth < OpticalMetrics.pairedLayoutWidth || LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 first(Modifier.fillMaxWidth())
                 second(Modifier.fillMaxWidth())
@@ -337,10 +345,10 @@ internal fun OpticalQuickTile(title: String, subtitle: String, icon: ImageVector
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
-    Surface(onClick = click, modifier = modifier.heightIn(min = 64.dp),
+    Surface(onClick = click, modifier = modifier.heightIn(min = OpticalMetrics.commandHeight),
         shape = OpticalControlShape,
         color = opticalPressFill(pressed, colors.surfaceContainerLow, colors.surfaceContainerHigh),
-        border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline),
+        border = BorderStroke(if (focused) OpticalMetrics.focusStroke else OpticalMetrics.idleStroke, if (focused) colors.primary else colors.outline),
         interactionSource = interaction) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -381,7 +389,7 @@ internal fun OpticalCommandBank(
         border = BorderStroke(1.dp, colors.outline),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f
+            val stacked = maxWidth < OpticalMetrics.pairedLayoutWidth || LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale
             Column(Modifier.padding(vertical = 3.dp)) {
                 if (stacked) {
                     slots.forEachIndexed { index, slot ->
@@ -418,13 +426,13 @@ internal fun OpticalLaunchTile(title: String, subtitle: String, symbol: OpticalC
     val face = opticalPressFill(pressed, colors.surfaceContainerLow, colors.surfaceContainerHigh)
     // The bank supplies the idle boundary; each command retains its own press and focus edge. A press/focus is a local interaction,
     // never a claim that a glass/remote service has completed the action.
-    Surface(modifier = modifier.heightIn(min = 64.dp).clip(shape)
+    Surface(modifier = modifier.heightIn(min = OpticalMetrics.commandHeight).clip(shape)
         .clickable(interactionSource = interaction, indication = LocalIndication.current,
             role = Role.Button, onClick = click),
         shape = shape, color = face,
         contentColor = colors.onSurface,
         border = if (focused || pressed || !banked)
-            BorderStroke(if (focused) 2.dp else 1.dp, if (focused || pressed) colors.primary else colors.outline)
+            BorderStroke(if (focused) OpticalMetrics.focusStroke else OpticalMetrics.idleStroke, if (focused || pressed) colors.primary else colors.outline)
         else null) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = if (banked) Alignment.Top else Alignment.CenterVertically,
@@ -463,7 +471,7 @@ internal fun OpticalRecoveryLink(title: String, detail: String, onClick: () -> U
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
     val shape = OpticalControlShape
-    Surface(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
+    Surface(modifier = Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget).clip(shape)
         .clickable(interactionSource = interaction, indication = LocalIndication.current,
             role = Role.Button, onClick = onClick),
         shape = shape, color = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh),
@@ -609,7 +617,7 @@ internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: 
 internal fun OpticalIdleWorkspace(title: String, detail: String, artwork: @Composable (Modifier) -> Unit) {
     OpticalHeroPanel {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
+            val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
             if (wide) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -638,8 +646,8 @@ internal fun OpticalArchiveEntry(onClick: () -> Unit, content: @Composable Colum
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
     val colors = MaterialTheme.colorScheme
-    val compact = LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f
-    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+    val compact = LocalConfiguration.current.screenWidthDp <= OpticalMetrics.compactScreenWidthDp || LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget),
         shape = OpticalControlShape,
         color = opticalPressFill(pressed, colors.surfaceContainerLowest, colors.surfaceContainerHigh),
         contentColor = colors.onSurface,
@@ -717,7 +725,7 @@ internal fun OpticalStatusMarker(tone: OpticalStatusTone, ink: Color, modifier: 
 @Composable
 internal fun OpticalActivityActionRow(title: String, action: String, enabled: Boolean, onAction: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth < 260.dp || LocalDensity.current.fontScale > 1.3f) {
+        if (maxWidth < 260.dp || LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 ToolOutlinedButton(onClick = onAction, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(action) }
@@ -841,7 +849,7 @@ internal fun OpticalAiStatus(phase: OpticalAiPhase, detail: String, modifier: Mo
         OpticalAiPhase.READY -> "질문 입력 가능"
     }
     val titleStyle = MaterialTheme.typography.titleSmall
-    val compact = LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f
+    val compact = LocalConfiguration.current.screenWidthDp <= OpticalMetrics.compactScreenWidthDp || LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale
     val markerTop = ((with(LocalDensity.current) { titleStyle.lineHeight.toDp() } - 32.dp) / 2).coerceAtLeast(0.dp)
     Row(modifier, verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
         OpticalAiIndicator(phase, Modifier.padding(top = markerTop))
