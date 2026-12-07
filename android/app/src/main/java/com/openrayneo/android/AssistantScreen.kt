@@ -707,22 +707,27 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         s.phoneNavigationCandidateToken == s.kakaoCandidateToken && s.kakaoCandidates.isNotEmpty()) {
                         val token = s.phoneNavigationCandidateToken
                         LaunchedEffect(token) { model.service().markPhoneNavigationCandidatePresented(token) }
-                        Column(Modifier.fillMaxWidth().padding(top = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(if (s.kakaoCandidates.size == 1) "이 목적지로 도보 안내할까요?" else "어느 목적지로 안내할까요?",
-                                style = MaterialTheme.typography.titleSmall)
-                            s.kakaoCandidates.forEachIndexed { index, candidate ->
-                                ToolOutlinedButton(onClick = { model.attempt {
-                                    model.service().chooseKakaoCandidate(token, candidate.id)
-                                } }, modifier = Modifier.fillMaxWidth()) {
-                                    Column {
-                                        Text("${index + 1}. ${candidate.name}")
-                                        if (candidate.address.isNotBlank()) Text(candidate.address, style = MaterialTheme.typography.bodySmall)
-                                    }
+                        val surface = EdithChoiceSurface(
+                            surfaceId = token,
+                            title = if (s.kakaoCandidates.size == 1) "이 목적지로 도보 안내할까요?" else "어느 목적지로 안내할까요?",
+                            options = s.kakaoCandidates.map { candidate ->
+                                EdithChoiceOption(candidate.id, candidate.name, candidate.address)
+                            },
+                            cancelLabel = "목적지 선택 취소",
+                        )
+                        EdithAgentChoiceSurface(surface) { event ->
+                            // Resolve against the current data, not against arbitrary model arguments.
+                            // BridgeService continues to enforce the original live navigation token.
+                            if (event.surfaceId == s.phoneNavigationCandidateToken &&
+                                event.surfaceId == s.kakaoCandidateToken) {
+                                when (event.action) {
+                                    EdithChoiceAction.SELECT -> s.kakaoCandidates
+                                        .singleOrNull { it.id == event.optionId }?.let { candidate ->
+                                            model.attempt { model.service().chooseKakaoCandidate(event.surfaceId, candidate.id) }
+                                        }
+                                    EdithChoiceAction.CANCEL ->
+                                        model.attempt { model.service().cancelPhoneNavigationChoice(event.surfaceId) }
                                 }
-                            }
-                            TextButton(onClick = { model.attempt { model.service().cancelPhoneNavigationChoice(token) } }) {
-                                Text("목적지 선택 취소")
                             }
                         }
                     }
@@ -1272,6 +1277,78 @@ private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
                     Text("거부")
                 }
             }
+        }
+    }
+}
+
+// A first local EDITH agent-UI catalog surface. This is a typed adapter for an
+// existing trusted tool result, not a general A2UI wire parser or model authority.
+// The surface identity and option IDs scope events; labels are display data only.
+private enum class EdithChoiceAction { SELECT, CANCEL }
+
+private data class EdithChoiceOption<T : Any>(
+    val id: T,
+    val title: String,
+    val detail: String,
+)
+
+private data class EdithChoiceSurface<T : Any>(
+    val surfaceId: String,
+    val title: String,
+    val options: List<EdithChoiceOption<T>>,
+    val cancelLabel: String,
+)
+
+private data class EdithChoiceEvent<T : Any>(
+    val surfaceId: String,
+    val action: EdithChoiceAction,
+    val optionId: T? = null,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T : Any> EdithAgentChoiceSurface(
+    surface: EdithChoiceSurface<T>,
+    onAction: (EdithChoiceEvent<T>) -> Unit,
+) {
+    val currentSurface by rememberUpdatedState(surface)
+    val currentAction by rememberUpdatedState(onAction)
+    key(surface.surfaceId) {
+        Column(
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(surface.title, style = MaterialTheme.typography.titleSmall)
+            val uniqueOptions = surface.options.groupBy { it.id }
+            surface.options.forEachIndexed { index, option ->
+                if (uniqueOptions[option.id]?.size == 1) key(option.id) {
+                    ToolOutlinedButton(
+                        onClick = {
+                            val active = currentSurface
+                            if (active.surfaceId == surface.surfaceId &&
+                                active.options.count { it.id == option.id } == 1) {
+                                currentAction(EdithChoiceEvent(surface.surfaceId, EdithChoiceAction.SELECT, option.id))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column {
+                            Text("${index + 1}. ${option.title}")
+                            if (option.detail.isNotBlank()) {
+                                Text(option.detail, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+            if (uniqueOptions.size != surface.options.size) {
+                OpticalStateLine("중복된 선택지는 사용할 수 없습니다.", OpticalStatusTone.ACTION)
+            }
+            TextButton(onClick = {
+                if (currentSurface.surfaceId == surface.surfaceId) {
+                    currentAction(EdithChoiceEvent(surface.surfaceId, EdithChoiceAction.CANCEL))
+                }
+            }) { Text(surface.cancelLabel) }
         }
     }
 }
