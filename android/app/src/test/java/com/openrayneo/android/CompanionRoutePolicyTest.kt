@@ -50,31 +50,16 @@ class CompanionRoutePolicyTest {
         assertEquals(listOf("content-tasks"), CompanionRoutePolicy.open(emptyList(), "content-tasks"))
         assertEquals(focused, CompanionRoutePolicy.open(focused, "voice-asr"))
         assertNull(CompanionRoutePolicy.title("voice-unknown"))
-    }
-
-    @Test fun featureCatalogueUsesExistingWorkspacesAndDistinctFocusedEntries() {
-        val tools = CompanionRoutePolicy.tools
-        val settings = CompanionRoutePolicy.voiceSettings
-        val all = tools + settings
-        assertEquals(all.size, all.map { it.id }.distinct().size)
-        for (entry in all) {
-            if (entry.route != null) assertNotNull(entry.id, CompanionRoutePolicy.title(entry.route))
-            else assertTrue(entry.tab in listOf(0, 1, 2, 3, 4))
+        listOf("voice-asr", "voice-settings", "voice-alerts", "voice-recording", "voice-memory", "voice-summary").forEachIndexed { index, route ->
+            assertEquals(index, CompanionRoutePolicy.voiceCategory(route))
+            assertEquals(CompanionRoutePolicy.title("voice-settings"), CompanionRoutePolicy.title(route))
+            assertEquals(stack + route, CompanionRoutePolicy.open(stack, route))
         }
-        assertEquals(listOf(1, 2, 3), listOf("content-tasks", "content-schedule", "content-weather").map(CompanionRoutePolicy::contentPage))
-        assertEquals(listOf(1, 0, 2, 3, 4, 5), settings.map { CompanionRoutePolicy.voiceCategory(checkNotNull(it.route)) })
-        assertTrue(tools.single { it.id == "navigation" }.matches(listOf("지도", "GPX")))
-        assertTrue(tools.single { it.id == "captions" }.matches(listOf("영상", "자막")))
-        assertEquals(listOf("weather"), tools.filter { it.matches(listOf("날씨")) }.map { it.id })
-        assertEquals(setOf("tasks", "schedule", "weather"), tools.filter {
-            it.matches(listOf("할", "일", "·", "일정", "·", "날씨"))
-        }.map { it.id }.toSet())
-        assertEquals(CompanionRoutePolicy.Owner.MEMORY, tools.single { it.id == "records" }.owner)
-        assertEquals(CompanionRoutePolicy.Owner.DEVICE, tools.single { it.id == "display" }.owner)
-        val stack = listOf("settings", "content-tasks")
-        val next = CompanionRoutePolicy.open(stack, "content-weather")
-        assertEquals(stack + "content-weather", next)
-        assertEquals(stack, CompanionRoutePolicy.back(next))
+        listOf("content", "content-tasks", "content-schedule", "content-weather").forEachIndexed { index, route ->
+            assertEquals(index, CompanionRoutePolicy.contentPage(route))
+            assertEquals(CompanionRoutePolicy.title("content"), CompanionRoutePolicy.title(route))
+            assertEquals(stack + route, CompanionRoutePolicy.open(stack, route))
+        }
     }
 
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {

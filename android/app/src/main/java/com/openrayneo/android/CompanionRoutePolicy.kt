@@ -33,61 +33,89 @@ internal object CompanionRoutePolicy {
 
     // Internal entry variants focus an existing workspace, not new screens or external links.
     // Each entry has its own saveable navigation state; editable data remains ViewModel-owned.
-    private val focusedEntries = mapOf("voice-asr" to "voice-settings", "voice-automation" to "voice-settings",
-        "voice-recording" to "voice-settings", "voice-memory" to "voice-settings", "voice-summary" to "voice-settings",
-        "content-tasks" to "content", "content-schedule" to "content", "content-weather" to "content",
+    private val focusedEntries = mapOf("voice-asr" to "voice-settings", "content-tasks" to "content",
+        "voice-alerts" to "voice-settings", "voice-recording" to "voice-settings",
+        "voice-memory" to "voice-settings", "voice-summary" to "voice-settings",
+        "content-schedule" to "content", "content-weather" to "content",
         "caption-media-start" to "captions", "caption-ambient-start" to "captions", "caption-bilingual-start" to "captions")
 
-    fun voiceCategory(route: String): Int = when (route) {
+    // The focused entries select the same existing workspace and ViewModel data.
+    fun voiceCategory(target: String): Int = when (target) {
         "voice-asr" -> 0
-        "voice-automation" -> 2
+        "voice-alerts" -> 2
         "voice-recording" -> 3
         "voice-memory" -> 4
         "voice-summary" -> 5
         else -> 1
     }
-    fun contentPage(route: String): Int = when (route) {
+
+    fun contentPage(target: String): Int = when (target) {
         "content-tasks" -> 1
         "content-schedule" -> 2
         "content-weather" -> 3
         else -> 0
     }
 
-    // Metadata only: the existing routes own UI, state, data and permission checks.
-    // A listed tool can be a shortcut to another canonical workspace.
+
+    // Metadata only. The UI owns callbacks, and the service owns readiness and permission checks.
     enum class Owner { TOOLS, MEMORY, DEVICE, SETTINGS }
-    data class Feature(val id: String, val title: String, val owner: Owner, val group: String,
-                       val keywords: String, val detail: String, val route: String? = null, val tab: Int? = null) {
+    data class Entry(val group: String, val title: String, val aliases: String, val detail: String)
+    data class Feature(val id: String, val owner: Owner, val route: String? = null, val tab: Int? = null,
+                       val tool: Entry? = null, val setting: Entry? = null) {
         init { require((route == null) != (tab == null)) }
-        fun matches(terms: List<String>): Boolean {
-            // Preserve the former combined entry as a whole-query alias only.
-            // Searching weather alone must not return todo and schedule.
-            if (id in setOf("tasks", "schedule", "weather") &&
-                terms.filterNot { it == "·" }.joinToString(" ") == "할 일 일정 날씨") return true
-            return terms.all { "$group $title $keywords $detail".contains(it, ignoreCase = true) }
-        }
     }
-    val tools = listOf(
-        Feature("captions", "실시간 자막", Owner.TOOLS, "대화 지원", "안경 마이크 · YouTube · 미디어 · 원문 · 번역 · 통역 · 영상 자막 · 주변 대화 자막", "주변 대화 · 영상 · 번역 · 통역", "captions"),
-        Feature("teleprompter", "프롬프터", Owner.TOOLS, "대화 지원", "원고 가져오기 · 안경에서 읽기 · 대본 · 가사", "원고 · 음성 따라 읽기", "teleprompter"),
-        Feature("navigation", "길 안내", Owner.TOOLS, "생활", "네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로 · 내비게이션 · 지도", "네이버지도 · 카카오 · TMAP · GPX · BRouter", "navigation"),
-        Feature("weather", "날씨", Owner.TOOLS, "생활", "기온 · 현재 위치 · 동기화", "현재 위치 날씨 · 동기화", "content-weather"),
-        Feature("clock", "타이머 · 스톱워치", Owner.TOOLS, "생활", "직접 시작 · 남은 시간 · 정지 · 시간 측정", "", "local-clock"),
-        Feature("tasks", "할 일", Owner.TOOLS, "업무", "할 일 목록 · 체크리스트 · TODO", "할 일 목록 · 편집", "content-tasks"),
-        Feature("schedule", "일정", Owner.TOOLS, "업무", "일정 확인 · 캘린더 · 약속", "일정 목록 · 편집", "content-schedule"),
-        Feature("records", "일상·회의 기록", Owner.MEMORY, "업무", "대화 기록 시작 · 원문 및 요약 보기", "기억 바로가기 · 전사 · 요약", tab = 2),
-        Feature("media", "음악 및 미디어 제어", Owner.TOOLS, "미디어", "현재 곡 · 재생 · 일시 정지 · 이전 · 다음", "음악 · 미디어 · 플레이어 · 음성 제어", "phone-media"),
-        Feature("wake", "한국어 호출", Owner.SETTINGS, "다른 작업공간", "내 호출어 설정 · 듣기 시작/중지", "음성 및 호출 바로가기", "korean-wake"),
-        Feature("display", "안경 화면 및 오디오", Owner.DEVICE, "다른 작업공간", "현재 표시 · 수신 상태 · 중지", "기기 바로가기", "display-controls"),
+    val features = listOf(
+        Feature("captions", Owner.TOOLS, route = "captions", tool = Entry("대화 지원", "실시간 자막", "자막 안경 마이크 YouTube 미디어 원문 번역 통역 영상 자막 주변 대화 자막", "주변 대화 · 영상 · 번역 · 통역")),
+        Feature("teleprompter", Owner.TOOLS, route = "teleprompter", tool = Entry("대화 지원", "프롬프터", "생활 및 업무 원고 가져오기 안경에서 읽기 대본", "원고 · 음성 따라 읽기"), setting = Entry("안경", "프롬프터 원고함", "원고 읽기", "")),
+        Feature("navigation", Owner.TOOLS, route = "navigation", tool = Entry("생활", "길 안내", "생활 및 업무 네이버지도 카카오 도보 TMAP GPX BRouter 오프라인 경로 내비게이션 지도", "네이버지도 · 카카오 · TMAP · GPX · BRouter")),
+        Feature("content-weather", Owner.TOOLS, route = "content-weather", tool = Entry("생활", "날씨", "생활 및 업무 현재 위치 도시 예보 날씨 관리 기온 동기화", "현재 위치 · 도시 · 날씨")),
+        Feature("local-clock", Owner.TOOLS, route = "local-clock", tool = Entry("생활", "타이머 · 스톱워치", "생활 및 업무 직접 시작 남은 시간 정지 시간 측정", "")),
+        Feature("content-tasks", Owner.TOOLS, route = "content-tasks", tool = Entry("업무", "할 일", "생활 및 업무 할 일 목록 할 일 관리 TODO 체크리스트", "")),
+        Feature("content-schedule", Owner.TOOLS, route = "content-schedule", tool = Entry("업무", "일정", "생활 및 업무 일정 확인 달력 캘린더 약속", "")),
+        Feature("records", Owner.MEMORY, tab = 2, tool = Entry("업무", "일상·회의 기록", "AI 및 기록 대화 기록 시작 원문 및 요약 보기", "기억 바로가기 · 전사 · 요약")),
+        Feature("phone-media", Owner.TOOLS, route = "phone-media", tool = Entry("미디어", "음악 및 미디어 제어", "생활 및 업무 현재 곡 재생 일시 정지 이전 다음", "음악 · 미디어 · 플레이어 · 음성 제어")),
+        Feature("korean-wake", Owner.SETTINGS, route = "korean-wake", tool = Entry("AI·기기 바로가기", "한국어 호출", "AI 및 기록 내 호출어 설정 듣기 시작 중지", "음성 및 호출 바로가기"), setting = Entry("음성 및 호출", "한국어 호출어", "깨우기 듣기 시작 중지", "")),
+        Feature("display-controls", Owner.DEVICE, route = "display-controls", tool = Entry("AI·기기 바로가기", "안경 화면 및 오디오", "안경 확인 현재 표시 수신 상태 중지", "기기 바로가기")),
+        Feature("model", Owner.SETTINGS, route = "model", setting = Entry("AI 및 계정", "모델 선택", "GPT ChatGPT API 구독 로컬 모델", "")),
+        Feature("computer", Owner.DEVICE, route = "computer", setting = Entry("AI 및 계정", "컴퓨터 Codex", "PC Codex 작업", "")),
+        Feature("agent-api", Owner.SETTINGS, route = "agent-api", setting = Entry("AI 및 계정", "AI 연결 · DSH Go", "DSH Go MCP Agent USB 토큰", "")),
+        Feature("voice-asr", Owner.SETTINGS, route = "voice-asr", setting = Entry("음성 및 호출", "음성 인식 모델", "ASR STT 한국어 인식 안경 마이크 자막 전문용어", "안경 마이크 · 자막 · 전문용어")),
+        Feature("voice-settings", Owner.SETTINGS, route = "voice-settings", setting = Entry("음성 및 호출", "언어 및 음성 재생", "TTS 이어폰 속도 음성 출력 음성·기억 설정 내장 음성 모델 언어 기억 및 요약", "질문·답변 언어 및 출력 경로")),
+        Feature("feature-controls", Owner.SETTINGS, route = "feature-controls", setting = Entry("자동화 및 알림", "자동 기능 관리", "", "호출 · 힌트 · 기억 · 알림")),
+        Feature("voice-alerts", Owner.SETTINGS, route = "voice-alerts", setting = Entry("자동화 및 알림", "기본 호출 · 집중 모드 · 알림", "방해 금지 선제적 개입 힌트", "호출 · 실시간 힌트 · 알림 전송")),
+        Feature("phone-notifications", Owner.SETTINGS, route = "phone-notifications", setting = Entry("자동화 및 알림", "휴대폰 알림", "본문 표시 알림 전달", "앱별 전달")),
+        Feature("voice-memory", Owner.MEMORY, route = "voice-memory", setting = Entry("기억 및 개인정보", "기억 추천 및 개인화", "자동 추천 기억 활용 동의", "기억 추천 범위")),
+        Feature("about-you", Owner.MEMORY, route = "about-you", setting = Entry("기억 및 개인정보", "About You · 개인화 정보", "About You 나에 대한 정보", "프로필 · 선호 · 관심사")),
+        Feature("voice-recording", Owner.MEMORY, route = "voice-recording", setting = Entry("기억 및 개인정보", "녹음 보존 및 화자 분리", "녹음 보존 화자 분리 답변 길이", "기록 · 음성 보존")),
+        Feature("voice-summary", Owner.SETTINGS, route = "voice-summary", setting = Entry("기억 및 개인정보", "기록 요약 모델", "기억 귀속 프롬프트", "요약 모델 및 기억 정리")),
+        Feature("voice-profiles", Owner.MEMORY, route = "voice-profiles", setting = Entry("기억 및 개인정보", "목소리 및 인물", "", "본인 등록 · 목소리 · 연락처")),
+        Feature("record-migration", Owner.SETTINGS, route = "record-migration", setting = Entry("기억 및 개인정보", "기존 기록 가져오기", "백업 복원 이전", "전사 · 요약 · 음성 이전")),
+        Feature("device-settings", Owner.DEVICE, route = "device-settings", setting = Entry("안경", "안경 설정", "", "밝기 · 화면 위치 · 깨우기")),
+        Feature("content", Owner.DEVICE, route = "content", setting = Entry("안경", "홈 화면 및 콘텐츠", "안경 홈 위젯", "위젯 · 할 일 · 일정 · 날씨")),
+        Feature("diagnostics", Owner.DEVICE, route = "diagnostics", setting = Entry("안경", "기기 및 진단", "통합 복사 로그", "연결 문제 해결 및 복구")),
+        Feature("app-update", Owner.SETTINGS, route = "app-update", setting = Entry("시스템", "앱 업데이트", "버전 설치", "")),
     )
-    val voiceSettings = listOf(
-        Feature("language", "음성·답변 언어", Owner.SETTINGS, "음성 및 호출", "내장 음성 모델 · 언어 · 기억 및 요약", "입력 언어 · 답변 언어 · 음성 재생", "voice-settings"),
-        Feature("asr", "음성 인식 모델", Owner.SETTINGS, "음성 및 호출", "ASR · 자막 · 음성 모델", "안경 인식 · 고유명사 · 자막", "voice-asr"),
-        Feature("automation", "호출·집중 모드 및 힌트", Owner.SETTINGS, "자동화 및 알림", "기본 호출 · 알림 · 실시간 힌트", "호출 정책 · 집중 모드 · 힌트", "voice-automation"),
-        Feature("retention", "녹음 보존 및 화자", Owner.SETTINGS, "기억 및 개인정보", "녹음 · 음성 · 화자 · 기록 · 보존", "보존 · 감도 · 화자 구분", "voice-recording"),
-        Feature("memory", "기억 추천 및 개인화", Owner.SETTINGS, "기억 및 개인정보", "기억 · 개인화 · 추천", "관련 기록 추천 · 개인화", "voice-memory"),
-        Feature("summary", "기록 요약 모델", Owner.SETTINGS, "기억 및 개인정보", "기록 · 요약 · 모델", "요약 모델 · 기억 정리", "voice-summary"),
-    )
+    val tools = features.filter { it.tool != null }
+    // Preserve the previously shipped settings ordering, independent of tools.
+    val settings = listOf("model", "computer", "agent-api", "voice-asr", "voice-settings", "korean-wake", "feature-controls", "voice-alerts", "phone-notifications", "voice-memory", "about-you", "voice-recording", "voice-summary", "voice-profiles", "record-migration", "device-settings", "content", "teleprompter", "diagnostics", "app-update")
+        .map { id -> features.single { it.id == id } }
+
+    private fun searchKey(value: String): String =
+        java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+            .filter { it.isLetterOrDigit() }.lowercase(java.util.Locale.ROOT)
+    fun searchTerms(query: String): List<String> =
+        query.trim().split(Regex("\\s+")).map(::searchKey).filter { it.isNotBlank() }
+    fun matches(terms: List<String>, vararg fields: String): Boolean {
+        val keys = fields.map(::searchKey)
+        return terms.all { term -> keys.any { it.contains(term) } }
+    }
+    fun matchesTool(feature: Feature, terms: List<String>): Boolean {
+        val entry = checkNotNull(feature.tool)
+        // Former combined shortcut remains discoverable as a whole-query alias, not by an unrelated single word.
+        if (feature.id in setOf("content-tasks", "content-schedule", "content-weather") &&
+            terms.joinToString("") == "할일일정날씨") return true
+        return matches(terms, entry.group, entry.title, entry.aliases, entry.detail)
+    }
 
     fun title(target: String, validation: Boolean = false): String? =
         titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null

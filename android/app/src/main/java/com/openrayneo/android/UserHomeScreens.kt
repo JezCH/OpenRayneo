@@ -355,6 +355,7 @@ private data class ToolDestination(
     val status: String? = null,
     val symbol: OpticalCommand? = null,
     val capabilities: String = "",
+    val id: String = title,
     val open: () -> Unit,
 )
 
@@ -370,7 +371,7 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
         destinations.forEachIndexed { index, destination ->
-            key(destination.title) {
+            key(destination.id) {
                 val colors = MaterialTheme.colorScheme
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
@@ -416,29 +417,30 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val visible = s.available
     val recordingStatus = if (visible && (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending)) recording(s).label else null
     var query by rememberSaveable { mutableStateOf("") }
-    val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    val terms = CompanionRoutePolicy.searchTerms(query)
     val catalog = CompanionRoutePolicy.tools
-    val groups = catalog.groupBy { it.group }
+    val groups = catalog.groupBy { checkNotNull(it.tool).group }
     val matches = groups.mapNotNull { (group, entries) ->
-        val destinations = entries.filter { it.matches(terms) }.map { feature ->
+        val destinations = entries.filter { CompanionRoutePolicy.matchesTool(it, terms) }.map { feature ->
+            val entry = checkNotNull(feature.tool)
             val symbol = when (feature.id) {
                 "captions" -> OpticalCommand.CAPTION
                 "teleprompter" -> OpticalCommand.PROMPTER
                 "navigation" -> OpticalCommand.ROUTE
-                "clock" -> OpticalCommand.CLOCK
-                "tasks", "schedule", "weather" -> OpticalCommand.TASKS
+                "local-clock" -> OpticalCommand.CLOCK
+                "content-tasks", "content-schedule", "content-weather" -> OpticalCommand.TASKS
                 "records" -> OpticalCommand.RECORD
-                "wake" -> OpticalCommand.WAKE
-                "display" -> OpticalCommand.DISPLAY
+                "korean-wake" -> OpticalCommand.WAKE
+                "display-controls" -> OpticalCommand.DISPLAY
                 else -> null
             }
             val icon = when (feature.id) {
                 "teleprompter" -> Icons.Outlined.Description
                 "navigation" -> Icons.Outlined.NearMe
-                "clock" -> Icons.Outlined.Timer
-                "tasks", "schedule", "weather" -> Icons.Outlined.Dashboard
-                "wake" -> Icons.Outlined.Mic
-                "display" -> Icons.Outlined.Visibility
+                "local-clock" -> Icons.Outlined.Timer
+                "content-tasks", "content-schedule", "content-weather" -> Icons.Outlined.Dashboard
+                "korean-wake" -> Icons.Outlined.Mic
+                "display-controls" -> Icons.Outlined.Visibility
                 else -> Icons.Outlined.GraphicEq
             }
             val status = if (!visible) null else when (feature.id) {
@@ -450,7 +452,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 "records" -> recordingStatus
                 "teleprompter" -> if (s.teleprompter.active != null || s.teleprompter.busy) s.teleprompter.notice else null
                 "navigation" -> if (s.glasses.navigation.enabled) "안내 중" else null
-                "wake" -> when {
+                "korean-wake" -> when {
                     s.wakeActive -> "호출 대기 중"
                     s.wakePending -> "질문 응답 대기 중"
                     s.nativeWakeAvailable -> "기본 호출 처리 중"
@@ -458,7 +460,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 }
                 else -> null
             }
-            ToolDestination(feature.title, feature.keywords, icon, status = status, symbol = symbol, capabilities = feature.detail) {
+            ToolDestination(entry.title, entry.aliases, icon, status = status, symbol = symbol, capabilities = entry.detail, id = feature.id) {
                 feature.route?.let(open) ?: feature.tab?.let(navigate)
             }
         }

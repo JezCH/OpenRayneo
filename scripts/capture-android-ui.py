@@ -669,7 +669,7 @@ def check_settings_tasks(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
     _, root = tree()
-    node, _ = seek_label(root, "음성·답변 언어", size)
+    node, _ = seek_label(root, "언어 및 음성 재생", size)
     tap_node(node)
     try:
         _, root = tree()
