@@ -196,7 +196,7 @@ internal object SelectedModelTransport : LlmPort {
      *
      * `Retry-After` is resolved to a wait here, because its units are the provider's choice:
      * seconds, a decimal number of seconds, or an HTTP date. The `x-ratelimit-*` fields are the
-     * counters Groq, OpenRouter and Cloudflare send on every reply; only these five are read, in
+     * counters Groq, OpenRouter and Cloudflare send on every reply; only these seven are read, in
      * fixed spellings, so no other header ever reaches the free-budget policy. Counters are read
      * as integers and a value that does not parse is treated as absent rather than as zero.
      */
@@ -210,7 +210,8 @@ internal object SelectedModelTransport : LlmPort {
             resetRequestsSeconds = ProviderFailureSignals.parseDurationSeconds(
                 response.header("x-ratelimit-reset-requests")),
             resetTokensSeconds = ProviderFailureSignals.parseDurationSeconds(
-                response.header("x-ratelimit-reset-tokens")))
+                response.header("x-ratelimit-reset-tokens")),
+            limitTokens = response.header("x-ratelimit-limit-tokens")?.trim()?.toIntOrNull())
 
     private fun failureMessage(status: Int, reason: String?): String =
         "선택 모델 응답 실패 (HTTP $status)" + when (reason) {
