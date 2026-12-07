@@ -209,6 +209,21 @@ internal class TaskReceiptBook(
         }
     }
 
+    /** Bind an already admitted remote execution to its opaque result reference once. */
+    fun bindResultRef(taskId: String, reference: String): Boolean {
+        if (!validFingerprint(reference)) return false
+        val now = clock()
+        synchronized(lock) {
+            if (receiptBroken) return false
+            val current = receipts[taskId] ?: return false
+            if (current.execution !in setOf(Execution.RUNNING, Execution.OUTCOME_UNKNOWN)) return false
+            if (current.resultRef != null) return current.resultRef == reference
+            receipts[taskId] = current.copy(resultRef = reference, updatedAt = now)
+            if (!persist(now)) { receipts[taskId] = current; return false }
+            return true
+        }
+    }
+
     /** Resolves an unknown outcome after the original task was re-queried. Never a retry. */
     fun resolveOutcomeUnknown(taskId: String, completed: Boolean, resultRef: String?): Boolean {
         val now = clock()

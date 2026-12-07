@@ -11,6 +11,8 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 internal class CodexClient(private val settings: AppSettings, private val changed: () -> Unit,
+    private val bindPcTurn: (String, String) -> Boolean,
+    private val recoverPcTurn: (String, String) -> Unit,
     private val finalAnswer: (String, String) -> Unit) {
     data class Request(val id: Any, val method: String, val params: JSONObject, val details: String)
     private val main = Handler(Looper.getMainLooper())
@@ -21,6 +23,20 @@ internal class CodexClient(private val settings: AppSettings, private val change
     private class PendingRpc(val complete: (JSONObject) -> Unit, val failed: (String) -> Unit)
     private val pending = mutableMapOf<Int, PendingRpc>()
     private var threadID: String? = null
+    private var connectionScope: String? = null
+    private fun scope(config: JSONObject): String = TaskReceiptBook.fingerprint("pc-connection-v1",
+        config.optString("codexUrl"), config.optString("codexToken"), config.optString("codexCwd"))
+    private fun resultReference(turn: String): String? {
+        val scope = connectionScope ?: return null
+        val thread = threadID ?: return null
+        if (turn.isBlank()) return null
+        return TaskReceiptBook.fingerprint("pc-turn-v1", scope, thread, turn)
+    }
+    private fun observeTerminal(turn: JSONObject) {
+        val status = turn.optString("status")
+        if (status !in setOf("completed", "failed", "interrupted")) return
+        resultReference(turn.optString("id"))?.let { recoverPcTurn(it, status) }
+    }
     private var turnID: String? = null
     // A server notification can precede the local turn/start response. Only
     // the exact RPC-accepted turn owns this phone request's answer permit.
@@ -116,6 +132,10 @@ internal class CodexClient(private val settings: AppSettings, private val change
         rpc(if (saved == null) "thread/start" else "thread/resume", params) { result ->
             val thread = result.getJSONObject("thread")
             val id = thread.getString("id")
+            if (saved != null && saved != id) {
+                disconnected("PC 복구 스레드가 일치하지 않습니다 · 결과 미확인")
+                return@rpc
+            }
             var accepted = false
             settings.editStored { current ->
                 // Do not attach a reply from an earlier endpoint/token/workspace to a new one.
@@ -131,8 +151,11 @@ internal class CodexClient(private val settings: AppSettings, private val change
                 return@rpc
             }
             threadID = id
+            connectionScope = scope(config)
             connected = true
             val turns = thread.optJSONArray("turns")
+            if (saved != null && turns != null) for (index in 0 until turns.length())
+                turns.optJSONObject(index)?.let(::observeTerminal)
             val last = turns?.optJSONObject(turns.length() - 1)
             running = last?.optString("status") == "inProgress" || thread.optJSONObject("status")?.optString("type") == "active"
             turnID = if (running) last?.optString("id")?.takeIf { it.isNotBlank() } else null
@@ -152,6 +175,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         check(connected && !running && preflight == null && localStart == null) { "PC 실행기를 연결하고 기존 작업을 확인하세요." }
         require(text.length in 1..2000 && requestId.isNotBlank())
         val config = settings.read()
+        check(connectionScope == scope(config)) { "PC 연결 설정이 변경되었습니다 · 다시 연결하세요." }
         return JSONObject().put("request_id", requestId).put("text", text)
             .put("connection_generation", generation).put("thread_id", checkNotNull(threadID))
             .put("endpoint", config.optString("codexUrl")).put("workspace", config.optString("codexCwd"))
@@ -162,7 +186,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         fun targetCurrent(): Boolean {
             val config = settings.read()
             return allowed() && connected && !running && localStart == null &&
-                generation == args.optInt("connection_generation", -1) && threadID == args.optString("thread_id") &&
+                connectionScope == scope(config) && generation == args.optInt("connection_generation", -1) && threadID == args.optString("thread_id") &&
                 config.optString("codexThread") == threadID && config.optString("codexUrl") == args.optString("endpoint") &&
                 config.optString("codexCwd") == args.optString("workspace")
         }
@@ -212,6 +236,12 @@ internal class CodexClient(private val settings: AppSettings, private val change
                 return@rpc
             }
             start.accepted = accepted
+            // The RPC reply, not a guessed latest turn or a queued write, authorizes this binding.
+            start.delegationId?.let { delegation ->
+                val reference = resultReference(accepted)
+                if (reference == null || !bindPcTurn(delegation, reference))
+                    status = "PC 작업 접수 · 재연결 결과 참조 저장 미확인"
+            }
             turnID = accepted
             workEvidence = WorkEvidence.ACTIVE
             val terminal = start.terminal
@@ -305,7 +335,11 @@ internal class CodexClient(private val settings: AppSettings, private val change
             "turn/completed" -> {
                 val turn = params.getJSONObject("turn")
                 // Do not apply an old terminal notification to a newer turn.
-                if (turnID == null || turn.optString("id") != turnID) return
+                if (turnID == null || turn.optString("id") != turnID) {
+                    // A historical terminal notification may reconcile only a previously bound receipt.
+                    observeTerminal(turn)
+                    return
+                }
                 val start = localStart
                 if (start != null && start.accepted == null) {
                     // Keep submission closed to new requests until the exact
@@ -340,6 +374,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         if (start?.done != null) start.done.invoke(Result.success(JSONObject().put("pcStatus", turn.optString("status"))
             .put("pcTurnId", id).put("readBack", false).put("answer", if (workEvidence == WorkEvidence.COMPLETED) answer else "")))
         else if (start != null) finalAnswer(question, if (workEvidence == WorkEvidence.COMPLETED) answer else "")
+        observeTerminal(turn)
     }
     private fun acceptItem(item: JSONObject) {
         if (item.optString("type") == "userMessage") {
@@ -371,7 +406,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         loseWorkEvidence()
         generation++; socket?.cancel(); socket = null; connected = false; running = false
         pending.clear(); requests.clear(); items.clear(); retiredTurns.clear()
-        threadID = null; turnID = null; localStart = null; status = message
+        threadID = null; connectionScope = null; turnID = null; localStart = null; status = message
         checking?.done?.invoke(Result.failure(IllegalStateException("PC 연결이 끊겼습니다 · 실행하지 않았습니다.")))
         if (start?.done != null) start.done.invoke(Result.failure(IllegalStateException("PC 실행 결과 미확인 · 기존 스레드를 확인하세요. 자동 재실행하지 않습니다.")))
         else if (start != null) finalAnswer(question, "") // revoke only the outstanding local answer permit

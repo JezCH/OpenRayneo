@@ -57,6 +57,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val ownerAllowed: () -> Boolean = { true }, val completion: ((Result<JSONObject>) -> Unit)? = null)
     private val tasks = linkedMapOf<String, Task>() // Main-thread owned.
     private val selectedTurns = SelectedTurnWork.Index()
+    fun bindPcTurn(id: String, reference: String): Boolean = taskReceipts.bindPcTurn(id, reference)
+    fun recoverPcTurn(reference: String, status: String) {
+        val id = taskReceipts.recoverPcTurn(reference, status) ?: return
+        // A live stale unknown row must not mask the recovered durable receipt.
+        tasks[id]?.takeIf { it.state != "running" }?.let { tasks.remove(id) }
+        changed()
+    }
     val remoteMcp = RemoteMcpWorkspace(main, changed)
 
     /** The manual MCP workspace is intentionally not a model/HTTP-callable tool yet. */
@@ -151,7 +158,12 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 val navigationReceipt = row.name == "native_navigation_start" &&
                     row.screen == TaskReceiptBook.Screen.COMPLETED
                 val kind = AiReceiptKind.toolRow(row.screen, row.name, row.needsAttention)
-                Receipt(row.id, row.name, if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인" else statusOf(row.screen),
+                val pcStatus = if (row.name == PcDelegation.TASK) when (row.screen) {
+                    TaskReceiptBook.Screen.COMPLETED -> "PC 서버 완료 보고 · 실제 효과 별도 확인"
+                    TaskReceiptBook.Screen.FAILED -> "PC 서버 실패 또는 중지 보고 · 실제 효과 별도 확인"
+                    else -> null
+                } else null
+                Receipt(row.id, row.name, pcStatus ?: if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인" else statusOf(row.screen),
                     if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
                     else row.detail, row.createdAt, kind, origin = AgentTaskScope.label(row.name), expiresAt = row.expiresAt)
             }
