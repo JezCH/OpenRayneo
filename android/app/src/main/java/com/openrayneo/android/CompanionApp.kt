@@ -309,6 +309,10 @@ private fun GlassesScreen(
                             else if (busy) "연결 진행 상황" else "연결"
                         )
                     }
+                    if (linked || state.link.phase == LinkPhase.BLE_ONLY)
+                        TextButton(onClick = { configure("diagnostics") }, modifier = Modifier.fillMaxWidth()) {
+                            Text("연결 문제 해결")
+                        }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (linked || state.link.phase == LinkPhase.BLE_ONLY || busy) {
@@ -476,7 +480,8 @@ internal fun UiDetails(label: String, detail: String) {
 private fun DevicePicker(model: AppModel, actions: UiActions) {
     val s = model.state
     val ready = s.glasses.link.phase in setOf(LinkPhase.FULL, LinkPhase.BLE_ONLY)
-    val connecting = s.glasses.disconnecting || s.glasses.link.reconnectWaiting ||
+    // A disconnected auto-reconnect wait still allows the existing explicit rescan path.
+    val connecting = s.glasses.disconnecting ||
         s.glasses.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
