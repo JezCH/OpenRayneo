@@ -4210,12 +4210,14 @@ internal class BridgeService : Service() {
                     NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
                     NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
                     NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER -> codex.delegationAnswer()
+                    NativeStatusQuestion.Kind.SHARED_ANSWER -> chatContinuity.latestAnswer()
                 }
-                if (statusQuestion == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER) {
+                if (statusQuestion == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER ||
+                    statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER) {
                     // Explicit read in the current native wake only; no derived
                     // record, shared memory, provider context or delayed notification.
                     val accepted = voiceTransport.reply(answer, request.text, wake)
-                    diagnosticEvent("ai-routing", "pc-delegation-read accepted=$accepted peerHudUnknown=true")
+                    diagnosticEvent("ai-routing", "explicit-replay=$statusQuestion accepted=$accepted peerHudUnknown=true")
                 } else {
                     input.put("derivedId", java.util.UUID.randomUUID().toString())
                     deliverExternalVoice(request.text, answer, input)
@@ -5313,8 +5315,14 @@ internal class BridgeService : Service() {
             else -> null
         }
         if (local != null) { answer(local); return true }
-        if (NativeStatusQuestion.parseExplicit(question) == NativeStatusQuestion.Kind.PHONE_BATTERY) {
+        val localRead = NativeStatusQuestion.parseExplicit(question)
+        if (localRead == NativeStatusQuestion.Kind.PHONE_BATTERY) {
             answer(readPhoneBatteryStatus())
+            return true
+        }
+        if (localRead == NativeStatusQuestion.Kind.SHARED_ANSWER) {
+            // Ambient recognition is not permission to disclose retained personal dialogue.
+            answer("공유 답변은 안경 기본 호출 또는 전용 한국어 호출에서 요청하세요.")
             return true
         }
         val navControl = NaverVoiceCommand.control(question)
@@ -5456,6 +5464,11 @@ internal class BridgeService : Service() {
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
         clearNativeRouteCorrection()
         val workRead = NativeStatusQuestion.parseExplicit(question)
+        if (workRead == NativeStatusQuestion.Kind.SHARED_ANSWER) {
+            val submitted = runCatching { sendCompanionNotification("공유 대화 답변", chatContinuity.latestAnswer(100), FocusPolicy.Output.DIRECT_ANSWER) }.getOrDefault(false)
+            wakeResult = if (submitted) "공유 답변 표시 요청 · 실제 표시 미확인" else "안경 표시 불가 · 휴대폰 공유 대화에서 확인하세요."
+            notifyUI(); return
+        }
         if (workRead == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER) {
             val submitted = runCatching { sendCompanionNotification("PC 위임 답변", codex.delegationAnswer(100), FocusPolicy.Output.DIRECT_ANSWER) }.getOrDefault(false)
             wakeResult = if (submitted) "PC 위임 답변 표시 요청 · 실제 표시 미확인" else "안경 표시 불가 · PC 실행기에서 확인하세요."
@@ -6070,6 +6083,14 @@ internal class BridgeService : Service() {
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         val workRead = NativeStatusQuestion.parseExplicit(text)
+        if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.SHARED_ANSWER) {
+            check(references == null && memoryAllowed == null) { "공유 답변 재표시는 기억 첨부 없이 요청하세요." }
+            check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
+            phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+            invalidateAnswer(source); voiceReply = null
+            agent.completeLocal(text, chatContinuity.latestAnswer(), retainHistory = false)
+            return
+        }
         if (source == AnswerSource.MOBILE_AGENT && references == null && memoryAllowed == null &&
             workRead == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER) {
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
