@@ -46,6 +46,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         /** When this row leaves the list, as the receipt book computes it; no end = a live task. */
         val expiresAt: Long = Long.MAX_VALUE)
     private data class Task(val name: String, val args: JSONObject, val approval: Boolean,
+        val channel: ToolTaskReceipts.Channel,
         /** The id the caller was answered with; equal to [receiptId] whenever the call is recorded. */
         val id: String = UUID.randomUUID().toString(), val createdAt: Long = System.currentTimeMillis(),
         val startedAt: Long = SystemClock.elapsedRealtime(),
@@ -412,7 +413,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             require(requestId.length <= 128) { "request_id는 128자 이하여야 합니다" }
             val prior = tasks.values.firstOrNull { it.args.optString("request_id") == requestId }
             if (prior != null) {
-                check(prior.name == name && canonical(prior.args) == canonical(args)) { "같은 request_id에 다른 작업을 제출할 수 없습니다" }
+                // Live reuse must observe the same channel boundary as the durable receipt.
+                check(prior.channel == channel && prior.name == name && canonical(prior.args) == canonical(args)) {
+                    "같은 request_id에 다른 작업을 제출할 수 없습니다"
+                }
                 check(completion == null) { "중복 직접 도구 요청" }
                 expire(prior)
                 return taskJSON(prior)
@@ -449,7 +453,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 is ToolTaskReceipts.Admission.New -> Unit
             }
         }
-        val task = Task(name, JSONObject(args.toString()), approval, id = identity.id,
+        val task = Task(name, JSONObject(args.toString()), approval, channel = channel, id = identity.id,
             ownerAllowed = ownerAllowed, completion = completion, receiptId = receiptId)
         tasks[task.id] = task
         if (channel == ToolTaskReceipts.Channel.SELECTED_MODEL && origin != null)

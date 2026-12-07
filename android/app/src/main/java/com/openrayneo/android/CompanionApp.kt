@@ -141,6 +141,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                         model,
                         actions,
                         { openRoute(it) },
+                        { tab = it; closeRoutes() },
                         {
                             model.replaySetup()
                             closeRoutes()

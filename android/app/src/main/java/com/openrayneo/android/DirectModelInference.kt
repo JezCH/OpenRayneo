@@ -148,7 +148,14 @@ internal class DirectModelInference(
                     return if (automatic == null && toolReferences.isEmpty()) displayed else
                         displayed.copy(memoryCurrent = ::memoryCurrent).verifyMemory()
                 }
-                val allowAlternate = route.allowQuotaFailover &&
+                // Historical dialogue belongs to the selected recipient, not every
+                // saved free connection. Check the original payload before context
+                // fitting: dropping history for size must not widen its authorization.
+                // A present but malformed history value also fails closed.
+                val hasDialogueContext = listOf("history", "previousExplicitTurns").any { key ->
+                    data.has(key) && data.optJSONArray(key)?.length() != 0
+                }
+                val allowAlternate = route.allowQuotaFailover && !hasDialogueContext &&
                     MemoryConsentPolicy.allowAlternate(data.has("references"), data.has("automaticContext"))
                 val allowedAlternates = if (allowAlternate) alternates else emptyList()
                 if (tools) return@runCatching answered(runTask(id, profile, route, allowedAlternates, instruction, text, messages, plan, work, valid, toolExecutor,
