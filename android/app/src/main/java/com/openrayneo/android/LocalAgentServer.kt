@@ -159,7 +159,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     row.screen == TaskReceiptBook.Screen.COMPLETED
                 val kind = AiReceiptKind.toolRow(row.screen, row.name, row.needsAttention)
                 val pcStatus = if (row.name == PcDelegation.TASK) when (row.screen) {
-                    TaskReceiptBook.Screen.COMPLETED -> "PC 서버 완료 보고 · 실제 효과 별도 확인"
+                    TaskReceiptBook.Screen.COMPLETED -> if (row.pcTurnBound) "PC 서버 완료 보고 · 실제 효과 별도 확인"
+                        else "PC 응답 반환 · 종료 상태 및 효과 별도 확인"
                     TaskReceiptBook.Screen.FAILED -> "PC 서버 실패 또는 중지 보고 · 실제 효과 별도 확인"
                     else -> null
                 } else null

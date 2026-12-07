@@ -48,7 +48,8 @@ internal class ToolTaskReceipts(
         /** When this row leaves the receipt list ([TaskReceiptBook.RETENTION_MS] after it ended). */
         val expiresAt: Long = 0L,
         /** Fixed wording for [expiresAt], or empty when the row has no end to state. */
-        val retention: String = ""
+        val retention: String = "",
+        val pcTurnBound: Boolean = false
     ) {
         val needsAttention: Boolean get() = verification == TaskReceiptBook.Verification.UNKNOWN ||
             verification == TaskReceiptBook.Verification.FAILED || delivery == TaskReceiptBook.Delivery.FAILED
@@ -234,7 +235,8 @@ internal class ToolTaskReceipts(
             delivery = receipt.delivery,
             verification = receipt.verification,
             expiresAt = expiresAt,
-            retention = TaskReceiptBook.retentionLine(expiresAt, now)
+            retention = TaskReceiptBook.retentionLine(expiresAt, now),
+            pcTurnBound = receipt.contextId == "model:" + PcDelegation.TASK && receipt.resultRef != null
         )
     }
 
