@@ -122,11 +122,14 @@ internal object OfflineRouteProgress {
             // Keep the global GPS error test; continuity alone cannot create a match.
             val plausible=candidates.filter { it.lateral<=nearest.lateral+fix.accuracyMeters }
             val separation=maxOf(25.0,2*fix.accuracyMeters)
-            fun ambiguous(pool: List<Candidate>, best: Candidate) =
-                pool.any { abs(it.along-best.along)>separation }
+            // All plausible positions must fit within one equivalence span.
+            // A nearest projection between two alternatives can be close to
+            // each individually while the outer alternatives are far apart.
+            fun ambiguous(pool: List<Candidate>): Boolean =
+                pool.maxOf { it.along } - pool.minOf { it.along } > separation
             val prior=previous?.takeIf { it.route===route && fix.observedAtMs-it.observedAtMs in 1L..5_000L }
             val best=if(prior==null) {
-                if(ambiguous(plausible,nearest)) return Assessment(null, matchIssue = MatchIssue.AMBIGUOUS)
+                if(ambiguous(plausible)) return Assessment(null, matchIssue = MatchIssue.AMBIGUOUS)
                 nearest
             } else {
                 // Generous upper bound (6 m/s plus both GNSS error radii);
@@ -135,7 +138,7 @@ internal object OfflineRouteProgress {
                     prior.accuracyMeters+fix.accuracyMeters
                 val reachable=plausible.filter { abs(it.along-prior.alongMeters)<=reach }
                 val candidate=reachable.minByOrNull { it.lateral } ?: return Assessment(null, matchIssue = MatchIssue.CONTINUITY)
-                if(ambiguous(reachable,candidate)) return Assessment(null, matchIssue = MatchIssue.AMBIGUOUS)
+                if(ambiguous(reachable)) return Assessment(null, matchIssue = MatchIssue.AMBIGUOUS)
                 candidate
             }
             val remaining=(prefix.last()-best.along).coerceAtLeast(0.0)
