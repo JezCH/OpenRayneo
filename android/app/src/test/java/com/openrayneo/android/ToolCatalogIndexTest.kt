@@ -87,6 +87,9 @@ class ToolCatalogIndexTest {
             Triple("대본 띄워줘", listOf("teleprompter_start", "teleprompter_control"), listOf("show_notification", "display_clear")),
             Triple("화면 지워줘", listOf("display_clear"), listOf("teleprompter_start", "show_notification")),
             Triple("알림 보내줘", listOf("show_notification"), listOf("display_clear", "teleprompter_start")),
+            Triple("타이머 5분 시작해줘", listOf("timer_start"), listOf("todo_add", "timer_control")),
+            Triple("타이머 남은 시간 알려줘", listOf("timer_status"), listOf("timer_start", "timer_control")),
+            Triple("타이머 취소해줘", listOf("timer_control", "timer_status"), listOf("timer_start")),
             Triple("지난번 대화 기억나?", listOf("memory_reference"), listOf("about_you_read", "weather_push")),
             Triple("내 프로필 알려줘", listOf("about_you_read"), listOf("memory_reference")),
             Triple("녹음에 메모 남겨줘", listOf("record_annotate"), listOf("show_notification"))

@@ -169,6 +169,16 @@ internal object ToolCatalogIndex {
         Entry("schedule_delete", ToolSchemaScope.Group.ORGANIZER, aliases = listOf(
             "일정삭제", "일정지워", "약속취소", "스케줄삭제", "deleteschedule", "cancelevent"
         ), subjects = SCHEDULE, verbs = listOf("삭제", "지워", "지우", "취소", "비워", "없애", "delete", "cancel")),
+        Entry("timer_status", ToolSchemaScope.Group.ORGANIZER, aliases = listOf(
+            "타이머상태", "타이머남은시간", "타이머얼마나", "타이머몇분", "timerstatus", "timerremaining"
+        ), subjects = listOf("타이머", "카운트다운", "timer"), verbs = listOf("남은", "남았", "얼마", "조회", "remaining")),
+        Entry("timer_start", ToolSchemaScope.Group.ORGANIZER, aliases = listOf(
+            "타이머시작", "타이머설정", "타이머맞춰", "포모도로", "집중타이머", "starttimer", "settimer", "pomodoro"
+        ), subjects = listOf("타이머", "카운트다운", "timer"), verbs = listOf("시작", "설정", "맞춰", "start", "set")),
+        Entry("timer_control", ToolSchemaScope.Group.ORGANIZER, aliases = listOf(
+            "타이머취소", "타이머중지", "타이머일시정지", "타이머재개", "타이머계속", "canceltimer", "pausetimer", "resumetimer"
+        ), subjects = listOf("타이머", "카운트다운", "timer"), verbs = listOf("취소", "중지", "정지", "재개", "계속", "cancel", "pause", "resume"),
+            companions = listOf("timer_status")),
         Entry("weather_search_cities", ToolSchemaScope.Group.CONTEXT, aliases = listOf(
             "도시검색", "도시찾", "도시이름", "어느도시", "지역검색", "citysearch", "searchcity", "findcity"
         ) + CITY_NAMES, subjects = listOf("도시", "지역", "city"), verbs = listOf("검색", "찾", "추가", "설정", "search", "find", "add"),

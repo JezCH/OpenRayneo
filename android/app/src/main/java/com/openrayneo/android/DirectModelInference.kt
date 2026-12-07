@@ -313,6 +313,12 @@ internal class DirectModelInference(
 
     private fun effectEvidence(name: String, result: JSONObject): String? {
         if (name == "navigation_status") return navigationStatusEvidence(result)
+        if (name in setOf("timer_start", "timer_control")) return "휴대폰 타이머: " + when {
+            result.opt("duplicate") == true -> "기존 요청·재실행 없음"
+            result.opt("localApplied") == true -> "로컬 상태 변경 확인 · 안경 표시 미확인"
+            result.opt("localApplied") == false -> "변경 안 됨"
+            else -> "효과 미확인"
+        }
         val label = when (name) {
             "device_brightness" -> "밝기"
             "device_display" -> "화면 설정"

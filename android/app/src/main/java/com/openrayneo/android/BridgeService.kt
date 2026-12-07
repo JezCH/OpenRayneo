@@ -3885,6 +3885,59 @@ internal class BridgeService : Service() {
         updateNotification(); notifyUI()
         return answer
     }
+    /** Tool and native/phone commands share the one process-local monotonic clock.
+     * The task receipt owns approval and duplicate suppression; the timer identity
+     * prevents a delayed approval from controlling a different timer. */
+    private fun executeTimerTool(name: String, args: JSONObject): JSONObject {
+        check(!destroyed && foreground && requests.permission()()) { "휴대폰 타이머 요청이 취소되었거나 서비스가 준비되지 않았습니다." }
+        val write = name != "timer_status"
+        val keys = when (name) {
+            "timer_status" -> emptySet()
+            "timer_start" -> setOf("duration_seconds", "label", "request_id")
+            "timer_control" -> setOf("timer_id", "action", "request_id")
+            else -> error("지원하지 않는 타이머 도구")
+        }
+        require(args.keys().asSequence().all { it in keys }) { "타이머 인자가 올바르지 않습니다." }
+        if (write) require((args.opt("request_id") as? String)?.let { it.isNotBlank() && it.length <= 128 } == true)
+        pollLocalClock()
+        val before = localClock.timerSnapshot(SystemClock.elapsedRealtime())
+        fun result(snapshot: LocalClockPolicy.TimerSnapshot) = JSONObject()
+            .put("scope", "phone_process").put("timerId", snapshot.id ?: JSONObject.NULL)
+            .put("name", snapshot.name ?: JSONObject.NULL).put("phase", snapshot.phase.name.lowercase(java.util.Locale.ROOT))
+            .put("remainingMs", snapshot.remainingMs ?: JSONObject.NULL)
+            .put("hudConfirmed", false).put("persistent", false)
+        if (!write) return result(before)
+        val command = if (name == "timer_start") {
+            val seconds = (args.opt("duration_seconds") as? Number)?.toDouble()
+            require(seconds != null && seconds.isFinite() && seconds % 1.0 == 0.0 && seconds in 1.0..86400.0) { "타이머는 1초~24시간의 정수 초로 설정하세요." }
+            val label = if (args.has("label")) (args.opt("label") as? String)
+                ?.also { require(LocalClockPolicy.validName(it)) { "타이머 이름이 올바르지 않습니다." } }
+                ?: throw IllegalArgumentException("타이머 이름이 올바르지 않습니다.") else null
+            LocalClockPolicy.Command(LocalClockPolicy.Kind.TIMER_START, seconds.toLong() * 1000, label)
+        } else {
+            val id = args.opt("timer_id") as? String
+            val action = args.opt("action") as? String
+            require(!id.isNullOrBlank()) { "조회한 타이머 ID가 필요합니다." }
+            val kind = when (action) {
+                "cancel" -> LocalClockPolicy.Kind.TIMER_CANCEL
+                "pause" -> LocalClockPolicy.Kind.TIMER_PAUSE
+                "resume" -> LocalClockPolicy.Kind.TIMER_RESUME
+                else -> throw IllegalArgumentException("지원하지 않는 타이머 제어입니다.")
+            }
+            if (before.id != id) return result(before).put("localApplied", false).put("message", "조회한 타이머가 변경되었습니다. 다시 확인하세요.")
+            LocalClockPolicy.Command(kind)
+        }
+        val message = controlLocalClock(command)
+        val after = localClock.timerSnapshot(SystemClock.elapsedRealtime())
+        val applied = when (command.kind) {
+            LocalClockPolicy.Kind.TIMER_START -> after.id != null && after.id != before.id && after.phase == LocalClockPolicy.TimerPhase.RUNNING
+            LocalClockPolicy.Kind.TIMER_CANCEL -> before.id != null && after.id == null && after.phase == LocalClockPolicy.TimerPhase.IDLE
+            LocalClockPolicy.Kind.TIMER_PAUSE -> before.phase == LocalClockPolicy.TimerPhase.RUNNING && after.id == before.id && after.phase == LocalClockPolicy.TimerPhase.PAUSED
+            LocalClockPolicy.Kind.TIMER_RESUME -> before.phase == LocalClockPolicy.TimerPhase.PAUSED && after.id == before.id && after.phase == LocalClockPolicy.TimerPhase.RUNNING
+            else -> false
+        }
+        return result(after).put("localApplied", applied).put("message", message)
+    }
     private fun pollLocalClock() {
         if (destroyed || !localClock.poll(SystemClock.elapsedRealtime())) return
         val title = "타이머 완료"
@@ -6822,6 +6875,7 @@ internal class BridgeService : Service() {
                 }
                 completion(Result.success(JSONObject().put("items", org.json.JSONArray(rows))))
             }
+            "timer_status", "timer_start", "timer_control" -> completion(Result.success(executeTimerTool(name, args)))
             "teleprompter_start" -> startTeleprompter(args.getString("title"), args.getString("text"), args.optInt("speed", 2), completion = completion)
             "teleprompter_control" -> teleprompter.control(args.getString("action"), completion)
             "display_clear" -> { check(state.session?.mode == PageMode.PROMPT && state.ownership == DisplayOwnership.APP) { "이 앱이 소유한 실시간 힌트 페이지가 없습니다" }; clearDisplay(); completion(Result.success(JSONObject().put("queued", true))) }

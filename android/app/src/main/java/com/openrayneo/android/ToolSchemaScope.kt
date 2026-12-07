@@ -50,7 +50,7 @@ internal object ToolSchemaScope {
         }.toTypedArray()
     )
 
-    /** The complete allowlist, unchanged from the previous single-scope contract (28 names). */
+    /** Complete allowlist: existing selected tools plus the approved local timer operations. */
     val ALL: Set<String> = ToolCatalogIndex.entries.map { it.name }.toSet()
 
     /** Canonical prompt order: declaration order in the catalog. */
@@ -79,7 +79,7 @@ internal object ToolSchemaScope {
         Group.ORGANIZER to listOf(
             "할 일", "할일", "투두", "to-do", "todo", "일정", "스케줄", "스캐줄", "schedule",
             "캘린더", "calendar", "약속", "미팅", "회의", "예약", "리마인더", "reminder", "체크리스트",
-            "완료 처리", "마감"
+            "완료 처리", "마감", "타이머", "카운트다운", "포모도로", "timer", "pomodoro"
         ),
         Group.CONTEXT to listOf(
             "날씨", "기온", "온도", "미세먼지", "공기", "습도", "바람", "비 와", "비가", "비 오",
