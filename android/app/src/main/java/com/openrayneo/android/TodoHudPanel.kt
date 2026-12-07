@@ -219,7 +219,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TodoHudPages.Mode.entries.forEach { mode ->
                     FilterChip(selected = display.mode == mode,
-                        onClick = { model.setTodoHudDisplay(display.copy(mode = mode)) },
+                        onClick = { model.updateTodoHudDisplay(display.copy(mode = mode)) },
                         enabled = canAct, label = { Text(mode.label) },
                         modifier = Modifier.heightIn(min = 48.dp))
                 }
@@ -227,7 +227,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             if (display.mode != TodoHudPages.Mode.FULL) {
                 val focus = display.mode == TodoHudPages.Mode.FOCUS
                 val count = if (focus) display.focusRows else display.rows
-                fun resize(next: Int) = model.setTodoHudDisplay(
+                fun resize(next: Int) = model.updateTodoHudDisplay(
                     if (focus) display.copy(focusRows = next) else display.copy(rows = next))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     ToolOutlinedButton(onClick = { resize(count - 1) },
@@ -243,7 +243,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("페이지 이동 시 바로 전송", modifier = Modifier.weight(1f))
                 Switch(checked = display.pushOnPage,
-                    onCheckedChange = { model.setTodoHudDisplay(display.copy(pushOnPage = it)) }, enabled = canAct)
+                    onCheckedChange = { model.updateTodoHudDisplay(display.copy(pushOnPage = it)) }, enabled = canAct)
             }
             val transfer = model.todoHudTransfer
             val currentTransfer = lastSent == frame && transfer.page == page &&

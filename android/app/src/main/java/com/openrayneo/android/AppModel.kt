@@ -340,7 +340,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         focusRows = preferences.getInt("todoHudFocusRows", 1).coerceIn(1, 3)
     ))
         private set
-    fun setTodoHudDisplay(value: TodoHudPages.Display) {
+    fun updateTodoHudDisplay(value: TodoHudPages.Display) {
         val safe = value.copy(rows = value.rows.coerceIn(2, 10), focusRows = value.focusRows.coerceIn(1, 3))
         todoHudDisplay = safe
         preferences.edit().putString("todoHudMode", safe.mode.name).putInt("todoHudRows", safe.rows)
