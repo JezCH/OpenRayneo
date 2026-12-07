@@ -94,11 +94,13 @@ internal object CompanionRoutePolicy {
         Feature("device-settings", Owner.DEVICE, route = "device-settings", setting = Entry("안경", "안경 설정", "제스처 다이얼 절전 마이크 언어 표시등", "밝기 · 화면 위치 · 깨우기")),
         Feature("content", Owner.DEVICE, route = "content", setting = Entry("안경", "홈 화면 및 콘텐츠", "안경 홈 위젯", "위젯 · 할 일 · 일정 · 날씨")),
         Feature("diagnostics", Owner.DEVICE, route = "diagnostics", setting = Entry("안경", "기기 및 진단", "통합 복사 로그", "연결 문제 해결 및 복구")),
+        Feature("system-status", Owner.DEVICE, route = "system-status", setting = Entry("시스템", "시스템 현황", "자기진단 시스템 상태 이디스 상태 통합 상태 통합 복사 self status system status", "연결 · 권한 · 기능 상태")),
+        Feature("korean-glyphs", Owner.DEVICE, route = "korean-glyphs", setting = Entry("안경", "한글 표시 검사", "한글 깨짐 글리프 폰트 자모", "내장 폰트 · 글리프 확인")),
         Feature("app-update", Owner.SETTINGS, route = "app-update", setting = Entry("시스템", "앱 업데이트", "버전 설치", "")),
     )
     val tools = features.filter { it.tool != null }
     // Preserve the previously shipped settings ordering, independent of tools.
-    val settings = listOf("model", "computer", "agent-api", "voice-asr", "voice-settings", "korean-wake", "feature-controls", "voice-alerts", "phone-notifications", "voice-memory", "about-you", "voice-recording", "voice-summary", "voice-profiles", "record-migration", "connection", "device-settings", "content", "teleprompter", "diagnostics", "app-update")
+    val settings = listOf("model", "computer", "agent-api", "voice-asr", "voice-settings", "korean-wake", "feature-controls", "voice-alerts", "phone-notifications", "voice-memory", "about-you", "voice-recording", "voice-summary", "voice-profiles", "record-migration", "connection", "device-settings", "content", "teleprompter", "diagnostics", "korean-glyphs", "system-status", "app-update")
         .map { id -> features.single { it.id == id } }
 
     private fun searchKey(value: String): String =

@@ -93,6 +93,44 @@ class CompanionRoutePolicyTest {
         assertFalse(CompanionRoutePolicy.toolShortcuts(CompanionRoutePolicy.searchTerms("원고")).any { it.id == "teleprompter" })
     }
 
+    @Test fun diagnosticCatalogueAndReceiptLinksResolveExistingWorkspaces() {
+        val catalogue = CompanionRoutePolicy.features
+        assertEquals(catalogue.size, catalogue.map { it.id }.distinct().size)
+        assertEquals(catalogue.filter { it.setting != null }.map { it.id }.toSet(),
+            CompanionRoutePolicy.settings.map { it.id }.toSet())
+        for (feature in catalogue) {
+            feature.route?.let { route ->
+                assertNotNull(CompanionRoutePolicy.title(route))
+                assertEquals(listOf(route), CompanionRoutePolicy.open(emptyList(), route))
+            }
+            feature.tab?.let { assertTrue(it in 0..4) }
+        }
+        for ((query, route) in mapOf("자기진단" to "system-status", "한글 깨짐" to "korean-glyphs",
+            "재연결" to "connection")) {
+            val terms = CompanionRoutePolicy.searchTerms(query)
+            assertTrue(query, CompanionRoutePolicy.settingShortcuts(terms, false).any { it.route == route })
+        }
+        val expected = mapOf("todo_read" to "content-tasks", "todo_add" to "content-tasks",
+            "todo_update" to "content-tasks", "todo_delete" to "content-tasks",
+            "schedule_read" to "content-schedule", "schedule_add" to "content-schedule",
+            "schedule_update" to "content-schedule", "schedule_delete" to "content-schedule",
+            "device_read" to "device-settings", "device_brightness" to "device-settings",
+            "device_display" to "device-settings", "dashboard_read" to "content",
+            "dashboard_update" to "content", "navigation_status" to "navigation",
+            "native_navigation_start" to "navigation", "stop_navigation_mirroring" to "navigation",
+            "weather_push" to "content-weather", "teleprompter_start" to "teleprompter",
+            "teleprompter_control" to "teleprompter", "display_clear" to "display-controls",
+            "show_notification" to "display-controls")
+        for ((tool, route) in expected) {
+            val destination = requireNotNull(CompanionRoutePolicy.receiptDestination(tool))
+            assertEquals(route, destination.route)
+            assertTrue(destination.label.isNotBlank())
+            assertEquals(listOf(route), CompanionRoutePolicy.open(emptyList(), route))
+        }
+        for (tool in listOf("", "unknown", "external-hud", "connection", "todo_add "))
+            assertNull(CompanionRoutePolicy.receiptDestination(tool))
+    }
+
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {
         val stack = listOf("settings")
         assertEquals(stack, CompanionRoutePolicy.open(stack, "unknown"))

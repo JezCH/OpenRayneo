@@ -289,7 +289,8 @@ internal fun SettingsScreen(
             "device-settings" -> Icons.Outlined.Settings
             "content" -> Icons.Outlined.Dashboard
             "teleprompter" -> Icons.Outlined.Description
-            "diagnostics" -> Icons.Outlined.Tune
+            "diagnostics", "system-status" -> Icons.Outlined.Tune
+            "korean-glyphs" -> Icons.Outlined.Visibility
             "app-update" -> Icons.Outlined.Settings
             else -> Icons.Outlined.Settings
         }
