@@ -80,6 +80,60 @@ class ToolTaskReceiptsTest {
         assertEquals("terminal", restarted.started(requestId))
     }
 
+    @Test fun preparedContentIntentSurvivesInterruptedExecutionWithoutReplayingIt() {
+        val store = MemoryStore()
+        val first = runner(store)
+        admitted(first)
+        assertNull(first.started(requestId))
+        val target = ContentReceiptIdentity.Target("device-a", 1)
+        val row = JSONObject().put("eventType", 1).put("eventID", 80000L)
+            .put("createTime", now).put("title", "치과 예약").put("status", 0).put("isImportant", true)
+        first.prepareContent(requestId, "todo_add", target, row)
+        // A prepared write is not a verified result while it is running.
+        assertNull(first.row(requestId)!!.contentResultRef)
+        val restarted = runner(store)
+        assertEquals(1, restarted.reconcileAfterRestart())
+        val unknown = restarted.row(requestId)!!
+        assertEquals(TaskReceiptBook.Screen.OUTCOME_UNKNOWN, unknown.screen)
+        val ref = checkNotNull(unknown.contentResultRef)
+        assertTrue(ContentReceiptIdentity.isIntent(ref))
+        val item = checkNotNull(ToolTaskReceipts.contentItem(row))
+        assertEquals(item, ContentReceiptIdentity.find(requestId, "todo_add", target.copy(linkRevision = 2), ref, listOf(item)))
+        assertEquals(true, ContentReceiptIdentity.requestedStateMatches(ref, item))
+        val edited = checkNotNull(ToolTaskReceipts.contentItem(JSONObject(row.toString()).put("isImportant", false)))
+        assertEquals(false, ContentReceiptIdentity.requestedStateMatches(ref, edited))
+        assertNull(ContentReceiptIdentity.find(requestId, "todo_add", target.copy(device = "device-b"), ref, listOf(item)))
+        assertTrue(admitted(restarted) is ToolTaskReceipts.Admission.Existing)
+        assertEquals("order", restarted.started(requestId))
+        assertFalse(checkNotNull(store.payload).contains("치과 예약"))
+        assertFalse(checkNotNull(store.payload).contains("device-a"))
+    }
+
+    @Test fun preparedContentIntentCannotReplaceAnotherOperationOrLoseTheSavedReference() {
+        val store = MemoryStore()
+        val first = runner(store)
+        admitted(first)
+        assertNull(first.started(requestId))
+        val target = ContentReceiptIdentity.Target("device-a", 1)
+        val row = JSONObject().put("eventType", 1).put("eventID", 80000L)
+            .put("createTime", now).put("title", "치과 예약").put("status", 0).put("isImportant", true)
+        store.failWrite = true
+        assertTrue(runCatching { first.prepareContent(requestId, "todo_add", target, row) }.isFailure)
+        store.failWrite = false
+        assertTrue(runCatching { first.prepareContent(requestId, "todo_update", target, row) }.isFailure)
+        first.prepareContent(requestId, "todo_add", target, row)
+        assertTrue(runCatching {
+            first.prepareContent(requestId, "todo_add", target, JSONObject(row.toString()).put("title", "changed"))
+        }.isFailure)
+        val result = JSONObject().put("eventID", 80000L).put("readBack", true)
+            .put("items", org.json.JSONArray().put(row))
+        val legacy = checkNotNull(ToolTaskReceipts.contentReference(requestId, "todo_add", target, target, result))
+        assertNull(first.completed(requestId, result, legacy))
+        val saved = runner(store).row(requestId)!!
+        assertTrue(ContentReceiptIdentity.isIntent(saved.contentResultRef))
+        assertEquals(TaskReceiptBook.Screen.CONFIRMED_EFFECT, saved.screen)
+    }
+
     @Test fun contentReferenceAndCompletionAreCommittedAtomically() {
         val store = MemoryStore()
         val first = runner(store)
