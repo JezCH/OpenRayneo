@@ -32,10 +32,8 @@ internal class ConversationController(private val context: Context, private val 
     var partial: ((String, String) -> Unit)? = null
     private val gate = VoiceGate()
     @Volatile private var gating = false
-    /** Glasses speech flags (one per 20 ms frame) for always-on audio; ignored unless gating is on. */
-    fun voiceActivity(frames: List<Boolean>) { if (gating && state.running && !closing && !replaying) gate.offer(frames) }
-    /** Main thread, when an always-on round starts or ends: queued audio is discarded there, so drop its flags too. */
-    fun voiceRoundBoundary() = gate.clearFlags()
+    /** Ordered behind admitted PCM; a new round never inherits its predecessor’s speech hold. */
+    fun voiceRoundBoundary() { writer.post { gate.clearBoundary() } }
     private val power = context.getSystemService(android.os.PowerManager::class.java)
     private val battery = context.getSystemService(android.os.BatteryManager::class.java)
     private var resourcePauseReason: String? = null
@@ -311,7 +309,7 @@ internal class ConversationController(private val context: Context, private val 
     }
     // Admit audio and enqueue its writer task under the same monitor as stop().
     // Previously an accept could pass the closing check, then enqueue after finish().
-    @Synchronized fun accept(left: ShortArray, right: ShortArray) {
+    @Synchronized fun accept(left: ShortArray, right: ShortArray, speech: Boolean? = null) {
         if (!state.running || closing || replaying || rawWriteFailed || initializedGeneration != generation) return
         val token = generation
         writer.post {
@@ -330,7 +328,7 @@ internal class ConversationController(private val context: Context, private val 
                 if (savingAudio) try { recordings.appendChannels(pcm) }
                 catch (_: Exception) { failRawWrite("쓰기", token); return@post }
                 // Only the live ASR/speaker path is gated; the saved recording stays raw for later backfill.
-                val live = if (gating) gate.apply(pcm) else pcm
+                val live = if (gating) gate.apply(pcm, speech) else pcm
                 samples += pcm.frames
                 val queued = queuedSamples.addAndGet(pcm.frames)
                 if (queued > 240_000 && transcriptOnly) {
@@ -1280,53 +1278,33 @@ internal class SelfVoiceGate(private val marginDb: Double,
     }
 }
 
-/**
- * Glasses-side speech flags for always-on audio: each A3 batch carries vpuMask/vadMask with one bit per
- * 20 ms Opus frame. Frames either mask marks as speech, plus a short lead-in and hangover, pass to ASR;
- * the rest is silenced so background noise is not transcribed. Flags arrive with their batch before the
- * decoder emits its PCM, which gives the lead-in for free. Without flags, audio passes unchanged.
- */
+/** Packet-correlated speech evidence; unknown PCM is never muted. The hangover
+ * uses actual decoded sample counts rather than a guessed Opus frame duration. */
 internal class VoiceGate {
-    private val flags = java.util.concurrent.ConcurrentLinkedDeque<Boolean>()
-    // Writer-thread state.
-    private var position = 0
-    private var open = true
     private var hold = 0
-    @Volatile private var total = 0L
+    @Volatile private var knownSamples = 0L
     @Volatile private var passed = 0L
-    fun offer(frames: List<Boolean>) {
-        flags.addAll(frames)
-        // Dropped decoder packets would leave flags behind their audio; resync instead of drifting.
-        while (flags.size > MAX_PENDING) flags.pollFirst()
+    @Volatile private var unknownSamples = 0L
+    fun reset() { clearBoundary(); knownSamples = 0; passed = 0; unknownSamples = 0 }
+    fun clearBoundary() { hold = 0 }
+    fun summary(): String {
+        val known = knownSamples
+        val unknown = unknownSamples
+        if (known == 0L && unknown == 0L) return ""
+        val ratio = if (known == 0L) "감지 정보 없음" else "감지 확인 구간의 ${(passed * 100 / known).coerceIn(0, 100)}%를 인식에 사용"
+        val unverified = if (unknown > 0L) " · 미확인 구간 원본 통과" else ""
+        return "안경 음성 감지: $ratio$unverified"
     }
-    fun reset() { flags.clear(); position = 0; open = true; hold = 0; total = 0; passed = 0 }
-    /** Thread safe; keeps statistics. */
-    fun clearFlags() = flags.clear()
-    fun summary() = if (total == 0L) "" else "안경 음성 감지: 전체의 ${passed * 100 / total}%를 인식에 사용"
-    /** Writer thread. Returns a copy with non-speech frames zeroed. */
-    fun apply(pcm: ConversationPCM): ConversationPCM {
-        if (total == 0L && flags.isEmpty()) return pcm
-        val out = pcm.channels.map { it.copyOf() }
-        for (index in 0 until pcm.frames) {
-            if (position == 0) {
-                val next = flags.pollFirst()
-                if (next == null) open = true
-                else {
-                    total++
-                    if (next || flags.asSequence().take(LEAD).any { it }) hold = HANG
-                    open = hold > 0; if (hold > 0) hold--
-                    if (open) passed++
-                }
-            }
-            if (!open) out.forEach { it[index] = 0f }
-            position = (position + 1) % FRAME
-        }
-        return ConversationPCM(out)
-    }
-    private companion object {
-        const val FRAME = 320       // 20 ms at 16 kHz
-        const val LEAD = 10         // 200 ms before speech
-        const val HANG = 25         // 500 ms after speech
-        const val MAX_PENDING = 150
+    fun apply(pcm: ConversationPCM, speech: Boolean?): ConversationPCM {
+        val frames = pcm.frames
+        if (speech == null) { unknownSamples += frames; clearBoundary(); return pcm }
+        knownSamples += frames
+        val keep = if (speech) {
+            hold = 8000 // 500 ms at 16 kHz, after the marked packet
+            frames
+        } else minOf(hold, frames).also { hold -= it }
+        passed += keep
+        if (keep == frames) return pcm
+        return ConversationPCM(pcm.channels.map { it.copyOf().apply { fill(0f, keep, size) } })
     }
 }

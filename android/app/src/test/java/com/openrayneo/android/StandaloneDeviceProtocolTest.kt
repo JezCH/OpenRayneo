@@ -5,6 +5,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun voicePacketEvidenceUsesActualDurationAndExactDecoderTimestamp() {
+        val twenty = byteArrayOf(0x08)
+        val sixty = byteArrayOf(0x18)
+        assertEquals(20_000L, VoicePacketActivity.durationUs(twenty))
+        assertEquals(60_000L, VoicePacketActivity.durationUs(sixty))
+        assertTrue(runCatching { VoicePacketActivity.durationUs(byteArrayOf(3)) }.isFailure)
+        val ledger = VoicePacketActivity.Ledger()
+        ledger.admit(0L, 60_000L, false)
+        // A dropped packet cannot shift the flag of the next decoded packet.
+        ledger.admit(60_000L, 20_000L, true)
+        assertEquals(true, ledger.take(60_000L, 960))
+        assertNull(ledger.take(60_000L, 960))
+        assertNull(ledger.take(0L, 960))
+        assertNull(ledger.take(80_000L, 960))
+        ledger.admit(80_000L, 60_000L, false)
+        ledger.clear()
+        assertNull(ledger.take(80_000L, 2880))
+        assertNull(VoicePacketActivity.mask("0", true, 3))
+        assertNull(VoicePacketActivity.mask(8L, true, 3))
+        assertEquals(listOf(false, true, true, true, true), VoicePacketActivity.batch(List(5) { 60_000L }, 16L, 0L, true))
+        assertEquals(listOf(null, null), VoicePacketActivity.batch(List(2) { 60_000L }, 0L, 0L, false))
+        assertEquals(listOf(null, null), VoicePacketActivity.batch(List(2) { 60_000L }, null, 0L, true))
+    }
+    @Test fun voiceGateKeepsUnknownAudioAndUsesSampleBasedHangover() {
+        val gate = VoiceGate()
+        fun pcm(n: Int) = ConversationPCM(listOf(FloatArray(n) { 1f }))
+        assertEquals(960, gate.apply(pcm(960), null).channels[0].count { it == 1f })
+        assertEquals(960, gate.apply(pcm(960), true).channels[0].count { it == 1f })
+        assertEquals(8000, gate.apply(pcm(9000), false).channels[0].count { it == 1f })
+        assertEquals(0, gate.apply(pcm(320), false).channels[0].count { it == 1f })
+        gate.apply(pcm(320), true)
+        gate.clearBoundary()
+        assertEquals(0, gate.apply(pcm(960), false).channels[0].count { it == 1f })
+        assertTrue(gate.summary().contains("미확인 구간 원본 통과"))
+    }
     @Test fun nativeAnswerRejectsLateMicAndWaitsForPeerCompletion() {
         val p = NativeAnswerTurnPolicy
         assertTrue(p.acceptAudio(true, "wake1", null, null, null))

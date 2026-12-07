@@ -10,8 +10,8 @@ internal class GlassesVoiceTransport(
     private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
     private val wake: () -> Unit, private val beginRound: () -> Unit,
     private val endRound: (Boolean) -> Unit, private val audio: (ByteArray) -> Unit,
-    /** Per-frame speech flags (vpuMask | vadMask) of an always-on batch, delivered before its audio. */
-    private val activity: (List<Boolean>) -> Unit,
+    /** Always-on packet with its own optional VPU/VAD activity evidence. */
+    private val taggedAudio: (ByteArray, Boolean?) -> Unit,
     private val failure: (String) -> Unit,
     /** App log for assistant control messages we send (live partials excluded). */
     private val trace: (String) -> Unit = {},
@@ -206,11 +206,12 @@ internal class GlassesVoiceTransport(
                 val bytes = message.audio ?: return
                 val count = body.optInt("frameCount", bytes.size / 240)
                 if (count !in 1..31 || bytes.size != count * 240) { failure("종일 기록 오디오 프레임 길이 이상으로 이번 라운드를 중지함"); return }
-                if (body.has("vpuMask") || body.has("vadMask")) {
-                    val vpu = body.optLong("vpuMask"); val vad = body.optLong("vadMask")
-                    activity(List(count) { ((vpu shr it) and 1L) != 0L || ((vad shr it) and 1L) != 0L })
-                }
-                repeat(count) { index -> audio(bytes.copyOfRange(index * 240, (index + 1) * 240)) }
+                val packets = List(count) { index -> bytes.copyOfRange(index * 240, (index + 1) * 240) }
+                val durations = packets.map { runCatching { VoicePacketActivity.durationUs(it) }.getOrDefault(0L) }
+                val vpu = VoicePacketActivity.mask(body.opt("vpuMask"), body.has("vpuMask"), count)
+                val vad = VoicePacketActivity.mask(body.opt("vadMask"), body.has("vadMask"), count)
+                val flags = VoicePacketActivity.batch(durations, vpu, vad, body.has("vpuMask") || body.has("vadMask"))
+                packets.forEachIndexed { index, packet -> taggedAudio(packet, flags[index]) }
             }
             165 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null && (body.optString("taskId").isBlank() || body.optString("taskId") == lifeTask)) {
                 lifeWrites.roundChanged()

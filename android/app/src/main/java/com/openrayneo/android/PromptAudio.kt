@@ -84,6 +84,9 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     private var outputEncoding = AudioFormat.ENCODING_PCM_16BIT
     private var outputRate = 48_000
     private val info = MediaCodec.BufferInfo()
+    private val activityLedger = VoicePacketActivity.Ledger()
+    /** Optional consumer for packet-correlated speech evidence; set before starting. */
+    var consumeTagged: ((ShortArray, ShortArray, Boolean?) -> Unit)? = null
 
     @Synchronized fun start(channels: Int = 2) {
         val current = ++generation
@@ -113,7 +116,9 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         }
     }
 
-    @Synchronized fun accept(packet: ByteArray) {
+    fun accept(packet: ByteArray) = accept(packet, null)
+
+    @Synchronized fun accept(packet: ByteArray, speech: Boolean?) {
         if (!state.active || packet.isEmpty()) return
         val current = generation
         val now = SystemClock.elapsedRealtime()
@@ -129,12 +134,13 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                 val decoder = codec ?: run { noteDrop(current); return@post }
                 // RFC 6716 §2.1.2 permits mono-coded frames inside a stereo input stream.
                 // Do not drop or infer physical channel roles from the packet's TOC stereo bit.
-                val duration = packetDurationUs(packet)
+                val duration = VoicePacketActivity.durationUs(packet)
                 drain(decoder, current)
                 val index = decoder.dequeueInputBuffer(5_000)
                 if (index < 0) { noteDrop(current); return@post }
                 decoder.getInputBuffer(index)!!.apply { clear(); put(packet) }
                 decoder.queueInputBuffer(index, 0, packet.size, timestamp, 0)
+                activityLedger.admit(timestamp, duration, speech)
                 timestamp += duration
                 publish(current) { it.copy(packets = it.packets + 1) }
                 drain(decoder, current)
@@ -175,7 +181,9 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                     if (current != generation || count == 0) continue
                     publish(current) {
                         val now = SystemClock.elapsedRealtime()
-                        consume(left, right)
+                        val activity = activityLedger.take(info.presentationTimeUs, count)
+                        val tagged = consumeTagged
+                        if (tagged != null) tagged(left, right, activity) else consume(left, right)
                         it.copy(channels = actualChannels, samples = it.samples + count, left = sqrt(leftPower / count) / 32768,
                             right = sqrt(rightPower / count) / 32768, lastAudio = now,
                             firstPcmAt = if (it.firstPcmAt == 0L) now else it.firstPcmAt,
@@ -198,16 +206,8 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     @Synchronized private fun publish(current: Int, update: (State) -> State) {
         if (current == generation) state = update(state)
     }
-    private fun release() { codec?.let { runCatching { it.stop() }; runCatching { it.release() } }; codec = null }
-
-    private fun packetDurationUs(packet: ByteArray): Long {
-        val toc = packet[0].toInt() and 255
-        val frameUs = when {
-            toc and 128 != 0 -> 2_500L shl ((toc ushr 3) and 3)
-            toc and 96 == 96 -> if (toc and 8 != 0) 20_000L else 10_000L
-            else -> (10_000L shl ((toc ushr 3) and 3)).coerceAtMost(60_000L)
-        }
-        val count = when (toc and 3) { 0 -> 1; 3 -> packet[1].toInt() and 63; else -> 2 }
-        return frameUs * count
+    private fun release() {
+        activityLedger.clear()
+        codec?.let { runCatching { it.stop() }; runCatching { it.release() } }; codec = null
     }
 }
