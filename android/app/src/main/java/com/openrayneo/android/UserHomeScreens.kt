@@ -53,7 +53,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         val next = entry(model.state, hint)
         when (next.kind) {
             SystemStatusPolicy.HomeEntryKind.CONNECT -> connect()
-            SystemStatusPolicy.HomeEntryKind.CONNECTION -> navigate(4)
+            SystemStatusPolicy.HomeEntryKind.CONNECTION -> open("connection")
             SystemStatusPolicy.HomeEntryKind.WORKSPACE -> when (val route = next.route) {
                 "records" -> navigate(2)
                 "ai" -> navigate(1)
@@ -549,7 +549,7 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                 if (linked) Note("안경 표시·음성 수신 미확인")
                 else if (s.available && s.glasses.link.detail.isNotBlank() && s.glasses.link.detail != connection.label)
                     Note(s.glasses.link.detail)
-                ToolButton(onClick = { if (managing) open("display-controls") else connect() },
+                ToolButton(onClick = { if (managing) open("connection") else connect() },
                     modifier = Modifier.fillMaxWidth()) { Text(if (managing) "연결 관리" else "안경 연결") }
                 if (!linked || s.glasses.link.lastFailure != null) {
                     TextButton(onClick = { open("diagnostics") }, modifier = Modifier.fillMaxWidth()) {

@@ -295,6 +295,7 @@ internal fun SettingsScreen(
         }
         SectionLabel("안경")
         SettingsGroup {
+            SettingsRow("안경 연결 관리", "연결 상태 · 공식 앱 전환", Icons.Outlined.Bluetooth) { open("connection") }
             SettingsRow("안경 설정", "밝기, 화면 위치 및 깨우기", Icons.Outlined.Settings) { open("device-settings") }
             SettingsRow("홈 화면 및 콘텐츠", "위젯, 할 일, 일정 및 날씨", Icons.Outlined.Dashboard) { open("content") }
             SettingsRow("프롬프터 원고함", "", Icons.Outlined.Description) { open("teleprompter") }

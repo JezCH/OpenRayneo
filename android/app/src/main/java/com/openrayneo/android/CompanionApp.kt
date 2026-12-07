@@ -175,8 +175,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "phone-notifications" -> PhoneNotificationScreen(model, actions)
                 "phone-media" -> PhoneMediaScreen(model, actions)
                 "record-migration" -> RecordMigrationScreen(model)
-                "display-controls" -> GlassesScreen(model, { devices = true }, { tab = it; closeRoutes() },
-                    { openRoute("diagnostics") }, { openRoute(it) })
+                "connection" -> ConnectionManagementScreen(model, { devices = true }, { openRoute("diagnostics") })
+                "display-controls" -> GlassesScreen(model, { tab = it; closeRoutes() }, { openRoute(it) })
                     else -> Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("지원되지 않는 화면입니다.", style = MaterialTheme.typography.titleMedium)
                         ToolButton(onClick = { closeRoutes() }) { Text("기본 화면으로 돌아가기") }
@@ -277,12 +277,10 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
 }
 
 @Composable
-private fun GlassesScreen(
+private fun ConnectionManagementScreen(
     model: AppModel,
     connect: () -> Unit,
-    navigate: (Int) -> Unit,
     diagnostics: () -> Unit,
-    configure: (String) -> Unit,
 ) {
     val state = model.state.glasses
     val linked = state.link.phase == LinkPhase.FULL
@@ -307,13 +305,18 @@ private fun GlassesScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            if (linked || state.link.phase == LinkPhase.BLE_ONLY) "관리"
+                            if (linked || state.link.phase == LinkPhase.BLE_ONLY) "연결 진단"
                             else if (busy) "연결 진행 상황" else "연결"
                         )
                     }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (linked || state.link.phase == LinkPhase.BLE_ONLY || busy) {
+                if (!linked && state.link.phase != LinkPhase.BLE_ONLY) {
+                    ToolOutlinedButton(onClick = diagnostics, modifier = Modifier.fillMaxWidth()) {
+                        Text("연결 문제 해결")
+                    }
+                }
+                if (linked || state.link.phase == LinkPhase.BLE_ONLY || busy || state.link.reconnectWaiting) {
                     ToolOutlinedButton(
                         onClick = { model.attempt { model.service().disconnect() } },
                         enabled = !state.disconnecting && state.link.phase != LinkPhase.CLOSING,
@@ -322,38 +325,6 @@ private fun GlassesScreen(
                         Text(if (state.disconnecting) "연결 해제 중…" else "연결 해제")
                     }
                     Note("연결을 해제하면 표시와 음성 수신이 끝나고 자동 재연결이 중지되며 페어링 기록은 유지됩니다. 이후 다른 기기로 연결을 전환할 수 있습니다.")
-                }
-            }
-        }
-        item {
-            OpticalPanel {
-                SectionLabel("현재 화면 및 음성 제어")
-                Note(if (linked) state.displayDescription else "현재 안경 표시 상태 미확인 · 통신 연결 후 확인하세요.")
-                if (linked) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ToolOutlinedButton(onClick = { configure("navigation") }) { Text("길 안내") }
-                        ToolOutlinedButton(onClick = { navigate(0) }) { Text("홈으로") }
-                    }
-                    if (model.state.wakeActive || model.state.wakePending)
-                        TextButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("한국어 호출 중지") }
-                    if (model.state.realtimeCaptionActive) {
-                        Note(model.state.realtimeCaptionLabel)
-                        TextButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }) { Text("실시간 자막 종료") }
-                    } else ToolOutlinedButton(onClick = { configure("captions") }) { Text("실시간 자막") }
-                    if (!model.state.realtimeCaptionActive && state.session?.mode == PageMode.PROMPT && state.session.phase == PagePhase.READY)
-                        TextButton(onClick = { model.attempt { model.service().clearDisplay() } }) {
-                            Text("화면 지우기 (음성 수신 유지)")
-                        }
-                    if (state.intent is DisplayIntent.Answer)
-                        TextButton(
-                            onClick = { model.attempt { model.service().dismissAnswer() } }
-                        ) {
-                            Text("안경 답변 종료")
-                        }
-                    if (state.session != null)
-                        TextButton(onClick = { model.attempt { model.service().pausePrompt() } }) {
-                            Text("표시 및 음성 수신 일시정지")
-                        }
                 }
             }
         }
@@ -387,6 +358,62 @@ private fun GlassesScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("OpenRayneo로 돌아오기 준비") }
                 Note("돌아올 때는 공식 앱(기존 검증 앱 포함)의 시스템 앱 정보에서 강제 종료하고, 필요하면 근처 기기 권한을 일시적으로 끄세요. 이후 이 앱으로 돌아와 연결 버튼을 누르세요. 공식 앱 내부의 기기 삭제·바인딩 해제는 하지 마세요.")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassesScreen(
+    model: AppModel,
+    navigate: (Int) -> Unit,
+    configure: (String) -> Unit,
+) {
+    val state = model.state.glasses
+    val linked = state.link.phase == LinkPhase.FULL
+    LazyColumn(
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            OpticalPanel {
+                Text(model.deviceName, style = MaterialTheme.typography.headlineSmall)
+                Note(if (linked) "BLE·SPP 연결 · " + model.state.deviceSettings.readback.label else state.link.detail)
+                ToolOutlinedButton(onClick = { configure("connection") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("안경 연결 관리")
+                }
+            }
+        }
+        item {
+            OpticalPanel {
+                SectionLabel("현재 화면 및 음성 제어")
+                Note(if (linked) state.displayDescription else "현재 안경 표시 상태 미확인 · 통신 연결 후 확인하세요.")
+                if (linked) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ToolOutlinedButton(onClick = { configure("navigation") }) { Text("길 안내") }
+                        ToolOutlinedButton(onClick = { navigate(0) }) { Text("홈으로") }
+                    }
+                    if (model.state.wakeActive || model.state.wakePending)
+                        TextButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("한국어 호출 중지") }
+                    if (model.state.realtimeCaptionActive) {
+                        Note(model.state.realtimeCaptionLabel)
+                        TextButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }) { Text("실시간 자막 종료") }
+                    } else ToolOutlinedButton(onClick = { configure("captions") }) { Text("실시간 자막") }
+                    if (!model.state.realtimeCaptionActive && state.session?.mode == PageMode.PROMPT && state.session.phase == PagePhase.READY)
+                        TextButton(onClick = { model.attempt { model.service().clearDisplay() } }) {
+                            Text("화면 지우기 (음성 수신 유지)")
+                        }
+                    if (state.intent is DisplayIntent.Answer)
+                        TextButton(
+                            onClick = { model.attempt { model.service().dismissAnswer() } }
+                        ) {
+                            Text("안경 답변 종료")
+                        }
+                    if (state.session != null)
+                        TextButton(onClick = { model.attempt { model.service().pausePrompt() } }) {
+                            Text("표시 및 음성 수신 일시정지")
+                        }
+                }
             }
         }
         item { SectionLabel("안경 화면") }

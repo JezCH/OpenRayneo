@@ -9,7 +9,7 @@ class CompanionRoutePolicyTest {
         assertEquals(setOf("settings", "feature-controls", "system-status", "app-update",
             "local-clock", "about-you", "model", "computer", "diagnostics", "voice-settings",
             "voice-profiles", "device-settings", "content", "teleprompter", "agent-api", "navigation",
-            "display-controls", "translation", "captions", "media-captions", "korean-wake",
+            "connection", "display-controls", "translation", "captions", "media-captions", "korean-wake",
             "korean-glyphs", "phone-notifications", "phone-media", "record-migration"), CompanionRoutePolicy.titles.keys)
         assertTrue(CompanionRoutePolicy.titles.values.all { it.isNotBlank() })
     }
@@ -35,7 +35,7 @@ class CompanionRoutePolicyTest {
         assertEquals(stack, CompanionRoutePolicy.open(stack, "external-hud"))
         assertNotNull(CompanionRoutePolicy.title("external-hud", validation = true))
         assertEquals(stack + "external-hud", CompanionRoutePolicy.open(stack, "external-hud", validation = true))
-        assertEquals(25, CompanionRoutePolicy.titles.size)
+        assertEquals(26, CompanionRoutePolicy.titles.size)
         assertEquals(stack + "phone-media", CompanionRoutePolicy.open(stack, "phone-media"))
     }
 
@@ -50,6 +50,16 @@ class CompanionRoutePolicyTest {
         assertEquals(listOf("content-tasks"), CompanionRoutePolicy.open(emptyList(), "content-tasks"))
         assertEquals(focused, CompanionRoutePolicy.open(focused, "voice-asr"))
         assertNull(CompanionRoutePolicy.title("voice-unknown"))
+    }
+
+    @Test fun connectionManagementAndDisplayControlsAreSeparateDestinations() {
+        assertEquals("안경 연결 관리", CompanionRoutePolicy.title("connection"))
+        assertEquals("안경 화면 및 오디오", CompanionRoutePolicy.title("display-controls"))
+        val stack = listOf("display-controls")
+        val next = CompanionRoutePolicy.open(stack, "connection")
+        assertEquals(listOf("display-controls", "connection"), next)
+        assertEquals(stack, CompanionRoutePolicy.back(next))
+        assertEquals(stack, CompanionRoutePolicy.open(next, "display-controls"))
     }
 
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {
