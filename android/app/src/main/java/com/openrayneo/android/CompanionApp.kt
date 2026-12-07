@@ -42,6 +42,9 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
     var routeStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val pages = rememberSaveableStateHolder()
     val route = routeStack.lastOrNull().orEmpty()
+    // A deliberate settings entry is distinct from back-stack restoration.
+    var voiceFocusTarget by rememberSaveable { mutableStateOf("") }
+    var voiceFocusRequest by rememberSaveable { mutableIntStateOf(0) }
     fun changeRoutes(next: List<String>) {
         // Preserve existing rememberSaveable scroll/selection state only while
         // a detail remains on the back stack. Popped routes start fresh.
@@ -52,6 +55,10 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
         if (CompanionRoutePolicy.title(target, AppUpdate.supported) == null) {
             model.notice = "지원되지 않는 화면입니다."
             return
+        }
+        if (CompanionRoutePolicy.voiceCategory(target) != null) {
+            voiceFocusTarget = target
+            voiceFocusRequest++
         }
         changeRoutes(CompanionRoutePolicy.open(routeStack, target, AppUpdate.supported))
     }
@@ -160,7 +167,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
                 "voice-settings", "voice-asr", "voice-wake", "voice-recording", "voice-memory", "voice-summary", "voice-focus" ->
-                    VoiceSettingsScreen(model, actions, initialCategory = checkNotNull(CompanionRoutePolicy.voiceCategory(route))) { openRoute("about-you") }
+                    VoiceSettingsScreen(model, actions, initialCategory = checkNotNull(CompanionRoutePolicy.voiceCategory(route)),
+                        focusRequest = if (voiceFocusTarget == route) voiceFocusRequest else 0) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model) { devices = true }
                 "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)

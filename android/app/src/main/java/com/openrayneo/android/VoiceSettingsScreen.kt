@@ -29,7 +29,8 @@ import org.json.JSONObject
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
+internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1,
+                                 focusRequest: Int = 0, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
     val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
@@ -49,6 +50,14 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
     var showCalibration by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val jumpScope = rememberCoroutineScope()
+    var appliedFocusRequest by rememberSaveable { mutableIntStateOf(focusRequest) }
+    LaunchedEffect(focusRequest) {
+        if (focusRequest != 0 && focusRequest != appliedFocusRequest) {
+            category = initialCategory
+            appliedFocusRequest = focusRequest
+            scroll.scrollTo(0)
+        }
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
       Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val categories = listOf(1 to "언어·재생", 0 to "음성 모델", 2 to "기본 호출",
@@ -373,7 +382,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
       Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         error?.let { OpticalStateLine(it, OpticalStatusTone.ERROR, Modifier.fillMaxWidth()) }
-        Text("편집한 설정은 저장 버튼으로 적용", style = MaterialTheme.typography.labelMedium,
+        Text("모든 음성·기억 항목의 미저장 변경값을 함께 저장합니다", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         ToolButton(onClick = {
             val invalid = listOf("speakerThreshold")
