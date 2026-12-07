@@ -22,6 +22,10 @@
 - Keep durable technical facts in existing canonical files and link to exact commits/checks. Update only changed user outcomes and blockers in the project records; do not create redundant reports or duplicate status snapshots. A historical record is not the current baseline.
 - Keep the default UI function-, state-, and action-first: show useful controls, selected values, actual readiness and concise actionable errors, not prose restating labels or implementation. Preserve all supported actions, discoverability and search aliases; put optional technical explanations and usage examples in existing collapsed detail surfaces. Never hide consent, privacy/cost consequences, destructive actions, safety-critical limitations, or distinctions between requested, sent, confirmed and physically observed outcomes behind optional help. Check newly added UI against this rule rather than adding a permanent Note for every feature.
 
+## On-demand workflow
+
+- For external feature absorption, device failure or recurring development corrections, read `.agents/skills/wearable-outcome/SKILL.md` only when relevant. It supplements existing contracts; it does not authorize a new task, provider, cost or release. Prefer a verified procedure over repeating the same investigation.
+
 ## EDITH design system and anti-slop acceptance
 
 - Use the existing Optical/POLAR Compose system, not a new visual theme: `CompanionTheme.kt` is the canonical day/night semantic palette, typography and interaction metrics; `OpticalComponents.kt` is the shared control, status, artwork and motion vocabulary. Reuse ToolButton, ToolOutlinedButton, OpticalSearchField, OpticalPanel, OpticalStateLine, OpticalAiStatus and existing dialog/selection components when their semantics match. Extend the shared component first when a genuinely new reusable state is needed. Do not import another design system or alter brand, font, logo, or palette without a separately justified decision.
