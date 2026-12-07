@@ -266,7 +266,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     if (confirmNewChat) OpticalDecisionDialog(
         onDismissRequest = { confirmNewChat = false },
         title = { Text("새 대화 시작") },
-        text = { Text("현재 저장된 일반 대화 맥락을 초기화합니다. 녹음 기록과 별도 개인화 정보는 유지됩니다.") },
+        text = { Text("저장된 일반 대화 맥락과 한국어 전용 호출 보존본을 초기화합니다. 녹음 기록과 별도 개인화 정보는 유지됩니다.") },
         confirmButton = { OpticalDialogConfirm(destructive = true, onClick = { model.newConversation(AnswerSource.MOBILE_AGENT); confirmNewChat = false }) { Text("새 대화 시작") } },
         dismissButton = { OpticalDialogDismiss(onClick = { confirmNewChat = false }) { Text("취소") } }
     )
