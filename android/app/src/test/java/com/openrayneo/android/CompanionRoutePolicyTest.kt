@@ -150,6 +150,20 @@ class CompanionRoutePolicyTest {
         assertEquals(origin, CompanionRoutePolicy.open(nested, "settings"))
     }
 
+    @Test fun separatedVoiceSectionsPreserveExistingRoutesAndTitles() {
+        val targets = listOf("voice-asr", "voice-settings", "voice-alerts", "voice-recording", "voice-memory", "voice-summary", "voice-focus", "voice-output")
+        val labels = listOf("음성 인식 모델", "언어 및 음성 재생", "기본 AI 호출", "녹음·화자 설정", "기억·개인화 설정", "기록 요약 모델", "자동화·집중 모드", "안경 답변 표시")
+        targets.forEachIndexed { i, target ->
+            assertTrue(CompanionRoutePolicy.isVoiceEntry(target))
+            assertEquals(i, CompanionRoutePolicy.voiceCategory(target))
+            assertEquals(labels[i], CompanionRoutePolicy.voiceCategoryTitle(i))
+            assertEquals(listOf("settings", target), CompanionRoutePolicy.open(listOf("settings"), target))
+        }
+        assertFalse(CompanionRoutePolicy.isVoiceEntry("content-weather"))
+        assertFalse(CompanionRoutePolicy.isVoiceEntry("voice-unknown"))
+        assertNull(CompanionRoutePolicy.voiceCategoryTitle(8))
+    }
+
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {
         val stack = listOf("settings")
         assertEquals(stack, CompanionRoutePolicy.open(stack, "unknown"))

@@ -277,7 +277,9 @@ internal fun SettingsScreen(
             "voice-settings" -> Icons.Outlined.Mic
             "korean-wake" -> Icons.Outlined.Mic
             "feature-controls" -> Icons.Outlined.Tune
-            "voice-alerts" -> Icons.Outlined.NotificationsNone
+            "voice-alerts" -> Icons.Outlined.Mic
+            "voice-focus" -> Icons.Outlined.NotificationsNone
+            "voice-output" -> Icons.Outlined.Visibility
             "phone-notifications" -> Icons.Outlined.NotificationsNone
             "voice-memory" -> Icons.Outlined.People
             "about-you" -> Icons.Outlined.People

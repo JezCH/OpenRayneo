@@ -35,19 +35,35 @@ internal object CompanionRoutePolicy {
     // Internal entry variants focus an existing workspace, not new screens or external links.
     // Each entry has its own saveable navigation state; editable data remains ViewModel-owned.
     private val focusedEntries = mapOf("voice-asr" to "voice-settings", "content-tasks" to "content",
-        "voice-alerts" to "voice-settings", "voice-recording" to "voice-settings",
+        "voice-alerts" to "voice-settings", "voice-focus" to "voice-settings", "voice-output" to "voice-settings", "voice-recording" to "voice-settings",
         "voice-memory" to "voice-settings", "voice-summary" to "voice-settings",
         "content-schedule" to "content", "content-weather" to "content",
         "caption-media-start" to "captions", "caption-ambient-start" to "captions", "caption-bilingual-start" to "captions")
 
     // The focused entries select the same existing workspace and ViewModel data.
+    fun isVoiceEntry(target: String): Boolean = target == "voice-settings" || focusedEntries[target] == "voice-settings"
+
     fun voiceCategory(target: String): Int = when (target) {
         "voice-asr" -> 0
         "voice-alerts" -> 2
         "voice-recording" -> 3
         "voice-memory" -> 4
         "voice-summary" -> 5
+        "voice-focus" -> 6
+        "voice-output" -> 7
         else -> 1
+    }
+
+    fun voiceCategoryTitle(category: Int): String? = when (category) {
+        0 -> "음성 인식 모델"
+        1 -> "언어 및 음성 재생"
+        2 -> "기본 AI 호출"
+        3 -> "녹음·화자 설정"
+        4 -> "기억·개인화 설정"
+        5 -> "기록 요약 모델"
+        6 -> "자동화·집중 모드"
+        7 -> "안경 답변 표시"
+        else -> null
     }
 
     fun contentPage(target: String): Int = when (target) {
@@ -82,16 +98,18 @@ internal object CompanionRoutePolicy {
         Feature("voice-asr", Owner.SETTINGS, route = "voice-asr", setting = Entry("음성 및 호출", "음성 인식 모델", "ASR STT 한국어 인식 안경 마이크 자막 전문용어", "안경 마이크 · 자막 · 전문용어")),
         Feature("voice-settings", Owner.SETTINGS, route = "voice-settings", setting = Entry("음성 및 호출", "언어 및 음성 재생", "TTS 이어폰 속도 음성 출력 음성·기억 설정 내장 음성 모델 언어 기억 및 요약", "질문·답변 언어 및 출력 경로")),
         Feature("feature-controls", Owner.SETTINGS, route = "feature-controls", setting = Entry("자동화 및 알림", "자동 기능 관리", "", "호출 · 힌트 · 기억 · 알림")),
-        Feature("voice-alerts", Owner.SETTINGS, route = "voice-alerts", setting = Entry("자동화 및 알림", "기본 호출 · 집중 모드 · 알림", "방해 금지 선제적 개입 힌트", "호출 · 실시간 힌트 · 알림 전송")),
+        Feature("voice-alerts", Owner.SETTINGS, route = "voice-alerts", setting = Entry("음성 및 호출", "기본 AI 호출", "기본 호출 자동 응답 Hey RayNeo", "음성 깨우기 · 자동 응답")),
+        Feature("voice-focus", Owner.SETTINGS, route = "voice-focus", setting = Entry("자동화 및 알림", "자동화·집중 모드", "집중 모드 방해 금지 선제적 개입 힌트 자동화 알림 전송", "안경 알림 · 자동 힌트 · 기록 시작 허용")),
         Feature("phone-notifications", Owner.SETTINGS, route = "phone-notifications", setting = Entry("자동화 및 알림", "휴대폰 알림", "본문 표시 알림 전달", "앱별 전달")),
         Feature("voice-memory", Owner.MEMORY, route = "voice-memory", setting = Entry("기억 및 개인정보", "기억 추천 및 개인화", "자동 추천 기억 활용 동의", "기억 추천 범위")),
         Feature("about-you", Owner.MEMORY, route = "about-you", setting = Entry("기억 및 개인정보", "About You · 개인화 정보", "About You 나에 대한 정보", "프로필 · 선호 · 관심사")),
-        Feature("voice-recording", Owner.MEMORY, route = "voice-recording", setting = Entry("기억 및 개인정보", "녹음 보존 및 화자 분리", "녹음 보존 화자 분리 답변 길이", "기록 · 음성 보존")),
-        Feature("voice-summary", Owner.SETTINGS, route = "voice-summary", setting = Entry("기억 및 개인정보", "기록 요약 모델", "기억 귀속 프롬프트", "요약 모델 및 기억 정리")),
+        Feature("voice-recording", Owner.MEMORY, route = "voice-recording", setting = Entry("기억 및 개인정보", "녹음 보존 및 화자 분리", "녹음 보존 화자 분리", "기록 · 음성 보존")),
+        Feature("voice-summary", Owner.SETTINGS, route = "voice-summary", setting = Entry("기억 및 개인정보", "기록 요약 모델", "기억 귀속 프롬프트 자동 요약", "요약 모델 · 기억 정리 · 자동 요약")),
         Feature("voice-profiles", Owner.MEMORY, route = "voice-profiles", setting = Entry("기억 및 개인정보", "목소리 및 인물", "", "본인 등록 · 목소리 · 연락처")),
         Feature("record-migration", Owner.SETTINGS, route = "record-migration", setting = Entry("기억 및 개인정보", "기존 기록 가져오기", "백업 복원 이전", "전사 · 요약 · 음성 이전")),
         Feature("connection", Owner.DEVICE, route = "connection", setting = Entry("안경", "안경 연결 관리", "BLE SPP 블루투스 재연결 스캔 공식 앱", "연결 상태 · 연결 해제 · 공식 앱 전환")),
         Feature("device-settings", Owner.DEVICE, route = "device-settings", setting = Entry("안경", "안경 설정", "제스처 다이얼 절전 마이크 언어 표시등", "밝기 · 화면 위치 · 깨우기")),
+        Feature("voice-output", Owner.DEVICE, route = "voice-output", setting = Entry("안경", "안경 답변 표시", "답변 길이 글자 수 화면 지우기 HUD 실시간 힌트", "최대 글자 수 · 화면 지우기 지연")),
         Feature("content", Owner.DEVICE, route = "content", setting = Entry("안경", "홈 화면 및 콘텐츠", "안경 홈 위젯 레이아웃", "위젯 · 할 일 · 일정 · 날씨")),
         Feature("diagnostics", Owner.DEVICE, route = "diagnostics", setting = Entry("안경", "기기 및 진단", "통합 복사 로그", "연결 문제 해결 및 복구")),
         Feature("system-status", Owner.DEVICE, route = "system-status", setting = Entry("시스템", "시스템 현황", "자기진단 시스템 상태 이디스 상태 통합 상태 통합 복사 self status system status", "연결 · 권한 · 기능 상태")),
@@ -100,7 +118,7 @@ internal object CompanionRoutePolicy {
     )
     val tools = features.filter { it.tool != null }
     // Preserve the previously shipped settings ordering, independent of tools.
-    val settings = listOf("model", "computer", "agent-api", "voice-asr", "voice-settings", "korean-wake", "feature-controls", "voice-alerts", "phone-notifications", "voice-memory", "about-you", "voice-recording", "voice-summary", "voice-profiles", "record-migration", "connection", "device-settings", "content", "teleprompter", "diagnostics", "korean-glyphs", "system-status", "app-update")
+    val settings = listOf("model", "computer", "agent-api", "voice-asr", "voice-settings", "voice-alerts", "korean-wake", "feature-controls", "voice-focus", "phone-notifications", "voice-memory", "about-you", "voice-recording", "voice-summary", "voice-profiles", "record-migration", "connection", "device-settings", "voice-output", "content", "teleprompter", "diagnostics", "korean-glyphs", "system-status", "app-update")
         .map { id -> features.single { it.id == id } }
 
     private fun searchKey(value: String): String =

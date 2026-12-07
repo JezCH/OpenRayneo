@@ -25,6 +25,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
     private val pending = mutableMapOf<Int, PendingRpc>()
     private var threadID: String? = null
     private var connectionScope: String? = null
+    private var delegationContract: PcDelegation.WorkerContract? = null
     private fun scope(config: JSONObject): String = TaskReceiptBook.fingerprint("pc-connection-v1",
         config.optString("codexUrl"), config.optString("codexToken"), config.optString("codexCwd"))
     private fun resultReference(turn: String): String? {
@@ -41,7 +42,8 @@ internal class CodexClient(private val settings: AppSettings, private val change
     private var turnID: String? = null
     // A server notification can precede the local turn/start response. Only
     // the exact RPC-accepted turn owns this phone request's answer permit.
-    private class LocalStart(val delegationId: String? = null, val done: ((Result<JSONObject>) -> Unit)? = null) {
+    private class LocalStart(val delegationId: String? = null, val done: ((Result<JSONObject>) -> Unit)? = null,
+                             val contract: PcDelegation.WorkerContract? = null) {
         var accepted: String? = null; var terminal: JSONObject? = null; var stopRequested = false
     }
     private class Preflight(val id: String, val done: (Result<JSONObject>) -> Unit)
@@ -172,6 +174,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
             }
             threadID = id
             connectionScope = scope(config)
+            delegationContract = PcDelegation.workerContract(result, cwd)
             connected = true
             val turns = thread.optJSONArray("turns")
             if (saved != null && turns != null) for (index in 0 until turns.length())
@@ -198,16 +201,20 @@ internal class CodexClient(private val settings: AppSettings, private val change
         require(text.length in 1..2000 && requestId.isNotBlank())
         val config = settings.read()
         check(connectionScope == scope(config)) { "PC 연결 설정이 변경되었습니다 · 다시 연결하세요." }
+        val contract = checkNotNull(delegationContract) {
+            "PC 작업 폴더·OpenAI 공급자·사용자 승인·샌드박스가 확인되지 않았습니다. PC 설정을 확인하고 다시 연결하세요."
+        }
         return JSONObject().put("request_id", requestId).put("text", text)
             .put("connection_generation", generation).put("thread_id", checkNotNull(threadID))
-            .put("endpoint", config.optString("codexUrl")).put("workspace", config.optString("codexCwd"))
-            .put("review_notice", "PC의 별도 Codex 계정과 작업 공간에 이 요청만 전달합니다. 추가 결제·자동 충전이 꺼져 있는지 확인하세요. 구독 포함 사용량과 추가 크레딧 상태 미확인 시 실행하지 않습니다. PC의 기존 승인 정책은 유지됩니다.")
+            .put("endpoint", config.optString("codexUrl")).put("workspace", contract.workspace)
+            .put("review_notice", "PC의 별도 Codex 계정과 작업 공간에 이 요청만 전달합니다. 추가 결제·자동 충전이 꺼져 있는지 확인하세요. 구독 포함 사용량과 추가 크레딧 상태 미확인 시 실행하지 않습니다. PC는 확인된 작업 폴더와 사용자 승인 정책, 일반 처리 등급을 사용합니다.")
     }
     fun executeDelegation(args: JSONObject, allowed: () -> Boolean, submitted: () -> Unit, done: (Result<JSONObject>) -> Unit) {
         val id = args.getString("request_id")
+        val contract = checkNotNull(delegationContract) { "PC 작업 정책 미확인 · 실행하지 않았습니다." }
         fun targetCurrent(): Boolean {
             val config = settings.read()
-            return allowed() && connected && !running && localStart == null &&
+            return allowed() && connected && !running && localStart == null && delegationContract === contract &&
                 connectionScope == scope(config) && generation == args.optInt("connection_generation", -1) && threadID == args.optString("thread_id") &&
                 config.optString("codexThread") == threadID && config.optString("codexUrl") == args.optString("endpoint") &&
                 config.optString("codexCwd") == args.optString("workspace")
@@ -232,7 +239,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
                 if (preflight !== ticket) return@limits
                 if (!targetCurrent() || !PcDelegation.includedUsageOnly(limits)) { fail(unavailable); return@limits }
                 preflight = null
-                try { startTurn(args.getString("text"), LocalStart(id, done), submitted) }
+                try { startTurn(args.getString("text"), LocalStart(id, done, contract), submitted) }
                 catch (error: Exception) { done(Result.failure(error)) }
             }
         }
@@ -251,7 +258,10 @@ internal class CodexClient(private val settings: AppSettings, private val change
         turnID = null; items.clear(); requests.clear()
         question = text; answer = ""; messages.clear(); running = true; workEvidence = WorkEvidence.SUBMITTED
         status = "컴퓨터에서 처리 중…"; changed()
-        val sent = rpc("turn/start", JSONObject().put("threadId", id).put("input", JSONArray().put(JSONObject().put("type", "text").put("text", KoreanLanguage.withAnswerPolicy(text, settings.read().optString("answerLanguage")))))) {
+        val params = JSONObject().put("threadId", id).put("input", JSONArray().put(JSONObject().put("type", "text")
+            .put("text", KoreanLanguage.withAnswerPolicy(text, settings.read().optString("answerLanguage")))))
+        start.contract?.applyTo(params)
+        val sent = rpc("turn/start", params) {
             if (localStart !== start || !connected) return@rpc
             val accepted = it.getJSONObject("turn").getString("id")
             if (accepted.isBlank() || accepted in retiredTurns || (turnID != null && turnID != accepted)) {
@@ -431,7 +441,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         loseWorkEvidence()
         generation++; socket?.cancel(); socket = null; connected = false; running = false
         pending.clear(); requests.clear(); items.clear(); retiredTurns.clear()
-        threadID = null; connectionScope = null; latestCompletedReference = null; turnID = null; localStart = null; status = message
+        threadID = null; connectionScope = null; delegationContract = null; latestCompletedReference = null; turnID = null; localStart = null; status = message
         checking?.done?.invoke(Result.failure(IllegalStateException("PC 연결이 끊겼습니다 · 실행하지 않았습니다.")))
         if (start?.done != null) start.done.invoke(Result.failure(IllegalStateException("PC 실행 결과 미확인 · 기존 스레드를 확인하세요. 자동 재실행하지 않습니다.")))
         else if (start != null) finalAnswer(question, "") // revoke only the outstanding local answer permit
