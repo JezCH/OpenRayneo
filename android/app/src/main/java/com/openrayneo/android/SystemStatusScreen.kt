@@ -486,6 +486,9 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
                 Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.semantics { heading() })
                 UnifiedDiagnosticCopyButton(model, phoneInput)
+                ToolOutlinedButton(onClick = { open("diagnostics") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("진단 파일·상세 이력")
+                }
                 StatusFilterBank(data.size, active, attention, filter, ::selectFilter)
                 if (visible.isEmpty()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

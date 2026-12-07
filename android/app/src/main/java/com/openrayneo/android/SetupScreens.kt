@@ -615,7 +615,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions, phoneInput: 
             Text(if (showExport) "고급 내보내기 접기" else "고급 내보내기 및 진단 이력 관리")
         }
         // Keep export drafts, launcher and confirmation composed across disclosure.
-        DiagnosticExportPanel(model, visible = showExport)
+        DiagnosticExportPanel(model, visible = showExport, phoneInput = phoneInput)
         ContentCard {
             Text("알림 읽기", style = MaterialTheme.typography.titleMedium)
             Note(if (model.notificationAllowed) "시스템 권한 허용됨" else "시스템 권한 미허용")
