@@ -21,6 +21,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -198,7 +200,8 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         }
                         if (choices.isEmpty()) Note("검색 결과 없음")
                     }
-                }, confirmButton = { OpticalDialogConfirm(onClick = { chooseProfileId = null }) { Text("닫기") } })
+                }, confirmButton = { OpticalDialogConfirm(onClick = { chooseProfileId = null }) { Text("닫기") } },
+                dismissButton = {})
         }
     }
     editId?.let { id ->
@@ -328,6 +331,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                             val checked = modelId in selectedModels
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = checked, onCheckedChange = { toggleSaved(modelId) },
+                                    modifier = Modifier.semantics { contentDescription = "$modelId 저장 목록" },
                                     enabled = !catalogBusy && modelId != candidate.model &&
                                         (checked || selectedModels.size < AiModelSelection.MAX_SAVED_MODELS))
                                 TextButton(onClick = { chooseDraft(modelId) },
