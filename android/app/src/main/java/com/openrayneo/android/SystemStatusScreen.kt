@@ -285,7 +285,14 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
     appendLine("[Current permissions and update]")
     val app = model.getApplication<android.app.Application>()
     fun permitted(permission: String) = app.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    appendLine("microphone=${permitted(android.Manifest.permission.RECORD_AUDIO)} preciseLocation=${permitted(android.Manifest.permission.ACCESS_FINE_LOCATION)} coarseLocation=${permitted(android.Manifest.permission.ACCESS_COARSE_LOCATION)} installPackages=${app.packageManager.canRequestPackageInstalls()}")
+    // Only the validation package declares REQUEST_INSTALL_PACKAGES. A read-only
+    // report must remain available in debug/release, without adding that permission.
+    val installPackages = if (!AppUpdate.supported) "n/a" else try {
+        app.packageManager.canRequestPackageInstalls().toString()
+    } catch (_: SecurityException) {
+        "unknown"
+    }
+    appendLine("microphone=${permitted(android.Manifest.permission.RECORD_AUDIO)} preciseLocation=${permitted(android.Manifest.permission.ACCESS_FINE_LOCATION)} coarseLocation=${permitted(android.Manifest.permission.ACCESS_COARSE_LOCATION)} installPackages=$installPackages")
     appendLine("bluetooth=${model.bluetoothAllowed} notificationAccess=${model.notificationAllowed} backgroundNotifications=${model.backgroundNotifications} shizuku=${ShizukuPlayback.status().name}")
     appendLine("updateSupported=${AppUpdate.supported} checking=${update.checking} candidate=${update.candidate?.code ?: "none"} downloading=${update.downloading} bytes=${update.downloadProgress}/${update.downloadTotal} installStage=${AppUpdateInstall.stage} checkError=${update.error.isNotBlank()}")
     val ai = when (AiModelSelection.selected(model.config)) {

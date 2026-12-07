@@ -46,6 +46,21 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     // A new service instance can retry the read; a failed write is not a read failure.
     fun requireReadable() { check(!readFailed) { error } }
 
+    // The settings and conversation stores cannot commit atomically together.
+    // A backend switch must not delete retained rows or leave old context
+    // behind a successfully changed setting. Require an explicitly empty
+    // conversation, then retire outstanding tickets without another disk write.
+    fun prepareBackendChange() {
+        requireReadable()
+        // A failed persistence attempt may have an uncertain on-disk outcome.
+        // Require a successful explicit reset before changing recipients.
+        check(error.isEmpty()) { "대화 저장 상태를 확인할 수 없습니다. 새 대화를 다시 시작한 뒤 연결 방식을 변경하세요." }
+        check(state.turns.isEmpty() && state.wakeTurns.isEmpty()) {
+            "보존된 대화가 있습니다. 필요한 기록을 내보낸 뒤 새 대화를 시작하고 연결 방식을 변경하세요."
+        }
+        epoch++
+    }
+
     // Consent changes are committed before they affect any subsequent request.
     fun configure(enabled: Boolean) {
         requireReadable()
@@ -75,7 +90,12 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     }
 
     private fun replace(next: State) {
-        save(next)
+        try {
+            save(next)
+        } catch (failure: Exception) {
+            error = "대화 설정 저장 실패 · 이전 저장 상태를 유지합니다. 다시 시도하세요."
+            throw failure
+        }
         state = next
         epoch++
         error = ""

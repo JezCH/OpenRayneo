@@ -6,6 +6,58 @@ import org.junit.Test
 import com.openrayneo.android.SystemStatusPolicy.Phase
 
 class SystemStatusPresentationTest {
+    @Test fun backendChangeRequiresReadableEmptyConversationWithoutWriting() {
+        val ordinary = checkNotNull(ChatContinuity.turn("phone", "질문", "답변"))
+        val wake = checkNotNull(ChatContinuity.turn("glasses", "호출", "응답"))
+        for (stored in listOf(
+            ChatContinuity.State(true, listOf(ordinary)),
+            ChatContinuity.State(true, wakeArchiveEnabled = true, wakeTurns = listOf(wake)),
+            ChatContinuity.State(true, listOf(ordinary), true, listOf(wake))
+        )) {
+            var writes = 0
+            val chat = ChatContinuity({ stored }, { writes++ })
+            org.junit.Assert.assertTrue(runCatching { chat.prepareBackendChange() }.isFailure)
+            assertEquals(stored, chat.state)
+            assertEquals(0, writes)
+        }
+        var failedWrites = 0
+        val unreadable = ChatContinuity({ error("read unavailable") }, { failedWrites++ })
+        org.junit.Assert.assertTrue(runCatching { unreadable.prepareBackendChange() }.isFailure)
+        assertEquals(0, failedWrites)
+        val empty = ChatContinuity.State(true, wakeArchiveEnabled = true)
+        var writeAvailable = false
+        val chat = ChatContinuity({ empty }, { failedWrites++; check(writeAvailable) { "write unavailable" } })
+        val old = chat.ticket("질문")
+        val oldWake = chat.wakeArchiveTicket()
+        chat.prepareBackendChange()
+        assertEquals(empty, chat.state)
+        assertEquals(null, chat.remember(old, "phone", "늦은 질문", "늦은 답변"))
+        assertEquals(null, chat.rememberWake(oldWake, "늦은 호출", "늦은 응답"))
+        assertEquals(0, failedWrites)
+        // A failed append leaves disk settlement uncertain. Require a
+        // successful explicit reset, even if the in-memory list is empty.
+        assertEquals(null, chat.remember(chat.ticket("질문"), "phone", "질문", "답변"))
+        assertEquals(1, failedWrites)
+        org.junit.Assert.assertTrue(runCatching { chat.prepareBackendChange() }.isFailure)
+        assertEquals(1, failedWrites)
+        writeAvailable = true
+        chat.clear()
+        assertEquals(2, failedWrites)
+        chat.prepareBackendChange()
+        assertEquals(empty, chat.state)
+        assertEquals(2, failedWrites)
+        writeAvailable = false
+        org.junit.Assert.assertTrue(runCatching { chat.configure(false) }.isFailure)
+        assertEquals(empty, chat.state)
+        org.junit.Assert.assertTrue(runCatching { chat.prepareBackendChange() }.isFailure)
+        assertEquals(3, failedWrites)
+        writeAvailable = true
+        chat.configure(false)
+        chat.prepareBackendChange()
+        assertEquals(ChatContinuity.State(), chat.state)
+        assertEquals(4, failedWrites)
+    }
+
     @Test fun unreadableSharedArchiveCannotBeOverwrittenByConsentOrReset() {
         var writes = 0
         val chat = ChatContinuity({ throw IllegalStateException("unreadable") }, { writes++ })
