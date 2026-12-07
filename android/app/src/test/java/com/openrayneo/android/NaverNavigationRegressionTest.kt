@@ -589,11 +589,13 @@ class NaverNavigationRegressionTest {
             } else {
                 stamp = 2000L
                 png = small
-                send(30, stamp, 0x34)
             }
+            // Interleaving gives a newly admissible raster its turn before
+            // the next measured guidance if the last successful write was guidance.
             val header = org.json.JSONObject(send(32, stamp+2, 0x35).json!!)
             assertEquals(1L, header.getLong("frame_seq")) // no sequence consumed by local rejects
             assertEquals(if (exhaustBudget) 2L else 1L, header.getLong("view_generation"))
+            if (!exhaustBudget) send(33, stamp+3, 0x34)
             assertFalse(session.displayEvidence.contains("지도 PNG 크기 제한"))
             assertNull(live.failure)
             live.close()
