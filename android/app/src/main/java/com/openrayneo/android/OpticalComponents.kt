@@ -885,7 +885,7 @@ internal fun OpticalAiStatus(phase: OpticalAiPhase, detail: String, modifier: Mo
         OpticalAiPhase.UNAVAILABLE -> "서비스 상태 미확인"
         OpticalAiPhase.APPROVAL -> "사용자 확인 필요"
         OpticalAiPhase.REQUEST -> "AI 요청 처리 중"
-        OpticalAiPhase.SETUP -> "연결 또는 설정 확인"
+        OpticalAiPhase.SETUP -> "연결·설정 확인"
         OpticalAiPhase.RESPONSE -> "답변 있음"
         OpticalAiPhase.READY -> "질문 입력 가능"
     }
