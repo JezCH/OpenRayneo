@@ -151,13 +151,19 @@ internal class CompanionContent(private val context: Context, private val reques
     fun receiptTarget(): ContentReceiptIdentity.Target? =
         address()?.let { ContentReceiptIdentity.Target(it, linkRevision) }
 
+    private fun requireContentTarget(expected: ContentReceiptIdentity.Target? = null): ContentReceiptIdentity.Target {
+        val current = checkNotNull(receiptTarget()) { "먼저 안경을 완전히 연결하세요" }
+        check(expected == null || expected == current) { "안경 연결이 변경되어 이전 작업을 종료합니다" }
+        return current
+    }
+
     /** Explicit read-only lookup of a previously bound item, never a mutation or receipt settlement. */
     fun verifyReceiptItem(taskId: String, name: String, reference: String, completion: (Result<JSONObject>) -> Unit) {
         val type = checkNotNull(ContentReceiptIdentity.type(name))
         val target = checkNotNull(receiptTarget()) { "먼저 안경을 완전히 연결하세요" }
         runWithResult({
             check(receiptTarget() == target) { "안경 연결이 변경되었습니다" }
-            val rows = events(type).mapNotNull(ToolTaskReceipts::contentItem)
+            val rows = events(type, target).mapNotNull(ToolTaskReceipts::contentItem)
             check(receiptTarget() == target) { "안경 연결이 변경되었습니다" }
             val item = ContentReceiptIdentity.find(taskId, name, target, reference, rows)
             JSONObject().put("matched", item != null).apply {
@@ -224,8 +230,8 @@ internal class CompanionContent(private val context: Context, private val reques
         val same = actual.optInt("simple_mode") == mode && actual.optJSONArray("widgets").ints() == widgets
         return JSONObject().put("readBack", same).put("config", actual).put("message", if (same) "홈 레이아웃이 재조회로 확인됨" else "기기 레이아웃이 요청과 다릅니다. 위젯 콘텐츠가 설정되었는지 확인하세요")
     }
-    fun events(eventType: Int): List<JSONObject> {
-        val target = checkNotNull(receiptTarget()) { "먼저 안경을 완전히 연결하세요" }
+    fun events(eventType: Int, target: ContentReceiptIdentity.Target = requireContentTarget()): List<JSONObject> {
+        requireContentTarget(target)
         val rows = mutableListOf<JSONObject>(); var last: JSONObject? = null
         requests.request(22, 15, JSONObject().put("queryType", 0).put("eventType", eventType)
             .put("lastSyncTime", 0).put("eventIDList", JSONArray()).put("needFullData", true)) { type, body ->
@@ -286,19 +292,21 @@ internal class CompanionContent(private val context: Context, private val reques
     }
     fun todo(action: String, args: JSONObject, reviewed: TodoHudItem? = null,
              voice: LocalTodoPolicy.Command? = null, prepare: ContentMutationPrepared? = null): JSONObject {
-        val key = "mutation:" + device() + ":" + args.optString("request_id").ifBlank { UUID.randomUUID().toString() }
+        val link = requireContentTarget()
+        val key = "mutation:" + link.device + ":" + args.optString("request_id").ifBlank { UUID.randomUUID().toString() }
         local.getString(key, null)?.let { saved ->
             val old = JSONObject(saved); return JSONObject().put("eventID", old.getLong("id")).put("duplicate", true)
-                .put("items", JSONArray(events(1))).put("readBack", false).put("message", "같은 요청이 이미 전송되었습니다. 재조회 결과로 확인하세요. 중복 변경은 없습니다")
+                .put("items", JSONArray(events(1, link))).put("readBack", false).put("message", "같은 요청이 이미 전송되었습니다. 재조회 결과로 확인하세요. 중복 변경은 없습니다")
         }
-        val before = events(1)
+        val before = events(1, link)
         if (reviewed != null) {
             check(action == "update" && args.optLong("event_id", -1) == reviewed.id &&
                 args.optBoolean("completed") && before.any { TodoHudItem.pending(it) == reviewed }) {
                 "검토한 할 일이 변경되었습니다. 목록을 다시 읽으세요."
             }
         }
-        val cached = cachedTodos()
+        requireContentTarget(link)
+        val cached = cachedTodos(link.device)
         if (voice != null) {
             // Resolve only after the full device read, on the existing serialized queue.
             // Completed items retained on the phone are usable only when not outcome_unknown.
@@ -318,7 +326,7 @@ internal class CompanionContent(private val context: Context, private val reques
         val old = cached.firstOrNull { it.getLong("eventID") == args.optLong("event_id", -1) }
         val now = System.currentTimeMillis()
         val id = if (action == "add") {
-            val reserved = cachedTodos().map { it.getLong("eventID") }.toSet()
+            val reserved = cached.map { it.getLong("eventID") }.toSet()
             (80000L until 90000L).firstOrNull { it !in reserved } ?: error("휴대폰 로컬 할 일 ID가 모두 소진됨")
         } else checkNotNull(old) { "해당 할 일을 찾을 수 없습니다. 먼저 목록을 읽으세요" }.getLong("eventID")
         val target = if (action == "add") JSONObject().put("eventType", 1).put("eventID", id).put("createTime", now)
@@ -329,34 +337,49 @@ internal class CompanionContent(private val context: Context, private val reques
         if (args.has("completed")) target.put("status", if (args.getBoolean("completed")) 1 else 0)
         target.put("lastModifiedTime", now / 1000)
         val expected = if (prepare != null && action in setOf("add", "update")) ToolTaskReceipts.contentItem(target) else null
-        if (action in setOf("add", "update")) prepare?.invoke(checkNotNull(receiptTarget()), target)
+        requireContentTarget(link)
+        if (action in setOf("add", "update")) prepare?.invoke(link, target)
+        requireContentTarget(link)
+        // Keep all local evidence attached to the original authenticated device, even
+        // if the link drops between durable preparation and the transport's own gate.
         check(local.edit().putString(key, JSONObject().put("id", id).put("action", action).put("item", target).toString()).commit())
         target.put("syncState", "outcome_unknown")
-        cache(cachedTodos().filter { it.getLong("eventID") != id } + target)
+        cache(cached.filter { it.getLong("eventID") != id } + target, link.device)
+        requireContentTarget(link)
         if (action == "delete") requests.request(22, 7, JSONObject().put("eventType", 1).put("todoTotal", 1).put("eventIDList", JSONArray().put(id)), wait = false)
         else {
             requests.request(22, 2, JSONObject(target.toString()).apply { remove("syncState") }, wait = false)
             if (action == "update" && args.has("completed")) {
                 val pending = (before.filter { it.getLong("eventID") != id } + target).filter { it.optInt("status") != 1 }
-                if (pending.isEmpty() || old?.optInt("status") == 1 && !args.getBoolean("completed"))
+                if (pending.isEmpty() || old?.optInt("status") == 1 && !args.getBoolean("completed")) {
+                    requireContentTarget(link)
                     requests.request(22, 6, JSONObject().put("total", pending.size).put("isLastBatch", true).put("eventList", JSONArray(pending.map { JSONObject(it.toString()).apply { remove("syncState") } })), wait = false)
+                }
             }
         }
-        val actual = events(1); val found = actual.firstOrNull { it.getLong("eventID") == id }
+        val actual = events(1, link); val found = actual.firstOrNull { it.getLong("eventID") == id }
         val confirmed = if (action == "delete") before.any { it.getLong("eventID") == id } && found == null
             else if (prepare != null) ContentReceiptIdentity.confirmsWrite(expected, found?.let(ToolTaskReceipts::contentItem))
             else found?.let { it.optString("title") == target.optString("title") && it.optInt("status") == target.optInt("status") && it.optBoolean("isImportant") == target.optBoolean("isImportant") } == true
-        if (action == "delete" && confirmed) cache(cachedTodos().filter { it.getLong("eventID") != id })
+        requireContentTarget(link)
+        val finalItems = if (action == "delete" && confirmed) {
+            val remaining = cachedTodos(link.device).filter { it.getLong("eventID") != id }
+            cache(remaining, link.device)
+            publishTodos(link, remaining)
+            remaining
+        } else cachedTodos(link.device)
+        requireContentTarget(link)
         return JSONObject().put("eventID", id).put("readBack", confirmed).put("pendingRemoved", old != null && found == null)
-            .put("items", JSONArray(state.todos)).put("message", if (confirmed) "할 일이 재조회로 확인됨" else "할 일 변경을 전송했습니다. 미완료 목록은 재조회했지만 결과는 추가 확인이 필요합니다")
+            .put("items", JSONArray(finalItems)).put("message", if (confirmed) "할 일이 재조회로 확인됨" else "할 일 변경을 전송했습니다. 미완료 목록은 재조회했지만 결과는 추가 확인이 필요합니다")
     }
     fun schedule(action: String, args: JSONObject, prepare: ContentMutationPrepared? = null): JSONObject {
-        val mutationKey = "scheduleMutation:" + device() + ":" + args.optString("request_id").ifBlank { UUID.randomUUID().toString() }
+        val link = requireContentTarget()
+        val mutationKey = "scheduleMutation:" + link.device + ":" + args.optString("request_id").ifBlank { UUID.randomUUID().toString() }
         local.getString(mutationKey, null)?.let { prior ->
             return JSONObject().put("eventID", prior.toLong()).put("duplicate", true).put("readBack", false)
-                .put("items", JSONArray(events(0))).put("message", "해당 요청은 이미 전송되었습니다. 일정 목록을 확인하세요. 중복 기록은 없습니다")
+                .put("items", JSONArray(events(0, link))).put("message", "해당 요청은 이미 전송되었습니다. 일정 목록을 확인하세요. 중복 기록은 없습니다")
         }
-        val items = events(0).map { JSONObject(it.toString()) }.toMutableList()
+        val items = events(0, link).map { JSONObject(it.toString()) }.toMutableList()
         val id = if (action == "add") generateSequence(System.currentTimeMillis()) { it + 1 }.first { id -> items.none { it.getLong("eventID") == id } }
             else args.getLong("event_id")
         val existing = items.firstOrNull { it.getLong("eventID") == id }
@@ -373,13 +396,17 @@ internal class CompanionContent(private val context: Context, private val reques
             items.remove(existing); items += target
         }
         val expected = if (prepare != null && action in setOf("add", "update")) ToolTaskReceipts.contentItem(target) else null
-        if (action in setOf("add", "update")) prepare?.invoke(checkNotNull(receiptTarget()), target)
+        requireContentTarget(link)
+        if (action in setOf("add", "update")) prepare?.invoke(link, target)
+        requireContentTarget(link)
         check(local.edit().putString(mutationKey, id.toString()).commit())
+        requireContentTarget(link)
         requests.request(22, 5, JSONObject().put("scheduleTotal", items.size).put("isLastBatch", true).put("eventList", JSONArray(items)), wait = false)
-        val actual = events(0); val row = actual.firstOrNull { it.getLong("eventID") == id }
+        val actual = events(0, link); val row = actual.firstOrNull { it.getLong("eventID") == id }
         val confirmed = if (action == "delete") row == null
             else if (prepare != null) ContentReceiptIdentity.confirmsScheduleValues(expected, row?.let(ToolTaskReceipts::contentItem))
             else row != null && listOf("title", "startTime", "endTime").all { row.opt(it) == target.opt(it) }
+        requireContentTarget(link)
         return JSONObject().put("eventID", id).put("readBack", confirmed).put("items", JSONArray(actual)).apply {
             if (prepare != null && action in setOf("add", "update") && confirmed)
                 put("message", "현재 일정 ID 및 요청값 재조회 일치 · 생성 신원은 별도 확인")
