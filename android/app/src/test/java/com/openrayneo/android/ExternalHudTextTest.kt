@@ -12,6 +12,21 @@ class ExternalHudTextTest {
         assertEquals(raw, pages.joinToString(""))
         assertTrue(pages.all(ExternalHudText::validPage))
     }
+    @Test fun prefersCompleteSentenceNearPageEnd() {
+        val first = "가".repeat(74) + ". "
+        val second = "다음 문장의 내용은 " + "나".repeat(60) + "."
+        val raw = first + second
+        val pages = ExternalHudText.pages(raw)
+        assertEquals(first, pages.first())
+        assertEquals(raw, pages.joinToString(""))
+        assertTrue(pages.all(ExternalHudText::validPage))
+    }
+    @Test fun doesNotMistakeDecimalForSentenceBoundary() {
+        val raw = "가".repeat(72) + " 3.14 " + "나".repeat(40)
+        val pages = ExternalHudText.pages(raw)
+        assertEquals(100, pages.first().length)
+        assertEquals(raw, pages.joinToString(""))
+    }
     @Test fun doesNotSplitSurrogatePair() {
         val raw = "가".repeat(99) + "\uD83D\uDE00" + "끝"
         val pages = ExternalHudText.pages(raw)
