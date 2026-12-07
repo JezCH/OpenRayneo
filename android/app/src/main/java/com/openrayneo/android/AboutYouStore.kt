@@ -3,6 +3,7 @@ package com.openrayneo.android
 
 import android.content.Context
 import org.json.JSONObject
+import org.json.JSONArray
 
 /** Separate encrypted settings namespace: profile is not exported with general app settings. */
 internal class AboutYouStore(context: Context) {
@@ -37,6 +38,35 @@ internal class AboutYouStore(context: Context) {
             row.put("fieldRevisions", JSONObject(revisions))
         })
     }
+    // Independent explicit grant; not exposed by about_you_read or manual profile selection.
+    private fun rules(row: JSONObject): List<ScopedRulePolicy.Rule> {
+        if (!row.has("scopedRules")) return emptyList()
+        val values = row.getJSONArray("scopedRules")
+        require(values.length() <= ScopedRulePolicy.MAX_RULES)
+        return ScopedRulePolicy.validate(List(values.length()) { index ->
+            val item = values.getJSONObject(index)
+            ScopedRulePolicy.Rule(item.getString("id"), item.getString("revision"),
+                item.getString("trigger"), item.getString("instruction"))
+        })
+    }
+    fun readRules(): List<ScopedRulePolicy.Rule> = rules(storage.read())
+    fun editRule(expected: List<ScopedRulePolicy.Rule>, id: String?, trigger: String,
+                 instruction: String): List<ScopedRulePolicy.Rule> =
+        updateRules(expected) { current ->
+            ScopedRulePolicy.edit(current, id, trigger, instruction) { java.util.UUID.randomUUID().toString() }
+        }
+    fun removeRule(expected: List<ScopedRulePolicy.Rule>, id: String): List<ScopedRulePolicy.Rule> =
+        updateRules(expected) { current -> current.filterNot { it.id == id } }
+    private fun updateRules(expected: List<ScopedRulePolicy.Rule>,
+                            change: (List<ScopedRulePolicy.Rule>) -> List<ScopedRulePolicy.Rule>): List<ScopedRulePolicy.Rule> =
+        rules(storage.editStored { row ->
+            val current = rules(row)
+            check(current == expected) { "업무 기준이 변경되었습니다. 다시 열어 확인하세요" }
+            val next = ScopedRulePolicy.validate(change(current))
+            row.put("scopedRules", JSONArray(next.map { rule -> JSONObject()
+                .put("id", rule.id).put("revision", rule.revision)
+                .put("trigger", rule.trigger).put("instruction", rule.instruction) }))
+        })
     /** The same exact authorized profile projection, not a new or broader selection. */
     fun currentAgentView(expected: JSONObject): Boolean =
         SelectedModelToolTransport.canonical(agentView()) == SelectedModelToolTransport.canonical(expected)

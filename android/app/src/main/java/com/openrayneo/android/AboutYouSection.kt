@@ -57,7 +57,7 @@ internal fun AboutYouSection() {
     if (status.isNotBlank()) Text(status, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
     if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false },
         title = { Text("개인화 정보를 비울까요?") },
-        text = { Text("직접 입력한 소개·관심 주제·선호를 지우고 Agent 읽기 허용을 끕니다. 기존 대화 기록은 유지됩니다.") },
+        text = { Text("직접 입력한 소개·관심 주제·선호를 지우고 Agent 읽기 허용을 끕니다. 기존 대화 기록과 별도 업무 기준은 유지됩니다.") },
         confirmButton = { TextButton(onClick = {
             runCatching { store.saveIfCurrent(AboutYouPolicy.Profile(), savedSnapshot) }.fold({
                 savedSnapshot = it; draft = it.profile; failed = false; status = "개인화 정보를 비웠습니다."
@@ -122,5 +122,68 @@ internal fun PreferenceCorrectionDialog(candidate: String, onDismiss: () -> Unit
                     { error = "저장하지 못했습니다. 화면을 다시 열어 최신 기준을 확인하세요." })
             }) { Text("기준 저장") }
         },
+        dismissButton = { OpticalDialogDismiss(onClick = onDismiss) { Text("취소") } })
+}
+
+@Composable
+internal fun ScopedRuleDialog(candidate: String, onDismiss: () -> Unit, onSaved: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val store = remember(context) { AboutYouStore(context) }
+    val loaded = remember(store) { runCatching { store.readRules() } }
+    if (loaded.isFailure) {
+        OpticalDecisionDialog(onDismissRequest = onDismiss, title = { Text("업무별 기준") },
+            text = { Text("업무 기준을 읽지 못했습니다. 기존 정보는 유지됩니다.") },
+            confirmButton = { OpticalDialogConfirm(onClick = onDismiss) { Text("닫기") } }, dismissButton = {})
+        return
+    }
+    val original = loaded.getOrThrow()
+    var selected by remember { mutableStateOf<String?>(null) }
+    var trigger by remember { mutableStateOf("") }
+    var instruction by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var removing by remember { mutableStateOf(false) }
+    val current = original.firstOrNull { it.id == selected }
+    val valid = ScopedRulePolicy.validDraft(trigger, instruction)
+    if (removing && current != null) {
+        OpticalDecisionDialog(onDismissRequest = { removing = false }, title = { Text("업무 기준 삭제") },
+            text = { Text(current.trigger + " 기준을 삭제합니다. 이후 자동 참조에서 제외됩니다.") },
+            confirmButton = { OpticalDialogConfirm(destructive = true, onClick = {
+                runCatching { store.removeRule(original, current.id) }.fold({ onSaved() }, {
+                    removing = false; error = "삭제 실패 · 최신 기준을 다시 확인하세요"
+                })
+            }) { Text("삭제") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { removing = false }) { Text("취소") } })
+        return
+    }
+    OpticalDecisionDialog(onDismissRequest = onDismiss, title = { Text("업무별 기준") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("저장된 기준 ${original.size}/${ScopedRulePolicy.MAX_RULES}", style = MaterialTheme.typography.labelMedium)
+                OpticalRadioRow(selected = selected == null, label = "새 기준", onClick = {
+                    selected = null; trigger = ""; instruction = ""; error = ""
+                })
+                original.forEach { rule ->
+                    OpticalRadioRow(selected = selected == rule.id, label = rule.trigger, onClick = {
+                        selected = rule.id; trigger = rule.trigger; instruction = rule.instruction; error = ""
+                    })
+                }
+                OutlinedTextField(trigger, { trigger = it; error = "" }, Modifier.fillMaxWidth(),
+                    label = { Text("적용 키워드 (예: 보고서)") }, singleLine = true)
+                if (candidate.isNotBlank()) ToolOutlinedButton(onClick = { instruction = candidate; error = "" }) { Text("현재 입력문 사용") }
+                OutlinedTextField(instruction, { instruction = it; error = "" }, Modifier.fillMaxWidth(),
+                    label = { Text("처리 기준") }, minLines = 3, maxLines = 6,
+                    supportingText = { Text("${instruction.trim().length}/${ScopedRulePolicy.MAX_INSTRUCTION}") },
+                    isError = instruction.trim().length > ScopedRulePolicy.MAX_INSTRUCTION)
+                Note("질문에 적용 키워드가 일치할 때만 참조합니다. 저장 후 외부 AI 전송에 별도 동의하세요. 업무 실행 권한은 변경되지 않습니다.")
+                if (current != null) TextButton(onClick = { removing = true }) { Text("선택 기준 삭제") }
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = { OpticalDialogConfirm(enabled = valid && (current != null || original.size < ScopedRulePolicy.MAX_RULES)
+            && (current == null || current.trigger != trigger.trim() || current.instruction != instruction.trim()), onClick = {
+            runCatching { store.editRule(original, selected, trigger, instruction) }.fold({ onSaved() }, {
+                error = "저장 실패 · 중복 키워드, 저장 한도 또는 최신 기준을 확인하세요"
+            })
+        }) { Text("기준 저장") } },
         dismissButton = { OpticalDialogDismiss(onClick = onDismiss) { Text("취소") } })
 }
