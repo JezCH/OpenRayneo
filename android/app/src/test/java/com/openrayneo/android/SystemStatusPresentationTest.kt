@@ -25,7 +25,8 @@ class SystemStatusPresentationTest {
         org.junit.Assert.assertTrue(runCatching { unreadable.prepareBackendChange() }.isFailure)
         assertEquals(0, failedWrites)
         val empty = ChatContinuity.State(true, wakeArchiveEnabled = true)
-        val chat = ChatContinuity({ empty }, { failedWrites++; error("write unavailable") })
+        var writeAvailable = false
+        val chat = ChatContinuity({ empty }, { failedWrites++; check(writeAvailable) { "write unavailable" } })
         val old = chat.ticket("질문")
         val oldWake = chat.wakeArchiveTicket()
         chat.prepareBackendChange()
@@ -33,12 +34,18 @@ class SystemStatusPresentationTest {
         assertEquals(null, chat.remember(old, "phone", "늦은 질문", "늦은 답변"))
         assertEquals(null, chat.rememberWake(oldWake, "늦은 호출", "늦은 응답"))
         assertEquals(0, failedWrites)
-        // A failed append does not make a successfully read empty store unreadable.
+        // A failed append leaves disk settlement uncertain. Require a
+        // successful explicit reset, even if the in-memory list is empty.
         assertEquals(null, chat.remember(chat.ticket("질문"), "phone", "질문", "답변"))
         assertEquals(1, failedWrites)
+        org.junit.Assert.assertTrue(runCatching { chat.prepareBackendChange() }.isFailure)
+        assertEquals(1, failedWrites)
+        writeAvailable = true
+        chat.clear()
+        assertEquals(2, failedWrites)
         chat.prepareBackendChange()
         assertEquals(empty, chat.state)
-        assertEquals(1, failedWrites)
+        assertEquals(2, failedWrites)
     }
 
     @Test fun dedicatedWakeArchiveIsSeparateConsentedAndNeverReusableContext() {

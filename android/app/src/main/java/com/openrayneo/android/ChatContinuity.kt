@@ -52,6 +52,9 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     // conversation, then retire outstanding tickets without another disk write.
     fun prepareBackendChange() {
         requireReadable()
+        // A failed persistence attempt may have an uncertain on-disk outcome.
+        // Require a successful explicit reset before changing recipients.
+        check(error.isEmpty()) { "대화 저장 상태를 확인할 수 없습니다. 새 대화를 다시 시작한 뒤 연결 방식을 변경하세요." }
         check(state.turns.isEmpty() && state.wakeTurns.isEmpty()) {
             "보존된 대화가 있습니다. 필요한 기록을 내보낸 뒤 새 대화를 시작하고 연결 방식을 변경하세요."
         }
