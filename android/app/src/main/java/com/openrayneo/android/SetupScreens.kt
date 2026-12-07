@@ -260,10 +260,7 @@ internal fun SettingsScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (AppUpdate.supported) SettingsGroup {
-            SettingsRow("앱 업데이트", model.updateCheck.summary, Icons.Outlined.Settings) { open("app-update") }
-        }
-        SectionLabel("AI 연결")
+        SectionLabel("AI 및 계정")
         SettingsGroup {
             SettingsRow(
                 "모델 선택",
@@ -281,16 +278,25 @@ internal fun SettingsScreen(
             }
             SettingsRow("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub) { open("agent-api") }
         }
-        SectionLabel("음성 및 기억")
+        SectionLabel("음성 및 호출")
+        SettingsGroup {
+            SettingsRow("언어 및 음성 재생", "질문 · 답변 언어 · 한국어 재생", Icons.Outlined.Mic) { open("voice-settings") }
+            SettingsRow("음성 인식 모델", "내장 ASR · 안경 기본 AI · 순정 자막", Icons.Outlined.Mic) { open("voice-asr") }
+            SettingsRow("한국어 호출어", "", Icons.Outlined.Mic) { open("korean-wake") }
+        }
+        SectionLabel("자동화 및 알림")
         SettingsGroup {
             SettingsRow("자동 기능 관리", "호출 · 힌트 · 기억 · 알림", Icons.Outlined.Tune) { open("feature-controls") }
-            SettingsRow("음성·기억 설정", "내장 음성 모델 · 언어 · 기억 및 요약", Icons.Outlined.Mic) { open("voice-settings") }
-            SettingsRow("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People) { open("about-you") }
-            SettingsRow("한국어 호출어", "", Icons.Outlined.Mic) { open("korean-wake") }
-            SettingsRow("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People) { open("voice-profiles") }
+            SettingsRow("기본 호출 · 집중 모드 · 알림", "호출 · 실시간 힌트 · 알림 전송", Icons.Outlined.NotificationsNone) { open("voice-alerts") }
+            SettingsRow("휴대폰 알림", "앱별 전달", Icons.Outlined.NotificationsNone) { open("phone-notifications") }
         }
-        SectionLabel("기록 및 데이터")
+        SectionLabel("기억 및 개인정보")
         SettingsGroup {
+            SettingsRow("녹음 보존 및 화자 분리", "기록 · 음성 보존", Icons.Outlined.Mic) { open("voice-recording") }
+            SettingsRow("기억 추천 및 개인화", "기억 추천 범위", Icons.Outlined.People) { open("voice-memory") }
+            SettingsRow("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People) { open("about-you") }
+            SettingsRow("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People) { open("voice-profiles") }
+            SettingsRow("기록 요약 모델", "요약 · 기억 정리", Icons.Outlined.Description) { open("voice-summary") }
             SettingsRow("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
         }
         SectionLabel("안경")
@@ -310,7 +316,7 @@ internal fun SettingsScreen(
             ) {
                 actions.appSettings()
             }
-            SettingsRow("휴대폰 알림", "앱별 전달", Icons.Outlined.NotificationsNone) { open("phone-notifications") }
+            SettingsRow("위치 접근 권한", "현재 위치 · 날씨 · 길 안내", Icons.Outlined.NearMe, actions.locationPermission)
             SettingsRow(
                 "알림 접근 권한",
                 if (model.notificationAllowed) "허용됨 · ${model.state.notificationReadStatus}"
@@ -336,8 +342,9 @@ internal fun SettingsScreen(
                 }
             }
         }
-        SectionLabel("앱 정보")
+        SectionLabel("시스템")
         SettingsGroup {
+            if (AppUpdate.supported) SettingsRow("앱 업데이트", model.updateCheck.summary, Icons.Outlined.Settings) { open("app-update") }
             SettingsRow("사용 안내 다시 보기", "", Icons.Outlined.Explore, replay)
         }
         Note(
