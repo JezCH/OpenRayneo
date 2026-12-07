@@ -33,11 +33,26 @@ internal object CompanionRoutePolicy {
 
     // Internal entry variants focus an existing workspace, not new screens or external links.
     // Each entry has its own saveable navigation state; editable data remains ViewModel-owned.
-    private val focusedEntries = mapOf("voice-asr" to "voice-settings", "content-tasks" to "content",
+    private val focusedEntries = mapOf("content-tasks" to "content",
         "caption-media-start" to "captions", "caption-ambient-start" to "captions", "caption-bilingual-start" to "captions")
 
+    // Focused settings destinations reuse the same editor, drafts and save transaction.
+    // The route identifies the initial section; it does not create another setting store.
+    private val voiceEntries = mapOf(
+        "voice-asr" to (0 to "음성 인식 모델"),
+        "voice-call" to (2 to "음성 호출"),
+        "voice-recording" to (3 to "녹음·화자 설정"),
+        "voice-memory" to (4 to "기억·개인화 설정"),
+        "voice-summary" to (5 to "기록 요약 설정"),
+        "voice-automation" to (6 to "자동화·집중 모드"),
+    )
+
+    fun voiceCategory(target: String): Int? =
+        if (target == "voice-settings") 1 else voiceEntries[target]?.first
+
     fun title(target: String, validation: Boolean = false): String? =
-        titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
+        voiceEntries[target]?.second ?: titles[focusedEntries[target] ?: target]
+        ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
 
     fun open(stack: List<String>, target: String, validation: Boolean = false): List<String> {
         if (title(target, validation) == null) return stack
