@@ -253,6 +253,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private fun subscriptionAction(label: String, signingIn: Boolean = false, action: () -> String) = attempt {
         check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) { "기록·AI 작업을 종료한 뒤 인증 설정을 변경하세요" }
         check(ChatGptSubscription.beginMutation()) { "ChatGPT 인증 변경 진행 중" }
+        // A previous account's diagnostic must not look like evidence for changed authentication.
+        if (AiModelSelection.selected(config) == AiModelSelection.CHATGPT_PLAN) bridge?.resetAgentProbe()
         subscriptionCancelRequested = false
         subscriptionSigningIn = signingIn
         subscriptionBusy = true

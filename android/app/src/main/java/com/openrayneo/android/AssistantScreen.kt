@@ -834,19 +834,20 @@ private fun HudRemoteCard(model: AppModel, source: AnswerSource) {
 }
 
 @Composable
-private fun AgentProbeCard(model: AppModel) {
+internal fun AgentProbeCard(model: AppModel, initiallyExpanded: Boolean = false) {
     val s = model.state
     val p = s.agentProbe
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
     var consent by remember { mutableStateOf(false) }
-    var target by remember { mutableStateOf(AgentProbePolicy.Target.DEFAULT) }
-    ContentCard {
+    var target by remember(model.aiLegacy) { mutableStateOf(AgentProbePolicy.Target.DEFAULT) }
+    val canStart = s.available && model.aiConfigured && model.aiSwitchAllowed && s.assistantQuestion == null && p.phase != AgentProbePolicy.Phase.WAITING
+    OpticalPanel {
         TextButton(onClick = { expanded = !expanded }) {
             Text(if (expanded) "AI 연결 진단 접기" else "AI 연결 및 안경 표시 진단")
         }
         if (expanded) {
             Note("현재 선택 모델에 무작위 코드만 보내 응답을 확인합니다. 원문·개인화 정보·업무 자료·도구를 사용하지 않습니다. 이용량 또는 요금이 발생할 수 있습니다. 일반 Agent 업무 실행이나 제조사 AI 이용권을 검증하지 않습니다.")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (model.aiLegacy) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = target == AgentProbePolicy.Target.DEFAULT, onClick = { target = AgentProbePolicy.Target.DEFAULT }, label = { Text("기본 질문 모델") }, enabled = p.phase != AgentProbePolicy.Phase.WAITING)
                 FilterChip(selected = target == AgentProbePolicy.Target.AMBIENT, onClick = { target = AgentProbePolicy.Target.AMBIENT }, label = { Text("상시 힌트 모델") }, enabled = p.phase != AgentProbePolicy.Phase.WAITING)
             }
@@ -855,27 +856,28 @@ private fun AgentProbeCard(model: AppModel) {
                 AgentProbePolicy.Phase.WAITING -> "응답 대기 (최대 60초, 대기열 포함)"
                 AgentProbePolicy.Phase.PASSED -> "테스트 코드 일치 · 휴대폰 응답 수신 확인"
                 AgentProbePolicy.Phase.MISMATCH -> "응답은 도착했지만 코드 불일치"
-                AgentProbePolicy.Phase.FAILED -> "응답 실패 또는 만료 · DSH 연결과 모델 설정 확인"
+                AgentProbePolicy.Phase.FAILED -> if (model.aiLegacy) "응답 실패 또는 만료 · DSH 연결과 모델 설정 확인" else "응답 실패 또는 만료 · 선택 모델 인증·사용량·인터넷 확인"
                 AgentProbePolicy.Phase.CANCELLED -> "취소됨"
             })
             if (p.phase != AgentProbePolicy.Phase.IDLE) {
-                Note("이번 진단 대상: " + if (p.target == AgentProbePolicy.Target.AMBIENT) "상시 힌트 모델" else "기본 질문 모델")
+                Note("최근 진단 대상: " + if (!model.aiLegacy) "선택 모델" else if (p.target == AgentProbePolicy.Target.AMBIENT) "상시 힌트 모델" else "기본 질문 모델")
                 val route = p.modelRoute
                 if (route != null) {
-                    Note("DSH 보고 경로: ${route.provider} / ${route.model}")
-                    Note(when (route.selection) { "ambient_override" -> "상시 전용 모델"; "ambient_default" -> "상시 모델 미설정 · 기본 모델 사용"; else -> "기본 모델" })
-                    if (!route.matches(p.target)) Note("요청한 경로와 보고 경로가 다릅니다. 플러그인 설정을 확인하세요.")
-                } else if (p.phase != AgentProbePolicy.Phase.WAITING) Note("모델 경로 미보고 · DSH 플러그인 버전/연결 확인")
-                Note("모델 표시는 DSH가 보고한 호출 경로이며 공급자 내부 실제 모델·계정·과금까지 증명하지 않습니다.")
+                    Note((if (model.aiLegacy) "DSH 보고 경로: " else "요청 경로 / 공급자 보고 모델: ") + "${route.provider} / ${route.model}")
+                    if (model.aiLegacy) {
+                        Note(when (route.selection) { "ambient_override" -> "상시 전용 모델"; "ambient_default" -> "상시 모델 미설정 · 기본 모델 사용"; else -> "기본 모델" })
+                        if (!route.matches(p.target)) Note("요청한 경로와 보고 경로가 다릅니다. 플러그인 설정을 확인하세요.")
+                    }
+                } else if (p.phase != AgentProbePolicy.Phase.WAITING)
+                    Note(if (model.aiLegacy) "모델 경로 미보고 · DSH 플러그인 연결 확인" else "공급자 모델명 미보고")
+                UiDetails("진단 범위", "최근 테스트 응답의 근거입니다. 실제 공급자 내부 모델·계정·과금, 일반 업무 실행 또는 안경 마이크까지 검증하지 않습니다.")
             }
             if (p.elapsedMs != null) Note("전체 대기·응답 시간: ${p.elapsedMs}ms")
             if (p.code.isNotBlank()) Note("테스트 코드: ${p.code}")
             if (p.phase == AgentProbePolicy.Phase.WAITING) {
                 TextButton(onClick = { model.attempt { model.service().cancelAgentProbe() } }) { Text("진단 취소") }
             } else {
-                ToolButton(onClick = { consent = true }, enabled = s.available && model.aiConfigured &&
-                    !s.phoneRunning && !s.computerRunning && !s.conversation.running && !s.translationActive &&
-                    !s.teleprompter.smartFollow) { Text("AI 응답 진단 실행") }
+                ToolButton(onClick = { consent = true }, enabled = canStart) { Text("AI 응답 진단 실행") }
             }
             if (p.phase == AgentProbePolicy.Phase.PASSED) {
                 when (p.hud) {
@@ -893,8 +895,8 @@ private fun AgentProbeCard(model: AppModel) {
     }
     if (consent) OpticalDecisionDialog(onDismissRequest = { consent = false },
         title = { Text("AI 모델에 진단 요청을 보낼까요?") },
-        text = { Text("선택한 DSH 모델 경로에 테스트 코드 한 건을 보냅니다. 이용량 또는 비용이 발생할 수 있습니다.") },
-        confirmButton = { OpticalDialogConfirm(onClick = { consent = false; model.attempt { model.service().startAgentProbe(target) } }) { Text("진단 실행") } },
+        text = { Text(if (model.aiLegacy) "선택한 DSH 모델 경로에 테스트 코드 한 건을 보냅니다. 이용량 또는 비용이 발생할 수 있습니다." else "현재 선택 모델에 테스트 코드 한 건을 보냅니다. 다른 모델로 전환하지 않으며 사용량 또는 비용이 발생할 수 있습니다.") },
+        confirmButton = { OpticalDialogConfirm(enabled = canStart, onClick = { consent = false; model.attempt { model.service().startAgentProbe(if (model.aiLegacy) target else AgentProbePolicy.Target.DEFAULT) } }) { Text("진단 실행") } },
         dismissButton = { OpticalDialogDismiss(onClick = { consent = false }) { Text("취소") } })
 }
 

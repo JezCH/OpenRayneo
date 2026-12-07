@@ -78,6 +78,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
             }
             if (!model.aiSwitchAllowed) Note("진행 중인 작업을 마친 뒤 모델을 변경하세요.")
         }
+        AgentProbeCard(model, initiallyExpanded = true)
         SectionLabel("연결 방식")
         ModelCategorySelector(category = category, onCategory = { category = it })
         val info = model.subscriptionInfo

@@ -6454,9 +6454,8 @@ internal class BridgeService : Service() {
     private var agentProbeToken: String? = null
     private var agentProbeRequest: String? = null
     fun startAgentProbe(target: AgentProbePolicy.Target = AgentProbePolicy.Target.DEFAULT) {
-        check(!destroyed && aiConfigured() && !agent.running && !codex.running &&
-            !conversations.state.running && !translator.active && !teleprompter.state.smartFollow) {
-            "로컬 Agent를 연결하고 현재 작업 및 음성 기능을 종료하세요"
+        check(aiConfigured() && canSwitchAiModel()) {
+            "선택 모델 연결을 확인하고 현재 AI·기록·음성 작업을 종료하세요"
         }
         val token = java.util.UUID.randomUUID().toString()
         val code = "OR-" + token.take(8).uppercase(java.util.Locale.ROOT)
@@ -6489,7 +6488,7 @@ internal class BridgeService : Service() {
             notifyUI()
         }
     }
-    private fun resetAgentProbe() {
+    fun resetAgentProbe() {
         cancelAgentProbe()
         agentProbe.reset()
     }
