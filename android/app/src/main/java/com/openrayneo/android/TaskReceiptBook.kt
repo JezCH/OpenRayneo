@@ -150,7 +150,8 @@ internal class TaskReceiptBook(
      * failed through [resolveOutcomeUnknown], never through a retry.
      */
     fun transition(taskId: String, execution: Execution? = null,
-                   verification: Verification? = null, delivery: Delivery? = null): String? {
+                   verification: Verification? = null, delivery: Delivery? = null,
+                   contentResultRef: String? = null): String? {
         val now = clock()
         synchronized(lock) {
             if (receiptBroken) return "receipt-store"
@@ -173,6 +174,14 @@ internal class TaskReceiptBook(
             if (delivery != null && delivery != current.delivery) {
                 if (!deliveryAllowed(current.delivery, delivery)) return "delivery-order"
                 next = next.copy(delivery = delivery)
+            }
+            if (contentResultRef != null) {
+                // Only the verified completion transaction of an admitted content mutation can bind this.
+                if (!validFingerprint(contentResultRef) || current.execution != Execution.RUNNING ||
+                    next.execution != Execution.COMPLETED || next.verification != Verification.VERIFIED ||
+                    ContentReceiptIdentity.type(current.contextId.substringAfter(':')) == null ||
+                    current.resultRef != null && current.resultRef != contentResultRef) return "result-reference"
+                next = next.copy(resultRef = contentResultRef)
             }
             if (next == current) return null
             next = next.copy(updatedAt = now)
