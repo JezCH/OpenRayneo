@@ -117,6 +117,24 @@ internal object CompanionRoutePolicy {
         return matches(terms, entry.group, entry.title, entry.aliases, entry.detail)
     }
 
+    fun matchesSetting(feature: Feature, terms: List<String>): Boolean {
+        val entry = feature.setting ?: return false
+        return matches(terms, entry.group, entry.title, entry.aliases)
+    }
+
+    // Search expands the workspace only after explicit input. Results are navigation,
+    // not permission requests or tool execution; shared features appear only once.
+    fun toolShortcuts(terms: List<String>): List<Feature> =
+        if (terms.isEmpty()) emptyList() else tools.filter {
+            matchesTool(it, terms) && !matchesSetting(it, terms)
+        }
+
+    fun settingShortcuts(terms: List<String>, updatesSupported: Boolean): List<Feature> =
+        if (terms.isEmpty()) emptyList() else settings.filter {
+            (it.id != "app-update" || updatesSupported) && matchesSetting(it, terms) &&
+                (it.tool == null || !matchesTool(it, terms))
+        }
+
     fun title(target: String, validation: Boolean = false): String? =
         titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
 

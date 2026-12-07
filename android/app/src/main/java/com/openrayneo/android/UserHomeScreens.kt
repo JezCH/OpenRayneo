@@ -466,6 +466,13 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
         }
         if (destinations.isEmpty()) null else group to destinations
     }
+    val settingShortcuts = CompanionRoutePolicy.settingShortcuts(terms, AppUpdate.supported).map { feature ->
+        val entry = checkNotNull(feature.setting)
+        ToolDestination(entry.title, entry.aliases, Icons.Outlined.Settings,
+            capabilities = "${entry.group} · 설정 바로가기", id = feature.id) {
+            open(checkNotNull(feature.route))
+        }
+    }
     LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -473,14 +480,17 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
             OpticalSearchField(query, { query = it }, "도구 찾기")
-            if (terms.isNotEmpty()) Text("검색 결과 ${matches.sumOf { it.second.size }}개",
+            if (terms.isNotEmpty()) Text("검색 결과 ${matches.sumOf { it.second.size } + settingShortcuts.size}개",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp))
         }
         matches.forEach { (group, destinations) ->
             item(key = group) { ToolDestinationGroup(group, destinations) }
         }
-        if (matches.isEmpty()) item {
+        if (settingShortcuts.isNotEmpty()) item(key = "settings-shortcuts") {
+            ToolDestinationGroup("설정 바로가기", settingShortcuts)
+        }
+        if (matches.isEmpty() && settingShortcuts.isEmpty()) item {
             Note("검색 결과 없음")
             ToolOutlinedButton(onClick = { query = "" }, modifier = Modifier.fillMaxWidth()) { Text("전체 도구 보기") }
         }

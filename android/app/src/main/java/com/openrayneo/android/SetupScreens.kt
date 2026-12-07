@@ -253,6 +253,7 @@ internal fun SettingsScreen(
     model: AppModel,
     actions: UiActions,
     open: (String) -> Unit,
+    navigate: (Int) -> Unit,
     replay: () -> Unit,
 ) {
     // One visible entry definition owns its destination, aliases and live summary.
@@ -322,6 +323,23 @@ internal fun SettingsScreen(
         }
         if (filtered.isEmpty()) null else group to filtered
     }
+    val shortcuts = CompanionRoutePolicy.toolShortcuts(terms).map { feature ->
+        val entry = checkNotNull(feature.tool)
+        val icon = when (feature.id) {
+            "navigation" -> Icons.Outlined.NearMe
+            "content-tasks", "content-schedule", "content-weather" -> Icons.Outlined.Dashboard
+            "local-clock" -> Icons.Outlined.Timer
+            "records" -> Icons.Outlined.Description
+            "teleprompter" -> Icons.Outlined.Description
+            "korean-wake" -> Icons.Outlined.Mic
+            "display-controls" -> Icons.Outlined.Visibility
+            else -> Icons.Outlined.GraphicEq
+        }
+        SettingsDestination(entry.title, listOf(entry.group, entry.detail).filter { it.isNotBlank() }.joinToString(" · "),
+            icon, entry.aliases, id = feature.id) {
+            feature.route?.let(open) ?: feature.tab?.let(navigate)
+        }
+    }
     val showAppearance = CompanionRoutePolicy.matches(terms, "시스템 화면 모드 테마 다크 라이트 색상")
     Column(
         Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
@@ -329,14 +347,20 @@ internal fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         OpticalSearchField(query, { query = it }, "설정 찾기")
-        if (terms.isNotEmpty()) Note("검색 결과 ${matches.sumOf { it.second.size } + if (showAppearance) 1 else 0}개")
+        if (terms.isNotEmpty()) Note("검색 결과 ${matches.sumOf { it.second.size } + shortcuts.size + if (showAppearance) 1 else 0}개")
         matches.forEach { (group, rows) ->
             SectionLabel(group)
             SettingsGroup {
                 rows.forEach { row -> key(row.id) { SettingsRow(row.title, row.summary, row.icon, row.open) } }
             }
         }
-        if (matches.isEmpty() && !showAppearance) {
+        if (shortcuts.isNotEmpty()) {
+            SectionLabel("도구·기억 바로가기")
+            SettingsGroup {
+                shortcuts.forEach { row -> key(row.id) { SettingsRow(row.title, row.summary, row.icon, row.open) } }
+            }
+        }
+        if (matches.isEmpty() && shortcuts.isEmpty() && !showAppearance) {
             Note("일치하는 설정이 없습니다.")
             ToolOutlinedButton(onClick = { query = "" }, modifier = Modifier.fillMaxWidth()) { Text("전체 설정 보기") }
         }
