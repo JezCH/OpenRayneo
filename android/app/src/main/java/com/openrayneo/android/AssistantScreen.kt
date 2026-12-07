@@ -89,7 +89,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val interactiveBlocked = interactive != null && (!model.aiLegacy || !executeTask)
     val phoneQuestionOnly = mobile && (if (model.aiLegacy) !executeTask else directQuestionOnly)
     val toolCaptureBlocked = !phoneQuestionOnly && s.assistantToolBlock.isNotBlank()
-    val inputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running && !interactiveBlocked && !toolCaptureBlocked
+    val localPhoneRead = mobile && NativeStatusQuestion.parseExplicit(draft) == NativeStatusQuestion.Kind.PHONE_BATTERY
+    val providerInputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running && !interactiveBlocked && !toolCaptureBlocked
+    // Local reads don't require a configured model, but preserve the existing service and
+    // interactive/capture guards. Model readiness stays independent of local availability.
+    val localInputReady = localPhoneRead && s.available && !running && !interactiveBlocked && !toolCaptureBlocked
+    val inputReady = providerInputReady || localInputReady
     val stopCurrent: () -> Unit = {
         model.attempt {
             val target = interactive?.takeIf { !running || !it.fromVoice }
@@ -117,7 +122,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val navigationPending = mobile && s.phoneNavigationPending
     val phase = opticalAiPhase(s.available, pendingHere > 0 ||
         (navigationPending && s.phoneNavigationCandidateToken.isNotBlank()),
-        assistantBusy || navigationPending, inputReady, answer.isNotBlank())
+        assistantBusy || navigationPending, providerInputReady, answer.isNotBlank())
     val statusDetail = when {
         navigationPending -> if (s.phoneNavigationCandidateToken.isNotBlank()) "목적지 확인 대기" else "길 안내 실행 중"
         interactive?.fromVoice == true && !running -> "EDITH · 안경 음성 질문 응답 중"
@@ -357,7 +362,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }
                 }
                 val inputStatus: @Composable (Modifier) -> Unit = { field ->
-                    if (!inputReady && !running) Text(when {
+                    if (localInputReady) Text("휴대폰 직접 조회 · AI 사용 없음", modifier = field,
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else if (!inputReady && !running) Text(when {
                         !s.available -> "서비스 준비 중 · 초안 유지"
                         !mobile && !model.aiLegacy -> "EDITH 대화에서 PC 위임 요청"
                         !configured -> "초안 유지 · 전송 불가"
@@ -430,7 +437,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.Send,
-                                "$destinationLabel(으)로 보내기",
+                                if (localPhoneRead) "휴대폰 배터리 직접 조회" else "$destinationLabel(으)로 보내기",
                             )
                         }
                 }
@@ -466,7 +473,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     OrdinaryContextButton()
                 }
                 if (!keyboardVisible || executeTask) Text(
-                    if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "EDITH 대화에서 PC 위임",
+                    if (localPhoneRead) "휴대폰 상태 조회 · 외부 전송 없음" else if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "EDITH 대화에서 PC 위임",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (mobile && s.chatContinuityError.isNotBlank() && !keyboardVisible) Note(s.chatContinuityError)
             }

@@ -4184,6 +4184,7 @@ internal class BridgeService : Service() {
                     NativeStatusQuestion.Kind.WORK -> sharedWorkStatus()
                     NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                     NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
+                    NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
                 }
                 input.put("derivedId", java.util.UUID.randomUUID().toString())
                 deliverExternalVoice(request.text, answer, input)
@@ -5282,6 +5283,10 @@ internal class BridgeService : Service() {
             else -> null
         }
         if (local != null) { answer(local); return true }
+        if (NativeStatusQuestion.parseExplicit(question) == NativeStatusQuestion.Kind.PHONE_BATTERY) {
+            answer(readPhoneBatteryStatus())
+            return true
+        }
         val navControl = NaverVoiceCommand.control(question)
         val navCommand = NativeDirectNavigationPolicy.explicitRequest(question) ?: NaverVoiceCommand.parse(question)
         val choiceCommand = KakaoCandidateVoicePolicy.parse(question)
@@ -5421,10 +5426,11 @@ internal class BridgeService : Service() {
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
         clearNativeRouteCorrection()
         val workRead = NativeStatusQuestion.parseExplicit(question)
-        if (workRead in setOf(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.Kind.WORK_RESULT, NativeStatusQuestion.Kind.PC_WORK)) {
+        if (workRead in setOf(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.Kind.WORK_RESULT, NativeStatusQuestion.Kind.PC_WORK, NativeStatusQuestion.Kind.PHONE_BATTERY)) {
             wakeResult = when (workRead) {
                 NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                 NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
+                NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
                 else -> sharedWorkStatus()
             }
             runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
@@ -6004,6 +6010,23 @@ internal class BridgeService : Service() {
         return result
     }
 
+    /** Explicit local status only. No persistent receiver, media metadata, or remote request. */
+    private fun readPhoneBatteryStatus(): String {
+        val battery = runCatching {
+            registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val charge = when (battery?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)) {
+            BatteryManager.BATTERY_STATUS_CHARGING -> NativeStatusQuestion.PhoneCharge.CHARGING
+            BatteryManager.BATTERY_STATUS_FULL -> NativeStatusQuestion.PhoneCharge.FULL
+            BatteryManager.BATTERY_STATUS_DISCHARGING -> NativeStatusQuestion.PhoneCharge.DISCHARGING
+            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> NativeStatusQuestion.PhoneCharge.NOT_CHARGING
+            else -> NativeStatusQuestion.PhoneCharge.UNKNOWN
+        }
+        return NativeStatusQuestion.phoneBatteryAnswer(
+            battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1,
+            battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1, charge)
+    }
+
     private fun latestSelectedWorkStatus(): String =
         agentServer.selectedTurnStatus() ?: "현재 앱 세션에 연결된 최근 AI 도구 작업이 없습니다. 기존 작업 기록은 작업 목록에서 확인하세요."
 
@@ -6012,6 +6035,15 @@ internal class BridgeService : Service() {
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         val workRead = NativeStatusQuestion.parseExplicit(text)
+        if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.PHONE_BATTERY &&
+            (retainHistory || !allowTools) && references == null && memoryAllowed == null) {
+            check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
+            phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+            invalidateAnswer(source)
+            voiceReply = null
+            agent.completeLocal(text, readPhoneBatteryStatus(), retainHistory = retainHistory)
+            return
+        }
         if (source == AnswerSource.MOBILE_AGENT && retainHistory && references == null && memoryAllowed == null &&
             workRead in setOf(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.Kind.WORK_RESULT, NativeStatusQuestion.Kind.PC_WORK)) {
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
