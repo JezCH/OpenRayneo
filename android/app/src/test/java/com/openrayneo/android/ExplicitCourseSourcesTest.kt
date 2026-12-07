@@ -77,6 +77,27 @@ class ExplicitCourseSourcesTest {
         assertTrue(OfflineNativeRoute.settingsPermitNewSession(false, null))
     }
 
+    @Test fun freshMoreAccurateLocationCanReplaceAnOtherwiseHealthySource() {
+        val stream = RouteLocationPolicy.Stream(NativePhoneGuidance.VALID_FOR_MS)
+        val accept = RouteLocationPolicy.Stream.Decision.ACCEPT
+        val ignore = RouteLocationPolicy.Stream.Decision.IGNORE
+        val switch = RouteLocationPolicy.Stream.Decision.SWITCH
+        assertEquals(accept, stream.accept("fused", 1000L, 1100L, 24.0))
+        assertEquals(ignore, stream.accept("gps", 1100L, 1200L, 20.0))
+        assertEquals(switch, stream.accept("gps", 1200L, 1300L, 6.0))
+        assertEquals(ignore, stream.accept("fused", 1300L, 1400L, 5.0))
+        assertEquals(ignore, stream.accept("fused", 1200L, 1400L, 1.0))
+        assertEquals(ignore, stream.accept("fused", 1500L, 4500L, 1.0))
+        assertEquals(ignore, stream.accept("gps", 1500L, 1600L, Double.NaN))
+        assertEquals(ignore, stream.accept("gps", 1500L, 1600L, 26.0))
+        assertEquals(accept, stream.accept("gps", 1600L, 1700L, 18.0))
+        assertEquals(switch, stream.accept("fused", 1700L, 1800L, 8.0))
+        assertEquals(switch, stream.accept("gps", 4800L, 4900L, 20.0))
+        assertTrue(stream.invalidate("gps", 4800L))
+        assertEquals(ignore, stream.accept("fused", 4800L, 4900L, 3.0))
+        assertEquals(accept, stream.accept("fused", 4900L, 5000L, 3.0))
+    }
+
     @Test fun importedCourseFollowsGeometryWithoutInventedGuidance() {
         val course=NaverWalkingCourse.Course(listOf(start,middle,end))
         val r=checkNotNull(GpxCourseRoute.from(course))
