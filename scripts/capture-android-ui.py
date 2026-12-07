@@ -137,20 +137,34 @@ def visible_exact_action(root, token, size):
     return None
 
 def check_home(root, size, scale, out, case):
-    targets = ("AI에게 질문", "회의 기록", "실시간 힌트", "한국어 호출",
-               "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내")
+    targets = ("AI에서 이어서", "회의 기록", "실시간 힌트", "한국어 호출",
+               "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내", "일상 기록", "할 일", "일정", "날씨")
     def visible_shortcuts(tree_root):
         return {target for target in targets
                 if visible_exact_action(tree_root, target, size) is not None}
     seen = visible_shortcuts(root)
     initial = sorted(seen)
-    initial_ok = scale != 1.0 or set(targets[:4]) <= seen
+    initial_ok = scale != 1.0 or (set(targets[:4]) <= seen and editable_node(root) is not None)
     trace = [{"initial": initial, "labels": sorted(labels(root))[:60]}]
     try:
         for step in range(18):
             if len(seen) == len(targets):
                 assert initial_ok, f"first four shortcuts not visible: {initial}"
-                return {"initial": initial, "reachable": sorted(seen)}
+                if case == "dark-393dp":
+                    _, root = seek_label(root, "EDITH 질문 초안", size, direction=-1)
+                    root = type_field(root, size, "EDITH 질문 초안", "EdithHomeDraft")
+                    root = action(root, "AI에서 이어서", size, direction=-1)
+                    _, root = seek_label(root, "EdithHomeDraft", size)
+                    assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
+                               if n.get("class", "").endswith("EditText")), "home draft not shared with AI"
+                    save_check(out, case + "-home-draft-in-ai", tree()[0])
+                    enter_tab("홈")
+                    _, root = tree()
+                    _, root = seek_label(root, "EdithHomeDraft", size, direction=-1)
+                    assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
+                               if n.get("class", "").endswith("EditText")), "draft lost on return home"
+                    save_check(out, case + "-home-draft-return", tree()[0])
+                return {"initial": initial, "reachable": sorted(seen), "draft_handoff_checked": case == "dark-393dp"}
             gesture = scroll_content(root, size, 1 if step < 12 else -1)
             raw, root = tree()
             visible = visible_shortcuts(root)
@@ -408,6 +422,15 @@ def check_memory(root, size, scale, out, case):
     _, root = seek_label(root, "일상 기록 시작", size)
     raw, _ = tree()
     save_check(out, case + "-memory-record-setup", raw)
+    if case == "dark-393dp":
+        # Only open the canonical connection page; never start a scan or release.
+        root = action(root, "안경 연결 관리", size)
+        _, root = seek_label(root, "공식 앱 / OpenRayneo 전환", size)
+        save_check(out, case + "-memory-connection-management", tree()[0])
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+        _, root = tree()
+        _, root = seek_label(root, "일상 기록 시작", size)
     node, _ = seek_label(root, "새 기록 설정 접기", size, direction=-1)
     tap_node(node)
     _, root = tree()
@@ -415,8 +438,24 @@ def check_memory(root, size, scale, out, case):
     assert not matching_nodes(root, "일상 기록 시작"), "recording setup did not collapse"
     raw, _ = tree()
     save_check(out, case + "-memory-library", raw)
+    if case == "dark-393dp":
+        root = action(root, "회의 기록", size)
+        assert selected_label(root, "회의 기록"), "meeting scope not selected"
+        _, root = seek_label(root, "전체 기간 검색", size)
+        save_check(out, case + "-memory-meeting-scope", tree()[0])
+        root = action(root, "모든 유형", size, direction=-1)
+        assert selected_label(root, "모든 유형"), "all record types not restored"
+        root = action(root, "나에 대한 정보", size)
+        _, root = seek_label(root, "개인화와 자동 참조", size)
+        save_check(out, case + "-memory-personalization", tree()[0])
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+        _, root = tree()
+        _, root = seek_label(root, "기억 활용 설정", size)
+        assert not matching_nodes(root, "일상 기록 시작"), "record setup reopened"
     return {"search_initial": initial, "search_reachable": True,
-            "record_setup_opened_and_closed": True}
+            "record_setup_opened_and_closed": True, "mode_and_personalization_checked": case == "dark-393dp",
+            "connection_recovery_checked": case == "dark-393dp"}
 
 def check_navigation_task(root, size, out, case):
     # Search an actual provider name through the tool library. No network call,
@@ -698,6 +737,35 @@ def check_settings_tasks(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
     _, root = tree()
+    root = type_field(root, size, "설정 찾기", "ASR")
+    node, root = seek_label(root, "음성 인식 모델", size)
+    tap_node(node)
+    _, root = tree()
+    _, root = seek_label(root, "안경 음성 인식 모델", size)
+    assert selected_label(root, "음성 모델"), "search did not focus ASR category"
+    save_check(out, case + "-settings-search-asr", tree()[0])
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(.8)
+    _, root = tree()
+    node, _ = seek_label(root, "검색어 지우기", size, direction=-1)
+    tap_node(node)
+    _, root = tree()
+    root = type_field(root, size, "설정 찾기", "records")
+    node, root = seek_label(root, "일상·회의 기록", size)
+    tap_node(node)
+    _, root = tree()
+    _, root = seek_label(root, "원문, 인물, 기억 검색", size)
+    save_check(out, case + "-settings-memory-shortcut", tree()[0])
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(.8)
+    _, root = tree()
+    _, root = seek_label(root, "설정 찾기", size, direction=-1)
+    assert any(n.get("class", "").endswith("EditText") and "records" in n.get("text", "")
+               for n in root.iter("node")), "settings search query lost after memory shortcut"
+    save_check(out, case + "-settings-memory-return", tree()[0])
+    node, _ = seek_label(root, "검색어 지우기", size, direction=-1)
+    tap_node(node)
+    _, root = tree()
     node, _ = seek_label(root, "언어 및 음성 재생", size)
     tap_node(node)
     try:
@@ -738,7 +806,8 @@ def check_settings_tasks(root, size, out, case):
             _, root = seek_label(root, label, size)
             save_check(out, case + "-" + evidence, tree()[0])
         return {"model_browse_without_change": True, "credential_editor_cancelled": True,
-                "voice_category_switch": True, "voice_draft_preserved": True, "purpose_sections": True}
+                "voice_category_switch": True, "voice_draft_preserved": True,
+                "memory_shortcut_search_return": True, "purpose_sections": True}
     except (AssertionError, RuntimeError, subprocess.SubprocessError):
         raw, _ = tree()
         save_check(out, case + "-voice-failure-before-back", raw)
@@ -887,6 +956,7 @@ def check_content_tasks(root, size, out, case):
     root = open_tool(root, size, "할 일")
     try:
         _, root = seek_label(root, "할 일 목록", size)
+        assert selected_label(root, "할 일"), "direct todo entry did not focus todo"
         assert not matching_nodes(root, "할 일 제목"), "editor unexpectedly visible in list"
         root = action(root, "새 할 일 작성", size)
         root = type_field(root, size, "할 일 제목", "OpticalTodo")
@@ -901,7 +971,20 @@ def check_content_tasks(root, size, out, case):
         root = action(root, "편집 중인 일정으로 이동", size, direction=-1)
         _, root = seek_label(root, "OpticalEvent", size)
         save_check(out, case + "-content-schedule-draft", tree()[0])
-        return {"todo_draft_retained": True, "schedule_draft_retained": True}
+        back_to_root(out, case, "content-before-direct")
+        _, root = tree()
+        root = open_tool(root, size, "일정")
+        _, root = seek_label(root, "일정 제목", size)
+        _, root = seek_label(root, "OpticalEvent", size)
+        assert matching_nodes(root, "OpticalEvent"), "direct schedule entry lost draft"
+        save_check(out, case + "-content-schedule-direct", tree()[0])
+        back_to_root(out, case, "content-before-weather")
+        _, root = tree()
+        root = open_tool(root, size, "날씨")
+        _, root = seek_label(root, "현재 위치 날씨", size)
+        assert selected_label(root, "날씨"), "direct weather entry did not focus weather"
+        save_check(out, case + "-content-weather-direct", tree()[0])
+        return {"todo_draft_retained": True, "schedule_draft_retained": True, "direct_content_entries": True}
     except Exception:
         # Capture the failing workspace before back navigation can hide it.
         try:
