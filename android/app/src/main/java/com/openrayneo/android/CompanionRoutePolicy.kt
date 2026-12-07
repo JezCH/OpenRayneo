@@ -34,7 +34,27 @@ internal object CompanionRoutePolicy {
     // Internal entry variants focus an existing workspace, not new screens or external links.
     // Each entry has its own saveable navigation state; editable data remains ViewModel-owned.
     private val focusedEntries = mapOf("voice-asr" to "voice-settings", "content-tasks" to "content",
+        "voice-alerts" to "voice-settings", "voice-recording" to "voice-settings",
+        "voice-memory" to "voice-settings", "voice-summary" to "voice-settings",
+        "content-schedule" to "content", "content-weather" to "content",
         "caption-media-start" to "captions", "caption-ambient-start" to "captions", "caption-bilingual-start" to "captions")
+
+    // The focused entries select the same existing workspace and ViewModel data.
+    fun voiceCategory(target: String): Int = when (target) {
+        "voice-asr" -> 0
+        "voice-alerts" -> 2
+        "voice-recording" -> 3
+        "voice-memory" -> 4
+        "voice-summary" -> 5
+        else -> 1
+    }
+
+    fun contentPage(target: String): Int = when (target) {
+        "content-tasks" -> 1
+        "content-schedule" -> 2
+        "content-weather" -> 3
+        else -> 0
+    }
 
     fun title(target: String, validation: Boolean = false): String? =
         titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
