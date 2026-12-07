@@ -40,7 +40,7 @@ class CompanionRoutePolicyTest {
     }
 
     @Test fun focusedEntriesReuseExistingWorkspaceTitleAndPreserveReturnPath() {
-        assertEquals(CompanionRoutePolicy.title("voice-settings"), CompanionRoutePolicy.title("voice-asr"))
+        assertEquals("음성 인식 모델", CompanionRoutePolicy.title("voice-asr"))
         assertEquals(CompanionRoutePolicy.title("content"), CompanionRoutePolicy.title("content-tasks"))
         val stack = listOf("korean-wake")
         val focused = CompanionRoutePolicy.open(stack, "voice-asr")
@@ -50,6 +50,20 @@ class CompanionRoutePolicyTest {
         assertEquals(listOf("content-tasks"), CompanionRoutePolicy.open(emptyList(), "content-tasks"))
         assertEquals(focused, CompanionRoutePolicy.open(focused, "voice-asr"))
         assertNull(CompanionRoutePolicy.title("voice-unknown"))
+    }
+
+    @Test fun settingsShortcutsOpenTheExistingEditorAtTheRequestedSection() {
+        val targets = mapOf("voice-settings" to 1, "voice-asr" to 0, "voice-call" to 2,
+            "voice-recording" to 3, "voice-memory" to 4, "voice-summary" to 5, "voice-automation" to 6)
+        assertEquals(targets.size, targets.values.toSet().size)
+        for ((route, category) in targets) {
+            assertEquals(category, CompanionRoutePolicy.voiceCategory(route))
+            assertNotNull(CompanionRoutePolicy.title(route))
+            val stack = listOf("settings", route)
+            assertEquals(stack, CompanionRoutePolicy.open(listOf("settings"), route))
+            assertEquals(listOf("settings"), CompanionRoutePolicy.back(stack))
+        }
+        assertNull(CompanionRoutePolicy.voiceCategory("unknown"))
     }
 
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {
