@@ -28,6 +28,17 @@ internal object AboutYouPolicy {
         }
     }
 
+    /** Explicit user draft only. Preserve existing rules; never silently truncate or duplicate a whole rule. */
+    fun appendCorrection(existing: String, correction: String): String? {
+        val current = existing.trim()
+        val addition = correction.trim()
+        if (addition.isEmpty()) return null
+        val result = if (current.isEmpty()) addition
+            else if (("\n" + current + "\n").contains("\n" + addition + "\n")) current
+            else current + "\n" + addition
+        return result.takeIf { it.length <= MAX_FIELD_LENGTH }
+    }
+
     fun validated(profile: Profile): Profile {
         val cleaned = profile.copy(about = profile.about.trim(), interests = profile.interests.trim(),
             preferences = profile.preferences.trim())

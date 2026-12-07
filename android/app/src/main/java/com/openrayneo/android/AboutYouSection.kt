@@ -2,6 +2,8 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -63,4 +65,62 @@ internal fun AboutYouSection() {
             confirmClear = false
         }) { Text("비우기") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("취소") } })
+}
+
+// Opened explicitly from the chat composer. Neither a model reply nor a draft is
+// persisted automatically. Existing profile fields and the separate scope grant
+// remain under the user's control.
+@Composable
+internal fun PreferenceCorrectionDialog(candidate: String, onDismiss: () -> Unit,
+    onSaved: (AboutYouPolicy.Profile) -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val store = remember(context) { AboutYouStore(context) }
+    val loaded = remember(store) { runCatching { store.readSnapshot() } }
+    if (loaded.isFailure) {
+        OpticalDecisionDialog(onDismissRequest = onDismiss,
+            title = { Text("교정 기준") },
+            text = { Text("저장된 기준을 읽지 못했습니다. 기존 정보는 유지됩니다.") },
+            confirmButton = { OpticalDialogConfirm(onClick = onDismiss) { Text("닫기") } },
+            dismissButton = {})
+        return
+    }
+    val original = loaded.getOrThrow()
+    var rules by remember(original) { mutableStateOf(original.profile.preferences) }
+    var share by remember(original) { mutableStateOf(original.profile.shareWithAgent) }
+    var error by remember(original) { mutableStateOf("") }
+    val limit = AboutYouPolicy.MAX_FIELD_LENGTH
+    val appended = AboutYouPolicy.appendCorrection(rules, candidate)
+    val next = original.profile.copy(preferences = rules, shareWithAgent = share)
+    val valid = rules.trim().length <= limit
+    OpticalDecisionDialog(onDismissRequest = onDismiss,
+        title = { Text("교정 기준 저장") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (candidate.isNotBlank()) {
+                    ToolOutlinedButton(onClick = {
+                        if (appended == null) error = "입력문을 추가하면 저장 한도를 넘습니다. 필요한 기준만 직접 입력하세요."
+                        else { rules = appended; error = "" }
+                    }, enabled = appended != rules.trim()) { Text("현재 입력문 추가") }
+                }
+                OutlinedTextField(rules, { rules = it; error = "" }, Modifier.fillMaxWidth(),
+                    label = { Text("확정된 기준") },
+                    supportingText = { Text("${rules.trim().length}/$limit") },
+                    isError = !valid, minLines = 3, maxLines = 7)
+                Note("업무·조건·처리 방법을 구체적으로 적으세요. 예: 보고서 작성 시 금액은 원 단위로 표시. 일회성 요청과 기밀은 저장하지 마세요.")
+                OpticalCheckRow(checked = share, onCheckedChange = { share = it; error = "" }) {
+                    Text("연결 Agent에 개인화 정보 읽기 허용")
+                    Note("교정 기준뿐 아니라 기존 소개와 관심 주제도 읽을 수 있습니다. 외부 모델에 전달될 수 있습니다.")
+                }
+                Note("이 화면은 로컬 저장만 수행합니다. 일반 질문 자동 첨부는 저장 후 별도로 동의하며 업무 실행 권한은 바뀌지 않습니다.")
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            OpticalDialogConfirm(enabled = valid && next != original.profile, onClick = {
+                runCatching { store.saveIfCurrent(next, original) }.fold(
+                    { onSaved(it.profile) },
+                    { error = "저장하지 못했습니다. 화면을 다시 열어 최신 기준을 확인하세요." })
+            }) { Text("기준 저장") }
+        },
+        dismissButton = { OpticalDialogDismiss(onClick = onDismiss) { Text("취소") } })
 }

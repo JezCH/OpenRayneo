@@ -28,7 +28,7 @@ internal fun OrdinaryContextButton() {
 }
 
 @Composable
-private fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Unit) {
+internal fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val loaded = remember(store) { runCatching {
         Triple(store.read(), AboutYouStore(context).readSnapshot(), TopicStore(context).read())
