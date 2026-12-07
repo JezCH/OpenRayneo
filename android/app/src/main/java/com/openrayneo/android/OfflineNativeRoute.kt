@@ -21,6 +21,7 @@ internal class OfflineNativeRoute(
     override val requestedDestination: String? = null,
     private val recoverySettingsCurrent: (() -> Boolean)? = null,
     private val minimumFixAt: Long = 0L,
+    initialRasterLimits: NativeNavigationCapabilities.RasterLimits? = null,
     private val changed: () -> Unit
 ) : NativeLiveNavigation.Route {
     internal class Wire(val travelMode: Int, val guidingState: Int, val unitSystem: Int,
@@ -161,7 +162,16 @@ internal class OfflineNativeRoute(
     private val matcher by lazy(LazyThreadSafetyMode.NONE) { OfflineRouteProgress.Matcher(course) }
     private val renderer by lazy(LazyThreadSafetyMode.NONE) { NativeCourseRaster.Renderer(course.course) }
     private class RenderTicket(val epoch: Long, val fix: OfflineRouteProgress.Fix)
-    private class Rendered(val observedAtMs: Long, val mini: ByteArray, val overview: ByteArray)
+    private class Rendered(val observedAtMs: Long, val mini: ByteArray?, val overview: ByteArray?)
+    private var rasterLimits = initialRasterLimits
+
+    // The actual START capability snapshot is authoritative. A re-query during
+    // preparation may change it; retire only old rendering, never measured GPS.
+    fun applyRasterLimits(limits: NativeNavigationCapabilities.RasterLimits) {
+        if (rasterLimits == limits) return
+        rasterLimits = limits
+        invalidateRender()
+    }
     private var renderEpoch = 0L
     private var renderBusy = false
     private var pendingRender: RenderTicket? = null
@@ -314,22 +324,30 @@ internal class OfflineNativeRoute(
         val now = SystemClock.elapsedRealtime()
         if (ticket.epoch != renderEpoch || now < fix.observedAtMs ||
             now - fix.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS) return
+        // Snapshot the limits on the route owner thread; renderEpoch fences
+        // any worker result generated under superseded negotiation.
+        val limits = rasterLimits ?: return
         renderBusy = true
         renderWorker.execute {
-            val result = runCatching {
-                val mini = renderer.render(NativeRasterFrame.View.MINI, fix.point, fix.travelBearingDegrees)
-                val full = renderer.render(NativeRasterFrame.View.OVERVIEW, fix.point)
-                diagnostic("raster-ready miniBytes=${mini.size} overviewBytes=${full.size}")
-                Rendered(fix.observedAtMs, mini, full)
+            fun image(view: NativeRasterFrame.View): ByteArray? = runCatching {
+                renderer.render(view, fix.point,
+                    if (view == NativeRasterFrame.View.MINI) fix.travelBearingDegrees else null,
+                    NativeCourseRaster.negotiatedBytes(limits, view))
             }.onFailure {
-                diagnostic("raster-render-failure=" + it.javaClass.simpleName)
+                diagnostic("raster-render-failure view=${view.name} reason=${it.javaClass.simpleName}")
             }.getOrNull()
+            // One view's size/render failure must not discard a valid other view.
+            val mini = image(NativeRasterFrame.View.MINI)
+            val full = image(NativeRasterFrame.View.OVERVIEW)
+            if (mini != null || full != null)
+                diagnostic("raster-ready miniBytes=${mini?.size ?: 0} overviewBytes=${full?.size ?: 0}")
+            val result = Rendered(fix.observedAtMs, mini, full)
             main.post {
                 renderBusy = false
                 if (closed || terminal) return@post
                 val guidance = current?.guidance
                 val received = SystemClock.elapsedRealtime()
-                if (ticket.epoch == renderEpoch && result != null && guidance != null &&
+                if (ticket.epoch == renderEpoch && guidance != null &&
                     !guidance.arrival && guidance.freshAt(received) &&
                     result.observedAtMs <= guidance.observedAtMs &&
                     received >= result.observedAtMs &&

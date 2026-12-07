@@ -98,6 +98,32 @@ class ExplicitCourseSourcesTest {
         assertEquals(accept, stream.accept("fused", 4900L, 5000L, 3.0))
     }
 
+    @Test fun nativeMapRenderingUsesNegotiatedLimitsAndBoundedQualityFallback() {
+        val mini = NativeRasterFrame.View.MINI
+        val overview = NativeRasterFrame.View.OVERVIEW
+        val limits = NativeNavigationCapabilities.RasterLimits(4096,
+            NativeNavigationCapabilities.ViewLimits(184, 90, 10000, 2),
+            NativeNavigationCapabilities.ViewLimits(540, 220, 20000, 64))
+        assertEquals(8192, NativeCourseRaster.negotiatedBytes(limits, mini))
+        assertEquals(20000, NativeCourseRaster.negotiatedBytes(limits, overview))
+        val calls = mutableListOf<Boolean>()
+        val smooth = ByteArray(6000)
+        val plain = ByteArray(3000)
+        fun draw(aa: Boolean): ByteArray {
+            calls.add(aa)
+            return if (aa) smooth else plain
+        }
+        assertSame(smooth, NativeCourseRaster.fitPng(8192, ::draw))
+        assertEquals(listOf(true), calls)
+        calls.clear()
+        assertSame(plain, NativeCourseRaster.fitPng(4096, ::draw))
+        assertEquals(listOf(true, false), calls)
+        calls.clear()
+        val failure = runCatching { NativeCourseRaster.fitPng(2048, ::draw) }.exceptionOrNull()
+        assertTrue(failure is NativeCourseRaster.PngLimitExceeded)
+        assertEquals(listOf(true, false), calls)
+    }
+
     @Test fun importedCourseFollowsGeometryWithoutInventedGuidance() {
         val course=NaverWalkingCourse.Course(listOf(start,middle,end))
         val r=checkNotNull(GpxCourseRoute.from(course))

@@ -893,7 +893,8 @@ internal class BridgeService : Service() {
                 diagnosticEvent("navigation-observation-$category", stage, true)
             }, requestedDestination = destination.takeIf { requiresProviderSelection },
             recoverySettingsCurrent = recoverySettingsCurrent,
-            minimumFixAt = if (recovering) SystemClock.elapsedRealtime() else 0L) { pumpNativeNavigation() }
+            minimumFixAt = if (recovering) SystemClock.elapsedRealtime() else 0L,
+            initialRasterLimits = nativeNavCapabilities?.raster) { pumpNativeNavigation() }
         route.remainingAutomaticReroutes = rerouteBudget
         try { setPreparedNativeRoute(route, preserveRecovery = recovering) } catch (error: Exception) { route.close(); throw error }
         queuedNativeDestination = params.destination
@@ -994,6 +995,7 @@ internal class BridgeService : Service() {
             return "순정 내비 시작 보류 · 최신 경로/안경 화면 사용 상태 확인"
         }
         val caps = checkNotNull(verifiedNativeNavCapabilities)
+        (route as? OfflineNativeRoute)?.applyRasterLimits(checkNotNull(caps.raster))
         val session = if (peerSid == null) NativeNavigationStartup.Session(route.parameters)
             else NativeNavigationStartup.Session(route.parameters, peerSid)
         session.configureRaster(caps)
