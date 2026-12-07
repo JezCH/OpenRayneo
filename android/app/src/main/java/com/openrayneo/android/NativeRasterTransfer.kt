@@ -36,9 +36,13 @@ internal class NativeRasterTransfer(
     // Bound replacement of expired/unavailable frames on one peer view.
     // A fresh view request or a confirmed commit renews this map-only budget.
     private var abandonedFrames = 0
-    val recoveryStatus: String? get() = if (abandonedFrames == 0) null
-        else if (state == State.WAITING_VIEW) "지도 갱신 보류 · 새 뷰 요청 대기"
-        else "지도 갱신 중 · 이전 프레임 미완료"
+    val recoveryStatus: String? get() = when {
+        state == State.WAITING_VIEW && commitUnconfirmed -> "지도 저장 회신 미확인 · 방향 안내 유지 · 새 뷰 요청 대기"
+        abandonedFrames == 0 -> null
+        state == State.WAITING_VIEW -> "지도 갱신 보류 · 새 뷰 요청 대기"
+        else -> "지도 갱신 중 · 이전 프레임 미완료"
+    }
+    private var commitUnconfirmed = false
     // An outstanding transport callback survives a superseding view. Do not
     // issue a new frame until the old write has completed.
     private var outstanding: Write? = null
@@ -118,6 +122,7 @@ internal class NativeRasterTransfer(
             statusQueries = 0
             failureCode = null
             abandonedFrames = 0
+            commitUnconfirmed = false
             state = State.WAITING_IMAGE
             return true
         }
@@ -132,7 +137,7 @@ internal class NativeRasterTransfer(
             NativeRasterFrame.Reply.Pending -> {
                 // Do not retransmit a pending frame. At most one more status
                 // query may be scheduled using the existing deadline.
-                if (statusQueries >= MAX_STATUS_QUERIES) finish(State.FAILED, 43)
+                if (statusQueries >= MAX_STATUS_QUERIES) deferUnconfirmedCommit(43)
                 else state = State.AWAITING_COMMIT
             }
             NativeRasterFrame.Reply.NotFound -> {
@@ -196,7 +201,7 @@ internal class NativeRasterTransfer(
             State.AWAITING_COMMIT -> {
                 if (nowMs < deadline) return null
                 if (statusQueries >= MAX_STATUS_QUERIES) {
-                    finish(State.FAILED)
+                    deferUnconfirmedCommit()
                     return null
                 }
                 Write(frame.statusQuery(transportSequence), request.generation, false, true).also {
@@ -207,7 +212,7 @@ internal class NativeRasterTransfer(
             }
             State.QUERYING -> {
                 if (nowMs >= deadline) {
-                    if (statusQueries >= MAX_STATUS_QUERIES) finish(State.FAILED)
+                    if (statusQueries >= MAX_STATUS_QUERIES) deferUnconfirmedCommit()
                     else state = State.AWAITING_COMMIT
                 }
                 return null
@@ -260,6 +265,16 @@ internal class NativeRasterTransfer(
         outstanding = null
         abandonFrame()
         return true
+    }
+
+    /** A completed socket write but no correlated commit (or a still-pending
+     * decode) is not a transport failure. Retire the image without claiming
+     * it was displayed, and await a strictly newer peer view. Never replay
+     * this uncertain frame. Guidance and actual END remain independent. */
+    private fun deferUnconfirmedCommit(code: Long? = null) {
+        commitUnconfirmed = true
+        finish(State.WAITING_VIEW, code)
+        mapReport = null
     }
 
     private fun abandonFrame(code: Long? = null) {
