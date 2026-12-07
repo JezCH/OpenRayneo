@@ -159,10 +159,11 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "local-clock" -> LocalClockScreen(model)
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
-                "voice-settings", "voice-asr" -> VoiceSettingsScreen(model, actions, initialCategory = if (route == "voice-asr") 0 else 1) { openRoute("about-you") }
+                "voice-settings", "voice-asr", "voice-alerts", "voice-recording", "voice-memory", "voice-summary" ->
+                    VoiceSettingsScreen(model, actions, initialCategory = CompanionRoutePolicy.voiceCategory(route)) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model) { devices = true }
-                "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
+                "content", "content-tasks", "content-schedule", "content-weather" -> CompanionContentScreen(model, contentDrafts, initialPage = CompanionRoutePolicy.contentPage(route), locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
                 "teleprompter" -> TeleprompterScreen(model, manuscript)
                 "agent-api" -> AgentServerScreen(model, actions.bluetoothPermission)
                 "navigation" -> NavigationScreen(model, actions, { sources = true }, { selectNavigation(it) }, { devices = true })
@@ -308,6 +309,11 @@ private fun ConnectionManagementScreen(
                             if (linked || state.link.phase == LinkPhase.BLE_ONLY) "연결 진단"
                             else if (busy) "연결 진행 상황" else "연결"
                         )
+                    }
+                }
+                if (linked || state.link.phase == LinkPhase.BLE_ONLY) {
+                    ToolOutlinedButton(onClick = connect, modifier = Modifier.fillMaxWidth()) {
+                        Text("안경 선택 및 연결 상태")
                     }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())

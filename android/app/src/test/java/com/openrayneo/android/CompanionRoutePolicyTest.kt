@@ -50,6 +50,16 @@ class CompanionRoutePolicyTest {
         assertEquals(listOf("content-tasks"), CompanionRoutePolicy.open(emptyList(), "content-tasks"))
         assertEquals(focused, CompanionRoutePolicy.open(focused, "voice-asr"))
         assertNull(CompanionRoutePolicy.title("voice-unknown"))
+        listOf("voice-asr", "voice-settings", "voice-alerts", "voice-recording", "voice-memory", "voice-summary").forEachIndexed { index, route ->
+            assertEquals(index, CompanionRoutePolicy.voiceCategory(route))
+            assertEquals(CompanionRoutePolicy.title("voice-settings"), CompanionRoutePolicy.title(route))
+            assertEquals(stack + route, CompanionRoutePolicy.open(stack, route))
+        }
+        listOf("content", "content-tasks", "content-schedule", "content-weather").forEachIndexed { index, route ->
+            assertEquals(index, CompanionRoutePolicy.contentPage(route))
+            assertEquals(CompanionRoutePolicy.title("content"), CompanionRoutePolicy.title(route))
+            assertEquals(stack + route, CompanionRoutePolicy.open(stack, route))
+        }
     }
 
     @Test fun connectionManagementAndDisplayControlsAreSeparateDestinations() {
