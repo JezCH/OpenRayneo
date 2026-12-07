@@ -273,6 +273,7 @@ internal class CompanionContent(private val context: Context, private val reques
         if (args.has("important")) target.put("isImportant", args.getBoolean("important"))
         if (args.has("completed")) target.put("status", if (args.getBoolean("completed")) 1 else 0)
         target.put("lastModifiedTime", now / 1000)
+        val expected = if (prepare != null && action in setOf("add", "update")) ToolTaskReceipts.contentItem(target) else null
         if (action in setOf("add", "update")) prepare?.invoke(checkNotNull(receiptTarget()), target)
         check(local.edit().putString(key, JSONObject().put("id", id).put("action", action).put("item", target).toString()).commit())
         target.put("syncState", "outcome_unknown")
@@ -288,6 +289,7 @@ internal class CompanionContent(private val context: Context, private val reques
         }
         val actual = events(1); val found = actual.firstOrNull { it.getLong("eventID") == id }
         val confirmed = if (action == "delete") before.any { it.getLong("eventID") == id } && found == null
+            else if (prepare != null) ContentReceiptIdentity.confirmsWrite(expected, found?.let(ToolTaskReceipts::contentItem))
             else found?.let { it.optString("title") == target.optString("title") && it.optInt("status") == target.optInt("status") && it.optBoolean("isImportant") == target.optBoolean("isImportant") } == true
         if (action == "delete" && confirmed) cache(cachedTodos().filter { it.getLong("eventID") != id })
         return JSONObject().put("eventID", id).put("readBack", confirmed).put("pendingRemoved", old != null && found == null)
@@ -315,11 +317,14 @@ internal class CompanionContent(private val context: Context, private val reques
                 .put("isTomorrowSchedule", instant.atZone(zone).toLocalDate() == LocalDate.now(zone).plusDays(1)).put("lastModifiedTime", System.currentTimeMillis())
             items.remove(existing); items += target
         }
+        val expected = if (prepare != null && action in setOf("add", "update")) ToolTaskReceipts.contentItem(target) else null
         if (action in setOf("add", "update")) prepare?.invoke(checkNotNull(receiptTarget()), target)
         check(local.edit().putString(mutationKey, id.toString()).commit())
         requests.request(22, 5, JSONObject().put("scheduleTotal", items.size).put("isLastBatch", true).put("eventList", JSONArray(items)), wait = false)
         val actual = events(0); val row = actual.firstOrNull { it.getLong("eventID") == id }
-        val confirmed = if (action == "delete") row == null else row != null && listOf("title", "startTime", "endTime").all { row.opt(it) == target.opt(it) }
+        val confirmed = if (action == "delete") row == null
+            else if (prepare != null) ContentReceiptIdentity.confirmsWrite(expected, row?.let(ToolTaskReceipts::contentItem))
+            else row != null && listOf("title", "startTime", "endTime").all { row.opt(it) == target.opt(it) }
         return JSONObject().put("eventID", id).put("readBack", confirmed).put("items", JSONArray(actual))
     }
     fun searchCities(query: String): JSONObject {

@@ -80,6 +80,31 @@ class ToolTaskReceiptsTest {
         assertEquals("terminal", restarted.started(requestId))
     }
 
+    @Test fun recordedContentWriteRequiresExactFreshIdentityAndValues() {
+        val todo = JSONObject().put("eventType", 1).put("eventID", 80000L)
+            .put("createTime", now).put("title", "치과 예약").put("status", 0).put("isImportant", true)
+        val schedule = JSONObject().put("eventType", 0).put("eventID", 42L)
+            .put("createTime", now).put("title", "회의").put("startTime", 100L).put("endTime", 200L)
+        for (row in listOf(todo, schedule)) {
+            val expected = checkNotNull(ToolTaskReceipts.contentItem(row))
+            fun confirms(actual: JSONObject?) = ContentReceiptIdentity.confirmsWrite(expected, actual?.let(ToolTaskReceipts::contentItem))
+            assertTrue(confirms(JSONObject(row.toString())))
+            assertFalse(confirms(JSONObject(row.toString()).put("createTime", now + 1)))
+            assertFalse(confirms(JSONObject(row.toString()).apply { remove("createTime") }))
+            assertFalse(confirms(JSONObject(row.toString()).put("eventID", 999L)))
+            assertFalse(confirms(JSONObject(row.toString()).put("title", "다른 항목")))
+            assertFalse(confirms(JSONObject(row.toString()).put("syncState", "outcome_unknown")))
+            assertFalse(confirms(null))
+        }
+        val expectedTodo = ToolTaskReceipts.contentItem(todo)
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expectedTodo, ToolTaskReceipts.contentItem(JSONObject(todo.toString()).put("status", 1))))
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expectedTodo, ToolTaskReceipts.contentItem(JSONObject(todo.toString()).put("isImportant", "true"))))
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expectedTodo, ToolTaskReceipts.contentItem(JSONObject(todo.toString()).apply { remove("isImportant") })))
+        val expectedSchedule = ToolTaskReceipts.contentItem(schedule)
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expectedSchedule, ToolTaskReceipts.contentItem(JSONObject(schedule.toString()).put("endTime", 201L))))
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expectedSchedule, ToolTaskReceipts.contentItem(JSONObject(schedule.toString()).put("startTime", "100"))))
+    }
+
     @Test fun preparedContentIntentSurvivesInterruptedExecutionWithoutReplayingIt() {
         val store = MemoryStore()
         val first = runner(store)

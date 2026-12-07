@@ -47,6 +47,17 @@ internal object ContentReceiptIdentity {
         val item = items.filter { it.type == type && reference(taskId, target.device, it) == identity }.singleOrNull() ?: return null
         return item.takeIf { items.count { candidate -> candidate.type == type && candidate.id == item.id } == 1 }
     }
+    // A confirmed write must concern the exact requested item and all requested values.
+    // An incomplete row or a reused event ID is not sufficient, even when the title matches.
+    fun confirmsWrite(expected: Item?, actual: Item?): Boolean {
+        if (expected == null || actual == null || expected.type !in 0..1 ||
+            expected.id < 0 || expected.createdAt <= 0 || expected.title.isBlank() ||
+            expected.unresolved || actual.unresolved || expected.state == null || actual.state == null) return false
+        return expected.type == actual.type && expected.id == actual.id &&
+            expected.createdAt == actual.createdAt && expected.title == actual.title &&
+            expected.state == actual.state
+    }
+
     // Null means requested values were not captured or cannot be read strictly.
     fun requestedStateMatches(ref: String, item: Item): Boolean? {
         if (!isIntent(ref)) return null
