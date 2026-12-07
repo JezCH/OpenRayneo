@@ -7,16 +7,35 @@ import org.json.JSONObject
 /** Separate encrypted settings namespace: profile is not exported with general app settings. */
 internal class AboutYouStore(context: Context) {
     private val storage = AppSettings(context, "about-you")
-    fun read(): AboutYouPolicy.Profile {
-        val row = storage.read()
-        return AboutYouPolicy.validated(AboutYouPolicy.Profile(
+    private fun snapshot(row: JSONObject): AboutYouPolicy.Snapshot {
+        val profile = AboutYouPolicy.validated(AboutYouPolicy.Profile(
             row.optString("about"), row.optString("interests"), row.optString("preferences"),
             row.opt("shareWithAgent") == true))
+        val revisions = if (!row.has("fieldRevisions")) emptyMap() else {
+            val saved = row.getJSONObject("fieldRevisions")
+            saved.keys().asSequence().associateWith { saved.getString(it) }.also { values ->
+                require(values.all { (key, value) ->
+                    key in AboutYouPolicy.fieldKeys && value.matches(Regex("[a-f0-9-]{36}")) })
+            }
+        }
+        return AboutYouPolicy.Snapshot(profile, revisions)
     }
-    fun save(profile: AboutYouPolicy.Profile) {
+    fun readSnapshot(): AboutYouPolicy.Snapshot = snapshot(storage.read())
+    fun read(): AboutYouPolicy.Profile = readSnapshot().profile
+    fun save(profile: AboutYouPolicy.Profile) { commit(profile, null) }
+    fun saveIfCurrent(profile: AboutYouPolicy.Profile, expected: AboutYouPolicy.Snapshot): AboutYouPolicy.Snapshot =
+        commit(profile, expected)
+
+    private fun commit(profile: AboutYouPolicy.Profile, expected: AboutYouPolicy.Snapshot?): AboutYouPolicy.Snapshot {
         val value = AboutYouPolicy.validated(profile)
-        storage.save(JSONObject().put("about", value.about).put("interests", value.interests)
-            .put("preferences", value.preferences).put("shareWithAgent", value.shareWithAgent))
+        return snapshot(storage.editStored { row ->
+            val previous = snapshot(row)
+            check(expected == null || previous == expected) { "개인화 정보가 변경되었습니다. 다시 열어 확인하세요" }
+            val revisions = AboutYouPolicy.nextRevisions(previous, value) { java.util.UUID.randomUUID().toString() }
+            AboutYouPolicy.fields(value).forEach { (key, text) -> row.put(key, text) }
+            row.put("shareWithAgent", value.shareWithAgent)
+            row.put("fieldRevisions", JSONObject(revisions))
+        })
     }
     /** The same exact authorized profile projection, not a new or broader selection. */
     fun currentAgentView(expected: JSONObject): Boolean =

@@ -10,6 +10,24 @@ internal object AboutYouPolicy {
                        val shareWithAgent: Boolean = false) {
         val hasContent: Boolean get() = about.isNotBlank() || interests.isNotBlank() || preferences.isNotBlank()
     }
+    // Local revision tokens belong to the saved field, not its content or the AI payload.
+    data class Snapshot(val profile: Profile, val revisions: Map<String, String> = emptyMap())
+    val fieldKeys = setOf("about", "interests", "preferences")
+    fun fields(profile: Profile): Map<String, String> = linkedMapOf(
+        "about" to profile.about, "interests" to profile.interests, "preferences" to profile.preferences)
+
+    fun nextRevisions(previous: Snapshot, next: Profile, newRevision: () -> String): Map<String, String> {
+        val before = fields(previous.profile)
+        val after = fields(next)
+        return previous.revisions.toMutableMap().apply {
+            for (key in fieldKeys) {
+                if (before[key] != after[key] || previous.profile.shareWithAgent != next.shareWithAgent) {
+                    put(key, newRevision())
+                }
+            }
+        }
+    }
+
     fun validated(profile: Profile): Profile {
         val cleaned = profile.copy(about = profile.about.trim(), interests = profile.interests.trim(),
             preferences = profile.preferences.trim())

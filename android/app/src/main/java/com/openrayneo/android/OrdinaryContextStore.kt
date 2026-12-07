@@ -28,12 +28,16 @@ internal class OrdinaryContextStore(context: Context) {
         return OrdinaryContextPolicy.Grant(revision, profile, ids, row.opt("glasses") == true)
     }
 
-    fun save(selectedProfile: Map<String, String>, topicIds: Set<String>, glasses: Boolean): OrdinaryContextPolicy.Grant {
-        val current = AboutYouPolicy.shareableFields(AboutYouStore(app).read())
-        require(selectedProfile.all { (key, value) -> current[key] == value }) { "개인화 정보가 변경되었습니다. 다시 확인하세요" }
+    fun save(selectedProfile: Map<String, String>, topicIds: Set<String>, glasses: Boolean,
+             expectedRevisions: Map<String, String> = emptyMap()): OrdinaryContextPolicy.Grant {
+        val snapshot = AboutYouStore(app).readSnapshot()
+        val current = AboutYouPolicy.shareableFields(snapshot.profile)
+        require(selectedProfile.all { (key, value) ->
+            current[key] == value && snapshot.revisions[key] == expectedRevisions[key]
+        }) { "개인화 정보가 변경되었습니다. 다시 확인하세요" }
         val topics = TopicStore(app).read().map { it.id }.toSet()
         val grant = OrdinaryContextPolicy.grant(java.util.UUID.randomUUID().toString(), current, selectedProfile.keys,
-            topics, topicIds, glasses)
+            topics, topicIds, glasses, snapshot.revisions)
         storage.save(JSONObject().put("version", 1).put("revision", grant.revision)
             .put("profileHashes", JSONObject(grant.profileHashes)).put("topicIds", JSONArray(grant.topicIds.sorted()))
             .put("glasses", grant.glasses))
@@ -47,7 +51,10 @@ internal class OrdinaryContextStore(context: Context) {
                 destinationAllowed: () -> Boolean): OrdinaryContextPolicy.Prepared<JSONObject>? {
         fun grantCurrent() = destinationAllowed() && read() == lease
         if (!lease.allows(wearable) || question.isBlank() || question.length > 2000 || !grantCurrent()) return null
-        fun profile() = OrdinaryContextPolicy.profile(lease, AboutYouPolicy.shareableFields(AboutYouStore(app).read()))
+        fun profile(): Map<String, String> {
+            val snapshot = AboutYouStore(app).readSnapshot()
+            return OrdinaryContextPolicy.profile(lease, AboutYouPolicy.shareableFields(snapshot.profile), snapshot.revisions)
+        }
         fun linkedRecords() = TopicStore(app).read().filter { it.id in lease.topicIds }.flatMap { it.recordIds }.toSet()
         fun eligibleRecords(ids: Set<String>) = repository.referenceSnapshot().filter { it.id in ids &&
             it.endedAt != null && !it.processingPending && !it.audioPending && it.mode != ConversationMode.ENROLL }

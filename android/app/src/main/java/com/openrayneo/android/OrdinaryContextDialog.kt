@@ -31,7 +31,7 @@ internal fun OrdinaryContextButton() {
 private fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val loaded = remember(store) { runCatching {
-        Triple(store.read(), AboutYouPolicy.shareableFields(AboutYouStore(context).read()), TopicStore(context).read())
+        Triple(store.read(), AboutYouStore(context).readSnapshot(), TopicStore(context).read())
     } }
     if (loaded.isFailure) {
         AlertDialog(onDismissRequest = dismiss, title = { Text("자동 기억 참조") },
@@ -39,16 +39,21 @@ private fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Un
             confirmButton = { TextButton(onClick = dismiss) { Text("닫기") } })
         return
     }
-    val (grant, profile, topics) = loaded.getOrThrow()
-    var fields by remember { mutableStateOf(OrdinaryContextPolicy.profile(grant, profile).keys.toSet()) }
+    val (grant, snapshot, topics) = loaded.getOrThrow()
+    val profile = AboutYouPolicy.shareableFields(snapshot.profile)
+    val approvedFields = OrdinaryContextPolicy.profile(grant, profile, snapshot.revisions).keys
+    val expiredFields = grant.profileHashes.keys - approvedFields
+    var fields by remember { mutableStateOf(approvedFields.toSet()) }
     var ids by remember { mutableStateOf(grant.topicIds.intersect(topics.map { it.id }.toSet())) }
     var glasses by remember { mutableStateOf(grant.glasses) }
     var error by remember { mutableStateOf("") }
-    val labels = mapOf("about" to "나에 대한 소개", "interests" to "관심 주제 및 프로젝트", "preferences" to "답변 및 지원 방식 선호")
+    val labels = mapOf("about" to "나에 대한 소개", "interests" to "관심 주제 및 프로젝트", "preferences" to "답변·업무 방식·교정 기준")
     AlertDialog(onDismissRequest = dismiss, title = { Text("일반 질문 자동 기억 참조") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("현재 저장된 범위", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(if (grant.enabled) "자동 참조 켜짐" else "자동 참조 꺼짐", style = MaterialTheme.typography.titleMedium)
+            val active = approvedFields.isNotEmpty() || grant.topicIds.any { id -> topics.any { it.id == id } }
+            Text(if (active) "자동 참조 켜짐" else "자동 참조 꺼짐", style = MaterialTheme.typography.titleMedium)
+            if (expiredFields.isNotEmpty()) Note("변경되거나 공유가 해제된 개인화 항목은 자동 참조에서 제외됩니다. 다시 사용할 항목만 선택하고 동의하세요.")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             OpticalPanel {
                 Text("저장할 범위", style = MaterialTheme.typography.titleMedium,
@@ -87,7 +92,7 @@ private fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Un
         }
     }, confirmButton = {
         TextButton(onClick = {
-            runCatching { store.save(profile.filterKeys { it in fields }, ids, glasses) }
+            runCatching { store.save(profile.filterKeys { it in fields }, ids, glasses, snapshot.revisions) }
                 .onSuccess { dismiss() }.onFailure { error = "저장 실패 · 개인화 정보와 주제를 다시 확인하세요" }
         }) { Text(if (fields.isEmpty() && ids.isEmpty()) "자동 참조 끄기" else "선택한 범위에 동의하고 저장") }
     }, dismissButton = { TextButton(onClick = dismiss) { Text("취소") } })

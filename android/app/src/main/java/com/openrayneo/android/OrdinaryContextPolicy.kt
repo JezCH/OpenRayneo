@@ -52,17 +52,24 @@ internal object OrdinaryContextPolicy {
     fun hash(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
 
+    // Existing unedited profiles keep their legacy content hash. Once a field is
+    // changed or sharing is revoked, returning to old text cannot revive its consent.
+    private fun fieldHash(value: String, revision: String?): String =
+        if (revision == null) hash(value) else hash(revision + "\u0000" + value)
+
     fun grant(revision: String, available: Map<String, String>, selected: Set<String>,
-              availableTopics: Set<String>, topics: Set<String>, glasses: Boolean): Grant {
+              availableTopics: Set<String>, topics: Set<String>, glasses: Boolean,
+              fieldRevisions: Map<String, String> = emptyMap()): Grant {
         require(revision.isNotBlank() && selected.all { it in profileKeys && !available[it].isNullOrBlank() })
         require(topics.size <= TopicPolicy.MAX_TOPICS && availableTopics.containsAll(topics))
-        val hashes = selected.associateWith { hash(checkNotNull(available[it])) }
+        val hashes = selected.associateWith { fieldHash(checkNotNull(available[it]), fieldRevisions[it]) }
         return Grant(revision, hashes, topics.toSet(), glasses && (hashes.isNotEmpty() || topics.isNotEmpty()))
     }
 
-    fun profile(grant: Grant, available: Map<String, String>): Map<String, String> =
+    fun profile(grant: Grant, available: Map<String, String>,
+                fieldRevisions: Map<String, String> = emptyMap()): Map<String, String> =
         available.filter { (key, value) -> key in profileKeys && value.isNotBlank() &&
-            grant.profileHashes[key] == hash(value) }
+            grant.profileHashes[key] == fieldHash(value, fieldRevisions[key]) }
 
     fun eligible(kind: String, purpose: String, history: Boolean, manual: Boolean, backfill: Boolean, lifetime: Long) =
         kind == "hint" && purpose == "explicit_question" && history && !manual && !backfill && lifetime > 0
