@@ -669,7 +669,7 @@ def check_settings_tasks(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
     _, root = tree()
-    node, _ = seek_label(root, "내장 음성 모델 · 언어 · 기억 및 요약", size)
+    node, _ = seek_label(root, "음성·답변 언어", size)
     tap_node(node)
     try:
         _, root = tree()
@@ -813,7 +813,7 @@ def check_notifications(root, size, out, case):
         back_to_root(out, case, "notifications")
 
 def check_content_tasks(root, size, out, case):
-    root = open_tool(root, size, "할 일 · 일정 · 날씨")
+    root = open_tool(root, size, "할 일")
     try:
         root = action(root, "할 일", size)
         _, root = seek_label(root, "할 일 목록", size)

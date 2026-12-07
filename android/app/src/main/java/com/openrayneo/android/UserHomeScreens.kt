@@ -417,48 +417,57 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val recordingStatus = if (visible && (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending)) recording(s).label else null
     var query by rememberSaveable { mutableStateOf("") }
     val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-    val groups = listOf(
-        "자막" to listOf(
-            ToolDestination("실시간 자막", "안경 마이크 · YouTube · 미디어 · 원문 · 번역 · 통역", Icons.Outlined.GraphicEq, symbol = OpticalCommand.CAPTION, capabilities = "주변 대화 · 영상 · 번역 · 통역",
-                status = when {
-                    !visible -> null
+    val catalog = CompanionRoutePolicy.tools
+    val groups = catalog.groupBy { it.group }
+    val matches = groups.mapNotNull { (group, entries) ->
+        val destinations = entries.filter { it.matches(terms) }.map { feature ->
+            val symbol = when (feature.id) {
+                "captions" -> OpticalCommand.CAPTION
+                "teleprompter" -> OpticalCommand.PROMPTER
+                "navigation" -> OpticalCommand.ROUTE
+                "clock" -> OpticalCommand.CLOCK
+                "tasks", "schedule", "weather" -> OpticalCommand.TASKS
+                "records" -> OpticalCommand.RECORD
+                "wake" -> OpticalCommand.WAKE
+                "display" -> OpticalCommand.DISPLAY
+                else -> null
+            }
+            val icon = when (feature.id) {
+                "teleprompter" -> Icons.Outlined.Description
+                "navigation" -> Icons.Outlined.NearMe
+                "clock" -> Icons.Outlined.Timer
+                "tasks", "schedule", "weather" -> Icons.Outlined.Dashboard
+                "wake" -> Icons.Outlined.Mic
+                "display" -> Icons.Outlined.Visibility
+                else -> Icons.Outlined.GraphicEq
+            }
+            val status = if (!visible) null else when (feature.id) {
+                "captions" -> when {
                     s.realtimeCaptionActive -> s.realtimeCaptionLabel
                     s.mediaTranslation.preparing || s.offlinePreparing -> "번역 준비 중"
                     else -> null
-                }) { open("captions") },
-        ),
-        "AI 및 기록" to listOf(
-                ToolDestination("한국어 호출", "내 호출어 설정 · 듣기 시작/중지", Icons.Outlined.Mic, symbol = OpticalCommand.WAKE, status = when {
-                    !visible -> null
+                }
+                "records" -> recordingStatus
+                "teleprompter" -> if (s.teleprompter.active != null || s.teleprompter.busy) s.teleprompter.notice else null
+                "navigation" -> if (s.glasses.navigation.enabled) "안내 중" else null
+                "wake" -> when {
                     s.wakeActive -> "호출 대기 중"
                     s.wakePending -> "질문 응답 대기 중"
                     s.nativeWakeAvailable -> "기본 호출 처리 중"
                     else -> null
-                }) { open("korean-wake") },
-                ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus, symbol = OpticalCommand.RECORD, capabilities = "전사 · 요약 · 기억") { navigate(2) },
-            ),
-        "생활 및 업무" to listOf(
-                ToolDestination("음악 및 미디어 제어", "현재 곡 · 재생 · 일시 정지 · 이전 · 다음", Icons.Outlined.GraphicEq, capabilities = "음악 · 미디어 · 플레이어 · 음성 제어") { open("phone-media") },
-                ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, capabilities = "원고 · 음성 따라 읽기", status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
-                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, capabilities = "네이버지도 · 카카오 · TMAP · GPX · BRouter", status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
-                ToolDestination("할 일 · 일정 · 날씨", "할 일 목록 · 일정 확인 · 날씨 관리", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
-                ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
-            ),
-        "안경 확인" to listOf(
-                ToolDestination("안경 화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility, symbol = OpticalCommand.DISPLAY) { open("display-controls") },
-            ),
-    )
-    val matches = groups.mapNotNull { (group, destinations) ->
-        val results = destinations.filter { destination ->
-            val searchable = "$group ${destination.title} ${destination.searchKeywords} ${destination.capabilities}"
-            terms.all { searchable.contains(it, ignoreCase = true) }
+                }
+                else -> null
+            }
+            ToolDestination(feature.title, feature.keywords, icon, status = status, symbol = symbol, capabilities = feature.detail) {
+                feature.route?.let(open) ?: feature.tab?.let(navigate)
+            }
         }
-        if (results.isEmpty()) null else group to results
+        if (destinations.isEmpty()) null else group to destinations
     }
     LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("전체 도구 ${groups.sumOf { it.second.size }}개",
+            Text("전체 도구 ${catalog.size}개",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
             OpticalSearchField(query, { query = it }, "도구 찾기")
@@ -549,7 +558,7 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                 if (linked) Note("안경 표시·음성 수신 미확인")
                 else if (s.available && s.glasses.link.detail.isNotBlank() && s.glasses.link.detail != connection.label)
                     Note(s.glasses.link.detail)
-                ToolButton(onClick = { if (managing) open("display-controls") else connect() },
+                ToolButton(onClick = connect,
                     modifier = Modifier.fillMaxWidth()) { Text(if (managing) "연결 관리" else "안경 연결") }
                 if (!linked || s.glasses.link.lastFailure != null) {
                     TextButton(onClick = { open("diagnostics") }, modifier = Modifier.fillMaxWidth()) {

@@ -159,10 +159,13 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "local-clock" -> LocalClockScreen(model)
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
-                "voice-settings", "voice-asr" -> VoiceSettingsScreen(model, actions, initialCategory = if (route == "voice-asr") 0 else 1) { openRoute("about-you") }
+                "voice-settings", "voice-asr", "voice-automation", "voice-recording", "voice-memory", "voice-summary" ->
+                    VoiceSettingsScreen(model, actions, initialCategory = CompanionRoutePolicy.voiceCategory(route)) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model) { devices = true }
-                "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
+                "content", "content-tasks", "content-schedule", "content-weather" ->
+                    CompanionContentScreen(model, contentDrafts, initialPage = CompanionRoutePolicy.contentPage(route),
+                        locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
                 "teleprompter" -> TeleprompterScreen(model, manuscript)
                 "agent-api" -> AgentServerScreen(model, actions.bluetoothPermission)
                 "navigation" -> NavigationScreen(model, actions, { sources = true }, { selectNavigation(it) }, { devices = true })
@@ -301,18 +304,17 @@ private fun GlassesScreen(
                 Note(if (linked) "BLE·SPP 연결 · " + model.state.deviceSettings.readback.label else state.link.detail)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToolOutlinedButton(
-                        onClick =
-                            if (linked || state.link.phase == LinkPhase.BLE_ONLY) diagnostics
-                            else connect,
+                        onClick = connect,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            if (linked || state.link.phase == LinkPhase.BLE_ONLY) "관리"
+                            if (linked || state.link.phase == LinkPhase.BLE_ONLY) "연결 관리"
                             else if (busy) "연결 진행 상황" else "연결"
                         )
                     }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                TextButton(onClick = diagnostics, modifier = Modifier.fillMaxWidth()) { Text("연결 문제 해결") }
                 if (linked || state.link.phase == LinkPhase.BLE_ONLY || busy) {
                     ToolOutlinedButton(
                         onClick = { model.attempt { model.service().disconnect() } },

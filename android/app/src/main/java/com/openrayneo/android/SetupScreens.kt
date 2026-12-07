@@ -281,17 +281,26 @@ internal fun SettingsScreen(
             }
             SettingsRow("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub) { open("agent-api") }
         }
-        SectionLabel("음성 및 기억")
-        SettingsGroup {
-            SettingsRow("자동 기능 관리", "호출 · 힌트 · 기억 · 알림", Icons.Outlined.Tune) { open("feature-controls") }
-            SettingsRow("음성·기억 설정", "내장 음성 모델 · 언어 · 기억 및 요약", Icons.Outlined.Mic) { open("voice-settings") }
-            SettingsRow("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People) { open("about-you") }
-            SettingsRow("한국어 호출어", "", Icons.Outlined.Mic) { open("korean-wake") }
-            SettingsRow("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People) { open("voice-profiles") }
-        }
-        SectionLabel("기록 및 데이터")
-        SettingsGroup {
-            SettingsRow("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
+        val voiceSettings = CompanionRoutePolicy.voiceSettings.groupBy { it.group }
+        voiceSettings.forEach { (group, features) ->
+            SectionLabel(group)
+            SettingsGroup {
+                features.forEach { feature ->
+                    SettingsRow(feature.title, feature.detail, Icons.Outlined.Mic) { open(checkNotNull(feature.route)) }
+                }
+                when (group) {
+                    "음성 및 호출" -> SettingsRow("한국어 호출어", "", Icons.Outlined.Mic) { open("korean-wake") }
+                    "자동화 및 알림" -> {
+                        SettingsRow("자동 기능 관리", "호출 · 힌트 · 기억 · 알림", Icons.Outlined.Tune) { open("feature-controls") }
+                        SettingsRow("휴대폰 알림", "앱별 전달", Icons.Outlined.NotificationsNone) { open("phone-notifications") }
+                    }
+                    "기억 및 개인정보" -> {
+                        SettingsRow("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People) { open("about-you") }
+                        SettingsRow("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People) { open("voice-profiles") }
+                        SettingsRow("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
+                    }
+                }
+            }
         }
         SectionLabel("안경")
         SettingsGroup {
@@ -310,7 +319,6 @@ internal fun SettingsScreen(
             ) {
                 actions.appSettings()
             }
-            SettingsRow("휴대폰 알림", "앱별 전달", Icons.Outlined.NotificationsNone) { open("phone-notifications") }
             SettingsRow(
                 "알림 접근 권한",
                 if (model.notificationAllowed) "허용됨 · ${model.state.notificationReadStatus}"
