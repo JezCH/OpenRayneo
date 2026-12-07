@@ -106,7 +106,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     // Recent receipts contain only the operation name and status, not private arguments/results.
     // Live tasks answer from memory; a task that outlived its process answers from its durable
     // receipt, so a restart does not hide work that may already have happened.
-    val receipts: List<Receipt> get() {
+    private fun receiptRows(): List<Receipt> {
         val live = tasks.values.filter {
             // An ordinary read is visible while it runs, not retained as history.
             (it.state == "running" || it.approval || it.receiptId != null) &&
@@ -152,10 +152,12 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     task.name == "native_navigation_start" -> result?.optString("status").orEmpty()
                     else -> ""
                 }
-                Receipt(task.id, task.name, status, detail, task.createdAt,
+                val stored = task.receiptId?.let { taskReceipts.row(it) }
+                Receipt(task.id, task.name, status, detail, stored?.createdAt ?: task.createdAt,
                     AiWorkQueuePolicy.liveKind(executing, attention), cancel,
                     origin = AgentTaskScope.label(task.name),
-                    contentResultRef = task.receiptId?.let { taskReceipts.row(it)?.contentResultRef },
+                    expiresAt = stored?.expiresAt ?: Long.MAX_VALUE,
+                    contentResultRef = stored?.contentResultRef,
                     canDismissAttention = attention && task.state != "running")
             }
         // The existing book is bounded. Do not discard an older unknown outcome
@@ -206,8 +208,12 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 expiresAt = TaskReceiptBook.expiresAt(row),
                 canDismissAttention = execution == TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
         }
+        return live + durable + relay
+    }
+
+    val receipts: List<Receipt> get() {
         val dismissed = settings.dismissedReceiptAttention()
-        val projected = (live + durable + relay).map { row ->
+        val projected = receiptRows().map { row ->
             if (row.kind == AiWorkQueuePolicy.Kind.ATTENTION && row.canDismissAttention && row.attentionKey in dismissed)
                 row.copy(kind = AiWorkQueuePolicy.Kind.HISTORY, attentionDismissed = true)
             else row
@@ -222,7 +228,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             .mapTo(mutableSetOf()) { it.attentionKey }
         val selected = keys.intersect(eligible)
         if (selected.isEmpty()) return
-        val retained = current.mapTo(mutableSetOf()) { it.attentionKey }
+        val retained = receiptRows().mapTo(mutableSetOf()) { it.attentionKey }
         settings.saveDismissedReceiptAttention(settings.dismissedReceiptAttention().intersect(retained) + selected)
         changed()
     }
