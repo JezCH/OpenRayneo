@@ -20,6 +20,25 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
             return Turn(source, clip(question.trim(), 1000).trimEnd(), clip(answer.trim(), 1800).trimEnd())
         }
     }
+    /** One gate per conversation namespace for the lifetime of the process.
+     * A failed SharedPreferences commit may already have changed its memory cache.
+     * A newly opened store must not treat that cache as settled disk state. */
+    internal class PersistenceGate {
+        private var uncertain = false
+        @Synchronized fun <T> read(load: () -> T): T {
+            check(!uncertain) { "대화 저장 결과를 확인할 수 없습니다." }
+            return load()
+        }
+        @Synchronized fun write(save: () -> Unit) {
+            try {
+                save()
+            } catch (failure: Exception) {
+                uncertain = true
+                throw failure
+            }
+            uncertain = false
+        }
+    }
     data class Turn(val source: String, val question: String, val answer: String)
     // Dedicated wake archive is local-only, separately opted in and never part of ticket().
     data class State(val enabled: Boolean = false, val turns: List<Turn> = emptyList(),
@@ -39,7 +58,7 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     private var readFailed = false
     var state: State = try { load() } catch (_: Exception) {
         readFailed = true
-        error = "저장된 대화를 읽지 못했습니다. 원본을 보존하며 자동 공유·변경을 중지합니다. 앱을 다시 시작해 확인하세요."
+        error = "저장된 대화를 읽지 못했습니다. 원본을 보존하며 자동 공유·변경을 중지합니다. 앱을 완전히 종료한 뒤 다시 실행해 확인하세요."
         State()
     }; private set
     // An unreadable store is not an empty store. Never replace its only copy.
