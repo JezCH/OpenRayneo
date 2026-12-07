@@ -61,12 +61,15 @@ internal data class CompanionState(
     val nativeStartTestPending: Boolean = false,
     val nativeCandidateProvider: String = "",
     val kakaoCandidateToken: String = "",
+    val phoneNavigationCandidateToken: String = "",
+    val phoneNavigationPending: Boolean = false,
     val kakaoCandidates: List<KakaoWalkingRoute.Candidate> = emptyList(),
     val navigationStatus: String = "네이버지도에서 길 안내를 시작하세요",
     val notificationConnected: Boolean = false,
     val phoneQuestion: String = "",
     val phoneAnswer: String = "",
     val phoneRunning: Boolean = false,
+    val phoneToolTurnStatus: String? = null,
     val voiceAiPending: Boolean = false,
     val assistantQuestion: AssistantQuestionState? = null,
     val assistantToolBlock: String = "",
@@ -250,6 +253,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private fun subscriptionAction(label: String, signingIn: Boolean = false, action: () -> String) = attempt {
         check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) { "기록·AI 작업을 종료한 뒤 인증 설정을 변경하세요" }
         check(ChatGptSubscription.beginMutation()) { "ChatGPT 인증 변경 진행 중" }
+        // A previous account's diagnostic must not look like evidence for changed authentication.
+        if (AiModelSelection.selected(config) == AiModelSelection.CHATGPT_PLAN) bridge?.resetAgentProbe()
         subscriptionCancelRequested = false
         subscriptionSigningIn = signingIn
         subscriptionBusy = true
@@ -306,6 +311,32 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     var externalHudTransfer by mutableStateOf(ExternalHudTransfer())
         private set
     private var externalHudTransferSequence = 0L
+    var todoHudTransfer by mutableStateOf(ExternalHudTransfer())
+        private set
+    val reviewedHudBusy: Boolean get() = externalHudTransfer.busy || todoHudTransfer.busy
+
+    // The checklist owns its reviewed pages; never overwrite a user's external text draft.
+    fun sendTodoHudPage(page: Int, text: String, device: String, owner: CompanionContent,
+                        revision: Long, reviewed: List<TodoHudItem>) = attempt {
+        check(!reviewedHudBusy) { "현재 HUD 전송 결과를 먼저 기다리세요." }
+        todoHudTransfer = ExternalHudTransfer()
+        require(ExternalHudText.validPage(text))
+        val current = service()
+        check(current.authenticatedNavigationDevice == device) { "안경 연결이 변경되었습니다." }
+        check(current.content === owner && owner.todoReviewRevision == revision && !owner.state.busy &&
+            TodoHudItem.snapshot(owner.state.todos) == reviewed) { "할 일 목록이 변경되었습니다. 다시 읽으세요." }
+        current.checkExternalHudReady()
+        todoHudTransfer = ExternalHudTransfer(page, ExternalHudTransfer.Phase.WRITING)
+        try {
+            current.sendExternalHudText(text) { result ->
+                val sameDevice = runCatching { service() === current && current.authenticatedNavigationDevice == device && owner.todoReviewRevision == revision }.getOrDefault(false)
+                todoHudTransfer = todoHudTransfer.complete(result.isSuccess && sameDevice)
+            }
+        } catch (failure: Exception) {
+            todoHudTransfer = todoHudTransfer.complete(false)
+            throw failure
+        }
+    }
 
     fun resetExternalHudTransfer() {
         check(!externalHudTransfer.busy) { "현재 텍스트 전송 결과를 먼저 기다리세요." }
@@ -313,7 +344,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
 
     fun sendExternalHudPage(page: Int) = attempt {
-        check(externalHudIncoming == null && !externalHudTransfer.busy) { "현재 공유 또는 전송을 먼저 확인하세요." }
+        check(externalHudIncoming == null && !reviewedHudBusy) { "현재 공유 또는 전송을 먼저 확인하세요." }
         val pages = ExternalHudText.pages(externalHudDraft)
         require(page in pages.indices && ExternalHudText.validPage(pages[page])) { "표시할 페이지를 확인하세요." }
         val sequence = ++externalHudTransferSequence
@@ -490,16 +521,17 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         lastPreviewFix=-1L
         offlineRerouteStatus=""
         try {
-            offlineWatch=OfflineRouteLocation.watch(context) { fix ->
+            offlineWatch=OfflineRouteLocation.watch(context) { fix, sourceChanged ->
                 if(ticket==offlineTrackingGeneration && offlineTracking && hostVisible) {
-                    if(fix==null) {
+                    if(fix==null || sourceChanged) {
                         ++fixRevision
                         latestFix=null
                         previewAnchor=null
                         previewTerminal.reset()
                         offlineProgress=null
                         offlineLiveMini=null
-                    } else if(fix.observedAtMs>lastPreviewFix) {
+                    }
+                    if(fix!=null && fix.observedAtMs>lastPreviewFix) {
                         lastPreviewFix=fix.observedAtMs
                         latestFix=fix
                         offlineWalkingRoute?.let { processOfflineFix(it,ticket) }
@@ -912,12 +944,15 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 nativeStartTestPending = s.nativeStartTestPending,
                 nativeCandidateProvider = s.nativeCandidateProvider,
                 kakaoCandidateToken = s.kakaoCandidateToken,
+                phoneNavigationCandidateToken = s.phoneNavigationCandidateToken,
+                phoneNavigationPending = s.phoneNavigationPending,
                 kakaoCandidates = s.kakaoCandidates,
                 navigationStatus = s.navigation.status,
                 notificationConnected = s.navigation.connected,
                 phoneQuestion = s.agent.question,
                 phoneAnswer = s.agent.answer,
                 phoneRunning = s.agent.running,
+                phoneToolTurnStatus = s.agent.displayedToolTurnId?.let { s.agentServer.selectedTurnStatus(it) },
                 voiceAiPending = s.voiceAiPending,
                 assistantQuestion = s.assistantQuestion,
                 assistantToolBlock = s.assistantToolBlock,
@@ -1010,10 +1045,11 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 updated.optString("wakeFollowSeconds", "12").toIntOrNull() ?: 0)
             check(!state.wakeActive && !state.wakePending) { "호출을 중지한 후 설정을 변경하세요" }
         }
-        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", "nativeDualCaptions").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
+        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", ReplyCoachPolicy.KEY, "nativeDualCaptions").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
         values[SpeechEnginePolicy.NATIVE_ENGINE_KEY]?.let {
             require(it.isBlank() || SpeechEnginePolicy.nativeOverride(it) != null) { "안경 AI 호출용 한국어 모델을 선택하세요" }
         }
+        values[SpeechEnginePolicy.NATIVE_VOCABULARY_KEY]?.let { SpeechEnginePolicy.parseNativeVocabulary(it) }
         values["answerLanguage"]?.let { require(KoreanLanguage.answerOptions.any { option -> option.first == it }) { "지원하는 답변 언어를 선택하세요" } }
         values["memorySuggestOnSend"]?.let { require(it in setOf("true", "false")) }
         values["memorySuggestionDays"]?.let { require(it.toIntOrNull() in AutomaticMemoryPolicy.days) }
@@ -1063,7 +1099,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
         if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
-        if (old.optString("fastRealtimeHints") != updated.optString("fastRealtimeHints")) bridge?.cancelRealtimeStream()
+        if (listOf("fastRealtimeHints", ReplyCoachPolicy.KEY, "answerLanguage", "answerMaxChars")
+                .any { old.optString(it) != updated.optString(it) }) bridge?.cancelRealtimeStream()
         if (listOf("audioRetention", "asrEngine").any { old.optString(it) != updated.optString(it) }) bridge?.cancelAlwaysOnRecovery()
         if (mobileChanged) phoneHistory = emptyList()
         if (computerChanged) {
@@ -1078,7 +1115,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
 
     private fun resetFormDrafts() {
-        configurationKeys.forEach {
+        (configurationKeys + SpeechEnginePolicy.NATIVE_VOCABULARY_KEY).forEach {
             formDrafts[it] = when (it) {
                 "asrEngine" -> SpeechRounds.engine(config)
                 "asrLanguage" -> SpeechRounds.languageHints(config)
@@ -1101,7 +1138,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     companion object {
         val configurationKeys = listOf("modelUrl", "modelName", "modelKey", "mobileAgentBackend", "localAgentPort", "codexUrl", "codexCwd", "codexToken",
-            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", "audioChannel",
+            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, "audioChannel",
             "speakerThreshold", "voiceRoutingPrompt", "memoryPrompt", "memoryAutoSummary", "answerClearSeconds", "answerMaxChars", "saveMeetingAudio", "audioRetention", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     }
 

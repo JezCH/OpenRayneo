@@ -23,6 +23,7 @@ internal class NativeRasterTransfer(
     }
 
     enum class State { WAITING_VIEW, WAITING_IMAGE, SENDING, AWAITING_COMMIT, QUERYING, COMMITTED, FAILED, CLOSED }
+    enum class Submission { ACCEPTED, NOT_READY, TOO_LARGE }
     var state = State.WAITING_VIEW
         private set
     // Published to the transport worker solely for the pre-write view fence.
@@ -36,9 +37,17 @@ internal class NativeRasterTransfer(
     // Bound replacement of expired/unavailable frames on one peer view.
     // A fresh view request or a confirmed commit renews this map-only budget.
     private var abandonedFrames = 0
-    val recoveryStatus: String? get() = if (abandonedFrames == 0) null
-        else if (state == State.WAITING_VIEW) "지도 갱신 보류 · 새 뷰 요청 대기"
-        else "지도 갱신 중 · 이전 프레임 미완료"
+    val recoveryStatus: String? get() = when {
+        state == State.WAITING_VIEW && commitUnconfirmed -> "지도 저장 회신 미확인 · 방향 안내 유지 · 새 뷰 요청 대기"
+        imageSizeLimited -> if (state == State.WAITING_VIEW)
+            "지도 PNG 크기 제한 · 방향 안내 유지 · 새 뷰 요청 대기"
+            else "지도 PNG 크기 제한 · 새 이미지 대기 · 방향 안내 유지"
+        abandonedFrames == 0 -> null
+        state == State.WAITING_VIEW -> "지도 갱신 보류 · 새 뷰 요청 대기"
+        else -> "지도 갱신 중 · 이전 프레임 미완료"
+    }
+    private var commitUnconfirmed = false
+    private var imageSizeLimited = false
     // An outstanding transport callback survives a superseding view. Do not
     // issue a new frame until the old write has completed.
     private var outstanding: Write? = null
@@ -118,6 +127,8 @@ internal class NativeRasterTransfer(
             statusQueries = 0
             failureCode = null
             abandonedFrames = 0
+            commitUnconfirmed = false
+            imageSizeLimited = false
             state = State.WAITING_IMAGE
             return true
         }
@@ -132,7 +143,7 @@ internal class NativeRasterTransfer(
             NativeRasterFrame.Reply.Pending -> {
                 // Do not retransmit a pending frame. At most one more status
                 // query may be scheduled using the existing deadline.
-                if (statusQueries >= MAX_STATUS_QUERIES) finish(State.FAILED, 43)
+                if (statusQueries >= MAX_STATUS_QUERIES) deferUnconfirmedCommit(43)
                 else state = State.AWAITING_COMMIT
             }
             NativeRasterFrame.Reply.NotFound -> {
@@ -149,10 +160,22 @@ internal class NativeRasterTransfer(
     /** The renderer must return the exact current request, with bytes for that
      * route and view. A newer request invalidates any asynchronous render result.
      * Additional fresh images may be submitted after a positive commit. */
-    fun submit(request: ViewRequest, png: ByteArray): Boolean {
+    fun submit(request: ViewRequest, png: ByteArray): Boolean =
+        submitResult(request, png) == Submission.ACCEPTED
+
+    fun submitResult(request: ViewRequest, png: ByteArray): Submission {
         if (blockedTransport || request !== viewRequest ||
             state !in setOf(State.WAITING_IMAGE, State.COMMITTED) || outstanding != null ||
-            nextFrameSequence !in 1..0xffffffffL) return false
+            nextFrameSequence !in 1..0xffffffffL) return Submission.NOT_READY
+        val size = if (request.view == NativeRasterFrame.View.MINI) limits.mini else limits.overview
+        // A renderer may obey the fixed stock dimensions/maximum yet exceed
+        // a smaller peer-negotiated byte or fragment limit. Reject locally,
+        // before allocating a frame sequence or producing any wire bytes.
+        if (png.size > size.maxBytes || png.size.toLong() > size.maxFragments.toLong() * limits.fragmentBytes) {
+            abandonFrame()
+            imageSizeLimited = true
+            return Submission.TOO_LARGE
+        }
         val key = NativeRasterFrame.Key(route, request.generation, nextFrameSequence)
         val frame = NativeRasterFrame.encode(limits, key, request.view, png)
         encoded = frame
@@ -161,8 +184,9 @@ internal class NativeRasterTransfer(
         statusQueries = 0
         deadline = 0
         failureCode = null
+        imageSizeLimited = false
         state = State.SENDING
-        return true
+        return Submission.ACCEPTED
     }
 
     /** At most one packet outstanding. Timeout is a conservative phone-side
@@ -196,7 +220,7 @@ internal class NativeRasterTransfer(
             State.AWAITING_COMMIT -> {
                 if (nowMs < deadline) return null
                 if (statusQueries >= MAX_STATUS_QUERIES) {
-                    finish(State.FAILED)
+                    deferUnconfirmedCommit()
                     return null
                 }
                 Write(frame.statusQuery(transportSequence), request.generation, false, true).also {
@@ -207,7 +231,7 @@ internal class NativeRasterTransfer(
             }
             State.QUERYING -> {
                 if (nowMs >= deadline) {
-                    if (statusQueries >= MAX_STATUS_QUERIES) finish(State.FAILED)
+                    if (statusQueries >= MAX_STATUS_QUERIES) deferUnconfirmedCommit()
                     else state = State.AWAITING_COMMIT
                 }
                 return null
@@ -248,7 +272,8 @@ internal class NativeRasterTransfer(
 
     /** The transport explicitly confirms that this packet never reached
      * OutputStream.write. A superseded view retires its fragment OR query.
-     * For the current view only an unsent fragment can be replaced.
+     * An unsent status query may retire the unconfirmed image but cannot
+     * invalidate a correlated reply already received while it was queued.
      * This is not an I/O failure or uncertain delivery. */
     fun discardUnsentFragment(write: Write): Boolean {
         if (blockedTransport || outstanding !== write) return false
@@ -256,10 +281,30 @@ internal class NativeRasterTransfer(
             outstanding = null
             return true // a newer peer view already retired this frame/query
         }
-        if (write.statusQuery || state !in setOf(State.SENDING, State.AWAITING_COMMIT)) return false
+        if (write.statusQuery) {
+            when (state) {
+                State.QUERYING, State.AWAITING_COMMIT -> deferUnconfirmedCommit()
+                State.COMMITTED, State.WAITING_IMAGE, State.WAITING_VIEW -> Unit
+                // Keep explicit peer rejection or any actual transport failure terminal.
+                else -> return false
+            }
+            outstanding = null
+            return true
+        }
+        if (state !in setOf(State.SENDING, State.AWAITING_COMMIT)) return false
         outstanding = null
         abandonFrame()
         return true
+    }
+
+    /** A completed socket write but no correlated commit (or a still-pending
+     * decode) is not a transport failure. Retire the image without claiming
+     * it was displayed, and await a strictly newer peer view. Never replay
+     * this uncertain frame. Guidance and actual END remain independent. */
+    private fun deferUnconfirmedCommit(code: Long? = null) {
+        commitUnconfirmed = true
+        finish(State.WAITING_VIEW, code)
+        mapReport = null
     }
 
     private fun abandonFrame(code: Long? = null) {

@@ -245,8 +245,18 @@ internal class GlassesDisplay(
                     else -> return
                 }
             }
+            // The matching SID, protocol and accepted start were checked above.
+            // Only the observed subtitle reason-1 close gets local lease release;
+            // other terminal reasons and non-subtitle pages keep conservative yield.
+            val peerSubtitleClosed = active.nativeSubtitle != null && accepted && reason == 1
+            // A matching terminal close of an accepted native hint is normal.
+            // Keep conservative YIELDED ownership and the existing reselect gate;
+            // do not treat the close as a failed display write or reopen a page.
+            val peerHintClosed = active.nativeHint != null && accepted && reason == 1
             reset()
-            signal(active.id, PageSignal.Ended("안경이 현재 페이지 종료 또는 일시정지를 요청함 (사유 $reason), 표시를 양보함",
+            if (peerSubtitleClosed) signal(active.id, PageSignal.PeerSubtitleClosed)
+            else signal(active.id, PageSignal.Ended(
+                if (peerHintClosed) null else "안경이 현재 페이지 종료 또는 일시정지를 요청함 (사유 $reason), 표시를 양보함",
                 nativeHintClosed = active.nativeHint != null && reason == 1))
             return
         }
@@ -352,13 +362,14 @@ internal class GlassesDisplay(
         }
     }
 
-    fun stop(token: Long, awaitNativeHintClose: Boolean = false) {
+    fun stop(token: Long, awaitNavigationClose: Boolean = false) {
         val active = session; val id = sid
-        if (active == null || active.id != token || id == null || (awaitNativeHintClose && active.nativeHint == null)) {
-            signal(token, PageSignal.Closed(if (awaitNativeHintClose) "기존 힌트 SID 종료 미확인" else null)); return
+        if (active == null || active.id != token || id == null ||
+            (awaitNavigationClose && (active.mode != PageMode.PROMPT || active.nativeSubtitle != null))) {
+            signal(token, PageSignal.Closed(if (awaitNavigationClose) "기존 AI 화면 SID 종료 미확인" else null)); return
         }
         if (closingNativePage) return
-        if (active.nativeSubtitle != null || (awaitNativeHintClose && active.nativeHint != null)) {
+        if (active.nativeSubtitle != null || awaitNavigationClose) {
             // Invalidate old asynchronous writes immediately, but keep the SID
             // for receive(). The coordinator already owns a bounded close timer.
             // Its timeout resets this executor and blocks automatic continuation.

@@ -24,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -34,7 +33,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -46,10 +44,12 @@ import androidx.compose.ui.unit.sp
 // Keep optical geometry for the focal plane, not every button or content group.
 internal val OpticalFrameShape = RoundedCornerShape(topStart = 8.dp, topEnd = 18.dp, bottomEnd = 8.dp, bottomStart = 18.dp)
 internal val OpticalControlShape = RoundedCornerShape(10.dp)
-private val OpticalFocalShape = RoundedCornerShape(14.dp)
+private val OpticalFocalCut = 12.dp
+private val OpticalFocalShape = CutCornerShape(OpticalFocalCut)
 
-/** Fine reflected edge on an opaque surface; no actual light or status implied.
- * One physical pixel is a decorative highlight only, not a control boundary.
+/** EDITH-inspired optical aperture: a machined, opaque reading plane.
+ * The two edge accents are stationary material highlights, never status.
+ * No texture, simulated telemetry or glow is placed behind text.
  */
 @Composable
 internal fun Modifier.opticalFocalEdge(): Modifier {
@@ -57,21 +57,64 @@ internal fun Modifier.opticalFocalEdge(): Modifier {
     val dark = colors.background.luminance() < .5f
     return drawWithCache {
         val inset = .5f
-        val radius = (14.dp.toPx() - inset).coerceAtLeast(0f)
+        val left = inset
+        val top = inset
+        val right = size.width - inset
+        val bottom = size.height - inset
+        val cut = OpticalFocalCut.toPx().coerceAtMost((size.minDimension / 2f - inset).coerceAtLeast(0f))
+        val outline = Path().apply {
+            moveTo(left + cut, top)
+            lineTo(right - cut, top)
+            lineTo(right, top + cut)
+            lineTo(right, bottom - cut)
+            lineTo(right - cut, bottom)
+            lineTo(left + cut, bottom)
+            lineTo(left, bottom - cut)
+            lineTo(left, top + cut)
+            close()
+        }
         val edge = Brush.linearGradient(
-            0f to colors.primary.copy(alpha = if (dark) .48f else .28f),
-            .24f to colors.primary.copy(alpha = if (dark) .19f else .12f),
-            .58f to colors.outlineVariant,
+            0f to colors.primary.copy(alpha = if (dark) .46f else .32f),
+            .34f to colors.outlineVariant,
             1f to colors.outlineVariant,
-            start = Offset.Zero, end = Offset(size.width * .62f, size.height * .72f),
+            start = Offset.Zero, end = Offset(size.width * .72f, size.height * .82f),
         )
+        // Short interrupted rails emphasize the aperture without adding a second
+        // frame or reducing the measured content/interaction area.
+        val rail = 28.dp.toPx().coerceAtMost((size.width - 2f * cut - 4f).coerceAtLeast(0f) / 3f)
+        val railInset = 2.dp.toPx()
+        val gleam = colors.primary.copy(alpha = if (dark) .82f else .68f)
+        // A narrow inner bevel gives the machined aperture a material edge.
+        // Keep it inside the existing content inset, with no light behind text.
+        val bevel = 3.dp.toPx()
+        val bevelCut = (cut - bevel * .6f).coerceAtLeast(0f)
+        val upperFacet = Path().apply {
+            moveTo(left + bevel, top + bevel + bevelCut)
+            lineTo(left + bevel + bevelCut, top + bevel)
+            lineTo(right - bevel - bevelCut, top + bevel)
+        }
+        val lowerFacet = Path().apply {
+            moveTo(right - bevel, bottom - bevel - bevelCut)
+            lineTo(right - bevel - bevelCut, bottom - bevel)
+            lineTo(left + bevel + bevelCut, bottom - bevel)
+        }
+        val highlight = if (dark) colors.onSurface.copy(alpha = .08f) else Color.White.copy(alpha = .82f)
+        val shadow = colors.onSurface.copy(alpha = if (dark) .035f else .09f)
         onDrawWithContent {
             drawContent()
-            if (size.width > 1f && size.height > 1f) drawRoundRect(
-                brush = edge, topLeft = Offset(inset, inset),
-                size = Size(size.width - 1f, size.height - 1f),
-                cornerRadius = CornerRadius(radius, radius), style = Stroke(1f),
-            )
+            if (size.width > 1f && size.height > 1f) {
+                drawPath(outline, brush = edge, style = Stroke(1f))
+                if (size.minDimension > 2f * (cut + bevel)) {
+                    drawPath(upperFacet, color = highlight, style = Stroke(1f))
+                    drawPath(lowerFacet, color = shadow, style = Stroke(1f))
+                }
+                if (rail > 0f && size.height > 2f * (cut + railInset)) {
+                    drawLine(gleam, Offset(left + cut + railInset, top + railInset),
+                        Offset(left + cut + railInset + rail, top + railInset), 1.5.dp.toPx(), StrokeCap.Butt)
+                    drawLine(gleam, Offset(right - cut - railInset - rail, bottom - railInset),
+                        Offset(right - cut - railInset, bottom - railInset), 1.5.dp.toPx(), StrokeCap.Butt)
+                }
+            }
         }
     }
 }
@@ -106,6 +149,7 @@ internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boole
 @Composable
 internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val enlarged = LocalDensity.current.fontScale > 1.3f
     Column(Modifier.fillMaxWidth().background(colors.background)
         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
         HorizontalDivider(color = colors.outlineVariant)
@@ -116,38 +160,39 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
                 val pressed by interaction.collectIsPressedAsState()
-                val shape = RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp)
+                val shape = CutCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp)
+                val idle = if (active) colors.surfaceContainerLow else Color.Transparent
+                val face = opticalPressFill(pressed, idle, colors.surfaceContainerHigh)
                 // The shallow selected plane is distinct from a press or keyboard focus.
                 // Do not change the destination, selection semantics, or tab hit area.
                 Column(Modifier.weight(1f).heightIn(min = 60.dp)
                     .clip(shape)
-                    .background(when {
-                        pressed -> colors.surfaceContainerHigh
-                        active -> colors.surfaceContainerLow
-                        else -> Color.Transparent
-                    })
+                    .background(face)
                     .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
                     .selectable(selected = active, onClick = { select(index) }, role = Role.Tab,
                         interactionSource = interaction, indication = LocalIndication.current),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Box(Modifier.width(24.dp).height(2.dp)
-                        .background(if (active) colors.primary else Color.Transparent, RoundedCornerShape(bottomStart = 1.dp, bottomEnd = 1.dp)))
+                    // A short registration bar belongs only to the selected destination.
+                    // Its angled ends echo the aperture without implying progress.
+                    Box(Modifier.width(28.dp).height(2.dp)
+                        .background(if (active) colors.primary else Color.Transparent, CutCornerShape(1.dp)))
                     BadgedBox(badge = {
                         if (index == 1 && pending > 0) Badge { Text(pending.toString()) }
                     }) {
                         Box(
-                            Modifier.padding(top = 3.dp).size(width = 42.dp, height = 30.dp),
+                            Modifier.padding(top = if (enlarged) 1.dp else 3.dp)
+                                .size(width = 42.dp, height = if (enlarged) 24.dp else 30.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            // Filled mark carries more visual weight than line glyphs.
-                            // Keep the same 42x30 layout slot and full tab hit target.
-                            OpticalFrameGlyph(index, ink, Modifier.size(if (index == 0) 21.dp else 24.dp))
+                            // The prism's separated blades need the full icon canvas;
+                            // its actual silhouette is inset. Keep the slot and tab hit target.
+                            OpticalFrameGlyph(index, ink, Modifier.size(24.dp))
                         }
                     }
                     Text(label, color = ink, style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier.padding(bottom = 6.dp))
+                        modifier = Modifier.padding(bottom = if (enlarged) 4.dp else 6.dp))
                 }
             }
         }
@@ -157,12 +202,13 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
 /** Shared 24-unit master stroke for original outline glyphs, at least one physical pixel. */
 internal fun opticalGlyphStroke(side: Float): Float = (side * 1.65f / 24f).coerceAtLeast(1f)
 
-/** Original line glyphs: aperture, AI, archive, instrument grid and glasses. */
+/** Shared EDITH prism and original destination glyphs: AI, archive, instrument grid and glasses. */
 @Composable
 internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Modifier) {
     if (index == 0) {
-        Icon(painter = painterResource(R.drawable.refraction_mark), contentDescription = null,
-            tint = color, modifier = modifier)
+        // Use the same original EDITH geometry as the workspace and ready state.
+        // The functional shell mark remains flat and uses the caller's selection ink.
+        Canvas(modifier) { drawEdithPrism(color) }
         return
     }
     Canvas(modifier) {

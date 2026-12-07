@@ -61,6 +61,19 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         }.filter { it.second > 0 }.maxByOrNull { it.second }?.first ?: older.lastOrNull()
         return Ticket(epoch, listOfNotNull(relevant) + recent)
     }
+    /** Explicit replay of retained ordinary chat, not a new inference or context turn.
+     * Never fall back to private per-device history, PC receipts, or attached memory. */
+    fun latestAnswer(maxChars: Int = 1900): String {
+        require(maxChars >= 64)
+        if (!state.enabled) return "대화 이어가기를 먼저 켜 주세요."
+        val latest = state.turns.lastOrNull() ?: return "저장된 공유 대화 답변이 없습니다."
+        val header = (if (latest.source == "glasses") "안경" else "휴대폰") + " 공유 답변 · 저장본\n"
+        val full = header + latest.answer
+        if (full.length <= maxChars) return full
+        val suffix = "\n… 전체 저장본: 휴대폰 공유 대화"
+        return header + clip(latest.answer, maxChars - header.length - suffix.length) + suffix
+    }
+
     // Return the actual saved turn for the current UI session, not a text-based match.
     fun remember(ticket: Ticket?, source: String, question: String, answer: String): Turn? {
         if (ticket == null || ticket.epoch != epoch || !state.enabled) return null

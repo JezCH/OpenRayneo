@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +30,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -57,7 +61,18 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var receiptAttentionExpanded by rememberSaveable { mutableStateOf(false) }
     val suggestMemory = model.config.optBoolean("memorySuggestOnSend")
     val s = model.state
-    val pcAccessible = model.aiLegacy || s.computerRunning || s.approvals.isNotEmpty() ||
+    // These are the visible prerequisites only. BridgeService remains authoritative
+    // for transient native/audio ownership and request acceptance.
+    val hudBlock = when {
+        !s.available -> "휴대폰 서비스 연결 필요"
+        s.glasses.link.phase != LinkPhase.FULL || s.glasses.disconnecting -> "안경 완전 연결 필요"
+        s.glasses.intent == DisplayIntent.NativeNavigation -> "순정 내비 종료 필요"
+        s.conversation.running -> "현재 기록 종료 필요"
+        s.translationActive -> "번역 종료 필요"
+        else -> null
+    }
+    val pcConfigured = listOf("codexUrl", "codexToken").all { model.config.optString(it).isNotBlank() }
+    val pcAccessible = model.aiLegacy || model.aiConfigured || pcConfigured || s.computerConnected || s.computerRunning || s.approvals.isNotEmpty() ||
         model.computerHistory.isNotEmpty() || s.computerQuestion.isNotBlank() || model.computerDraft.isNotBlank()
     LaunchedEffect(pcAccessible) { if (!pcAccessible) mobile = true }
     val source = if (mobile) AnswerSource.MOBILE_AGENT else AnswerSource.COMPUTER_CODEX
@@ -84,7 +99,15 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val interactiveBlocked = interactive != null && (!model.aiLegacy || !executeTask)
     val phoneQuestionOnly = mobile && (if (model.aiLegacy) !executeTask else directQuestionOnly)
     val toolCaptureBlocked = !phoneQuestionOnly && s.assistantToolBlock.isNotBlank()
-    val inputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running && !interactiveBlocked && !toolCaptureBlocked
+    val localReadKind = if (mobile) NativeStatusQuestion.parseExplicit(draft) else null
+    val localPhoneRead = localReadKind == NativeStatusQuestion.Kind.PHONE_BATTERY ||
+        localReadKind == NativeStatusQuestion.Kind.SHARED_ANSWER
+    val localReplay = localReadKind == NativeStatusQuestion.Kind.SHARED_ANSWER
+    val providerInputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running && !interactiveBlocked && !toolCaptureBlocked
+    // Local reads don't require a configured model, but preserve the existing service and
+    // interactive/capture guards. Model readiness stays independent of local availability.
+    val localInputReady = localPhoneRead && s.available && !running && !interactiveBlocked && !toolCaptureBlocked
+    val inputReady = providerInputReady || localInputReady
     val stopCurrent: () -> Unit = {
         model.attempt {
             val target = interactive?.takeIf { !running || !it.fromVoice }
@@ -99,7 +122,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val hasWorkQueue = pendingTotal > 0 || s.agentReceipts.isNotEmpty()
     val showWorkQueue = hasWorkQueue && (workQueueExpanded || pendingTotal > 0 || activeTools > 0)
     // Enlarged text or a short screen must have a scrollable header and composer.
-    val constrained = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f ||
+    val constrained = androidx.compose.ui.platform.LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale ||
         androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
     // Keep the same composer location during normal connection/request changes.
     // Small/large-font viewports scroll instead of reserving a fixed tall composer.
@@ -109,15 +132,19 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // Existing conversations and approvals retain their original reading order.
     val compactSetup = scrollWorkspace && !configured && (mobile || model.aiLegacy) &&
         !running && question.isBlank() && history.isEmpty() && sharedTurns.isEmpty() && !hasWorkQueue
-    val phase = opticalAiPhase(s.available, pendingHere > 0, assistantBusy, inputReady, answer.isNotBlank())
+    val navigationPending = mobile && s.phoneNavigationPending
+    val phase = opticalAiPhase(s.available, pendingHere > 0 ||
+        (navigationPending && s.phoneNavigationCandidateToken.isNotBlank()),
+        assistantBusy || navigationPending, providerInputReady, answer.isNotBlank())
     val statusDetail = when {
+        navigationPending -> if (s.phoneNavigationCandidateToken.isNotBlank()) "목적지 확인 대기" else "길 안내 실행 중"
         interactive?.fromVoice == true && !running -> "EDITH · 안경 음성 질문 응답 중"
         mobile && configured && question.isBlank() && !running -> model.aiStatus
         else -> status
     }
     val destinationLabel = if (!mobile) "컴퓨터 Codex" else if (model.aiLegacy) "로컬 Agent" else AiModelSelection.label(model.config)
-    // Non-legacy AI has no selectable PC execution path. Preserve the selector
-    // whenever an existing PC task, conversation or approval needs access.
+    // Selected AI owns new delegation requests. The PC tab configures the
+    // worker and exposes its actual results without opening a second composer.
     val showSourceSelector = pcAccessible || !mobile
     // Search locally after a pause in typing; cancellation prevents stale recommendations.
     var suggestionCount by remember { mutableIntStateOf(0) }
@@ -222,7 +249,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val assistantHeader: @Composable () -> Unit = {
         Column {
         if (showSourceSelector && !keyboardVisible) SingleChoiceSegmentedButtonRow(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
         ) {
             SegmentedButton(
                 mobile,
@@ -232,7 +259,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     bottomStart = 8.dp,
                 ),
             ) {
-                Text(if (s.agentReviews.isNotEmpty()) "AI · 승인 대기" else if (s.phoneRunning || s.assistantQuestion != null) "AI · 처리 중" else "AI 비서")
+                Text(if (s.agentReviews.isNotEmpty()) "AI · 승인 대기" else if (s.phoneRunning || s.assistantQuestion != null) "AI · 처리 중" else "EDITH")
             }
             SegmentedButton(
                 !mobile,
@@ -244,24 +271,32 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             ) {
                 Text(
                     if (s.approvals.isNotEmpty()) "컴퓨터 · 응답 대기"
-                    else if (s.computerRunning) "컴퓨터 · 처리 중" else if (model.aiLegacy) "PC 작업" else "PC 이력"
+                    else if (s.computerRunning) "컴퓨터 · 처리 중" else if (model.aiLegacy) "PC 작업" else "PC 실행기"
                 )
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (keyboardVisible) 0.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             if (keyboardVisible) {
                 Text(destinationLabel, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-            } else OpticalAiStatus(phase, if (scrollWorkspace || !configured) "" else statusDetail, Modifier.weight(1f))
-            if (assistantBusy) IconButton(onClick = stopCurrent) {
+            } else Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // The home identity carries into the AI workspace without claiming
+                // a shared backend or adding height to the constrained composer.
+                if (mobile && !showSourceSelector && !scrollWorkspace) Text("EDITH",
+                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp),
+                    color = MaterialTheme.colorScheme.primary)
+                OpticalAiStatus(phase, if (scrollWorkspace || !configured) "" else statusDetail)
+            }
+            if (assistantBusy) IconButton(onClick = stopCurrent, modifier = Modifier.size(OpticalMetrics.touchTarget)) {
                 Icon(Icons.Outlined.Stop, "현재 AI 요청 취소")
             }
             if (!keyboardVisible) IconButton(
                 onClick = { if (mobile && s.chatContinuity.turns.isNotEmpty()) confirmNewChat = true else model.newConversation(source) },
                 enabled = s.available && !assistantBusy && (mobile || configured),
+                modifier = Modifier.size(OpticalMetrics.touchTarget),
             ) {
                 Icon(Icons.Outlined.AddComment, "새 대화")
             }
@@ -292,16 +327,27 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     }
     val composerInteraction = remember { MutableInteractionSource() }
     val composerFocused by composerInteraction.collectIsFocusedAsState()
+    val commandFieldShape = CutCornerShape(topStart = 8.dp, topEnd = 4.dp, bottomEnd = 8.dp, bottomStart = 4.dp)
+    val commandActionShape = CutCornerShape(8.dp)
     val assistantComposer: @Composable () -> Unit = {
         // A fixed composer is a single dock, not a floating card nested above
         // navigation. The input itself keeps its explicit focus/control edge.
         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = if (scrollWorkspace) MaterialTheme.shapes.medium else androidx.compose.ui.graphics.RectangleShape) {
+            shape = if (scrollWorkspace) OpticalFrameShape else androidx.compose.ui.graphics.RectangleShape) {
             Column(
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-            if (!scrollWorkspace) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (!scrollWorkspace) {
+                // Real text focus, not AI progress. The rail occupies the existing
+                // divider height so opening the keyboard never shifts the dock.
+                Box(Modifier.fillMaxWidth().height(1.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant)) {
+                    if (composerFocused) Box(Modifier.align(Alignment.CenterStart)
+                        .padding(start = 16.dp).width(36.dp).fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.primary))
+                }
+            }
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -329,9 +375,11 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }
                 }
                 val inputStatus: @Composable (Modifier) -> Unit = { field ->
-                    if (!inputReady && !running) Text(when {
+                    if (localInputReady) Text("휴대폰 직접 조회 · AI 사용 없음", modifier = field,
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else if (!inputReady && !running) Text(when {
                         !s.available -> "서비스 준비 중 · 초안 유지"
-                        !mobile && !model.aiLegacy -> "PC 이력만 확인 가능 · 전송 불가"
+                        !mobile && !model.aiLegacy -> "EDITH 대화에서 PC 위임 요청"
                         !configured -> "초안 유지 · 전송 불가"
                         interactiveBlocked -> "EDITH가 다른 질문에 응답 중 · 초안 유지"
                         toolCaptureBlocked -> s.assistantToolBlock + if (mobile) " · 또는 질문 전용 선택" else ""
@@ -341,8 +389,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }, modifier = field, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    if (mobile && !inputReady && !running && maxWidth >= 300.dp &&
-                        androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f) {
+                    if (mobile && !inputReady && !running && maxWidth >= OpticalMetrics.pairedLayoutWidth &&
+                        androidx.compose.ui.platform.LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             modeControl()
@@ -361,14 +409,20 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         draft,
                         { if (mobile) model.phoneDraft = it else model.computerDraft = it },
                         Modifier.weight(1f).border(
-                            width = if (composerFocused) 2.dp else 1.dp,
+                            width = if (composerFocused) OpticalMetrics.focusStroke else OpticalMetrics.idleStroke,
                             color = if (composerFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                            shape = OpticalControlShape,
+                            shape = commandFieldShape,
                         ),
                         interactionSource = composerInteraction,
-                        placeholder = { Text(if (mobile) (if (executeTask) "실행할 업무를 입력하세요…" else "AI에게 질문하세요…") else "컴퓨터에 맡길 작업…") },
+                        placeholder = {
+                            Text(when {
+                                !mobile -> if (constrained) "PC 작업 입력…" else "컴퓨터에 맡길 작업…"
+                                executeTask -> if (constrained) "업무 입력…" else "실행할 업무를 입력하세요…"
+                                else -> if (constrained) "질문 입력…" else "AI에게 질문하세요…"
+                            })
+                        },
                         maxLines = if (constrained && keyboardVisible) 2 else if (keyboardVisible) 3 else 5,
-                        shape = OpticalControlShape,
+                        shape = commandFieldShape,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -379,8 +433,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     if (running || interactiveBlocked)
                         FilledIconButton(
                             onClick = stopCurrent,
-                            Modifier.size(48.dp),
-                            shape = OpticalControlShape,
+                            Modifier.size(OpticalMetrics.touchTarget),
+                            shape = commandActionShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.errorContainer,
                                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -397,12 +451,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                                 if (mobile && model.phoneDraft.isBlank()) executeTask = false
                             },
                             enabled = inputReady && draft.isNotBlank(),
-                            modifier = Modifier.size(48.dp),
-                            shape = OpticalControlShape,
+                            modifier = Modifier.size(OpticalMetrics.touchTarget),
+                            shape = commandActionShape,
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.Send,
-                                "$destinationLabel(으)로 보내기",
+                                if (localReplay) "최근 공유 답변 불러오기" else if (localPhoneRead) "휴대폰 배터리 직접 조회" else "$destinationLabel(으)로 보내기",
                             )
                         }
                 }
@@ -438,7 +492,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     OrdinaryContextButton()
                 }
                 if (!keyboardVisible || executeTask) Text(
-                    if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "기존 PC 작업 · 전송 불가",
+                    if (localReplay) "공유 대화 저장본 조회 · AI 재호출 없음" else if (localPhoneRead) "휴대폰 상태 조회 · 외부 전송 없음" else if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "EDITH 대화에서 PC 위임",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (mobile && s.chatContinuityError.isNotBlank() && !keyboardVisible) Note(s.chatContinuityError)
             }
@@ -460,10 +514,13 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             if (showWorkQueue) {
                 item(key = "assistant-work-queue") {
                     OpticalPanel {
-                        Text("AI 작업", style = MaterialTheme.typography.titleMedium)
+                        Text("AI 작업", style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.semantics { heading() })
+                        if (pendingTotal > 0) OpticalStateLine(
+                            "확인 대기: AI ${s.agentReviews.size}건 · PC ${s.approvals.size}건", OpticalStatusTone.ACTION)
+                        if (activeTools > 0) OpticalStateLine("도구 실행 ${activeTools}건", OpticalStatusTone.ACTIVE)
+                        if (unresolvedTools > 0) OpticalStateLine("대기·재확인 ${unresolvedTools}건", OpticalStatusTone.WAITING)
                         Note("승인·취소는 선택한 요청에만 적용됩니다.")
-                        if (pendingTotal > 0) Note("확인 대기: AI ${s.agentReviews.size}건 · PC ${s.approvals.size}건")
-                        if (activeTools > 0 || unresolvedTools > 0) Note("도구 실행 ${activeTools}건 · 대기·재확인 ${unresolvedTools}건")
                     }
                 }
                 s.agentReviews.forEach { review ->
@@ -488,9 +545,14 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             if (!mobile && !model.aiLegacy)
                 item {
                     OpticalPanel {
-                        Text("기존 PC 작업 이력", style = MaterialTheme.typography.titleMedium)
-                        Note("새 PC 작업 미지원 · 이력·승인 확인 가능")
-                        TextButton(onClick = { configure("model") }) { Text("AI 모델 관리") }
+                        Text("PC 실행기", style = MaterialTheme.typography.titleMedium)
+                        OpticalStateLine(if (s.computerConnected) "연결됨" else "미연결",
+                            if (s.computerConnected) OpticalStatusTone.ACTIVE else OpticalStatusTone.WAITING)
+                        if (!s.computerConnected && pcConfigured) ToolButton(
+                            onClick = { model.attempt { model.service().connectCodex() } }, enabled = s.available && !s.computerRunning
+                        ) { Text("연결／세션 복구") }
+                        TextButton(onClick = { configure("computer") }) { Text("PC 연결 설정") }
+                        Note("EDITH에 ‘PC에 위임해 …’라고 요청하고 승인하세요. PC의 별도 계정·구독 한도를 사용합니다.")
                     }
                 }
             else if (!configured)
@@ -559,23 +621,70 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 }
             }
             if (sharedAvailable) item(key = "shared-dialogue-view") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { showPhoneSession = false; followLatest = true }, enabled = !sharedView) {
-                        Text("EDITH 공유 대화 · ${s.chatContinuity.turns.size}턴")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("대화 범위", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val sharedLabel = "EDITH 공유 대화 · ${s.chatContinuity.turns.size}턴"
+                    val phoneLabel = "휴대폰 세션 전체 기록"
+                    val selectShared: () -> Unit = {
+                        if (!sharedView) { showPhoneSession = false; followLatest = true }
                     }
-                    TextButton(onClick = { showPhoneSession = true; followLatest = true }, enabled = sharedView) {
-                        Text("휴대폰 세션 전체 기록")
+                    val selectPhone: () -> Unit = {
+                        if (sharedView) { showPhoneSession = true; followLatest = true }
+                    }
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        if (maxWidth < 320.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale) {
+                            Column {
+                                OpticalRadioRow(sharedView, selectShared, sharedLabel)
+                                OpticalRadioRow(!sharedView, selectPhone, phoneLabel)
+                            }
+                        } else SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            SegmentedButton(sharedView, selectShared,
+                                CutCornerShape(topStart = 8.dp, bottomStart = 8.dp)) {
+                                Text(sharedLabel, style = MaterialTheme.typography.labelMedium)
+                            }
+                            SegmentedButton(!sharedView, selectPhone,
+                                CutCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)) {
+                                Text(phoneLabel, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
-                if (sharedView) UiDetails("공유 대화 범위", "동의된 일반 대화만 표시합니다. 전체 길이 답변과 업무 결과는 휴대폰 세션에서 확인할 수 있습니다.")
+                if (sharedView) {
+                    UiDetails("공유 대화 범위", "동의된 일반 대화만 표시합니다. 안경 기본 호출이나 휴대폰 입력에서 ‘마지막 공유 답변 보여줘’라고 하면 저장본을 재표시합니다. 전체 길이 답변과 업무 결과는 휴대폰 세션에서 확인할 수 있습니다.")
+                    if (hudBlock != null) OpticalStateLine("안경 출력 · $hudBlock", OpticalStatusTone.ACTION)
+                    if (s.speechPlaying) TextButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 중지") }
+                    Note(s.speechStatus + " · 기본은 이어폰 경로 확인 후 재생합니다.")
+                }
             }
             sharedTurns.forEach { turn ->
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(if (turn.source == "glasses") "안경" else "휴대폰",
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        ConversationTurn(turn.question, turn.answer)
+                        ConversationTurn(turn.question, turn.answer,
+                            origin = if (turn.source == "glasses") "안경" else "휴대폰")
+                        // The current phone turn already has full-length response actions below.
+                        // Other retained turns use their exact object, not agent.answer.
+                        if (turn !== s.phoneSharedTurn) {
+                            val context = LocalContext.current
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ToolOutlinedButton(onClick = {
+                                    model.attempt { model.service().revealSharedAnswer(turn) }
+                                }, enabled = hudBlock == null) { Text("안경에 표시") }
+                                TextButton(onClick = {
+                                    model.attempt { model.service().speakSharedAnswer(turn) }
+                                }, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp),
+                                    enabled = !s.speechPlaying && !s.conversation.running &&
+                                    !s.translationActive && !s.nativeWakeAvailable && !s.teleprompter.smartFollow) { Text("한국어로 듣기") }
+                                TextButton(shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp), onClick = {
+                                    model.attempt {
+                                        val selected = model.service().sharedAnswer(turn)
+                                        context.getSystemService(ClipboardManager::class.java)
+                                            .setPrimaryClip(ClipData.newPlainText("답변", selected.answer))
+                                        model.notice = "답변이 복사됨"
+                                    }
+                                }) { Text("복사") }
+                            }
+                        }
                     }
                 }
             }
@@ -585,18 +694,49 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     if (!currentInShared) ConversationTurn(question, answer)
                     else Text("최근 휴대폰 답변 사용", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (mobile && s.phoneNavigationCandidateToken.isNotBlank() &&
+                        s.phoneNavigationCandidateToken == s.kakaoCandidateToken && s.kakaoCandidates.isNotEmpty()) {
+                        val token = s.phoneNavigationCandidateToken
+                        LaunchedEffect(token) { model.service().markPhoneNavigationCandidatePresented(token) }
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (s.kakaoCandidates.size == 1) "이 목적지로 도보 안내할까요?" else "어느 목적지로 안내할까요?",
+                                style = MaterialTheme.typography.titleSmall)
+                            s.kakaoCandidates.forEachIndexed { index, candidate ->
+                                ToolOutlinedButton(onClick = { model.attempt {
+                                    model.service().chooseKakaoCandidate(token, candidate.id)
+                                } }, modifier = Modifier.fillMaxWidth()) {
+                                    Column {
+                                        Text("${index + 1}. ${candidate.name}")
+                                        if (candidate.address.isNotBlank()) Text(candidate.address, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                            TextButton(onClick = { model.attempt { model.service().cancelPhoneNavigationChoice(token) } }) {
+                                Text("목적지 선택 취소")
+                            }
+                        }
+                    }
+                    if (mobile) s.phoneToolTurnStatus?.let { summary ->
+                        Note(summary)
+                    }
                     if (mobile) s.phoneMemoryAttachment?.let { trace ->
                         MemoryAttachmentPanel(trace, s, openMemory)
                     }
                     if (running) {
-                        Row(
+                        if (pendingHere > 0) {
+                            OpticalStateLine("사용자 확인 대기", OpticalStatusTone.ACTION,
+                                Modifier.fillMaxWidth().padding(top = 12.dp))
+                        } else Row(
                             Modifier.padding(top = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Note(if (pendingHere > 0) "사용자 확인 대기" else status.ifBlank { "요청 처리 중" })
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = OpticalMetrics.focusStroke)
+                            Note(status.ifBlank { "요청 처리 중" })
                         }
+                    } else if (mobile && s.phoneNavigationPending) {
+                        if (s.phoneNavigationCandidateToken.isBlank()) Note("길 안내 작업 진행 중 · 실제 시작 확인 대기")
                     } else if (answer.isNotBlank()) {
                         if (status.isNotBlank()) Note(status)
                         // One response work surface; HUD remains an explicit user action.
@@ -607,12 +747,13 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             Text("답변 사용", style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (hudBlock != null) OpticalStateLine("안경 출력 · $hudBlock", OpticalStatusTone.ACTION)
                             OpticalQuickPair(first = { control ->
                                 ToolButton(
                                     onClick = {
                                         model.attempt { model.service().revealAnswer(source) }
                                     },
-                                    enabled = s.glasses.link.phase == LinkPhase.FULL,
+                                    enabled = hudBlock == null,
                                     modifier = control,
                                 ) { Text("안경에 표시") }
                             }, second = { control ->
@@ -639,17 +780,26 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }) { Text("이 질문 다시 편집") }
                 }
             if ((s.glasses.intent as? DisplayIntent.Answer)?.ref?.source == source)
-                item {
-                    ContentCard {
-                        Text("안경 출력", style = MaterialTheme.typography.titleSmall)
+                item(key = "assistant-hud-output") {
+                    OpticalHeroPanel {
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Outlined.Visibility, contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                            Text("안경 답변 출력", style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.semantics { heading() })
+                        }
+                        OpticalStateLine("휴대폰 측 출력 상태 · 실제 렌즈 미확인", OpticalStatusTone.NEUTRAL)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         GlassesOutputPreview(s.glasses)
                         if (
                             (s.glasses.intent as? DisplayIntent.Answer)?.returnTo ==
                                 ReturnTarget.NAVIGATION
                         )
-                            Note("약 12초 후 길 안내로 돌아갑니다.")
-                        TextButton(
-                            onClick = { model.attempt { model.service().dismissAnswer() } }
+                            Note("약 12초 후 길 안내로 복귀 예정")
+                        ToolOutlinedButton(
+                            onClick = { model.attempt { model.service().dismissAnswer() } },
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("안경 답변 종료")
                         }
@@ -701,7 +851,9 @@ private fun HudRemoteCard(model: AppModel, source: AnswerSource) {
     val eligible = s.available && s.glasses.link.phase == LinkPhase.FULL &&
         !s.glasses.disconnecting && s.glasses.ownership == DisplayOwnership.APP
     val canHide = (s.glasses.intent as? DisplayIntent.Answer)?.ref?.source == source
-    ContentCard {
+    OpticalPanel {
+        SectionLabel("안경 무음 조작")
+        if (!eligible) OpticalStateLine("완전 연결 및 화면 제어 상태 확인", OpticalStatusTone.ACTION)
         ScopedHudKeyControls(
             scopeKey = listOf(source, question, answer), mode = HudKeyMode.ANSWER,
             eligible = eligible, busy = false, canShow = !running && answer.isNotBlank(),
@@ -712,20 +864,22 @@ private fun HudRemoteCard(model: AppModel, source: AnswerSource) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AgentProbeCard(model: AppModel) {
+internal fun AgentProbeCard(model: AppModel, initiallyExpanded: Boolean = false) {
     val s = model.state
     val p = s.agentProbe
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
     var consent by remember { mutableStateOf(false) }
-    var target by remember { mutableStateOf(AgentProbePolicy.Target.DEFAULT) }
-    ContentCard {
+    var target by remember(model.aiLegacy) { mutableStateOf(AgentProbePolicy.Target.DEFAULT) }
+    val canStart = s.available && model.aiConfigured && model.aiSwitchAllowed && s.assistantQuestion == null && p.phase != AgentProbePolicy.Phase.WAITING
+    OpticalPanel {
         TextButton(onClick = { expanded = !expanded }) {
             Text(if (expanded) "AI 연결 진단 접기" else "AI 연결 및 안경 표시 진단")
         }
         if (expanded) {
-            Note("현재 선택 모델에 무작위 코드만 보내 응답을 확인합니다. 원문·개인화 정보·업무 자료·도구를 사용하지 않습니다. 이용량 또는 요금이 발생할 수 있습니다. 일반 Agent 업무 실행이나 제조사 AI 이용권을 검증하지 않습니다.")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Note("테스트 코드 한 건 · 개인 자료 및 도구 사용 없음 · 이용량 또는 비용 발생 가능")
+            if (model.aiLegacy) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = target == AgentProbePolicy.Target.DEFAULT, onClick = { target = AgentProbePolicy.Target.DEFAULT }, label = { Text("기본 질문 모델") }, enabled = p.phase != AgentProbePolicy.Phase.WAITING)
                 FilterChip(selected = target == AgentProbePolicy.Target.AMBIENT, onClick = { target = AgentProbePolicy.Target.AMBIENT }, label = { Text("상시 힌트 모델") }, enabled = p.phase != AgentProbePolicy.Phase.WAITING)
             }
@@ -734,27 +888,29 @@ private fun AgentProbeCard(model: AppModel) {
                 AgentProbePolicy.Phase.WAITING -> "응답 대기 (최대 60초, 대기열 포함)"
                 AgentProbePolicy.Phase.PASSED -> "테스트 코드 일치 · 휴대폰 응답 수신 확인"
                 AgentProbePolicy.Phase.MISMATCH -> "응답은 도착했지만 코드 불일치"
-                AgentProbePolicy.Phase.FAILED -> "응답 실패 또는 만료 · DSH 연결과 모델 설정 확인"
+                AgentProbePolicy.Phase.FAILED -> if (model.aiLegacy) "응답 실패 또는 만료 · DSH 연결과 모델 설정 확인" else "응답 실패 또는 만료 · 선택 모델 인증·사용량·인터넷 확인"
                 AgentProbePolicy.Phase.CANCELLED -> "취소됨"
             })
             if (p.phase != AgentProbePolicy.Phase.IDLE) {
-                Note("이번 진단 대상: " + if (p.target == AgentProbePolicy.Target.AMBIENT) "상시 힌트 모델" else "기본 질문 모델")
+                Note("최근 진단 대상: " + if (!model.aiLegacy) "선택 모델" else if (p.target == AgentProbePolicy.Target.AMBIENT) "상시 힌트 모델" else "기본 질문 모델")
                 val route = p.modelRoute
                 if (route != null) {
-                    Note("DSH 보고 경로: ${route.provider} / ${route.model}")
-                    Note(when (route.selection) { "ambient_override" -> "상시 전용 모델"; "ambient_default" -> "상시 모델 미설정 · 기본 모델 사용"; else -> "기본 모델" })
-                    if (!route.matches(p.target)) Note("요청한 경로와 보고 경로가 다릅니다. 플러그인 설정을 확인하세요.")
-                } else if (p.phase != AgentProbePolicy.Phase.WAITING) Note("모델 경로 미보고 · DSH 플러그인 버전/연결 확인")
-                Note("모델 표시는 DSH가 보고한 호출 경로이며 공급자 내부 실제 모델·계정·과금까지 증명하지 않습니다.")
+                    Note((if (model.aiLegacy) "DSH 보고 경로: " else "요청 경로 / 공급자 보고 모델: ") + "${route.provider} / ${route.model}")
+                    if (model.aiLegacy) {
+                        Note(when (route.selection) { "ambient_override" -> "상시 전용 모델"; "ambient_default" -> "상시 모델 미설정 · 기본 모델 사용"; else -> "기본 모델" })
+                        if (!route.matches(p.target)) Note("요청한 경로와 보고 경로가 다릅니다. 플러그인 설정을 확인하세요.")
+                    }
+                } else if (p.phase != AgentProbePolicy.Phase.WAITING)
+                    Note(if (model.aiLegacy) "모델 경로 미보고 · DSH 플러그인 연결 확인" else "공급자 모델명 미보고")
+                UiDetails("진단 범위", "최근 테스트 응답의 근거입니다. 실제 공급자 내부 모델·계정·과금, 일반 업무 실행, 제조사 AI 이용권 또는 안경 마이크까지 검증하지 않습니다.")
             }
             if (p.elapsedMs != null) Note("전체 대기·응답 시간: ${p.elapsedMs}ms")
             if (p.code.isNotBlank()) Note("테스트 코드: ${p.code}")
             if (p.phase == AgentProbePolicy.Phase.WAITING) {
                 TextButton(onClick = { model.attempt { model.service().cancelAgentProbe() } }) { Text("진단 취소") }
             } else {
-                ToolButton(onClick = { consent = true }, enabled = s.available && model.aiConfigured &&
-                    !s.phoneRunning && !s.computerRunning && !s.conversation.running && !s.translationActive &&
-                    !s.teleprompter.smartFollow) { Text("AI 응답 진단 실행") }
+                ToolButton(onClick = { consent = true }, enabled = canStart) { Text("AI 응답 진단 실행") }
+                if (!canStart) Note(if (!s.available) "휴대폰 서비스 연결 필요" else if (!model.aiConfigured) "모델 연결 설정 필요" else "진행 중인 작업 종료 후 실행")
             }
             if (p.phase == AgentProbePolicy.Phase.PASSED) {
                 when (p.hud) {
@@ -772,16 +928,16 @@ private fun AgentProbeCard(model: AppModel) {
     }
     if (consent) OpticalDecisionDialog(onDismissRequest = { consent = false },
         title = { Text("AI 모델에 진단 요청을 보낼까요?") },
-        text = { Text("선택한 DSH 모델 경로에 테스트 코드 한 건을 보냅니다. 이용량 또는 비용이 발생할 수 있습니다.") },
-        confirmButton = { OpticalDialogConfirm(onClick = { consent = false; model.attempt { model.service().startAgentProbe(target) } }) { Text("진단 실행") } },
+        text = { Text(if (model.aiLegacy) "선택한 DSH 모델 경로에 테스트 코드 한 건을 보냅니다. 이용량 또는 비용이 발생할 수 있습니다." else "현재 선택 모델에 테스트 코드 한 건을 보냅니다. 다른 모델로 전환하지 않으며 사용량 또는 비용이 발생할 수 있습니다.") },
+        confirmButton = { OpticalDialogConfirm(enabled = canStart, onClick = { consent = false; model.attempt { model.service().startAgentProbe(if (model.aiLegacy) target else AgentProbePolicy.Target.DEFAULT) } }) { Text("진단 실행") } },
         dismissButton = { OpticalDialogDismiss(onClick = { consent = false }) { Text("취소") } })
 }
 
 @Composable
-private fun ConversationTurn(question: String, answer: String) {
+private fun ConversationTurn(question: String, answer: String, origin: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("질문", style = MaterialTheme.typography.labelMedium,
+            Text(origin?.let { "$it · 질문" } ?: "질문", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.End))
             Surface(
@@ -789,7 +945,7 @@ private fun ConversationTurn(question: String, answer: String) {
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 // A small directional corner identifies the question without
                 // enclosing the long AI answer in another heavy card.
-                shape = RoundedCornerShape(topStart = 14.dp, topEnd = 6.dp, bottomStart = 14.dp, bottomEnd = 14.dp),
+                shape = CutCornerShape(topStart = 10.dp, topEnd = 4.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
                 SelectionContainer {
@@ -802,8 +958,12 @@ private fun ConversationTurn(question: String, answer: String) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    OpticalFrameGlyph(1, MaterialTheme.colorScheme.primary, Modifier.size(22.dp))
-                    Text("AI 답변", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    // A static brand mark identifies the reading surface, not
+                    // inference, a particular provider, or external task success.
+                    OpticalSignature(Modifier.size(24.dp))
+                    Text("AI 답변", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.semantics { heading() })
                     HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
                 }
                 SelectionContainer {
@@ -836,18 +996,19 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
     val attention = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
     val history = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.HISTORY }
     item(key = "agent-receipts") {
-        ContentCard {
-            Text("작업 기록", style = MaterialTheme.typography.titleMedium)
+        OpticalPanel {
+            Text("작업 기록", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() })
             Note("결과 미확인 작업은 자동 재실행하지 않습니다.")
             if (active.isNotEmpty()) {
-                Text("실행 중 ${active.size}건", fontWeight = FontWeight.Medium)
+                OpticalStateLine("실행 중 ${active.size}건", OpticalStatusTone.ACTIVE)
                 Note("남은 실행 취소는 이미 실행된 변경을 되돌리지 않습니다.")
             }
         }
     }
     active.forEach { receipt ->
         item(key = "receipt:${receipt.origin}:${receipt.id}") {
-            ContentCard {
+            OpticalPanel {
                 AgentReceiptLine(receipt)
                 if (receipt.canCancelRemaining) ToolOutlinedButton(onClick = {
                     model.attempt { model.service().agentServer.cancelReviewExecution(receipt.id) }
@@ -862,7 +1023,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
             }
         }
         (if (attentionExpanded) attention else emptyList()).forEach { receipt ->
-            item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+            item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt) } }
         }
     }
     if (history.isNotEmpty()) {
@@ -877,7 +1038,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
             // place the user sees it is also the one place the end of that window is stated.
             item(key = "receipt-history-notice") { Note(TaskReceiptBook.retentionNotice()) }
             history.forEach { receipt ->
-                item(key = "receipt:${receipt.origin}:${receipt.id}") { ContentCard { AgentReceiptLine(receipt) } }
+                item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt) } }
             }
         }
     }
@@ -885,22 +1046,45 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
 
 @Composable
 private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt) {
-    Text(SelectedToolApproval.label(receipt.name) + " · " + receipt.status, fontWeight = FontWeight.Medium)
-    Note(receipt.origin + " · " + java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(receipt.createdAt)))
-    if (receipt.detail.isNotBlank()) Note(receipt.detail)
+    // Queue grouping is not proof of successful execution. History stays
+    // neutral even for completed receipts; preserve the authoritative status.
+    val tone = when (receipt.kind) {
+        AiWorkQueuePolicy.Kind.ACTIVE -> OpticalStatusTone.ACTIVE
+        AiWorkQueuePolicy.Kind.ATTENTION -> OpticalStatusTone.WAITING
+        AiWorkQueuePolicy.Kind.HISTORY -> OpticalStatusTone.NEUTRAL
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OpticalStateLine(receipt.status, tone)
+        Text(SelectedToolApproval.label(receipt.name), style = MaterialTheme.typography.titleMedium)
+        Text(receipt.origin + " · " + java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(receipt.createdAt)),
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (receipt.detail.isNotBlank()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SelectionContainer { Text(receipt.detail, style = MaterialTheme.typography.bodyMedium) }
+        }
+    }
 }
 
 @Composable
 private fun AgentWriteReviewCard(model: AppModel, review: LocalAgentServer.Review) {
-    Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+    Surface(modifier = Modifier.fillMaxWidth(), shape = OpticalFrameShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow, contentColor = MaterialTheme.colorScheme.onSurface,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary)) {
       Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalStateLine("승인 대기", OpticalStatusTone.ACTION)
-        Text("작업 실행 확인", style = MaterialTheme.typography.titleLarge)
+        Text("작업 실행 확인", style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.semantics { heading() })
         Note("요청 내용을 확인하세요. 휴대폰에서 승인해야 실행합니다. 거절하거나 40초 이내 승인하지 않으면 실행하지 않습니다.")
         Text(SelectedToolApproval.label(review.name), fontWeight = FontWeight.Medium)
-        SelectionContainer { Text(review.arguments, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+        Surface(modifier = Modifier.fillMaxWidth(), shape = OpticalControlShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            contentColor = MaterialTheme.colorScheme.onSurface) {
+            SelectionContainer {
+                Text(review.arguments, modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+            }
+        }
         Text("승인 기한", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date(review.expiresAt)),
             style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
@@ -946,16 +1130,12 @@ private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
                                 Note(option.optString("description"))
                         }
                     }
-                    OutlinedTextField(
+                    OpticalOutlinedField(
                         answers[id].orEmpty(),
                         { answers[id] = it },
-                        Modifier.fillMaxWidth(),
-                        label = { Text("내 응답") },
-                        shape = OpticalControlShape,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                        ),
+                        label = if (questions.length() > 1) "응답 ${index + 1}" else "내 응답",
+                        modifier = Modifier.fillMaxWidth(),
+                        helperText = if (question.optBoolean("isSecret")) "입력한 내용은 화면에서 가려집니다." else null,
                         keyboardOptions =
                             KeyboardOptions(
                                 keyboardType =

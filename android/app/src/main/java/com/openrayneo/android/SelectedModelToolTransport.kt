@@ -91,10 +91,9 @@ internal object SelectedModelToolTransport {
         val json = if (text.startsWith("```json\n") && text.endsWith("\n```"))
             text.removePrefix("```json\n").removeSuffix("\n```").trim() else text
         if (!json.startsWith("{") && !json.startsWith("[") && !json.startsWith("```")) return Turn(answer = text)
-        val tokener = org.json.JSONTokener(json)
-        val body = runCatching { tokener.nextValue() }.getOrNull() as? JSONObject
-            ?: throw ProposalRejected("envelope", ENVELOPE_GUIDANCE)
-        if (runCatching { tokener.nextClean() }.getOrNull() != '\u0000') throw ProposalRejected("envelope", ENVELOPE_GUIDANCE)
+        val body = runCatching { StrictCommandJson.objectValue(json, 32_768) }.getOrElse {
+            throw ProposalRejected("envelope", ENVELOPE_GUIDANCE)
+        }
         if (body.keys().asSequence().toSet() == setOf("answer")) {
             val answer = body.opt("answer") as? String
             require(!answer.isNullOrBlank() && answer != "[PASS]") { "빈 AI 답변" }

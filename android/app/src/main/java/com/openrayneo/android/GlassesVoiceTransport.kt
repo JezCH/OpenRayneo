@@ -20,6 +20,10 @@ internal class GlassesVoiceTransport(
     var source: ConversationSource? = null; private set
     var wakeId: String? = null; private set
     var nativeActive = false; private set
+    // Peer page evidence is distinct from local capture admission. A refused
+    // wake can clear nativeActive without an observed peer type-8 exit.
+    // This fact is scoped to this link and never proves physical HUD pixels.
+    @Volatile var peerVoiceOpen = false; private set
     // Real type-1 frames only. Follow-up turns and local software wake do not
     // masquerade as a firmware wake. This is evidence for the current link.
     var nativeWakeObserved = false; private set
@@ -50,6 +54,11 @@ internal class GlassesVoiceTransport(
             navigationExitAllowed = null
         }
     }
+    // Local answer submission is not physical HUD proof. It only limits a
+    // phone-originated transition to a finished, currently owned native turn.
+    fun hasSubmittedReply(id: String): Boolean = nativeActive && peerVoiceOpen &&
+        wakeId == id && finalSent == id && lastReply == id.replace("-", "").lowercase()
+
     fun armNavigationExit(id: String, allowed: () -> Boolean): Boolean {
         if (!nativeActive || wakeId != id || !allowed()) return false
         if (navigationExit.owns(id)) return navigationExitAllowed != null
@@ -126,8 +135,9 @@ internal class GlassesVoiceTransport(
         resetNavigationExit()
         nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null
     }
-    fun disconnected() { lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; nativeActive = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null }
+    fun disconnected() { lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null }
     fun receive(frame: ProtocolCodec.Frame) {
+        if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
             val message = ProtocolCodec.message(frame.payload); val body = message.json?.let(::JSONObject) ?: return
             if (message.type == 21 && source == ConversationSource.ALWAYS_ON && body.optString("cmd") == "life_log_switch_result") {
@@ -148,6 +158,7 @@ internal class GlassesVoiceTransport(
                 nativeWrites.invalidateSession()
                 resetNavigationExit()
                 nativeWakeObserved = true
+                peerVoiceOpen = true
                 nativeActive = true; nativeCode = code; wakeId = UUID.randomUUID().toString()
                 lastReply = null; advancedReply = null; finalSent = null
                 wake()
@@ -158,6 +169,7 @@ internal class GlassesVoiceTransport(
             8 -> {
                 if (navigationExit.owns(wakeId)) diagnostic("navigation handoff: peer exit observed")
                 nativeWrites.invalidateSession(); resetNavigationExit(); nativeActive = false
+                peerVoiceOpen = false
                 if (source == ConversationSource.NATIVE) endRound(true)
             }
             11 -> {
@@ -172,6 +184,7 @@ internal class GlassesVoiceTransport(
                 if (NativeAnswerTurnPolicy.advance(nativeActive, lastReply, advancedReply, body.optString("sid"))) {
                     nativeWrites.invalidateSession()
                     advancedReply = lastReply
+                    peerVoiceOpen = true
                     wakeId = UUID.randomUUID().toString()
                     finalSent = null
                     diagnostic("native next turn: peer display complete")

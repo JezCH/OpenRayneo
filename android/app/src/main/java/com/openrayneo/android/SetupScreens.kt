@@ -331,15 +331,8 @@ internal fun SettingsScreen(
         OpticalPanel {
             Column(Modifier.fillMaxWidth().selectableGroup()) {
                 listOf("system" to "시스템 설정 따르기", "light" to "라이트", "dark" to "다크").forEach { (key, title) ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .selectable(selected = model.appearance == key,
-                            role = Role.RadioButton, onClick = { model.changeAppearance(key) })
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        RadioButton(selected = model.appearance == key, onClick = null)
-                        Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    }
+                    OpticalRadioRow(selected = model.appearance == key, onClick = { model.changeAppearance(key) },
+                        label = title, labelStyle = MaterialTheme.typography.bodyLarge)
                 }
             }
         }
@@ -380,7 +373,7 @@ private fun SettingsRow(title: String, summary: String, icon: ImageVector, click
     // Keep the reading plane wide at large font scales; the row itself is the action.
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(OpticalControlShape)
-            .background(if (pressed) colors.surfaceContainerHigh else colors.surfaceContainerLowest)
+            .background(opticalPressFill(pressed, colors.surfaceContainerLowest, colors.surfaceContainerHigh))
             .then(frame)
             .clickable(interactionSource = interaction, indication = androidx.compose.foundation.LocalIndication.current,
                 role = Role.Button, onClick = click)

@@ -33,7 +33,7 @@ internal object KakaoWalkingRoute {
         override fun toString() = "Candidate(redacted)"
     }
     class ChoiceRequired(val candidates: List<Candidate>) : Failure("목적지를 확인하고 선택하세요.")
-    private class NoKeywordResults : Failure("목적지 검색 결과가 없습니다. 실제 장소명 또는 좌표를 입력하세요.")
+    internal class NoKeywordResults : Failure("목적지 검색 결과가 없습니다. 실제 장소명 또는 좌표를 입력하세요.")
 
     internal fun fallbackKeyword(destination: String): String? {
         val trimmed = destination.trim().replace(Regex("""\s+"""), " ")
@@ -158,7 +158,7 @@ internal object KakaoWalkingRoute {
     /** The address API has no POI id. Local row IDs are scoped to the existing
      * expiring candidate session; the actual returned coordinate is retained.
      * Null means a verified empty response, not a parse or network failure. */
-    internal fun selectAddressDestination(raw: String, destination: String, start: NaverWalkingCourse.Point): Candidate? {
+    internal fun selectAddressDestination(raw: String, destination: String, start: NaverWalkingCourse.Point, requireChoice: Boolean = false): Candidate? {
         val root = JSONObject(raw)
         val docs = root.getJSONArray("documents")
         if (docs.length() > 10) fail("주소 검색 응답 범위 오류")
@@ -184,7 +184,7 @@ internal object KakaoWalkingRoute {
                     distance(start, target).roundToInt())
             }.getOrNull()
         }
-        if (complete && docs.length() == 1 && places.size == 1) {
+        if (!requireChoice && complete && docs.length() == 1 && places.size == 1) {
             val only = places.single()
             fun canonical(value: String) = value.filterNot(Char::isWhitespace)
             if (canonical(destination) in setOf(canonical(only.name), canonical(only.address))) return only
@@ -193,13 +193,13 @@ internal object KakaoWalkingRoute {
         fail("주소 좌표를 확인할 수 없습니다. 정확한 주소 또는 좌표를 입력하세요.")
     }
 
-    private fun resolve(key: String, destination: String, start: NaverWalkingCourse.Point): NaverWalkingCourse.Point {
+    private fun resolve(key: String, destination: String, start: NaverWalkingCourse.Point, requireChoice: Boolean): NaverWalkingCourse.Point {
         runCatching { OfflineWalkingRoute.coordinate(destination) }.getOrNull()?.let { return it }
         fun search(keyword: String): String = query(key, "v2/local/search/keyword.json", mapOf("query" to keyword,
             "x" to start.longitude.toString(), "y" to start.latitude.toString(), "size" to "15", "sort" to "distance"))
         if (Regex("""(?:로|길|동|리|가)\s+\d""").containsMatchIn(destination)) {
             val raw = query(key, "v2/local/search/address.json", mapOf("query" to destination, "size" to "10"))
-            selectAddressDestination(raw, destination, start)?.let { return it.point }
+            selectAddressDestination(raw, destination, start, requireChoice)?.let { return it.point }
             // Only a well-formed, complete zero-result address search permits
             // one keyword search of the SAME input. Even a singleton requires
             // explicit selection. No fallback on API errors or partial results.
@@ -211,7 +211,7 @@ internal object KakaoWalkingRoute {
         // Even a singleton broadened result needs explicit selection.
         val primary = if (proximity) fallbackKeyword(destination) ?: destination else destination
         return try {
-            selectKeywordDestination(search(primary), destination, requireChoice = primary != destination).point
+            selectKeywordDestination(search(primary), destination, requireChoice = requireChoice || primary != destination).point
         } catch (empty: NoKeywordResults) {
             val fallback = fallbackKeyword(primary)?.takeIf { it != primary } ?: throw empty
             if (Thread.currentThread().isInterrupted) throw empty
@@ -221,8 +221,19 @@ internal object KakaoWalkingRoute {
         }
     }
 
-    fun calculate(key: String, start: NaverWalkingCourse.Point, destination: String): OfflineWalkingRoute.Route {
-        return calculateTo(key, start, resolve(key, destination, start))
+    /** One read-only keyword lookup for a model-proposed spelling correction.
+     * Even an exact singleton is presented for selection; never calculates a route. */
+    fun correctionCandidates(key: String, start: NaverWalkingCourse.Point, destination: String): List<Candidate> {
+        val raw = query(key, "v2/local/search/keyword.json", mapOf("query" to destination,
+            "x" to start.longitude.toString(), "y" to start.latitude.toString(), "size" to "15", "sort" to "distance"))
+        return try {
+            selectKeywordDestination(raw, destination, requireChoice = true)
+            emptyList()
+        } catch (choice: ChoiceRequired) { choice.candidates }
+    }
+
+    fun calculate(key: String, start: NaverWalkingCourse.Point, destination: String, requireChoice: Boolean = false): OfflineWalkingRoute.Route {
+        return calculateTo(key, start, resolve(key, destination, start, requireChoice))
     }
     fun calculateTo(key: String, start: NaverWalkingCourse.Point, end: NaverWalkingCourse.Point): OfflineWalkingRoute.Route {
         if (distance(start,end) !in 10.0..50_000.0) fail("도보 경로 요청 범위 10m~50km")
@@ -336,6 +347,30 @@ internal object KakaoWalkingRoute {
 
 /** Explicit native wake only. Never interpret a standalone number as consent. */
 internal object KakaoCandidateVoicePolicy {
+    // Only call with the actual candidates of the immediately preceding
+    // presented native prompt; this parser cannot authorize a fresh search.
+    fun parsePresented(raw: String, candidates: List<KakaoWalkingRoute.Candidate>): Int? {
+        if (candidates.isEmpty() || raw.any { it in "?？\"“”‘’" || it.isISOControl() }) return null
+        fun compact(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFC)
+            .filterNot(Char::isWhitespace)
+        val text = compact(raw).trimEnd('.', '!', '。', '！')
+        if (text.isBlank() || text in setOf("네", "예", "응", "그래", "거기", "거기로", "맞아")) return null
+        Regex("^([0-9]{1,2})번(?:으로)?$").matchEntire(text)?.groupValues?.get(1)?.toIntOrNull()?.let {
+            return it.takeIf { n -> n in 1..candidates.size } ?: -1
+        }
+        val ordinal = Regex("^(첫|두|세|네|다섯)번째(?:로)?$").matchEntire(text)?.groupValues?.get(1)
+        if (ordinal != null) return (listOf("첫","두","세","네","다섯").indexOf(ordinal) + 1)
+            .takeIf { it in 1..candidates.size } ?: -1
+        // Exact provider name/address only. No fuzzy guessing or automatic
+        // first result when two actual places share the same name.
+        val matches = candidates.mapIndexedNotNull { index, candidate ->
+            val labels = listOf(candidate.name, candidate.address).map(::compact).filter { it.isNotBlank() }
+            if (labels.any { text == it || text == it + "으로" || text == it + "로" ||
+                    text == it + "으로가자" || text == it + "로가자" }) index + 1 else null
+        }
+        return when (matches.size) { 0 -> null; 1 -> matches.single(); else -> 0 }
+    }
+
     fun parse(raw: String): Int? {
         val text = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
             .filterNot(Char::isWhitespace).trimEnd('.', '!', '?', '。', '！', '？')
@@ -351,5 +386,40 @@ internal object KakaoCandidateVoicePolicy {
         val ordinal = Regex("^(첫|두|세|네|다섯)번째(?:목적지(?:를)?선택(?:해줘|해주세요)?|로(?:가자|안내해줘|길안내해줘|안내해주세요|길안내해주세요))$")
             .matchEntire(text)?.groupValues?.get(1) ?: return null
         return listOf("첫","두","세","네","다섯").indexOf(ordinal).plus(1)
+    }
+}
+
+
+/** An AI spelling proposal is only a bounded lookup hint, never execution authority.
+ * Preserve the original utterance and reject unrelated destinations before searching. */
+internal object KoreanPoiCorrection {
+    private fun canonical(value: String): String? {
+        val text = java.text.Normalizer.normalize(value.trim(), java.text.Normalizer.Form.NFC)
+            .replace(Regex("[ \\t]+"), " ")
+        return text.takeIf { it.length in 2..48 && it.matches(Regex("[가-힣]+(?: [가-힣]+)*")) &&
+            it.filterNot(Char::isWhitespace).length >= 2 && it !in setOf("집", "회사") }
+    }
+    fun eligible(original: String): Boolean = canonical(original) != null
+
+    fun proposal(original: String, raw: String): String? {
+        val source = canonical(original) ?: return null
+        if (raw.length > 512) return null
+        val tokener = org.json.JSONTokener(raw.trim())
+        val obj = runCatching { tokener.nextValue() }.getOrNull() as? JSONObject ?: return null
+        if (obj.keys().asSequence().toSet() != setOf("destination") ||
+            runCatching { tokener.nextClean() }.getOrNull() != '\u0000') return null
+        val candidate = canonical(obj.opt("destination") as? String ?: return null) ?: return null
+        fun jamo(s: String) = java.text.Normalizer.normalize(s.replace(" ", ""), java.text.Normalizer.Form.NFD)
+        val a = jamo(source); val b = jamo(candidate)
+        if (a == b) return null
+        var row = IntArray(b.length + 1) { it }
+        for (i in a.indices) {
+            val next = IntArray(b.length + 1); next[0] = i + 1
+            for (j in b.indices) next[j + 1] = minOf(next[j] + 1, row[j + 1] + 1,
+                row[j] + if (a[i] == b[j]) 0 else 1)
+            row = next
+        }
+        // Conservative, uncalibrated proposal filter. Actual POI confirmation is still required.
+        return candidate.takeIf { row[b.length] <= maxOf(2, maxOf(a.length, b.length) / 3) }
     }
 }

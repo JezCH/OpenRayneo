@@ -50,6 +50,20 @@ class NavigationIntentPolicyTest {
             NativeDirectNavigationPolicy.explicitRequest("버거킹청라점까지도보로길안해줘")?.mode)
     }
 
+    @Test fun failedSearchCorrectionRequiresANewSpokenWalkingDestination() {
+        val failed = "어거킹총아점"
+        assertEquals("버거킹 청라점", NavigationIntentPolicy.correctedWalkingRequest("아니, 버거킹 청라점으로", failed)?.destination)
+        assertEquals("강남역", NavigationIntentPolicy.correctedWalkingRequest("강남역으로 다시", failed)?.destination)
+        assertEquals("버거킹청라점", NavigationIntentPolicy.correctedWalkingRequest("아니버거킹청라점으로", failed)?.destination)
+        assertEquals("버거킹 청라점", NavigationIntentPolicy.correctedWalkingRequest("버거킹 청라점으로", failed)?.destination)
+        for (text in listOf("그래", "응", "거기로", "아니 거기로", "아니 어거킹총아점으로",
+            "아니 버거킹 청라점으로?", "아니 버거킹 청라점으로 가지 마", "아니 차로 강남역으로",
+            "아니 네이버로 강남역으로", "아니 여기로", "아니 버거킹 청라점으로 그리고 강남역으로")) {
+            assertNull(text, NavigationIntentPolicy.correctedWalkingRequest(text, failed))
+        }
+        assertNull(NativeDirectNavigationPolicy.explicitRequest("아니, 버거킹 청라점으로"))
+    }
+
     @Test fun aMisheardPlaceIsNotSilentlyCorrected() {
         // Observed ASR may hear 홍라 for 청라. Only the command word is repaired; the place stays the
         // user's span, and this one is not a well-formed start at all, so it must ask.
@@ -161,5 +175,49 @@ class NavigationIntentPolicyTest {
         // current utterance is read, and this policy is given only that.
         assertTrue(NavigationIntentPolicy.isVaguePlace("여기"))
         assertFalse(NavigationIntentPolicy.isVaguePlace("강남역"))
+    }
+
+    @Test fun sharedTaskDoesNotTransferCandidateConsentBetweenChannels() {
+        val p = PhoneNavigationTurn
+        assertEquals(1, p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Confirm, 1, true))
+        assertNull(p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Confirm, 1, false))
+        assertNull(p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Confirm, 0, true))
+        assertNull(p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Confirm, 2, true))
+        assertNull(p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Status, 1, true))
+        assertNull(p.nativeSingletonConfirmation(PhoneNavigationTurn.Command.Retry, 1, true))
+        assertNull(p.nativeSingletonConfirmation(null, 1, true))
+    }
+
+    @Test fun retryAuthorityIsBoundToRecentExplicitScopeAndNeverReplaysReadyOrBusyRoute() {
+        val scope = PhoneNavigationTurn.RetryScope("epoch", 300_000L)
+        assertTrue(scope.permits(299_999L, "epoch", true, false, false))
+        assertFalse(scope.permits(300_000L, "epoch", true, false, false))
+        assertFalse(scope.permits(1L, "new-link", true, false, false))
+        assertFalse(scope.permits(1L, "epoch", false, false, false))
+        assertFalse(scope.permits(1L, "epoch", true, true, false))
+        assertFalse(scope.permits(1L, "epoch", true, false, true))
+        assertFalse(scope.permits(1L, "epoch", true, false, false, channelAdmitted = false))
+        assertTrue(scope.permits(1L, "epoch", true, false, false, channelAdmitted = true))
+    }
+
+    @Test fun phoneNavigationFollowupsAreContextBoundAndDoNotCreateAStart() {
+        fun parse(text: String, hasContext: Boolean = true, tools: Boolean = true) =
+            PhoneNavigationTurn.parse(text, tools, true, false, true, hasContext)
+        assertTrue(parse("노브랜드버거 청라점으로 길안내해줘") is PhoneNavigationTurn.Command.Start)
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안되는거야"))
+        assertEquals(PhoneNavigationTurn.Command.Confirm, parse("어 그래"))
+        assertNotEquals(PhoneNavigationTurn.Command.Confirm, parse("어 그래?"))
+        assertEquals(PhoneNavigationTurn.Command.Retry, parse("다시 해줘"))
+        assertEquals(PhoneNavigationTurn.Command.Retry, parse("다시 시도해줘"))
+        assertNull(parse("다시 해줘", hasContext = false))
+        assertNull(parse("다시 해줘", tools = false))
+        assertNotEquals(PhoneNavigationTurn.Command.Retry, parse("다시 해줘?"))
+        assertNotEquals(PhoneNavigationTurn.Command.Retry, parse("다시 하지 마"))
+        assertNull(parse("왜 안되는거야", hasContext = false))
+        assertNull(parse("어 그래", hasContext = false))
+        assertNull(parse("어 그래", tools = false))
+        assertNull(parse("아니", hasContext = true))
+        assertNull(parse("네이버 지도 사용법 알려줘", hasContext = true))
+        assertNull(PhoneNavigationTurn.parse("어 그래", true, true, true, true, true))
     }
 }

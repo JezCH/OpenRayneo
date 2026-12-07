@@ -129,6 +129,38 @@ class SelectedModelTransportTest {
         assertTrue(outOfScope is ToolSchemaScope.OutOfScope)
     }
 
+    @Test fun commandJsonDoesNotNormalizeAmbiguousOrMalformedInput() {
+        val malformed = listOf(
+            """{"tool":"todo_add","tool":"device_read","arguments":{}}""",
+            """{"tool":"device_read","arguments":{},"\u0074ool":"device_read"}""",
+            """{"tool":"device_read","arguments":{"x":{"a":1,"a":2}}}""",
+            """{'tool':'device_read','arguments':{}}""",
+            """{tool:"device_read",arguments:{}}""",
+            """{"tool":"device_read","arguments":{},}""",
+            """{"tool":"device_read","arguments":{"x":01}}""",
+            """{"tool":"device_read","arguments":{"x":1.}}""",
+            """{"tool":"device_read","arguments":{"x":1e999}}""",
+            """{"tool":"device_read","arguments":{"x":"\uD800"}}""",
+            """{"tool":"device_read","arguments":{"x":[1,,2]}}""",
+            """{"tool":"device_read","arguments":{/* comment */}}""",
+            """{"tool":"device_read","arguments":{}}""" + '\u0000' + "{}",
+            """{"tool":"device_read","arguments":{"x":""" + "[".repeat(33) + "0" + "]".repeat(33) + "}}"
+        )
+        for (raw in malformed) {
+            val failure = runCatching { SelectedModelToolTransport.decode(raw, "상태") }.exceptionOrNull()
+            assertEquals("envelope", (failure as? ProposalRejected)?.code)
+            assertTrue(runCatching { RemoteMcpClient.objectJson(raw) }.isFailure)
+        }
+        val valid = """{"tool":"device_read","arguments":{}}"""
+        assertEquals("device_read", SelectedModelToolTransport.decode(valid, "상태").call?.name)
+        assertEquals("device_read", SelectedModelToolTransport.decode("```json\n" + valid + "\n```", "상태").call?.name)
+        assertEquals("안녕", SelectedModelToolTransport.decode("안녕", "질문").answer)
+        val nested = RemoteMcpClient.objectJson("""{"a":[{"x":1},true,null,-0.25,2e3],"b":"한글\uD83D\uDE00"}""")
+        assertEquals("한글😀", nested.getString("b"))
+        assertEquals(5, nested.getJSONArray("a").length())
+        assertEquals("a", RemoteMcpClient.objectJson("""{"a":"a"}""").getString("a"))
+    }
+
     @Test fun providerSizeRejectionKeepsTheDiagnosticPrefix() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(413))
@@ -139,6 +171,93 @@ class SelectedModelTransportTest {
             OkHttpClient().newCall(request).execute().use { response ->
                 val error = runCatching { SelectedModelTransport.read(response) }.exceptionOrNull()
                 assertTrue(error?.message.orEmpty().startsWith("선택 모델 응답 실패 (HTTP 413)"))
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // ---- the reply's own numbers are what the free budget learns from
+
+    private fun headersOf(vararg headers: Pair<String, String>) =
+        headers.fold(MockResponse().setResponseCode(429)) { row, (name, value) -> row.addHeader(name, value) }
+
+    @Test fun aDecimalRetryAfterAndTheResetWindowsAreReadFromTheReply() {
+        val server = MockWebServer()
+        server.enqueue(headersOf(
+            "Retry-After" to "2.5",
+            "x-ratelimit-remaining-requests" to "0",
+            "x-ratelimit-remaining-tokens" to "118",
+            "x-ratelimit-limit-requests" to "30",
+            "x-ratelimit-reset-requests" to "12.5s",
+            "x-ratelimit-reset-tokens" to "1m30.5s"))
+        server.start()
+        try {
+            OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/v1")).build())
+                .execute().use { response ->
+                    val headers = SelectedModelTransport.rateLimitHeaders(response)
+                    // 2.5 seconds is a wait, and an integer-only reader loses it and reads a day.
+                    assertEquals(3L, headers.retryAfterSeconds)
+                    assertEquals(0, headers.remainingRequests)
+                    assertEquals(118, headers.remainingTokens)
+                    assertEquals(30, headers.limitRequests)
+                    assertEquals(13L, headers.resetRequestsSeconds)
+                    assertEquals(91L, headers.resetTokensSeconds)
+                }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun anHttpDateRetryAfterBecomesASecondsWait() {
+        val at = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(30)
+        val asDate = java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(at)
+        val server = MockWebServer()
+        server.enqueue(headersOf("Retry-After" to asDate))
+        server.start()
+        try {
+            OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/v1")).build())
+                .execute().use { response ->
+                    val wait = requireNotNull(SelectedModelTransport.rateLimitHeaders(response).retryAfterSeconds)
+                    assertTrue("HTTP-date 는 남은 초로 읽힙니다: $wait", wait in 28..30)
+                }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aReplyWithoutTheseHeadersReportsNothing() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"model":"m","choices":[{"finish_reason":"stop",""" +
+            """"message":{"content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"""))
+        server.start()
+        try {
+            OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/v1")).build())
+                .execute().use { response ->
+                    assertTrue(SelectedModelTransport.rateLimitHeaders(response).isEmpty)
+                }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aNullUsageCountIsNotReadAsZeroTokens() {
+        val server = MockWebServer()
+        // has("prompt_tokens") is true here; reading it as 0 would report a spend of nothing and
+        // hand the reservation back to the next request.
+        val raw = """{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"ok"}}],""" +
+            """"usage":{"prompt_tokens":null,"completion_tokens":null}}"""
+        server.enqueue(MockResponse().setBody(raw))
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString())
+            val request = SelectedModelTransport.request(chosen,
+                JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
+            OkHttpClient().newCall(request).execute().use { response ->
+                val usage = SelectedModelTransport.read(response).usage
+                assertNull(usage?.promptTokens)
+                assertNull(usage?.completionTokens)
+                assertNull(usage?.total)
             }
         } finally {
             server.shutdown()

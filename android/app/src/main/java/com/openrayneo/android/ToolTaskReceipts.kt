@@ -48,7 +48,8 @@ internal class ToolTaskReceipts(
         /** When this row leaves the receipt list ([TaskReceiptBook.RETENTION_MS] after it ended). */
         val expiresAt: Long = 0L,
         /** Fixed wording for [expiresAt], or empty when the row has no end to state. */
-        val retention: String = ""
+        val retention: String = "",
+        val pcTurnBound: Boolean = false
     ) {
         val needsAttention: Boolean get() = verification == TaskReceiptBook.Verification.UNKNOWN ||
             verification == TaskReceiptBook.Verification.FAILED || delivery == TaskReceiptBook.Delivery.FAILED
@@ -135,14 +136,36 @@ internal class ToolTaskReceipts(
         return book.transition(id, execution = TaskReceiptBook.Execution.RUNNING)
     }
 
+    // The existing receipt contains only an opaque fingerprint, not a PC prompt,
+    // reply, credential, endpoint or raw thread/turn identifier.
+    fun bindPcTurn(id: String, reference: String): Boolean {
+        val current = book.receipt(id) ?: return false
+        return current.contextId == "model:" + PcDelegation.TASK && book.bindResultRef(id, reference)
+    }
+    fun hasCompletedPcTurn(reference: String): Boolean = book.receipts().filter {
+        it.contextId == "model:" + PcDelegation.TASK && it.resultRef == reference
+    }.singleOrNull()?.execution == TaskReceiptBook.Execution.COMPLETED
+
+    fun recoverPcTurn(reference: String, status: String): String? {
+        if (status !in setOf("completed", "failed", "interrupted")) return null
+        val current = book.receipts().filter { it.contextId == "model:" + PcDelegation.TASK && it.resultRef == reference }
+            .singleOrNull() ?: return null
+        if (current.execution != TaskReceiptBook.Execution.OUTCOME_UNKNOWN) return null
+        return current.taskId.takeIf { book.resolveOutcomeUnknown(it, status == "completed", reference) }
+    }
+
     /** The tool answered; null means the completion and its evidence were committed. */
     fun completed(id: String, result: JSONObject?): String? {
         val current = book.receipt(id) ?: return "unknown-task"
         val verification = if (current.verification == TaskReceiptBook.Verification.NOT_CHECKED)
             verificationOf(result) else null
         val delivery = if (current.delivery == TaskReceiptBook.Delivery.PENDING) deliveryOf(result) else null
-        return book.transition(id, execution = TaskReceiptBook.Execution.COMPLETED,
-            verification = verification, delivery = delivery)
+        val execution = if (current.contextId == "model:" + PcDelegation.TASK) when (result?.optString("pcStatus")) {
+            "completed" -> TaskReceiptBook.Execution.COMPLETED
+            "failed", "interrupted" -> TaskReceiptBook.Execution.FAILED
+            else -> TaskReceiptBook.Execution.OUTCOME_UNKNOWN
+        } else TaskReceiptBook.Execution.COMPLETED
+        return book.transition(id, execution = execution, verification = verification, delivery = delivery)
     }
 
     /** The tool answered with an error and nothing was attempted on the device. */
@@ -216,7 +239,8 @@ internal class ToolTaskReceipts(
             delivery = receipt.delivery,
             verification = receipt.verification,
             expiresAt = expiresAt,
-            retention = TaskReceiptBook.retentionLine(expiresAt, now)
+            retention = TaskReceiptBook.retentionLine(expiresAt, now),
+            pcTurnBound = receipt.contextId == "model:" + PcDelegation.TASK && receipt.resultRef != null
         )
     }
 

@@ -485,6 +485,202 @@ class DirectModelInferenceTest {
         }
     }
 
+    // ---- rounds after the first are fitted to the ceiling they are actually sent under
+
+    /**
+     * The first round exactly as the app builds it, charged by the same estimator the request
+     * uses. Rounds after this one add a widened schema, a refusal or a tool result, so a budget
+     * this close to it holds the whole first round and nothing more.
+     */
+    private fun firstRoundTokens(question: String, text: String, payload: JSONObject): Int {
+        val system = "" + "\n" + SelectedModelToolTransport.instruction(ToolCatalogIndex.plan(question).names)
+        val messages = org.json.JSONArray()
+            .put(JSONObject().put("role", "system").put("content", system))
+            .put(JSONObject().put("role", "user").put("content", text + "\n\uCC38\uACE0 \uB370\uC774\uD130: " + payload))
+        return SelectedModelTransport.estimate(messages)
+    }
+
+    private fun tightBudget(question: String, text: String, payload: JSONObject) =
+        firstRoundTokens(question, text, payload) + 100
+
+    private class ToolTurnResult(val answer: DirectModelInference.Answer?, val failure: Throwable?)
+
+    private fun toolTurn(server: MockWebServer, id: String, text: String, payload: JSONObject, budget: Int,
+                         executor: SelectedToolExecutor): ToolTurnResult {
+        val inference = DirectModelInference(inputBudget = { _, _ -> budget })
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val answer = AtomicReference<DirectModelInference.Answer>()
+            val failure = AtomicReference<Throwable>()
+            inference.submit(id, profile, text, "", payload, null, { true }, toolExecutor = executor) {
+                it.onSuccess { value -> answer.set(value) }.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            return ToolTurnResult(answer.get(), failure.get())
+        } finally {
+            inference.close()
+        }
+    }
+
+    /** One request the app actually sent: its system prefix and `messages[1]`'s payload. */
+    private class Sent(val system: String, val payload: JSONObject, val messages: Int)
+
+    private fun sent(server: MockWebServer): Sent {
+        val body = JSONObject(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
+        val messages = body.getJSONArray("messages")
+        return Sent(messages.getJSONObject(0).getString("content"),
+            JSONObject(messages.getJSONObject(1).getString("content").substringAfter("\n\uCC38\uACE0 \uB370\uC774\uD130: ")),
+            messages.length())
+    }
+
+    private fun reply(text: String): SelectedToolExecutor = { _, _, _, completion ->
+        completion(Result.success(JSONObject().put("result", text)))
+        val cancel: () -> Unit = {}
+        cancel
+    }
+
+    @Test fun aToolResultThatWouldOverflowTheSecondRoundShrinksOnlyTheReferenceHistory() {
+        // Measured on the previous behaviour: the second round carries the very same reference
+        // history plus the tool result, goes past the free ceiling, and the turn ends with the
+        // provider's size refusal instead of an answer.
+        val question = "\uC548\uACBD \uBC30\uD130\uB9AC \uD655\uC778\uD574\uC918"
+        val payload = history(0, 1, 2, 3)
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"device_read","arguments":{}}"""))
+        server.enqueue(modelReply("""{"answer":"\uBC30\uD130\uB9AC\uB294 73%\uC785\uB2C8\uB2E4"}"""))
+        try {
+            val result = toolTurn(server, "rounds-1", question, payload,
+                tightBudget(question, question, payload), reply("\uD655\uC778".repeat(200)))
+            assertNull("a fitted second round must answer, not fail", result.failure)
+            val answer = requireNotNull(result.answer)
+            assertEquals("\uBC30\uD130\uB9AC\uB294 73%\uC785\uB2C8\uB2E4", answer.text.substringBefore("\n\u00B7 "))
+            assertEquals("the first round is sent whole", 4, sent(server).payload.getJSONArray("history").length())
+            val second = sent(server).payload
+            assertEquals("one old turn is what the free ceiling costs", 3, second.getJSONArray("history").length())
+            assertEquals("the newest turn stays", longTurn(3).getString("question"),
+                second.getJSONArray("history").getJSONObject(2).getString("question"))
+            assertTrue(answer.text, answer.text.contains("\uCC38\uACE0: \uBB34\uB8CC \uBAA8\uB378 \uD55C\uB3C4\uC5D0 \uB9DE\uCDB0 \uC774\uC804 \uB300\uD654 1\uD134\uC744 \uBCF4\uB0B4\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4"))
+            assertTrue(answer.route.orEmpty(), answer.route.orEmpty().contains("context=history-1"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aWidenedToolSchemaIsFittedBeforeTheRepeatedRound() {
+        // "그거 해줘" recalls no group, so the plan is the read-only core and the proposed
+        // brightness tool is outside it: the app widens the plan once and repeats the round with a
+        // longer system prefix. That growth alone must not cost the answer.
+        val question = "\uADF8\uAC70 \uD574\uC918"
+        val payload = history(0, 1, 2, 3)
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"device_brightness","arguments":{"value":17}}"""))
+        server.enqueue(modelReply("""{"answer":"\uBC1D\uAE30\uB97C \uC62C\uB838\uC2B5\uB2C8\uB2E4"}"""))
+        try {
+            val result = toolTurn(server, "rounds-2", question, payload,
+                tightBudget(question, question, payload), reply("\uBC1D\uAE30 17"))
+            assertNull(result.failure)
+            val answer = requireNotNull(result.answer)
+            val first = sent(server)
+            assertEquals(4, first.payload.getJSONArray("history").length())
+            val repeated = sent(server)
+            assertTrue("the repair really widened the plan", repeated.system.contains("device_brightness"))
+            assertEquals(3, repeated.payload.getJSONArray("history").length())
+            assertTrue(answer.text, answer.text.contains("\uC774\uC804 \uB300\uD654 1\uD134"))
+            assertTrue(answer.route.orEmpty(), answer.route.orEmpty().contains("context=history-1"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aRefusedProposalCorrectionRoundIsFittedWithoutDroppingTheRefusal() {
+        val question = "\uC5B4\uAC70\uD0B9\uCD1D\uC544\uC810\uC73C\uB85C \uAE38 \uC548\uB0B4\uD574\uC918"
+        val payload = history(0, 1, 2, 3)
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"native_navigation_start","arguments":{"destination":"\uBC84\uAC70\uD0B9 \uCCAD\uB77C\uC810"}}"""))
+        server.enqueue(modelReply("""{"answer":"\uD639\uC2DC \uBC84\uAC70\uD0B9 \uCCAD\uB77C\uC810 \uB9D0\uC500\uD558\uC2E0 \uAC74\uAC00\uC694? \uADF8\uACF3\uC73C\uB85C \uB3C4\uBCF4 \uC548\uB0B4\uB97C \uC2DC\uC791\uD560\uAE4C\uC694?"}"""))
+        try {
+            val result = toolTurn(server, "rounds-3", question, payload,
+                tightBudget(question, question, payload), reply("\uC2E4\uD589\uB418\uBA74 \uC548 \uB428"))
+            assertNull(result.failure)
+            val answer = requireNotNull(result.answer)
+            val first = sent(server)
+            assertEquals(4, first.payload.getJSONArray("history").length())
+            val corrected = sent(server)
+            assertEquals(3, corrected.payload.getJSONArray("history").length())
+            assertEquals("the refusal round keeps the correction message", 4, corrected.messages)
+            assertTrue(answer.text, answer.text.contains("\uC2DC\uC791\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4"))
+            assertTrue(answer.text, answer.text.contains("\uC774\uC804 \uB300\uD654 1\uD134"))
+            assertTrue(answer.route.orEmpty(), answer.route.orEmpty().contains("rejected=navigation_destination"))
+            assertTrue(answer.route.orEmpty(), answer.route.orEmpty().contains("context=history-1"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aTurnThatCannotFitEvenWithoutAnyReferenceDataFailsBeforeTheSecondRequest() {
+        // The receipt of the call is never cut, so a result whose own error text is larger than
+        // the free ceiling cannot be made to fit: dropping every reducible part and shortening
+        // every reducible text cannot help, so nothing may be sent. A refused request would spend
+        // the free bucket and narrow that model's learned ceiling.
+        val question = "\uC548\uACBD \uBC30\uD130\uB9AC \uD655\uC778\uD574\uC918"
+        val payload = history(0, 1, 2, 3).put("previousExplicitTurns", org.json.JSONArray(listOf(0, 1).map {
+            JSONObject().put("question", longTurn(it).getString("question"))
+                .put("answer", longTurn(it).getString("answer"))
+        }))
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"device_read","arguments":{}}"""))
+        // What the provider answers if this round is sent at all.
+        server.enqueue(MockResponse().setResponseCode(413))
+        try {
+            val result = toolTurn(server, "rounds-4", question, payload,
+                tightBudget(question, question, payload),
+                replyObject(JSONObject().put("isError", true).put("message", "\uAE30\uB85D".repeat(5_000))))
+            assertNull("no answer can be produced without sending a request", result.answer)
+            assertEquals("the oversized round must not be charged to the free bucket", 1, server.requestCount)
+            val text = requireNotNull(result.failure).message.orEmpty()
+            assertTrue(text, text.contains("\uBB38\uB9E5 \uD55C\uB3C4"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun theNoticeCountsEveryTurnDroppedAcrossAllRounds() {
+        // Two tool rounds: the first result costs one old turn, the second one costs more. The
+        // answer must name the turn's total, not just the last round's.
+        val question = "\uC548\uACBD \uC0C1\uD0DC \uC54C\uB824\uC918"
+        val payload = history(0, 1, 2, 3)
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"device_read","arguments":{}}"""))
+        server.enqueue(modelReply("""{"tool":"device_read","arguments":{}}"""))
+        server.enqueue(modelReply("""{"answer":"\uC548\uACBD\uC740 \uC815\uC0C1\uC785\uB2C8\uB2E4"}"""))
+        try {
+            val results = mutableListOf<String>()
+            val executor: SelectedToolExecutor = { _, _, _, completion ->
+                results.add("\uD655\uC778".repeat(if (results.isEmpty()) 200 else 250))
+                completion(Result.success(JSONObject().put("detail", results.last())))
+                val cancel: () -> Unit = {}
+                cancel
+            }
+            val result = toolTurn(server, "rounds-5", question, payload,
+                tightBudget(question, question, payload), executor)
+            assertNull(result.failure)
+            val answer = requireNotNull(result.answer)
+            assertEquals(4, sent(server).payload.getJSONArray("history").length())
+            val firstDrop = sent(server).payload.getJSONArray("history").length()
+            val sent = sent(server).payload.getJSONArray("history").length()
+            assertEquals("the second round keeps what the first one could", 3, firstDrop)
+            assertEquals("the larger second result costs one more old turn", 2, sent)
+            assertTrue(answer.text, answer.text.contains("\uC774\uC804 \uB300\uD654 2\uD134"))
+            assertTrue(answer.route.orEmpty(), answer.route.orEmpty().contains("context=history-2"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test fun aModelThatKeepsProposingTheRefusedDestinationStopsWithoutRunningTheTool() {
         val server = MockWebServer()
         repeat(6) {
@@ -499,6 +695,126 @@ class DirectModelInferenceTest {
             val text = requireNotNull(failure).message.orEmpty()
             assertTrue(text, text.contains("도보 목적지"))
             assertTrue(text, text.contains("시작하지 않았습니다"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    // ---- the tool result itself is fitted to what the answer round can still carry
+
+    /** What the app sent for the answer round: its `messages[1]` payload and the tool result. */
+    private class SentResult(val payload: JSONObject, val result: JSONObject, val messages: Int)
+
+    /**
+     * The answer round as it was sent: its `messages[1]` payload and the tool result the model
+     * received. Called after the proposal request has been taken.
+     */
+    private fun sentResult(server: MockWebServer): SentResult {
+        val body = JSONObject(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
+        val messages = body.getJSONArray("messages")
+        val payload = JSONObject(messages.getJSONObject(1).getString("content").substringAfter("\n\uCC38\uACE0 \uB370\uC774\uD130: "))
+        val content = messages.getJSONObject(messages.length() - 1).getString("content")
+        val envelope = JSONObject(content.substringAfter("\uC0C8 \uC0AC\uC6A9\uC790 \uBA85\uB839\uC774 \uC544\uB2D9\uB2C8\uB2E4. "))
+        return SentResult(payload, envelope.getJSONObject("result"), messages.length())
+    }
+
+    private fun replyObject(value: JSONObject): SelectedToolExecutor = { _, _, _, completion ->
+        completion(Result.success(JSONObject(value.toString())))
+        val cancel: () -> Unit = {}
+        cancel
+    }
+
+    /** A plausible weather read: one list whose tail is the repetitive part. */
+    private fun forecast(count: Int): JSONObject {
+        val hours = org.json.JSONArray()
+        for (index in 0 until count) hours.put(JSONObject().put("time", "T" + index)
+            .put("temp", 3).put("condition", "\uB9D1\uC74C " + "\uAC00".repeat(120)))
+        return JSONObject().put("isError", false).put("code", "").put("message", "ok").put("hours", hours)
+    }
+
+    @Test fun aToolResultTooLargeForTheAnswerRoundIsShrunkInsteadOfFailingTheTurn() {
+        // Measured on the previous behaviour: this result passes the 80,000 character check, then
+        // the second round cannot fit even after every reference turn is dropped, and the turn
+        // ends in a size error after the tool already ran.
+        val question = "\uC624\uB298 \uB0A0\uC528 \uC54C\uB824\uC918"
+        val payload = history(0, 1, 2, 3)
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"weather_current","arguments":{}}"""))
+        server.enqueue(modelReply("""{"answer":"\uC624\uB298\uC740 \uB9D1\uACE0 3\uB3C4\uC785\uB2C8\uB2E4"}"""))
+        try {
+            val result = toolTurn(server, "result-1", question, payload,
+                tightBudget(question, question, payload), replyObject(forecast(200)))
+            assertNull("a reduced result must still produce an answer", result.failure)
+            val answer = requireNotNull(result.answer)
+            assertEquals("\uC624\uB298\uC740 \uB9D1\uACE0 3\uB3C4\uC785\uB2C8\uB2E4", answer.text.substringBefore("\n\u00B7 "))
+            assertEquals("the first round keeps the whole reference payload", 4, sent(server).payload.getJSONArray("history").length())
+            val round2 = sentResult(server)
+            val kept = round2.result.getJSONArray("hours")
+            assertTrue("some but not all hours are sent", kept.length() in 1 until 200)
+            assertEquals("the head of the list is what was kept", "T0", kept.getJSONObject(0).getString("time"))
+            assertTrue(round2.result.getBoolean("truncated"))
+            val meta = round2.result.getJSONObject("truncation").getJSONObject("hours")
+            assertEquals(kept.length(), meta.getInt("keptCount"))
+            assertEquals(200, meta.getInt("totalCount"))
+            assertEquals("the call's own receipt is untouched", false, round2.result.getBoolean("isError"))
+            assertEquals("ok", round2.result.getString("message"))
+            assertTrue(answer.text, answer.text.contains("\uB3C4\uAD6C \uACB0\uACFC\uB97C \uC904\uC5EC \uBCF4\uB0C8\uC2B5\uB2C8\uB2E4"))
+            assertTrue(answer.text, answer.text.contains("hours " + kept.length() + "/200\uAC74"))
+            assertTrue(answer.route.orEmpty(), answer.route.orEmpty().contains("result=hours-" + kept.length() + "/200"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aLongTextInsideTheResultIsAbbreviatedAndItsIdentifiersSurvive() {
+        val question = "\uC624\uB298 \uB0A0\uC528 \uC54C\uB824\uC918"
+        val payload = history(0, 1, 2, 3)
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"weather_current","arguments":{}}"""))
+        server.enqueue(modelReply("""{"answer":"\uB9D1\uC74C"}"""))
+        try {
+            val hours = org.json.JSONArray()
+                .put(JSONObject().put("time", "09:00").put("id", "h-9").put("status", "forecast")
+                    .put("detail", "\uB098".repeat(20_000)))
+                .put(JSONObject().put("time", "10:00").put("id", "h-10").put("status", "forecast")
+                    .put("detail", "\uB098".repeat(20_000)))
+            val value = JSONObject().put("isError", false).put("code", "").put("message", "ok").put("hours", hours)
+            val result = toolTurn(server, "result-2", question, payload,
+                tightBudget(question, question, payload), replyObject(value))
+            assertNull(result.failure)
+            sent(server)
+            val round2 = sentResult(server)
+            val kept = round2.result.getJSONArray("hours")
+            assertEquals("both hours stay: their text is what gives way", 2, kept.length())
+            assertEquals("h-9", kept.getJSONObject(0).getString("id"))
+            assertEquals("forecast", kept.getJSONObject(0).getString("status"))
+            val detail = kept.getJSONObject(0).getString("detail")
+            assertTrue("the beginning is kept and the cut is marked", detail.startsWith("\uB098") && detail.endsWith("\u2026"))
+            assertTrue(detail.length < 20_000)
+            assertEquals(2, round2.result.getJSONObject("truncation").getInt("abbreviated"))
+            assertEquals("ok", round2.result.getString("message"))
+            assertTrue(requireNotNull(result.answer).route.orEmpty().contains("abbr-2"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aSmallToolResultIsSentExactlyAsTheToolReturnedIt() {
+        val question = "\uC548\uACBD \uBC30\uD130\uB9AC \uD655\uC778\uD574\uC918"
+        val payload = history(0, 1, 2, 3)
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"device_read","arguments":{}}"""))
+        server.enqueue(modelReply("""{"answer":"\uBC30\uD130\uB9AC\uB294 73%\uC785\uB2C8\uB2E4"}"""))
+        try {
+            val value = JSONObject().put("battery", 73).put("charging", false)
+            val result = toolTurn(server, "result-4", question, payload,
+                tightBudget(question, question, payload), replyObject(value))
+            assertNull(result.failure)
+            sent(server)
+            val round2 = sentResult(server)
+            assertEquals(73, round2.result.getInt("battery"))
+            assertFalse(round2.result.has("truncated"))
+            assertFalse(requireNotNull(result.answer).route.orEmpty().contains("result="))
         } finally {
             server.shutdown()
         }

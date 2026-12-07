@@ -46,11 +46,13 @@ internal object NativePhoneGuidance {
      * Firmware 1.0.6.11 parser 0x107602C4 accepts gps_signal_weak and signed
      * unknown (-1) distance/speed/ETA. Reuse the verified active/unknown
      * enums only; never replay the last maneuver or restamp a real fix.
+     * Route match uncertainty uses the same verified unavailable-guidance
+     * envelope; the instruction distinguishes it from actual provider loss.
      * Physical weak-signal rendering remains a device validation gate. */
-    fun locationUnavailable(nowMs: Long): Snapshot = Snapshot(nowMs,
+    fun locationUnavailable(nowMs: Long, routeMatchUncertain: Boolean = false): Snapshot = Snapshot(nowMs,
         OfflineNativeRoute.VERIFIED_GUIDING_STATE, OfflineNativeRoute.VERIFIED_NO_MANEUVER,
         OfflineNativeRoute.VERIFIED_NO_MANEUVER, 0, -1, -1, -1, -1,
-        "", "", "GPS 위치 확인 중", true, false)
+        "", "", if (routeMatchUncertain) "경로상 위치 확인 중" else "GPS 위치 확인 중", true, false)
 
     fun frame(transportSequence: Int, route: NativeRouteScene.Identity, guidanceSequence: Long,
               parameters: NativeNavigationStartup.Parameters, value: Snapshot, nowMs: Long): ByteArray {

@@ -162,7 +162,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "voice-settings", "voice-asr" -> VoiceSettingsScreen(model, actions, initialCategory = if (route == "voice-asr") 0 else 1) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model) { devices = true }
-                "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission)
+                "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
                 "teleprompter" -> TeleprompterScreen(model, manuscript)
                 "agent-api" -> AgentServerScreen(model, actions.bluetoothPermission)
                 "navigation" -> NavigationScreen(model, actions, { sources = true }, { selectNavigation(it) }, { devices = true })
@@ -173,6 +173,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "korean-wake" -> KoreanWakeScreen(model, { openRoute("voice-asr") }, { openRoute("device-settings") })
                 "korean-glyphs" -> KoreanGlyphScreen(model)
                 "phone-notifications" -> PhoneNotificationScreen(model, actions)
+                "phone-media" -> PhoneMediaScreen(model, actions)
                 "record-migration" -> RecordMigrationScreen(model)
                 "display-controls" -> GlassesScreen(model, { devices = true }, { tab = it; closeRoutes() },
                     { openRoute("diagnostics") }, { openRoute(it) })
@@ -1106,8 +1107,7 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
     var end by remember { mutableStateOf("") }
     ContentCard {
         Text("도보 경로 데이터", style = MaterialTheme.typography.titleMedium)
-        Text("오프라인 도로 배경지도 (선택)", style = MaterialTheme.typography.titleSmall)
-        Note("사용자가 내려받은 OpenStreetMap 기반 Mapsforge .map 파일을 앱 내부에 복사합니다(최대 1GiB). 원본 파일을 변경하지 않습니다. BRouter·GPX 순정 안경 안내에서만 사용하며, 카카오/TMAP 경로와 결합하지 않습니다. 지도 없음·범위 밖·로딩 중에는 ROUTE ONLY 표시와 실제 경로선을 유지합니다.")
+        Text("오프라인 도로 배경지도", style = MaterialTheme.typography.titleSmall)
         ToolOutlinedButton(onClick = { mapPicker.launch("*/*") },
             enabled = !model.basemapBusy && !model.state.nativeStartTestPending,
             modifier = Modifier.fillMaxWidth()) {
@@ -1118,9 +1118,14 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
             !model.basemapBusy && !model.state.nativeStartTestPending,
             onCheckedChange = { model.enableBasemap(it) }) {
             Text("새 BRouter·GPX 안경 안내에서 배경지도 사용")
-            Note("© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright")
         }
-        Note("Mapsforge 0.25.0 · LGPL v3 (제4(d)/(e) 예외) · github.com/mapsforge/mapsforge/tree/0.25.0 · 앱 내 assets/licenses/mapsforge 라이선스 원문")
+        Note("로컬 .map 파일만 사용 · 최대 1GiB · 원본 보존 · 카카오/TMAP 제외")
+        Note("© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright")
+        var mapDetails by remember { mutableStateOf(false) }
+        ToolOutlinedButton(onClick = { mapDetails = !mapDetails }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (mapDetails) "지도 상세 접기" else "지도 형식 및 라이선스")
+        }
+        if (mapDetails) Note("Mapsforge 0.25.0 · LGPL v3 (제4(d)/(e) 예외) · github.com/mapsforge/mapsforge/tree/0.25.0 · 앱 내 assets/licenses/mapsforge 라이선스 원문. 지도 없음·범위 밖·로딩 중에는 ROUTE ONLY 표시와 실제 경로선을 유지합니다.")
         Note("네이버지도 저장 코스 등 실제 GPX를 선택하세요. 좌표가 충분히 촘촘한 연속 코스는 실측 GPS로 따라갈 수 있습니다. 회전 지시·ETA·자동 재탐색은 없으며 출처와 보행 가능 여부를 직접 확인해야 합니다.")
         ToolButton(onClick = { picker.launch("*/*") }, enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth()) { Text("GPX 코스 가져오기") }
         ToolOutlinedButton(onClick = { offlineExpanded = !offlineExpanded }, enabled = !model.walkingCourseBusy,
@@ -1187,7 +1192,7 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
                     Text(if (offline.provider == "gpx") "GPX 코스 따라가기 · 안경 시작" else "계산한 경로로 안경 순정 도보 내비 시작")
                 }
                 Note(if (wireReady)
-                    "선택한 실제 경로와 실측 GPS를 사용합니다. 전경 위치 서비스가 필요하며 수동 시험에서는 자동 재탐색이 없습니다. 선택된 오프라인 지도는 BRouter·GPX 안경 화면에만 사용하며 휴대폰 미리보기는 경로선입니다. GPX는 회전 지시·ETA가 없습니다."
+                    "선택한 실제 경로와 실측 GPS를 사용합니다. 전경 위치 서비스가 필요합니다. 수동 시험에서는 자동 재탐색을 제공하지 않습니다. 배경지도는 BRouter·GPX 안경 화면에만 표시됩니다. GPX는 회전 지시·ETA가 없습니다."
                     else "순정 도보 이동수단·안내 상태의 정확한 통신값 확인 전에는 안경 전송을 차단합니다.")
                 if(model.offlineTracking && model.offlineLiveMini==null) Note("유효한 경로상 GPS 위치 대기 중")
                 model.offlineLiveMini?.let { bytes ->

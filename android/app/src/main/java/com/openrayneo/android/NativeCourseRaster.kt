@@ -21,6 +21,26 @@ import kotlin.math.cos
 internal object NativeCourseRaster {
     class Preview(val mini: ByteArray, val overview: ByteArray)
 
+    internal class PngLimitExceeded : IllegalArgumentException("순정 경로 PNG 크기 한도 초과")
+
+    // Prefer the existing antialiased rendering. Only retry the same geometry
+    // without subpixel antialiasing when its PNG is too large.
+    internal fun fitPng(maxBytes: Int, draw: (Boolean) -> ByteArray): ByteArray {
+        require(maxBytes > 0)
+        val first = draw(true)
+        if (first.size in 1..maxBytes) return first
+        val second = draw(false)
+        if (second.size in 1..maxBytes) return second
+        throw PngLimitExceeded()
+    }
+
+    internal fun negotiatedBytes(limits: NativeNavigationCapabilities.RasterLimits,
+                                 view: NativeRasterFrame.View): Int {
+        val size = if (view == NativeRasterFrame.View.MINI) limits.mini else limits.overview
+        val stock = if (view == NativeRasterFrame.View.MINI) 65_536 else 262_144
+        return minOf(stock, size.maxBytes, size.maxFragments * limits.fragmentBytes)
+    }
+
     fun preview(course: NaverWalkingCourse.Course): Preview {
         val renderer = Renderer(course)
         return Preview(renderer.render(NativeRasterFrame.View.MINI),
@@ -56,10 +76,12 @@ internal object NativeCourseRaster {
         private val minY = xy.minOf { it.second }; private val maxY = xy.maxOf { it.second }
 
         fun render(view: NativeRasterFrame.View, measured: NaverWalkingCourse.Point? = null,
-                   travelBearingDegrees: Float? = null): ByteArray {
+                   travelBearingDegrees: Float? = null,
+                   maxPngBytes: Int? = null): ByteArray {
             val width = if (view == NativeRasterFrame.View.MINI) 184 else 540
             val height = if (view == NativeRasterFrame.View.MINI) 90 else 220
-            val upperBound = if (view == NativeRasterFrame.View.MINI) 65_536 else 262_144
+            val stockBound = if (view == NativeRasterFrame.View.MINI) 65_536 else 262_144
+            val upperBound = minOf(stockBound, maxPngBytes ?: stockBound)
             val margin = if (view == NativeRasterFrame.View.MINI) 9.0 else 14.0
             val position=measured?.let {
                 val first=xy.first().first/longitudeScale
@@ -105,8 +127,6 @@ internal object NativeCourseRaster {
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             try {
                 fun draw(antialias: Boolean, includeBackground: Boolean): ByteArray {
-                    // New Canvas state for each retry, including if the optional
-                    // layer failed partway through a rotated draw.
                     val canvas = Canvas(bitmap)
                     canvas.drawColor(Color.BLACK)
                     val paint = Paint().apply {
@@ -181,17 +201,12 @@ internal object NativeCourseRaster {
                 }
                 // Dense routes can produce larger antialiased images. Remove only
                 // subpixel antialiasing if needed, not actual route segments.
+                // Try the full real background within negotiated limits;
+                // then drop only that optional layer, never the actual route.
                 val pixels = if (mapPaths != null) runCatching {
-                    val first = draw(true, true)
-                    (if (first.size <= upperBound) first else draw(false, true))
-                        .takeIf { it.size <= upperBound }
+                    fitPng(upperBound) { draw(it, true) }
                 }.getOrNull() else null
-                // The optional map must not invalidate the route or guidance.
-                return (pixels ?: draw(true, false).let {
-                    if (it.size <= upperBound) it else draw(false, false)
-                }).also {
-                    require(it.size in 1..upperBound) { "순정 경로 PNG 크기 한도 초과" }
-                }
+                return pixels ?: fitPng(upperBound) { draw(it, false) }
             } finally {
                 bitmap.recycle()
             }

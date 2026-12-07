@@ -44,7 +44,39 @@ internal object SpeechEnginePolicy {
     /** An explicit native-question override is local Korean only. Blank inherits the common
      * setting; it never silently selects a cloud engine or changes caption/record settings. */
     const val NATIVE_ENGINE_KEY = "nativeAsrEngine"
+    const val NATIVE_VOCABULARY_KEY = "nativeAsrVocabulary"
     val nativeOverrides = listOf(KOREAN_STREAM, KOREAN_STREAM_72, KOREAN_STREAM_174)
+
+    /** Explicit opt-in only; the Korean trial models already use modified beam search. */
+    fun nativeVocabulary(config: JSONObject): List<String> {
+        val selected = nativeOverride(config.optString(NATIVE_ENGINE_KEY)) ?: return emptyList()
+        if (!experimentalKorean(selected) || engine(config.optString("asrEngine")) != selected) return emptyList()
+        return runCatching { parseNativeVocabulary(config.optString(NATIVE_VOCABULARY_KEY)) }.getOrDefault(emptyList())
+    }
+
+    fun parseNativeVocabulary(raw: String): List<String> {
+        require(raw.length <= 1500) { "인식 강화 용어는 최대 24개입니다" }
+        val terms = raw.lineSequence().map {
+            java.text.Normalizer.normalize(it.trim(), java.text.Normalizer.Form.NFC)
+                .replace(Regex("[ \\t]+"), " ")
+        }.filter { it.isNotEmpty() }.distinct().toList()
+        require(terms.size <= 24 && terms.all { term ->
+            term.matches(Regex("[가-힣]+(?: [가-힣]+)*")) && term.count { it != ' ' } in 2..24
+        }) { "한 줄에 한 용어씩, 한글 2~24음절로 최대 24개를 입력하세요" }
+        return terms
+    }
+
+    /** v2.0.1 cjkchar splits UTF-8 characters and ignores ordinary whitespace.
+     * Encode the actual SentencePiece word boundary as ▁, and send only whole
+     * phrases whose every token was present when the recognizer was loaded.
+     * No user-supplied slash, score syntax or special token reaches native code. */
+    fun nativeHotwords(terms: List<String>, vocabulary: Set<String>): String {
+        if ("▁" !in vocabulary) return ""
+        return terms.mapNotNull { term ->
+            val encoded = "▁" + term.replace(' ', '▁')
+            encoded.takeIf { candidate -> candidate.all { it.toString() in vocabulary } }
+        }.joinToString("/") { "$it :0.5" }
+    }
     fun nativeOverride(saved: String): String? = saved.trim().takeIf { it in nativeOverrides }
     fun nativeConfig(config: JSONObject): JSONObject {
         val selected = nativeOverride(config.optString(NATIVE_ENGINE_KEY)) ?: return config

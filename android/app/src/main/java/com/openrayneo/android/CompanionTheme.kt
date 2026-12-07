@@ -45,6 +45,21 @@ import androidx.compose.ui.unit.sp
 internal val Pine = Color(0xFF256B52)
 internal val SignalGreen = Color(0xFFB8EFCD)
 internal val LensBlack = Color(0xFF13251D)
+/** Shared optical interaction metrics. Preserve existing geometry across controls;
+ * artwork and route-specific layouts may have their own measured dimensions.
+ */
+internal object OpticalMetrics {
+    val touchTarget = 48.dp
+    val primaryButtonHeight = 50.dp
+    val commandHeight = 64.dp
+    val idleStroke = 1.dp
+    val focusStroke = 2.dp
+    val pairedLayoutWidth = 300.dp
+    const val compactScreenWidthDp = 360
+    const val expandedFontScale = 1.3f
+    const val pressReleaseMillis = 120
+}
+
 // Optical V3: opaque, independently checked foreground/background roles.
 private val Day =
     lightColorScheme(
@@ -346,7 +361,7 @@ internal fun StatusPill(text: String, modifier: Modifier = Modifier) {
 /** Keep label space before decorative insets on narrow and enlarged layouts. */
 @Composable
 private fun opticalButtonContentPadding(): PaddingValues =
-    if (LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f)
+    if (LocalConfiguration.current.screenWidthDp <= OpticalMetrics.compactScreenWidthDp || LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale)
         PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     else ButtonDefaults.ContentPadding
 
@@ -363,11 +378,9 @@ internal fun ToolButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val face = if (dark) {
-        if (enabled && pressed) Color(0xFFC5DCEB) else Color(0xFFE7F2FA)
-    } else {
-        if (enabled && pressed) Color(0xFF254F64) else Color(0xFF17384B)
-    }
+    val idleFace = if (dark) Color(0xFFE7F2FA) else Color(0xFF17384B)
+    val pressedFace = if (dark) Color(0xFFC5DCEB) else Color(0xFF254F64)
+    val face = opticalPressFill(enabled && pressed, idleFace, pressedFace)
     val ink = if (dark) Color(0xFF142333) else Color.White
     // A narrow directional bevel, confined to the perimeter. The opaque
     // reading face is never blurred or overlaid by a decorative highlight.
@@ -382,15 +395,15 @@ internal fun ToolButton(
     }
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 50.dp),
+        modifier = modifier.heightIn(min = OpticalMetrics.primaryButtonHeight),
         enabled = enabled,
         shape = OpticalControlShape,
         colors = ButtonDefaults.buttonColors(containerColor = face, contentColor = ink),
         contentPadding = opticalButtonContentPadding(),
         border = when {
             !enabled -> null
-            focused -> BorderStroke(2.dp, ink)
-            else -> BorderStroke(1.dp, rim)
+            focused -> BorderStroke(OpticalMetrics.focusStroke, ink)
+            else -> BorderStroke(OpticalMetrics.idleStroke, rim)
         },
         interactionSource = interaction,
         content = content,
@@ -410,18 +423,18 @@ internal fun ToolOutlinedButton(
     val focused by interaction.collectIsFocusedAsState()
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier.heightIn(min = OpticalMetrics.touchTarget),
         enabled = enabled,
         shape = OpticalControlShape,
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (enabled && pressed) colors.surfaceContainerHigh else Color.Transparent,
+            containerColor = opticalPressFill(enabled && pressed, Color.Transparent, colors.surfaceContainerHigh),
         ),
         contentPadding = opticalButtonContentPadding(),
         border = when {
-            !enabled -> BorderStroke(1.dp, colors.onSurface.copy(alpha = .12f))
-            focused -> BorderStroke(2.dp, colors.primary)
-            pressed -> BorderStroke(1.dp, colors.primary)
-            else -> BorderStroke(1.dp, colors.outline)
+            !enabled -> BorderStroke(OpticalMetrics.idleStroke, colors.onSurface.copy(alpha = .12f))
+            focused -> BorderStroke(OpticalMetrics.focusStroke, colors.primary)
+            pressed -> BorderStroke(OpticalMetrics.idleStroke, colors.primary)
+            else -> BorderStroke(OpticalMetrics.idleStroke, colors.outline)
         },
         interactionSource = interaction,
         content = content,

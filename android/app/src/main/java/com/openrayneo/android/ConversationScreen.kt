@@ -12,17 +12,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -132,15 +132,17 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         item(key = "memory-workspace") {
             val status = recording(s)
             if (liveRecording) {
-                OpticalPanel {
-                    Text("현재 기록", style = MaterialTheme.typography.titleSmall)
-                    Text(status.label, style = MaterialTheme.typography.titleMedium,
-                        color = when (status.phase) {
-                            SystemStatusPolicy.Phase.ACTIVE -> OpticalActiveInk()
-                            SystemStatusPolicy.Phase.ERROR -> MaterialTheme.colorScheme.error
-                            SystemStatusPolicy.Phase.BLOCKED -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        })
+                OpticalHeroPanel {
+                    Text("현재 기록", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { heading() })
+                    OpticalStateLine(status.label, when (status.phase) {
+                        SystemStatusPolicy.Phase.ACTIVE -> OpticalStatusTone.ACTIVE
+                        SystemStatusPolicy.Phase.ERROR -> OpticalStatusTone.ERROR
+                        SystemStatusPolicy.Phase.BLOCKED -> OpticalStatusTone.ACTION
+                        SystemStatusPolicy.Phase.WAITING, SystemStatusPolicy.Phase.BUSY -> OpticalStatusTone.WAITING
+                        SystemStatusPolicy.Phase.READY -> OpticalStatusTone.READY
+                        else -> OpticalStatusTone.NEUTRAL
+                    })
                     ToolButton(onClick = { model.attempt { model.service().stopConversation() } },
                         enabled = !state.stopping && s.available, modifier = Modifier.fillMaxWidth()) {
                         Text(when {
@@ -154,13 +156,20 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         Text(if (recordingExpanded) "현재 기록 접기" else "현재 대화 및 상세 보기")
                     }
                 }
-            } else OpticalQuickPair(first = { modifier ->
-                Text("저장된 기록 ${state.records.size}개", modifier = modifier,
-                    style = MaterialTheme.typography.titleMedium)
-            }, second = { modifier ->
-                ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
-                    modifier = modifier) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }
-            })
+            } else OpticalHeroPanel {
+                OpticalQuickPair(first = { modifier ->
+                    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("기억 보관함", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.semantics { heading() })
+                        Text("저장된 기록 ${state.records.size}개",
+                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
+                    }
+                }, second = { modifier ->
+                    ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
+                        modifier = modifier) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }
+                })
+            }
         }
         if (recordingExpanded) item(key = "recording-workspace") {
             OpticalPanel {
@@ -220,22 +229,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         }
         item(key = "record-search") {
             if (liveRecording) SectionLabel("저장된 기록 ${state.records.size}개")
-            OutlinedTextField(
-                query, { query = it }, Modifier.fillMaxWidth(),
-                label = { Text("원문, 인물, 기억 검색") },
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Clear, "검색어 지우기") }
-                },
-                singleLine = true,
-                shape = OpticalControlShape,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                ),
-            )
+            OpticalSearchField(query, { query = it }, "원문, 인물, 기억 검색")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box {
                     ToolOutlinedButton(onClick = { personMenu = true }, enabled = state.people.isNotEmpty()) {
@@ -319,30 +313,6 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             }
             return@LazyColumn
         }
-        item {
-            // Date is the actual navigation value, rather than a second heading
-            // followed by two full-width prose buttons.
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(onClick = { dateText = (if (monthly) date.minusMonths(1) else date.minusDays(1)).toString() },
-                    modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.ChevronLeft, if (monthly) "이전 달" else "이전 날")
-                }
-                Text(if (monthly) "${date.year}년 ${date.monthValue}월" else "${date.monthValue}월 ${date.dayOfMonth}일",
-                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                IconButton(onClick = { dateText = (if (monthly) date.plusMonths(1) else date.plusDays(1)).toString() },
-                    modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.ChevronRight, if (monthly) "다음 달" else "다음 날")
-                }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!monthly, { monthly = false }, label = { Text("일별") }, modifier = Modifier.heightIn(min = 48.dp))
-                FilterChip(monthly, { monthly = true }, label = { Text("월별") }, modifier = Modifier.heightIn(min = 48.dp))
-                TextButton(onClick = { dateText = LocalDate.now().toString() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("오늘") }
-            }
-
-        }
         val begin = (if (monthly) date.withDayOfMonth(1) else date).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val end = (if (monthly) date.withDayOfMonth(1).plusMonths(1) else date.plusDays(1)).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val records = matchingRecords.filter { row ->
@@ -356,12 +326,45 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             .filter { (day, _) -> day >= localDate(begin) && day < localDate(end) }
             .groupBy({ it.first }, { it.second })
         val days = (recordsByDay.keys + summariesByDay.keys).sorted()
-        item {
+        item(key = "memory-period") {
+          OpticalPanel {
+            // Keep the selected period and its controls in a single reading plane.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(onClick = { dateText = (if (monthly) date.minusMonths(1) else date.minusDays(1)).toString() },
+                    modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Outlined.ChevronLeft, if (monthly) "이전 달" else "이전 날")
+                }
+                Text(if (monthly) "${date.year}년 ${date.monthValue}월" else "${date.monthValue}월 ${date.dayOfMonth}일",
+                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                IconButton(onClick = { dateText = (if (monthly) date.plusMonths(1) else date.plusDays(1)).toString() },
+                    modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Outlined.ChevronRight, if (monthly) "다음 달" else "다음 날")
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!monthly, { monthly = false }, label = { Text("일별") }, modifier = Modifier.heightIn(min = 48.dp))
+                FilterChip(monthly, { monthly = true }, label = { Text("월별") }, modifier = Modifier.heightIn(min = 48.dp))
+                TextButton(onClick = { dateText = LocalDate.now().toString() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("오늘") }
+            }
+            // The count/empty result is part of the selected period, not a second card.
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             if (days.isNotEmpty()) Text(if (!searchActive) "기록 ${records.size}개" else "검색 결과 ${records.size}개",
-                style = MaterialTheme.typography.titleSmall)
-            else Note(if (!searchActive) "이 기간에 기록이 없습니다."
-                else "일치하는 기록이 없습니다. 검색어, 인물 또는 기간을 바꿔 보세요.")
-            if (days.isEmpty() && searchActive) TextButton(onClick = { query = ""; personFilterId = null }) { Text("검색 조건 해제") }
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+            else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OpticalFrameGlyph(2, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(24.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(if (!searchActive) "이 기간에 기록이 없습니다."
+                            else "일치하는 기록이 없습니다.", style = MaterialTheme.typography.titleSmall)
+                        if (searchActive) Note("검색어, 인물 또는 기간을 바꿔 보세요.")
+                    }
+                }
+                if (searchActive) TextButton(onClick = { query = ""; personFilterId = null }) { Text("검색 조건 해제") }
+            }
+          }
         }
         days.forEach { day ->
             val dayRecords = recordsByDay[day].orEmpty()
@@ -440,12 +443,16 @@ private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record:
             val clock = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
             val time = start?.let { clock.format(Date(it)) + (end?.let { until -> "–${clock.format(Date(until))}" } ?: "") } ?: formatOffset(segment.beginMS)
             // Reading surface: chronology, attribution, uncertainty and original speech.
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(name, style = MaterialTheme.typography.titleSmall)
-                Text(time, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (action != null) Icon(Icons.Outlined.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(name, style = MaterialTheme.typography.titleSmall)
+                    Text(time, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (action != null) Icon(Icons.Outlined.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp).size(16.dp))
             }
             if (segment.mixed) OpticalStateLine("겹침 또는 혼합", OpticalStatusTone.ACTION)
             if (!segment.stable) OpticalStateLine("잠정", OpticalStatusTone.WAITING)
@@ -454,7 +461,7 @@ private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record:
             if (segment.timeBasis == "legacy-estimate" || segment.processingMode == "backfill")
                 Note(listOfNotNull("시각 추정".takeIf { segment.timeBasis == "legacy-estimate" },
                     "오디오 보충".takeIf { segment.processingMode == "backfill" }).joinToString(" · "))
-            Text(segment.text, style = MaterialTheme.typography.bodyLarge)
+            Text(segment.text, style = if (segment.stable) opticalReadingStyle() else MaterialTheme.typography.bodyLarge)
             if (action == null) UiDetails("발화 상세", speechEvidence(segment, people))
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -731,46 +738,63 @@ internal fun HistoricalSpeakerDialog(
     val selected = selection.filterValues { it.isNotEmpty() }
     val count = selected.values.sumOf { it.size }
     OpticalDecisionDialog(onDismissRequest = dismiss, title = { Text(if (split) "인물의 과거 발화 분리" else "과거 인물 귀속 일괄 수정") }, text = {
-        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Note("먼저 기록을 선택하거나 펼쳐서 발화를 고르세요.")
-            Text("기록 ${selected.size}개 · 원문 ${count}개", style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
-            Note("관련 요약과 Agent 결과는 새로 고침 필요로 표시되며 원문과 오디오는 유지됩니다.")
-            if (split) OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("분리할 새 인물 이름") }, shape = OpticalControlShape)
-            else {
-                Text("다음으로 수정", style = MaterialTheme.typography.titleSmall)
-                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OpticalRadioRow(selected = targetId == null, onClick = { targetId = null }, label = "알 수 없는 화자")
-                    state.people.filter { it.mergedInto == null }.forEach { person ->
-                        OpticalRadioRow(selected = targetId == person.id, onClick = { targetId = person.id }, label = person.name)
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp).imePadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "selection-summary") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("선택 범위", style = MaterialTheme.typography.labelLarge)
+                    Text("기록 ${selected.size}개 · 발화 ${count}개", style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"))
+                    Note("관련 요약과 Agent 결과는 새로 고침 필요로 표시되며 원문과 오디오는 유지됩니다.")
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("1. 수정할 인물", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+                    if (split) OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("분리할 새 인물 이름") }, shape = OpticalControlShape)
+                    else {
+                        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OpticalRadioRow(selected = targetId == null, onClick = { targetId = null }, label = "알 수 없는 화자")
+                            state.people.filter { it.mergedInto == null }.forEach { person ->
+                                OpticalRadioRow(selected = targetId == person.id, onClick = { targetId = person.id }, label = person.name)
+                            }
+                        }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("2. 수정할 발화", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+                    Note("기록 전체를 선택하거나 펼쳐서 개별 발화를 고르세요.")
+                    if (rows.isEmpty()) Note("수정할 수 있는 연결 발화가 없습니다.")
                 }
             }
-            HorizontalDivider()
-            if (rows.isEmpty()) Note("수정할 수 있는 연결 발화가 없습니다.")
             rows.forEach { (record, turns) ->
-                val ids = turns.map { it.id }.toSet()
-                Row(Modifier.fillMaxWidth()) {
-                    Checkbox(ids.isNotEmpty() && selection[record.id].orEmpty().containsAll(ids), { checked ->
-                        selection[record.id] = if (checked) ids else emptySet()
-                    })
-                    Column(Modifier.weight(1f)) {
-                        Text(record.title, style = MaterialTheme.typography.titleSmall)
-                        Note("${recordTime(record)} · ${selection[record.id].orEmpty().size}/${turns.size}개")
-                        TextButton(onClick = { expanded = if (record.id in expanded) expanded - record.id else expanded + record.id }) {
+                item(key = "record:${record.id}") {
+                    val ids = turns.map { it.id }.toSet()
+                    val chosen = selection[record.id].orEmpty()
+                    val allChosen = ids.isNotEmpty() && chosen.containsAll(ids)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        OpticalCheckRow(checked = allChosen, onCheckedChange = { checked ->
+                            selection[record.id] = if (checked) ids else emptySet()
+                        }) {
+                            Text(record.title, style = MaterialTheme.typography.titleSmall)
+                            Text(if (allChosen) "전체 선택 · ${turns.size}개" else if (chosen.isNotEmpty()) "일부 선택 · ${chosen.size}/${turns.size}개" else "선택 없음 · ${turns.size}개",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = if (chosen.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Note(recordTime(record))
+                        }
+                        TextButton(onClick = { expanded = if (record.id in expanded) expanded - record.id else expanded + record.id },
+                            modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) {
                             Text(if (record.id in expanded) "발화 접기" else "발화 고르기")
                         }
                     }
                 }
-                if (record.id in expanded) turns.forEach { turn ->
-                    OpticalCheckRow(checked = turn.id in selection[record.id].orEmpty(), onCheckedChange = { checked ->
-                        val old = selection[record.id].orEmpty()
-                        selection[record.id] = if (checked) old + turn.id else old - turn.id
-                    }) {
-                        Text(formatOffset(turn.beginMS), style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
-                        Text(turn.text)
+                if (record.id in expanded) {
+                    items(turns, key = { turn -> "turn:${record.id}:${turn.id}" }) { turn ->
+                        OpticalCheckRow(checked = turn.id in selection[record.id].orEmpty(), onCheckedChange = { checked ->
+                            val old = selection[record.id].orEmpty()
+                            selection[record.id] = if (checked) old + turn.id else old - turn.id
+                        }) {
+                            Text(formatOffset(turn.beginMS), style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
+                            Text(turn.text)
+                        }
                     }
                 }
-                HorizontalDivider()
             }
         }
     }, confirmButton = { OpticalDialogConfirm(onClick = {

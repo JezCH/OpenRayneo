@@ -14,6 +14,36 @@ class NaverNavigationRegressionTest {
         assertFalse(ticket.valid(ticket, "other-link", 1L))
     }
 
+    @Test fun onlyPassiveOwnedPromptMayBeReleasedForNavigation() {
+        val page = PageSession(7L, PageMode.PROMPT, PagePhase.READY, PageContent("answer", "text"))
+        val state = GlassesState(link = LinkState(LinkPhase.FULL), session = page,
+            intent = DisplayIntent.Answer(AnswerRef(AnswerSource.MOBILE_AGENT, 1L), ReturnTarget.IDLE))
+        assertTrue(NavigationEntryPolicy.canReleasePassivePrompt(state, false))
+        assertTrue(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(intent = DisplayIntent.PromptStandby), false))
+        assertTrue(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(intent = DisplayIntent.BlankPrompt), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state, true))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(ownership = DisplayOwnership.YIELDED), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(session = null), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(session = page.copy(phase = PagePhase.CLOSING)), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(intent = DisplayIntent.Translation), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(nativeNavigationClosePending = true), false))
+        assertFalse(NavigationEntryPolicy.canReleasePassivePrompt(state.copy(intent =
+            DisplayIntent.Answer(AnswerRef(AnswerSource.MOBILE_AGENT, 1L), ReturnTarget.NAVIGATION)), false))
+    }
+
+    @Test fun nativeReplyHandoffNeedsOwnedCompletedTurnAndNoCompetingPage() {
+        val idle = GlassesState(link = LinkState(LinkPhase.FULL))
+        val p = NavigationEntryPolicy
+        assertTrue(p.canReleaseNativeReply(idle, true, true))
+        assertFalse(p.canReleaseNativeReply(idle, false, true))
+        assertFalse(p.canReleaseNativeReply(idle, true, false))
+        assertFalse(p.canReleaseNativeReply(idle.copy(ownership = DisplayOwnership.YIELDED), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(nativeNavigationClosePending = true), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(disconnecting = true), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(intent = DisplayIntent.PromptStandby), true, true))
+        assertFalse(p.canReleaseNativeReply(idle.copy(link = LinkState(LinkPhase.DISCONNECTED)), true, true))
+    }
+
     @Test fun routePreparationDeadlineCoversSequentialProviderStages() {
         val timing = NativeRoutePreparationTiming
         val brouter = timing.GPS_WAIT_MS + timing.BIND_WAIT_MS + timing.BROUTER_SECONDS * 1000L
@@ -215,14 +245,19 @@ class NaverNavigationRegressionTest {
         assertEquals(2, reply.type)
         assertEquals(sid, org.json.JSONObject(reply.json!!).getString("sid"))
         assertFalse(session.startAccepted)
-        val snapshot = NativePhoneGuidance.Snapshot(1000L, 1, 0, 0, 0, -1,
+        var snapshot = NativePhoneGuidance.Snapshot(1000L, 1, 0, 0, 0, -1,
             100, 300, -1, "", "", "fixture", false, false)
+        var unmatched = false
+        var epoch = 0L
         var closed = false
         val route = object : NativeLiveNavigation.Route {
             override val parameters = params
             override val generation = 1L
             override val token = "fixture-route"
-            override fun observation() = NativeLiveNavigation.Observation(snapshot, null, null)
+            override val observationEpoch get() = epoch
+            override fun observation() = if (unmatched) null else NativeLiveNavigation.Observation(snapshot, null, null)
+            override fun weakLocationStatus(now: Long) = if (unmatched)
+                NativePhoneGuidance.locationUnavailable(now, routeMatchUncertain = true) else null
             override fun close() { closed = true }
         }
         val live = NativeLiveNavigation(session, route)
@@ -276,16 +311,295 @@ class NaverNavigationRegressionTest {
         assertFalse(session.mapCommitObserved)
         session.receive(ackMsg)
         assertTrue(session.mapCommitObserved)
-        assertNull(live.next(7, 5000))
-        assertNull(live.next(8, 12000))
+        unmatched = true
+        epoch++
+        val uncertain = checkNotNull(live.next(7, 5000))
+        assertTrue(uncertain.weakLocation)
+        val uncertainBody = org.json.JSONObject(ProtocolCodec.message(
+            ProtocolCodec.StreamDecoder().append(uncertain.packet).single().payload).json!!)
+        assertEquals(-1, uncertainBody.getInt("route_remain_distance_m"))
+        assertFalse(uncertainBody.getBoolean("arrival"))
+        live.written(uncertain, true, 5010)
+        val stillUncertain = checkNotNull(live.next(8, 12000))
+        assertTrue(stillUncertain.weakLocation)
+        assertNull(live.failure)
+        live.written(stillUncertain, true, 12010)
+        unmatched = false
+        epoch++
+        snapshot = NativePhoneGuidance.Snapshot(13000L, 1, 0, 0, 0, -1,
+            90, 290, -1, "", "", "fresh", false, false)
+        val recovered = checkNotNull(live.next(9, 13100))
+        assertFalse(recovered.weakLocation)
+        assertFalse(live.locationRecoveryPending)
+        live.written(recovered, true, 13110)
+        assertNull(live.next(10, 17000))
+        assertNull(live.next(11, 24000))
         assertNotNull(live.failure)
         live.close()
         assertTrue(closed)
     }
 
+    @Test fun initialLocationLossWaitsForRealRouteRegistrationWithoutWeakOrRasterWrites() {
+        val sid = "0123456789abcdef0123456789abcdef"
+        val params = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
+            2, "ko-KR", "KR", 1, 1, "overseas", "fixture")
+        val limits = NativeNavigationCapabilities.RasterLimits(4096,
+            NativeNavigationCapabilities.ViewLimits(184, 90, 65536, 16),
+            NativeNavigationCapabilities.ViewLimits(540, 220, 262144, 64))
+        for (recover in listOf(true, false)) {
+            val session = NativeNavigationStartup.Session(params, sid)
+            session.configureRaster(NativeNavigationCapabilities(true, false, true, true, limits))
+            session.acceptInitialPresetFrame(1)
+            session.receive(ProtocolCodec.Message(4, params.profileJson().put("sid", sid)
+                .put("runtime_version", "fixture").toString(), null, 1, 0, 2))
+            var stamp: Long? = null
+            var epoch = 0L
+            val png = fixturePng(false)
+            val route = object : NativeLiveNavigation.Route {
+                override val parameters = params
+                override val generation = 1L
+                override val token = "fixture-route"
+                override val observationEpoch get() = epoch
+                override fun observation() = stamp?.let {
+                    NativeLiveNavigation.Observation(NativePhoneGuidance.Snapshot(it,
+                        1, 0, 0, 0, -1, 100, 300, -1, "", "", "fixture", false, false), png, null)
+                }
+                override fun weakLocationStatus(now: Long) =
+                    if (stamp == null) NativePhoneGuidance.locationUnavailable(now) else null
+                override fun close() {}
+            }
+            val live = NativeLiveNavigation(session, route)
+            fun message(w: NativeLiveNavigation.Write) =
+                ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(w.packet).single().payload)
+            assertNull(live.next(2, 1100L))
+            assertTrue(live.locationRecoveryPending)
+            assertNull(live.next(3, 12100L))
+            assertNull(live.failure)
+            assertFalse(live.guidanceWriteCompleted)
+            if (!recover) {
+                assertNull(live.next(4, 61100L))
+                assertEquals("GPS 위치 복구 시간 초과", live.failure)
+                live.close()
+                continue
+            }
+            stamp = 13000L
+            val queued = checkNotNull(live.next(4, 13100L))
+            assertEquals(0x34, message(queued).type)
+            assertFalse(live.guidanceWriteCompleted)
+            // First measured frame expires before actual socket submission.
+            stamp = null
+            epoch++
+            assertNull(live.next(5, 16000L))
+            assertFalse(live.canWrite(queued, 16000L))
+            live.written(queued, false, 16000L, notSubmitted = true)
+            assertNull(live.next(6, 16010L))
+            assertNull(live.failure)
+            assertFalse(live.guidanceWriteCompleted)
+            // Even if a locally correlated view request exists, no raster
+            // may precede the successful registration of real guidance.
+            val view = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 1).put("view_mode", "MINI")
+                .put("width", 184).put("height", 90).put("codec", "PNG")
+            session.receive(ProtocolCodec.Message(0x39, view.toString(), null, 1, 0, 2))
+            stamp = 17000L
+            epoch++
+            val first = checkNotNull(live.next(7, 17100L))
+            assertEquals(0x34, message(first).type)
+            assertFalse(first.weakLocation)
+            assertTrue(live.canWrite(first, 17100L))
+            live.written(first, true, 17110L)
+            assertTrue(live.guidanceWriteCompleted)
+            assertFalse(live.locationRecoveryPending)
+            val raster = checkNotNull(live.next(8, 17120L))
+            assertEquals(0x35, message(raster).type)
+            live.written(raster, true, 17130L)
+            stamp = null
+            epoch++
+            val weak = checkNotNull(live.next(9, 20100L))
+            assertTrue(weak.weakLocation)
+            assertEquals(0x34, message(weak).type)
+            live.close()
+        }
+    }
+
     @Test fun freshGuidanceCannotStarveRequestedRasterFragments() {
         verifyRasterInterleaveAndExpiry(false)
         verifyRasterInterleaveAndExpiry(true)
+    }
+
+    @Test fun unconfirmedMapCommitDoesNotStopFreshGuidance() {
+        val sid = "0123456789abcdef0123456789abcdef"
+        val params = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
+            2, "ko-KR", "KR", 1, 1, "overseas", "fixture")
+        val limits = NativeNavigationCapabilities.RasterLimits(4096,
+            NativeNavigationCapabilities.ViewLimits(184, 90, 65536, 16),
+            NativeNavigationCapabilities.ViewLimits(540, 220, 262144, 64))
+        for (scenario in listOf("silent", "pending", "unsent", "commit-before-unsent")) {
+            val pendingReply = scenario == "pending"
+            val session = NativeNavigationStartup.Session(params, sid)
+            session.configureRaster(NativeNavigationCapabilities(true, false, true, true, limits))
+            session.acceptInitialPresetFrame(1)
+            session.receive(ProtocolCodec.Message(4, params.profileJson().put("sid", sid)
+                .put("runtime_version", "fixture").toString(), null, 1, 0, 2))
+            var stamp = 1000L
+            val png = fixturePng(false)
+            val route = object : NativeLiveNavigation.Route {
+                override val parameters = params
+                override val generation = 1L
+                override val token = "fixture-route"
+                override fun observation() = NativeLiveNavigation.Observation(
+                    NativePhoneGuidance.Snapshot(stamp, 1, 0, 0, 0, -1,
+                        100, 300, -1, "", "", "fixture", false, false), png, null)
+                override fun close() {}
+            }
+            val live = NativeLiveNavigation(session, route)
+            fun message(w: NativeLiveNavigation.Write) =
+                ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(w.packet).single().payload)
+            fun send(seq: Int, now: Long, type: Int): ProtocolCodec.Message {
+                val w = checkNotNull(live.next(seq, now))
+                val m = message(w)
+                assertEquals(type, m.type)
+                assertTrue(live.canWrite(w, now))
+                live.written(w, true, now)
+                return m
+            }
+            send(1, 1100, 0x34)
+            val request = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 1).put("view_mode", "MINI")
+                .put("width", 184).put("height", 90).put("codec", "PNG")
+            session.receive(ProtocolCodec.Message(0x39, request.toString(), null, 1, 0, 2))
+            val header = org.json.JSONObject(send(2, 1200, 0x35).json!!)
+            assertEquals(NativeRasterTransfer.State.AWAITING_COMMIT, session.rasterState)
+            val pending = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 1).put("frame_seq", header.getLong("frame_seq"))
+                .put("crc32", header.getLong("crc32")).put("code", 43)
+            stamp = 6200L
+            send(3, 6200, 0x34)
+            if (scenario == "unsent" || scenario == "commit-before-unsent") {
+                val queued = checkNotNull(live.next(4, 6201))
+                assertEquals(0x3a, message(queued).type)
+                assertTrue(live.canWrite(queued, 6201))
+                val committed = scenario == "commit-before-unsent"
+                if (committed) session.receive(ProtocolCodec.Message(0x36,
+                    org.json.JSONObject(pending.toString()).put("code", 0).toString(), null, 1, 0, 1))
+                // The GPS stamp used to admit this read-only query expired
+                // before OutputStream.write. Explicit no-submission, not I/O failure.
+                assertFalse(live.canWrite(queued, 9200))
+                live.written(queued, false, 9200, notSubmitted = true)
+                assertNull(live.failure)
+                stamp = 9300L
+                send(5, 9300, 0x34)
+                if (committed) {
+                    assertEquals(NativeRasterTransfer.State.COMMITTED, session.rasterState)
+                    assertTrue(session.mapCommitObserved)
+                    live.close()
+                    continue
+                }
+            } else {
+                send(4, 6201, 0x3a)
+                if (pendingReply) session.receive(ProtocolCodec.Message(0x37, pending.toString(), null, 1, 0, 1))
+                stamp = 11201L
+                // Query timeout advances QUERYING to AWAITING_COMMIT before
+                // the second bounded query; a Pending reply already did so.
+                send(5, 11201, 0x34)
+                if (!pendingReply) assertNull(live.next(6, 11202))
+                send(7, 11203, 0x3a)
+                if (pendingReply) session.receive(ProtocolCodec.Message(0x37, pending.toString(), null, 1, 0, 1))
+                stamp = 16203L
+                send(8, 16203, 0x34)
+                assertNull(live.next(9, 16204))
+            }
+            assertEquals(NativeRasterTransfer.State.WAITING_VIEW, session.rasterState)
+            assertFalse(session.mapCommitObserved)
+            assertTrue(session.displayEvidence.contains("지도 저장 회신 미확인"))
+            assertNull(live.failure)
+            session.receive(ProtocolCodec.Message(0x36, pending.put("code", 0).toString(), null, 1, 0, 1))
+            assertFalse(session.mapCommitObserved) // retired frame, not current proof
+            stamp = 17200L
+            send(10, 17200, 0x34)
+            session.receive(ProtocolCodec.Message(0x39, request.toString(), null, 1, 0, 2))
+            assertNull(live.next(11, 17201)) // duplicate request does not replay
+            session.receive(ProtocolCodec.Message(0x39, request.put("view_generation", 2).toString(), null, 1, 0, 2))
+            val fresh = org.json.JSONObject(send(12, 17202, 0x35).json!!)
+            assertEquals(2L, fresh.getLong("view_generation"))
+            assertEquals(1L, fresh.getLong("frame_seq"))
+            assertFalse(session.displayEvidence.contains("지도 저장 회신 미확인"))
+            live.close()
+        }
+    }
+
+    @Test fun oversizedLocalMapKeepsGuidanceAndAllowsFreshBoundedReplacement() {
+        val sid = "0123456789abcdef0123456789abcdef"
+        val params = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
+            2, "ko-KR", "KR", 1, 1, "overseas", "fixture")
+        val small = fixturePng(false)
+        val large = fixturePng(true)
+        assertTrue(small.size <= 4096 && large.size > 4096)
+        for (exhaustBudget in listOf(false, true)) {
+            val session = NativeNavigationStartup.Session(params, sid)
+            session.configureRaster(NativeNavigationCapabilities(true, false, true, true,
+                NativeNavigationCapabilities.RasterLimits(4096,
+                    NativeNavigationCapabilities.ViewLimits(184, 90, 4096, 1),
+                    NativeNavigationCapabilities.ViewLimits(540, 220, 262144, 64))))
+            session.acceptInitialPresetFrame(1)
+            session.receive(ProtocolCodec.Message(4, params.profileJson().put("sid", sid)
+                .put("runtime_version", "fixture").toString(), null, 1, 0, 2))
+            var stamp = 1000L
+            var png = large
+            val route = object : NativeLiveNavigation.Route {
+                override val parameters = params
+                override val generation = 1L
+                override val token = "fixture-route"
+                override fun observation() = NativeLiveNavigation.Observation(
+                    NativePhoneGuidance.Snapshot(stamp, 1, 0, 0, 0, -1,
+                        100, 300, -1, "", "", "fixture", false, false), png, null)
+                override fun close() {}
+            }
+            val live = NativeLiveNavigation(session, route)
+            fun send(seq: Int, now: Long, type: Int): ProtocolCodec.Message {
+                val w = checkNotNull(live.next(seq, now))
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(w.packet).single().payload)
+                assertEquals(type, m.type)
+                assertTrue(live.canWrite(w, now))
+                live.written(w, true, now)
+                return m
+            }
+            send(1, 1100L, 0x34)
+            val view = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 1).put("view_mode", "MINI")
+                .put("width", 184).put("height", 90).put("codec", "PNG")
+            session.receive(ProtocolCodec.Message(0x39, view.toString(), null, 1, 0, 2))
+            repeat(4) { assertNull(live.next(2 + it, 1200L + it)) }
+            assertEquals(NativeRasterTransfer.State.WAITING_IMAGE, session.rasterState)
+            assertTrue(session.displayEvidence.contains("지도 PNG 크기 제한"))
+            assertFalse(session.mapCommitObserved)
+            assertNull(live.failure)
+            if (exhaustBudget) {
+                for (i in 2..3) {
+                    stamp = i * 1000L
+                    send(10+i, stamp, 0x34)
+                    assertNull(live.next(20+i, stamp+1))
+                }
+                assertEquals(NativeRasterTransfer.State.WAITING_VIEW, session.rasterState)
+                stamp = 4000L
+                png = small
+                send(30, stamp, 0x34)
+                assertNull(live.next(31, stamp+1))
+                session.receive(ProtocolCodec.Message(0x39, view.put("view_generation", 2).toString(), null, 1, 0, 2))
+            } else {
+                stamp = 2000L
+                png = small
+            }
+            // Interleaving gives a newly admissible raster its turn before
+            // the next measured guidance if the last successful write was guidance.
+            val header = org.json.JSONObject(send(32, stamp+2, 0x35).json!!)
+            assertEquals(1L, header.getLong("frame_seq")) // no sequence consumed by local rejects
+            assertEquals(if (exhaustBudget) 2L else 1L, header.getLong("view_generation"))
+            if (!exhaustBudget) send(33, stamp+3, 0x34)
+            assertFalse(session.displayEvidence.contains("지도 PNG 크기 제한"))
+            assertNull(live.failure)
+            live.close()
+        }
     }
 
     // Standard RGB PNG using only classes on Android's unit-test compile
@@ -706,6 +1020,19 @@ class NaverNavigationRegressionTest {
             NaverWalkingCourse.Course(listOf(points[0],points[1],points[0])),
             emptyList(),null,null)
         assertNull(OfflineRouteProgress.match(crossing,fix,1200L))
+        val ambiguous = OfflineRouteProgress.assess(crossing,fix,1200L)
+        assertEquals(OfflineRouteProgress.MatchIssue.AMBIGUOUS, ambiguous.matchIssue)
+        assertTrue(ambiguous.matchIssue!!.recoverable)
+        assertEquals(OfflineRouteProgress.MatchIssue.INVALID_INPUT,
+            OfflineRouteProgress.assess(route,fix,4000L).matchIssue)
+        assertFalse(OfflineRouteProgress.MatchIssue.INVALID_INPUT.recoverable)
+        val unavailable = NativePhoneGuidance.locationUnavailable(1200L, routeMatchUncertain = true)
+        assertEquals("경로상 위치 확인 중", unavailable.instruction)
+        assertTrue(unavailable.gpsSignalWeak)
+        assertFalse(unavailable.arrival)
+        assertEquals(-1, unavailable.nextActionDistanceM)
+        assertEquals(-1, unavailable.routeRemainDistanceM)
+        assertEquals(-1, unavailable.etaSeconds)
         // A route crossing with a unique approach: preserve only a physically
         // reachable branch from the previous actual fix. A stale/wrong-route
         // anchor must not break the original ambiguity rule.
@@ -720,6 +1047,33 @@ class NaverNavigationRegressionTest {
         assertNull(OfflineRouteProgress.assess(loopRoute,atCrossing,7100L).progress)
         assertNotNull(OfflineRouteProgress.assess(loopRoute,atCrossing,7100L,anchor).progress)
         assertNull(OfflineRouteProgress.assess(loopRoute,atCrossing.copy(observedAtMs=11000L),11100L,anchor).progress)
+        // Three nearby traversals: the middle projection is nearest, each
+        // outer candidate is about 19m along the course from it, but the
+        // two outer candidates differ by about 38m. The full span is ambiguous.
+        fun local(east: Double, north: Double) = pt(37.0 + north / 111195.0,
+            127.0 + east / 88804.0)
+        val folded = OfflineWalkingRoute.Route(NaverWalkingCourse.Course(listOf(
+            local(-8.0,-3.0), local(8.0,-3.0), local(8.0,0.0),
+            local(-8.0,0.0), local(-8.0,3.0), local(8.0,3.0))),
+            emptyList(), null, null, requestedEnd = local(8.0,3.0))
+        val center = OfflineRouteProgress.Fix(local(0.0,0.0),5.0,15000L)
+        val unresolved = OfflineRouteProgress.assess(folded,center,15100L)
+        assertNull(unresolved.progress)
+        assertEquals(OfflineRouteProgress.MatchIssue.AMBIGUOUS, unresolved.matchIssue)
+        assertFalse(unresolved.arrivalCandidate)
+        assertFalse(unresolved.confidentlyOffRoute)
+        // A recent actual fix can still constrain the same three traversals.
+        // Use a high-accuracy observation on the first traverse, away from
+        // the other two. The existing reach bound excludes the other legs.
+        val firstLeg = center.copy(point=local(0.0,-3.0),accuracyMeters=1.0,observedAtMs=14500L)
+        val firstAnchor = checkNotNull(OfflineRouteProgress.assess(folded,firstLeg,14600L).anchor)
+        val constrained = OfflineRouteProgress.assess(folded,center,15100L,firstAnchor)
+        assertNotNull(constrained.progress)
+        assertFalse(constrained.arrivalCandidate)
+        // A single ordinary junction with closely spaced projections remains usable.
+        val junction = OfflineWalkingRoute.Route(NaverWalkingCourse.Course(listOf(
+            local(-8.0,0.0),local(0.0,0.0),local(0.0,8.0))),emptyList(),null,null)
+        assertNotNull(OfflineRouteProgress.assess(junction,center,15100L).progress)
         val noEstimate = OfflineWalkingRoute.Route(route.course,emptyList(),null,null)
         assertNull(requireNotNull(OfflineRouteProgress.match(noEstimate,fix,1200L)).remainingEstimateSeconds)
     }

@@ -31,8 +31,13 @@ internal object OfflineRouteProgress {
                                           val accuracyMeters: Double) {
         override fun toString() = "Anchor(redacted)"
     }
+    enum class MatchIssue(val recoverable: Boolean) {
+        INVALID_INPUT(false), EMPTY_GEOMETRY(false), OUTSIDE_CORRIDOR(true),
+        AMBIGUOUS(true), CONTINUITY(true)
+    }
     data class Assessment(val progress: Progress?, val confidentlyOffRoute: Boolean = false,
-                          val arrivalCandidate: Boolean = false, val anchor: Anchor? = null)
+                          val arrivalCandidate: Boolean = false, val anchor: Anchor? = null,
+                          val matchIssue: MatchIssue? = null)
     enum class Terminal { ARRIVED, OFF_ROUTE }
     /** Three distinct consecutive recent measurements spanning two seconds.
      * A poor/ambiguous fix resets the candidate. Initial conservative policy. */
@@ -87,8 +92,8 @@ internal object OfflineRouteProgress {
                 nowMs-fix.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS ||
                 !fix.accuracyMeters.isFinite() || fix.accuracyMeters !in 0.0..25.0 ||
                 !fix.point.latitude.isFinite() || !fix.point.longitude.isFinite() ||
-                fix.point.latitude !in -90.0..90.0 || fix.point.longitude !in -180.0..180.0) return Assessment(null)
-            if (lengths.isEmpty()) return Assessment(null)
+                fix.point.latitude !in -90.0..90.0 || fix.point.longitude !in -180.0..180.0) return Assessment(null, matchIssue = MatchIssue.INVALID_INPUT)
+            if (lengths.isEmpty()) return Assessment(null, matchIssue = MatchIssue.EMPTY_GEOMETRY)
             val candidates=ArrayList<Candidate>()
             val scale=cos(Math.toRadians(fix.point.latitude))
             fun xy(p: NaverWalkingCourse.Point) = Pair(
@@ -110,18 +115,21 @@ internal object OfflineRouteProgress {
             }
             val nearest=candidates.minByOrNull { it.lateral } ?: return Assessment(null,
                 !incomplete && minLateral.isFinite() && fix.accuracyMeters <= 15.0 &&
-                    minLateral > 45.0 + fix.accuracyMeters)
+                    minLateral > 45.0 + fix.accuracyMeters, matchIssue = MatchIssue.OUTSIDE_CORRIDOR)
             // Adjacent projections of the same junction are equivalent. When
             // there are distinct possible positions, a recent verified observation
             // may exclude branches that cannot be reached at walking speed.
             // Keep the global GPS error test; continuity alone cannot create a match.
             val plausible=candidates.filter { it.lateral<=nearest.lateral+fix.accuracyMeters }
             val separation=maxOf(25.0,2*fix.accuracyMeters)
-            fun ambiguous(pool: List<Candidate>, best: Candidate) =
-                pool.any { abs(it.along-best.along)>separation }
+            // All plausible positions must fit within one equivalence span.
+            // A nearest projection between two alternatives can be close to
+            // each individually while the outer alternatives are far apart.
+            fun ambiguous(pool: List<Candidate>): Boolean =
+                pool.maxOf { it.along } - pool.minOf { it.along } > separation
             val prior=previous?.takeIf { it.route===route && fix.observedAtMs-it.observedAtMs in 1L..5_000L }
             val best=if(prior==null) {
-                if(ambiguous(plausible,nearest)) return Assessment(null)
+                if(ambiguous(plausible)) return Assessment(null, matchIssue = MatchIssue.AMBIGUOUS)
                 nearest
             } else {
                 // Generous upper bound (6 m/s plus both GNSS error radii);
@@ -129,8 +137,8 @@ internal object OfflineRouteProgress {
                 val reach=6.0*(fix.observedAtMs-prior.observedAtMs)/1000.0+
                     prior.accuracyMeters+fix.accuracyMeters
                 val reachable=plausible.filter { abs(it.along-prior.alongMeters)<=reach }
-                val candidate=reachable.minByOrNull { it.lateral } ?: return Assessment(null)
-                if(ambiguous(reachable,candidate)) return Assessment(null)
+                val candidate=reachable.minByOrNull { it.lateral } ?: return Assessment(null, matchIssue = MatchIssue.CONTINUITY)
+                if(ambiguous(reachable)) return Assessment(null, matchIssue = MatchIssue.AMBIGUOUS)
                 candidate
             }
             val remaining=(prefix.last()-best.along).coerceAtLeast(0.0)

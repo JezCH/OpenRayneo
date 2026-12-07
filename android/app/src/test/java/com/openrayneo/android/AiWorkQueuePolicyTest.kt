@@ -97,6 +97,31 @@ class AiWorkQueuePolicyTest {
         assertTrue(visible(emptyList()).isEmpty())
     }
 
+    @Test fun liveExecutionIsActiveEvenWithoutSeparateReviewOrCancel() {
+        assertEquals(AiWorkQueuePolicy.Kind.ACTIVE, AiWorkQueuePolicy.liveKind(true, false))
+        assertEquals(AiWorkQueuePolicy.Kind.ACTIVE, AiWorkQueuePolicy.liveKind(true, true))
+        assertEquals(AiWorkQueuePolicy.Kind.ATTENTION, AiWorkQueuePolicy.liveKind(false, true))
+        assertEquals(AiWorkQueuePolicy.Kind.HISTORY, AiWorkQueuePolicy.liveKind(false, false))
+    }
+
+    @Test fun statusSeparatesCurrentWorkFromHistoryAndNeverPromisesReplay() {
+        val busy = AiWorkQueuePolicy.statusText(1, 2, 1, listOf("할 일 추가 · 실행 중"), "과거 작업")
+        assertTrue(busy.contains("실행 중 2건"))
+        assertTrue(busy.contains("자동 재실행하지 않습니다"))
+        assertTrue(!busy.contains("과거 작업"))
+        val idle = AiWorkQueuePolicy.statusText(0, 0, 0, emptyList(), "할 일 추가 · 기기 재조회 확인")
+        assertTrue(idle.contains("최근 기록(현재 실행 아님)"))
+        assertTrue(idle.contains("현재 대기하거나 실행 중인 도구가 없습니다"))
+    }
+
+    @Test fun workStatusReadRequiresAnExplicitStatusQuestion() {
+        assertEquals(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.parseExplicit("현재 AI 작업 상태 알려줘"))
+        assertEquals(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.parseExplicit("작업 현황 알려줘"))
+        assertEquals(null, NativeStatusQuestion.parseExplicit("작업 다시 실행해줘"))
+        assertEquals(null, NativeStatusQuestion.parseExplicit("작업 상태 알려주지 마"))
+        assertEquals(null, NativeStatusQuestion.parse("작업 상태 알려줘", ConversationSource.NATIVE, true))
+    }
+
     @Test fun canCancelStillNeedsAnApprovedRunningExecution() {
         assertTrue(AiWorkQueuePolicy.canCancel(approved = true, running = true, executing = true))
         assertTrue(!AiWorkQueuePolicy.canCancel(approved = false, running = true, executing = true))

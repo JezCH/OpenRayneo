@@ -66,6 +66,64 @@ class ExplicitCourseSourcesTest {
             start,end,10000L) }.isFailure)
     }
 
+    @Test fun providerSessionAndRerouteRequireOriginalAcceptedSettings() {
+        var originalSettingsCurrent = true
+        val original = { originalSettingsCurrent }
+        assertTrue(OfflineNativeRoute.settingsPermitNewSession(true, original))
+        originalSettingsCurrent = false
+        assertFalse(OfflineNativeRoute.settingsPermitNewSession(true, original))
+        assertFalse(OfflineNativeRoute.settingsPermitNewSession(true, null))
+        assertFalse(OfflineNativeRoute.settingsPermitNewSession(true) { error("unreadable") })
+        assertTrue(OfflineNativeRoute.settingsPermitNewSession(false, null))
+    }
+
+    @Test fun freshMoreAccurateLocationCanReplaceAnOtherwiseHealthySource() {
+        val stream = RouteLocationPolicy.Stream(NativePhoneGuidance.VALID_FOR_MS)
+        val accept = RouteLocationPolicy.Stream.Decision.ACCEPT
+        val ignore = RouteLocationPolicy.Stream.Decision.IGNORE
+        val switch = RouteLocationPolicy.Stream.Decision.SWITCH
+        assertEquals(accept, stream.accept("fused", 1000L, 1100L, 24.0))
+        assertEquals(ignore, stream.accept("gps", 1100L, 1200L, 20.0))
+        assertEquals(switch, stream.accept("gps", 1200L, 1300L, 6.0))
+        assertEquals(ignore, stream.accept("fused", 1300L, 1400L, 5.0))
+        assertEquals(ignore, stream.accept("fused", 1200L, 1400L, 1.0))
+        assertEquals(ignore, stream.accept("fused", 1500L, 4500L, 1.0))
+        assertEquals(ignore, stream.accept("gps", 1500L, 1600L, Double.NaN))
+        assertEquals(ignore, stream.accept("gps", 1500L, 1600L, 26.0))
+        assertEquals(accept, stream.accept("gps", 1600L, 1700L, 18.0))
+        assertEquals(switch, stream.accept("fused", 1700L, 1800L, 8.0))
+        assertEquals(switch, stream.accept("gps", 4800L, 4900L, 20.0))
+        assertTrue(stream.invalidate("gps", 4800L))
+        assertEquals(ignore, stream.accept("fused", 4800L, 4900L, 3.0))
+        assertEquals(accept, stream.accept("fused", 4900L, 5000L, 3.0))
+    }
+
+    @Test fun nativeMapRenderingUsesNegotiatedLimitsAndBoundedQualityFallback() {
+        val mini = NativeRasterFrame.View.MINI
+        val overview = NativeRasterFrame.View.OVERVIEW
+        val limits = NativeNavigationCapabilities.RasterLimits(4096,
+            NativeNavigationCapabilities.ViewLimits(184, 90, 10000, 2),
+            NativeNavigationCapabilities.ViewLimits(540, 220, 20000, 64))
+        assertEquals(8192, NativeCourseRaster.negotiatedBytes(limits, mini))
+        assertEquals(20000, NativeCourseRaster.negotiatedBytes(limits, overview))
+        val calls = mutableListOf<Boolean>()
+        val smooth = ByteArray(6000)
+        val plain = ByteArray(3000)
+        fun draw(aa: Boolean): ByteArray {
+            calls.add(aa)
+            return if (aa) smooth else plain
+        }
+        assertSame(smooth, NativeCourseRaster.fitPng(8192, ::draw))
+        assertEquals(listOf(true), calls)
+        calls.clear()
+        assertSame(plain, NativeCourseRaster.fitPng(4096, ::draw))
+        assertEquals(listOf(true, false), calls)
+        calls.clear()
+        val failure = runCatching { NativeCourseRaster.fitPng(2048, ::draw) }.exceptionOrNull()
+        assertTrue(failure is NativeCourseRaster.PngLimitExceeded)
+        assertEquals(listOf(true, false), calls)
+    }
+
     @Test fun importedCourseFollowsGeometryWithoutInventedGuidance() {
         val course=NaverWalkingCourse.Course(listOf(start,middle,end))
         val r=checkNotNull(GpxCourseRoute.from(course))

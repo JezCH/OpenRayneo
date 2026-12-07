@@ -34,6 +34,26 @@ internal object AiWorkQueuePolicy {
             ordered.filter { kind(it) == Kind.HISTORY && expiresAt(it) > now }.take(HISTORY_LIMIT)
     }
 
+    // Being active is not the same as exposing a cancel action. In particular
+    // a read or a directly authorized write is still running without a review.
+    fun liveKind(executing: Boolean, attention: Boolean): Kind = when {
+        executing -> Kind.ACTIVE
+        attention -> Kind.ATTENTION
+        else -> Kind.HISTORY
+    }
+
+    fun statusText(approvals: Int, active: Int, attention: Int,
+                   current: List<String>, latestHistory: String?): String = buildString {
+        append("앱 도구 작업: 승인 대기 ").append(approvals).append("건, 실행 중 ").append(active)
+            .append("건, 대기·재확인 ").append(attention).append("건.")
+        current.take(3).forEach { append("\n").append(it) }
+        if (approvals + active + attention == 0) {
+            append("\n현재 대기하거나 실행 중인 도구가 없습니다.")
+            latestHistory?.let { append("\n최근 기록(현재 실행 아님): ").append(it) }
+        }
+        if (attention > 0) append("\n미확인 결과는 자동 재실행하지 않습니다.")
+    }
+
     fun canCancel(approved: Boolean, running: Boolean, executing: Boolean): Boolean =
         approved && running && executing
 }

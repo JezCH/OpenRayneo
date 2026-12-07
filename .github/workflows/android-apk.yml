@@ -179,12 +179,49 @@ jobs:
             release) task=assembleRelease ;;
             *) exit 1 ;;
           esac
-          ./gradlew ":app:$task" --console=plain 2>&1 | tee "$RUNNER_TEMP/gradle.log" || {
+          SECONDS=0
+          ./gradlew ":app:$task" --console=plain --profile 2>&1 | tee "$RUNNER_TEMP/gradle.log" || {
             # One annotation (GitHub keeps only a few per step); newlines encoded as %0A.
             msg=$( { grep -E '^e: |error:' "$RUNNER_TEMP/gradle.log"; grep -A12 'What went wrong' "$RUNNER_TEMP/gradle.log"; } | grep -v '^> Task' | head -50 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error::$msg"
             exit 1
           }
+          elapsed=$SECONDS
+          echo "APK assembly elapsed: ${elapsed}s"
+          if [ "$APK_TARGET" = "validation" ]; then
+            {
+              echo "### Validation APK assembly performance"
+              echo "- Assembly: ${elapsed}s (investigate above 240s)"
+              echo "- Gradle profile: slowest task rows below (task times may overlap)"
+              python3 - <<'PY' || echo '- Profile parsing failed; use the build log'
+          import glob
+          import html
+          import re
+          from pathlib import Path
+
+          reports = list(glob.glob("build/reports/profile/profile-*.html"))
+          if not reports:
+              print("- Profile unavailable")
+          else:
+              report = Path(max(reports, key=lambda p: Path(p).stat().st_mtime)).read_text()
+              rows = []
+              for name, duration in re.findall(r"<tr>\s*<td[^>]*>([^<]+)</td>\s*<td[^>]*>([^<]+)</td>", report):
+                  name, duration = html.unescape(name).strip(), html.unescape(duration).strip()
+                  if not name.startswith(":"):
+                      continue
+                  parts = re.fullmatch(r"(?:(\d+)h)?\s*(?:(\d+)m)?\s*([\d.]+)s", duration)
+                  if parts:
+                      rows.append((int(parts[1] or 0)*3600 + int(parts[2] or 0)*60 + float(parts[3]), name))
+              for seconds, name in sorted(rows, reverse=True)[:8]:
+                  print(f"- `{name}`: {seconds:.1f}s")
+              if not rows:
+                  print("- No task duration rows parsed; use the build log")
+          PY
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$elapsed" -gt 240 ]; then
+              echo "::warning::Validation assembly exceeded 240s; inspect Gradle profile in the run summary."
+            fi
+          fi
 
       - name: Verify APK signature
         if: env.DISTRIBUTE_APK == 'true'
@@ -313,6 +350,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          SECONDS=0
           cd verified
           code=$(jq -er '.versionCode | select(type == "number" and . > 0)' update-manifest.json)
           signer=$(jq -er '.signerSha256 | select(test("^[0-9a-f]{64}$"))' update-manifest.json)
@@ -362,4 +400,10 @@ jobs:
           gh api --method PUT "repos/$GH_REPO/contents/$index_path" \
             -f branch="$index_branch" -f sha="$index_sha" -f message="Index published $tag" \
             -f content="$(base64 -w0 "$RUNNER_TEMP/validation-release.json")" --jq .commit.sha
+          elapsed=$SECONDS
+          echo "### Validation publication performance" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release upload and index: ${elapsed}s (investigate above 90s)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$elapsed" -gt 90 ]; then
+            echo "::warning::Release publication exceeded 90s; inspect asset upload and index timings."
+          fi
 
