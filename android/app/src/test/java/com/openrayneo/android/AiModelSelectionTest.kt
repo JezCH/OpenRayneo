@@ -72,6 +72,34 @@ class AiModelSelectionTest {
         assertTrue(runCatching { AiModelSelection.withProfile(cfg, custom, (1..32).map { "id-$it" }) }.isFailure)
     }
 
+    @Test fun removingAnApiProfileNeverActivatesAnotherProviderOrLegacy() {
+        val cfg = JSONObject().put(AiModelSelection.KEY, gpt.id)
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, gpt, listOf("gpt-second")))
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, custom, listOf("local-second")))
+        val original = cfg.toString()
+        val inactive = AiModelSelection.removal(cfg, custom.id)
+        assertFalse(inactive.containsKey(AiModelSelection.KEY))
+        val inactiveResult = JSONObject(original).apply { inactive.forEach { (k, v) -> put(k, v) } }
+        assertEquals(gpt, AiModelSelection.direct(inactiveResult))
+        assertEquals(listOf(gpt.model, "gpt-second"), AiModelSelection.savedModels(inactiveResult, gpt.id))
+        assertFalse(inactiveResult.optString(AiModelSelection.PROFILES).contains(custom.id))
+        val active = AiModelSelection.removal(cfg, gpt.id)
+        assertEquals(AiModelSelection.DISABLED, active[AiModelSelection.KEY])
+        val activeResult = JSONObject(original).apply { active.forEach { (k, v) -> put(k, v) } }
+        assertTrue(AiModelSelection.disabled(activeResult))
+        assertFalse(AiModelSelection.legacy(activeResult))
+        assertNull(AiModelSelection.direct(activeResult))
+        assertNull(AiModelSelection.endpoint(activeResult))
+        assertEquals(listOf(custom.model, "local-second"), AiModelSelection.savedModels(activeResult, custom.id))
+        assertFalse(activeResult.optString(AiModelSelection.PROFILES).contains(gpt.key))
+        val last = AiModelSelection.removal(inactiveResult, gpt.id)
+        assertEquals("[]", last[AiModelSelection.PROFILES])
+        assertEquals(AiModelSelection.DISABLED, last[AiModelSelection.KEY])
+        assertEquals(original, cfg.toString())
+        assertTrue(runCatching { AiModelSelection.removal(cfg, AiModelSelection.CHATGPT_PLAN) }.isFailure)
+        assertTrue(runCatching { AiModelSelection.removal(inactiveResult, custom.id) }.isFailure)
+    }
+
     @Test fun providerCatalogUsesSameEndpointAndStrictModelIdentity() {
         assertEquals("https://example.test/v1/models", ApiModelCatalog.endpoint("https://example.test/v1", "key"))
         assertEquals("https://example.test/v1/models", ApiModelCatalog.endpoint("https://example.test/v1/chat/completions/", "key"))
