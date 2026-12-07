@@ -1786,6 +1786,13 @@ internal class BridgeService : Service() {
         check(!chatContinuityBusy) { "현재 AI 질문을 마친 뒤 변경하세요" }
         chatContinuity.configure(enabled)
         agent.resetChatHistory(); nativeChatHistory.clear()
+        // Revoking sharing must also retire the transient local replay copy.
+        // Do not clear an unrelated answer or cancel independently approved work.
+        if (!enabled && agent.ephemeral && agent.status == "휴대폰 직접 실행 결과" &&
+            NativeStatusQuestion.parseExplicit(agent.question) == NativeStatusQuestion.Kind.SHARED_ANSWER) {
+            invalidateAnswer(AnswerSource.MOBILE_AGENT)
+            agent.clear()
+        }
         notifyUI()
     }
     lateinit var codex: CodexClient; private set
@@ -6317,6 +6324,9 @@ internal class BridgeService : Service() {
     }
     fun submitMemoryQuestion(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String>,
         topicId: String?, consent: MemoryConsentPolicy.Consent) {
+        check(NativeStatusQuestion.parseExplicit(question) != NativeStatusQuestion.Kind.SHARED_ANSWER) {
+            "공유 답변 재표시는 기억 첨부 없이 요청하세요."
+        }
         val references = memoryReferences(question, selected, profile, topicId)
         fun authorized(): Boolean = runCatching {
             MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId,

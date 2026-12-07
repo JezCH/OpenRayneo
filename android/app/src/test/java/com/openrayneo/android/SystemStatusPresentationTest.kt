@@ -44,7 +44,7 @@ class SystemStatusPresentationTest {
         org.junit.Assert.assertFalse(full.contains("첫 답변"))
         val preview = chat.latestAnswer(100)
         org.junit.Assert.assertTrue(preview.length <= 100 && preview.endsWith("전체 저장본: 휴대폰 공유 대화"))
-        org.junit.Assert.assertTrue(preview.none { it == '\uFFFD' })
+        assertEquals(preview, preview.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8))
         assertEquals(before, stored)
         chat.clear()
         assertEquals("저장된 공유 대화 답변이 없습니다.", chat.latestAnswer())
