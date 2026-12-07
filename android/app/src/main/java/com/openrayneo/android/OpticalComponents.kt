@@ -78,7 +78,9 @@ internal fun OpticalOutlinedField(
 ) {
     val validationError = errorText?.takeIf { it.isNotBlank() }
     val message = validationError ?: helperText?.takeIf { it.isNotBlank() }
-    val hint: (@Composable () -> Unit)? = placeholder?.let { value -> { Text(value) } }
+    val hint: (@Composable () -> Unit)? = if (placeholder != null) {
+        { Text(placeholder) }
+    } else null
     val support: (@Composable () -> Unit)? = if (message != null) {
         { Text(message) }
     } else null
