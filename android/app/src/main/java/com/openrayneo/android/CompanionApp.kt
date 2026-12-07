@@ -159,11 +159,11 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "local-clock" -> LocalClockScreen(model)
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
-                in CompanionRoutePolicy.voiceSettingsCategories.keys -> VoiceSettingsScreen(model, actions,
-                    initialCategory = CompanionRoutePolicy.voiceSettingsCategories.getValue(route)) { openRoute("about-you") }
+                "voice-settings", "voice-asr", "voice-alerts", "voice-recording", "voice-memory", "voice-summary" ->
+                    VoiceSettingsScreen(model, actions, initialCategory = CompanionRoutePolicy.voiceCategory(route)) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model) { devices = true }
-                "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
+                "content", "content-tasks", "content-schedule", "content-weather" -> CompanionContentScreen(model, contentDrafts, initialPage = CompanionRoutePolicy.contentPage(route), locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
                 "teleprompter" -> TeleprompterScreen(model, manuscript)
                 "agent-api" -> AgentServerScreen(model, actions.bluetoothPermission)
                 "navigation" -> NavigationScreen(model, actions, { sources = true }, { selectNavigation(it) }, { devices = true })

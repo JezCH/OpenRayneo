@@ -33,19 +33,31 @@ internal object CompanionRoutePolicy {
 
     // Internal entry variants focus an existing workspace, not new screens or external links.
     // Each entry has its own saveable navigation state; editable data remains ViewModel-owned.
-    // Focused settings links use the existing VoiceSettingsScreen and shared form drafts.
-    val voiceSettingsCategories = mapOf("voice-settings" to 1, "voice-asr" to 0,
-        "voice-attention" to 2, "voice-recording" to 3, "voice-memory" to 4, "voice-summary" to 5)
-    private val focusedEntries = mapOf("voice-asr" to "voice-settings", "voice-attention" to "voice-settings",
-        "voice-recording" to "voice-settings", "voice-memory" to "voice-settings", "voice-summary" to "voice-settings", "content-tasks" to "content",
+    private val focusedEntries = mapOf("voice-asr" to "voice-settings", "content-tasks" to "content",
+        "voice-alerts" to "voice-settings", "voice-recording" to "voice-settings",
+        "voice-memory" to "voice-settings", "voice-summary" to "voice-settings",
+        "content-schedule" to "content", "content-weather" to "content",
         "caption-media-start" to "captions", "caption-ambient-start" to "captions", "caption-bilingual-start" to "captions")
 
-    private val focusedSettingsTitles = mapOf(
-        "voice-attention" to "호출·알림 설정", "voice-recording" to "녹음·화자 설정",
-        "voice-memory" to "기억 추천 설정", "voice-summary" to "기록 요약 모델",
-    )
+    // The focused entries select the same existing workspace and ViewModel data.
+    fun voiceCategory(target: String): Int = when (target) {
+        "voice-asr" -> 0
+        "voice-alerts" -> 2
+        "voice-recording" -> 3
+        "voice-memory" -> 4
+        "voice-summary" -> 5
+        else -> 1
+    }
+
+    fun contentPage(target: String): Int = when (target) {
+        "content-tasks" -> 1
+        "content-schedule" -> 2
+        "content-weather" -> 3
+        else -> 0
+    }
+
     fun title(target: String, validation: Boolean = false): String? =
-        focusedSettingsTitles[target] ?: titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
+        titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
 
     fun open(stack: List<String>, target: String, validation: Boolean = false): List<String> {
         if (title(target, validation) == null) return stack

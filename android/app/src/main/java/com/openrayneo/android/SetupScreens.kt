@@ -263,30 +263,30 @@ internal fun SettingsScreen(
         SettingsDestination(title, summary, icon, aliases) { open(target) }
     val groups = listOf(
         "AI 및 계정" to listOf(
-            route("AI 모델 선택", model.aiStatus, Icons.Outlined.Smartphone, "model", "GPT ChatGPT API 구독 로컬 모델"),
-            route("컴퓨터 연결", if (model.state.computerConnected) "연결됨" else "연결 설정 필요",
+            route("모델 선택", model.aiStatus, Icons.Outlined.Smartphone, "model", "GPT ChatGPT API 구독 로컬 모델"),
+            route("컴퓨터 Codex", if (model.state.computerConnected) "연결됨" else "연결 설정 필요",
                 Icons.Outlined.Computer, "computer", "PC Codex 작업"),
-            route("AI 연결 및 동기화", model.state.agentServer.receiverStatus, Icons.Outlined.Hub, "agent-api", "DSH Go MCP Agent USB 토큰"),
+            route("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub, "agent-api", "DSH Go MCP Agent USB 토큰"),
         ),
         "음성 및 호출" to listOf(
             route("음성 인식 모델", "안경 마이크 · 자막 · 전문용어", Icons.Outlined.Mic, "voice-asr", "ASR 한국어 인식"),
-            route("언어·음성 재생", "질문·답변 언어 및 출력 경로", Icons.Outlined.Mic, "voice-settings", "TTS 이어폰 속도 음성·기억 설정"),
+            route("언어 및 음성 재생", "질문·답변 언어 및 출력 경로", Icons.Outlined.Mic, "voice-settings", "TTS 이어폰 속도 음성·기억 설정"),
             route("한국어 호출어", "", Icons.Outlined.Mic, "korean-wake", "깨우기 듣기 시작 중지"),
         ),
         "자동화 및 알림" to listOf(
             route("자동 기능 관리", "호출 · 힌트 · 기억 · 알림", Icons.Outlined.Tune, "feature-controls"),
-            route("집중 모드·자동 응답", "호출 및 알림 설정", Icons.Outlined.Tune, "voice-attention", "방해 금지 선제적 개입 힌트"),
+            route("기본 호출 · 집중 모드 · 알림", "호출 · 실시간 힌트 · 알림 전송", Icons.Outlined.NotificationsNone, "voice-alerts", "방해 금지 선제적 개입 힌트"),
             route("휴대폰 알림", "앱별 전달", Icons.Outlined.NotificationsNone, "phone-notifications", "본문 표시 알림 전달"),
         ),
         "기억 및 개인정보" to listOf(
-            route("기억 추천", "질문에 참조할 기록 선택 정책", Icons.Outlined.People, "voice-memory", "자동 추천 기억 활용 동의"),
-            route("개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People, "about-you", "About You 나에 대한 정보"),
-            route("녹음·화자 및 보존", "원본 음성 · 전사 · 화자 설정", Icons.Outlined.Mic, "voice-recording", "녹음 보존 화자 분리 답변 길이"),
+            route("기억 추천 및 개인화", "기억 추천 범위", Icons.Outlined.People, "voice-memory", "자동 추천 기억 활용 동의"),
+            route("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People, "about-you", "About You 나에 대한 정보"),
+            route("녹음 보존 및 화자 분리", "기록 · 음성 보존", Icons.Outlined.Mic, "voice-recording", "녹음 보존 화자 분리 답변 길이"),
             route("기록 요약 모델", "요약 모델 및 기억 정리", Icons.Outlined.Description, "voice-summary", "기억 귀속 프롬프트"),
             route("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People, "voice-profiles"),
             route("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen, "record-migration", "백업 복원 이전"),
         ),
-        "기기 및 입력·출력" to listOf(
+        "안경" to listOf(
             route("안경 설정", "밝기 · 화면 위치 · 깨우기", Icons.Outlined.Settings, "device-settings"),
             route("홈 화면 및 콘텐츠", "위젯 · 할 일 · 일정 · 날씨", Icons.Outlined.Dashboard, "content", "안경 홈 위젯"),
             route("프롬프터 원고함", "", Icons.Outlined.Description, "teleprompter", "원고 읽기"),
@@ -295,7 +295,7 @@ internal fun SettingsScreen(
         "휴대폰 권한" to listOf(
             SettingsDestination("근처 기기", if (model.bluetoothAllowed) "허용됨" else "안경 연결 시 필요",
                 Icons.Outlined.Bluetooth, "블루투스") { actions.appSettings() },
-            SettingsDestination("위치 접근 허용", "위치 기반 날씨·길 안내에 필요",
+            SettingsDestination("위치 접근 권한", "현재 위치 · 날씨 · 길 안내",
                 Icons.Outlined.NearMe, "GPS 현재 위치 날씨") { actions.locationPermission() },
             SettingsDestination("알림 접근 권한", if (model.notificationAllowed) "허용됨 · ${model.state.notificationReadStatus}" else "내비게이션 추종 시 필요",
                 Icons.Outlined.NotificationsNone, "알림 읽기") { actions.notificationAccess() },

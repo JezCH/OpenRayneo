@@ -426,9 +426,9 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                     s.mediaTranslation.preparing || s.offlinePreparing -> "번역 준비 중"
                     else -> null
                 }) { open("captions") },
-                ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, capabilities = "원고 · 음성 따라 읽기", status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
+                ToolDestination("프롬프터", "생활 및 업무 · 원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, capabilities = "원고 · 음성 따라 읽기", status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
         ),
-        "AI·기억 바로가기" to listOf(
+        "AI 및 기록" to listOf(
                 ToolDestination("한국어 호출", "내 호출어 설정 · 듣기 시작/중지", Icons.Outlined.Mic, symbol = OpticalCommand.WAKE, status = when {
                     !visible -> null
                     s.wakeActive -> "호출 대기 중"
@@ -439,16 +439,18 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus, symbol = OpticalCommand.RECORD, capabilities = "전사 · 요약 · 기억") { navigate(2) },
             ),
         "생활" to listOf(
-                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, capabilities = "네이버지도 · 카카오 · TMAP · GPX · BRouter", status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
-                ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
+                ToolDestination("길 안내", "생활 및 업무 · 네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, capabilities = "네이버지도 · 카카오 · TMAP · GPX · BRouter", status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
+                ToolDestination("날씨", "생활 및 업무 · 현재 위치 · 도시 · 예보 · 날씨 관리", Icons.Outlined.Dashboard) { open("content-weather") },
+                ToolDestination("타이머 · 스톱워치", "생활 및 업무 · 직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
             ),
         "업무" to listOf(
-                ToolDestination("할 일 · 일정 · 날씨", "할 일 목록 · 일정 확인 · 날씨 관리", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
+                ToolDestination("할 일", "생활 및 업무 · 할 일 목록 · 할 일 관리 · TODO", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
+                ToolDestination("일정", "생활 및 업무 · 일정 확인 · 달력 · 캘린더", Icons.Outlined.Dashboard) { open("content-schedule") },
             ),
         "미디어" to listOf(
-                ToolDestination("음악 및 미디어 제어", "현재 곡 · 재생 · 일시 정지 · 이전 · 다음 · 가사 · LRC", Icons.Outlined.GraphicEq, capabilities = "음악 · 미디어 · 플레이어 · 음성 제어") { open("phone-media") },
+                ToolDestination("음악 및 미디어 제어", "생활 및 업무 · 현재 곡 · 재생 · 일시 정지 · 이전 · 다음", Icons.Outlined.GraphicEq, capabilities = "음악 · 미디어 · 플레이어 · 음성 제어") { open("phone-media") },
             ),
-        "기기 바로가기" to listOf(
+        "안경 확인" to listOf(
                 ToolDestination("안경 화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility, symbol = OpticalCommand.DISPLAY) { open("display-controls") },
             ),
     )
@@ -553,8 +555,8 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                 if (linked) Note("안경 표시·음성 수신 미확인")
                 else if (s.available && s.glasses.link.detail.isNotBlank() && s.glasses.link.detail != connection.label)
                     Note(s.glasses.link.detail)
-                if (!managing) ToolButton(onClick = connect,
-                    modifier = Modifier.fillMaxWidth()) { Text("안경 연결") }
+                ToolButton(onClick = connect,
+                    modifier = Modifier.fillMaxWidth()) { Text(if (managing) "연결 관리" else "안경 연결") }
                 if (!linked || s.glasses.link.lastFailure != null) {
                     TextButton(onClick = { open("diagnostics") }, modifier = Modifier.fillMaxWidth()) {
                         Text("연결 문제 해결")
@@ -565,7 +567,6 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                     "BLE·SPP 연결 · " + s.deviceSettings.readback.label + "\n표시 세션: " + s.glasses.displayDescription)
                 if (managing) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    SectionLabel("연결 관리")
                     ConnectionReleaseControls(model)
                 }
             }
