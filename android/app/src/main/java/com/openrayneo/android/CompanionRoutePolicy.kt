@@ -50,6 +50,9 @@ internal object CompanionRoutePolicy {
     fun voiceCategory(target: String): Int? =
         if (target == "voice-settings") 1 else voiceEntries[target]?.first
 
+    fun voiceCategoryTitle(category: Int): String? =
+        if (category == 1) "언어 및 음성 재생" else voiceEntries.values.firstOrNull { it.first == category }?.second
+
     fun title(target: String, validation: Boolean = false): String? =
         voiceEntries[target]?.second ?: titles[focusedEntries[target] ?: target]
         ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
