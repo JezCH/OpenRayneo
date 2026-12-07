@@ -288,6 +288,7 @@ internal fun SettingsScreen(
             route("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen, "record-migration", "백업 복원 이전"),
         ),
         "안경" to listOf(
+            route("안경 연결 관리", "연결 상태 · 연결 해제 · 공식 앱 전환", Icons.Outlined.Bluetooth, "connection", "BLE SPP 블루투스 재연결 스캔 공식 앱"),
             route("안경 설정", "밝기 · 화면 위치 · 깨우기", Icons.Outlined.Settings, "device-settings", "밝기 화면 위치 제스처 다이얼 절전 마이크 언어"),
             route("홈 화면 및 콘텐츠", "위젯 · 할 일 · 일정 · 날씨", Icons.Outlined.Dashboard, "content", "안경 홈 위젯 레이아웃 할 일 일정 날씨"),
             route("프롬프터 원고함", "", Icons.Outlined.Description, "teleprompter", "원고 읽기"),
