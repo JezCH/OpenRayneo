@@ -4256,7 +4256,8 @@ internal class BridgeService : Service() {
                     runCatching { inheritedPermission() && settings.read().optString("nativeConversationKey") == contextKey }.getOrDefault(false)
             }
             if (allowed()) {
-                val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "media:$serviceInstance:$wake")
+                val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "media:$serviceInstance:$wake",
+                    searchTarget = LocalMediaPolicy.searchTarget(request.text))
                 if (allowed()) {
                     input.put("derivedId", java.util.UUID.randomUUID().toString()).put("nativeChat", true)
                     deliverExternalVoice(request.text, answer.message, input)
@@ -5521,7 +5522,8 @@ internal class BridgeService : Service() {
                 !translator.active && !voiceTransport.nativeActive && !prompterReserved && !migration.state.busy &&
                 runCatching { inheritedPermission() }.getOrDefault(false) }
             if (allowed()) {
-                val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "korean-media:$serviceInstance:$token")
+                val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "korean-media:$serviceInstance:$token",
+                    searchTarget = LocalMediaPolicy.searchTarget(question))
                 wakeResult = answer.message
                 runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
                 notifyUI()
@@ -6145,12 +6147,18 @@ internal class BridgeService : Service() {
             check(!agent.running) { "답변을 기다리거나 먼저 중지하세요" }
             clearNativeRouteCorrection()
             val media = LocalMediaPolicy.parse(text)
+            if (media == LocalMediaPolicy.Action.SEARCH) {
+                check(retainHistory && references == null && memoryAllowed == null && allowTools) {
+                    "음악 검색 재생은 기억 첨부 없이 업무 실행 모드 또는 미디어 화면에서 요청하세요."
+                }
+            }
             if (media != null && retainHistory && references == null && memoryAllowed == null &&
                 (media == LocalMediaPolicy.Action.READ || allowTools)) {
                 invalidateAnswer(source)
                 voiceReply = null
                 phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
-                val result = PhoneMediaSession.execute(this, media, { !destroyed && foreground && !agent.running })
+                val result = PhoneMediaSession.execute(this, media, { !destroyed && foreground && !agent.running },
+                    searchTarget = LocalMediaPolicy.searchTarget(text))
                 agent.completeLocal(text, result.message)
                 return
             }

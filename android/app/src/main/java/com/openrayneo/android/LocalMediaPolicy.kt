@@ -5,7 +5,7 @@ import java.text.Normalizer
 
 /** Explicit current media command, not an inferred action from ordinary conversation. */
 internal object LocalMediaPolicy {
-    enum class Action(val label: String) { READ("재생 정보"), PLAY("재생"), PAUSE("일시 정지"), NEXT("다음 곡"), PREVIOUS("이전 곡") }
+    enum class Action(val label: String) { READ("재생 정보"), PLAY("재생"), PAUSE("일시 정지"), NEXT("다음 곡"), PREVIOUS("이전 곡"), SEARCH("검색 재생") }
     private val subject = Regex("^(?:휴대폰(?:의)?)?(?:음악|미디어)(?:을|를|의)?")
     private val queries = setOf("현재곡", "현재곡알려줘", "현재곡알려주세요", "지금곡알려줘", "재생정보", "재생정보알려줘", "재생상태확인", "재생상태알려줘", "지금뭐듣고있어", "지금무슨곡이야")
     private val actions = mapOf(
@@ -13,8 +13,26 @@ internal object LocalMediaPolicy {
         Action.PAUSE to setOf("일시정지", "일시정지해줘", "일시정지해주세요", "멈춰", "멈춰줘", "멈춰주세요"),
         Action.NEXT to setOf("다음곡", "다음곡으로", "다음곡재생해줘", "다음곡으로넘겨줘", "다음곡틀어줘"),
         Action.PREVIOUS to setOf("이전곡", "이전곡으로", "이전곡재생해줘", "이전곡으로돌려줘", "이전곡틀어줘"))
+    // A named search uses an explicit prefix and keeps the actual query intact.
+    // Do not turn a general question, a quote or a compound command into playback.
+    private val searchPrefix = Regex("^(?:휴대폰\\s*)?음악\\s*검색\\s*재생(?:\\s*[:：]\\s*|\\s+)(.+)$")
+    private val mixedSpeech = Regex("(?:그리고|그런데|하지만|말고|하지\\s*마|하지\\s*말|라고\\s*(?:말|했|하))")
+    fun validSearchTarget(text: String): String? {
+        if (text.length > 100 || text.any { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() ||
+                Character.getType(it) == Character.LINE_SEPARATOR.toInt() || Character.getType(it) == Character.PARAGRAPH_SEPARATOR.toInt() }) return null
+        val value = Normalizer.normalize(text.trim(), Normalizer.Form.NFC)
+        return value.takeIf { it.isNotBlank() && it.any(Char::isLetterOrDigit) &&
+            it.length <= 100 && it.toByteArray(Charsets.UTF_8).size <= 400 }
+    }
+    fun searchTarget(text: String): String? {
+        if (text.length > 160 || text.any { it.isISOControl() }) return null
+        val value = searchPrefix.matchEntire(Normalizer.normalize(text.trim(), Normalizer.Form.NFC))?.groupValues?.get(1) ?: return null
+        if (value.endsWith('?') || value.endsWith('？') || value.contains(';') || value.contains('；') || mixedSpeech.containsMatchIn(value)) return null
+        return validSearchTarget(value.trimEnd('.', '。', '!', '！'))
+    }
     fun parse(text: String): Action? {
         if (text.length > 160 || text.any { it.isISOControl() }) return null
+        if (searchTarget(text) != null) return Action.SEARCH
         val compact = Normalizer.normalize(text, Normalizer.Form.NFC).trim().filterNot(Char::isWhitespace)
         val head = subject.find(compact) ?: return null
         val tail = compact.substring(head.range.last + 1)
