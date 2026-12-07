@@ -138,7 +138,7 @@ class ToolCatalogIndexTest {
         assertEquals(ToolSchemaScope.CORE, plan("음 그거 있잖아").names)
         assertEquals(ToolSchemaScope.CORE, plan("").names)
         assertEquals(ToolSchemaScope.CORE, plan("그거 삭제해").names)
-        assertEquals("core 5/28", plan("그거 삭제해").signature)
+        assertEquals("core 5/31", plan("그거 삭제해").signature)
         // A phrase that names no registered alias still sees the capability index.
         val indirect = plan("너무 눈부셔")
         assertEquals(ToolSchemaScope.CORE, indirect.names)

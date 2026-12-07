@@ -25,6 +25,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -170,6 +174,13 @@ internal fun ModelSelectionScreen(model: AppModel) {
     editId?.let { id ->
         val candidate = AiModelSelection.Profile(id, label.trim(), url.trim(), name.trim(), key.trim())
         var showErrors by remember(id) { mutableStateOf(false) }
+        var catalog by remember(id, candidate.url, candidate.key) { mutableStateOf<List<String>>(emptyList()) }
+        var catalogFilter by remember(id, candidate.url, candidate.key) { mutableStateOf("") }
+        var catalogNotice by remember(id, candidate.url, candidate.key) { mutableStateOf("") }
+        var catalogBusy by remember(id, candidate.url, candidate.key) { mutableStateOf(false) }
+        val catalogScope = rememberCoroutineScope()
+        val latestAddress by rememberUpdatedState(candidate.url)
+        val latestKey by rememberUpdatedState(candidate.key)
         val labelError = when {
             candidate.label.isBlank() -> "표시 이름을 입력하세요."
             candidate.label.length > 60 -> "표시 이름은 60자 이내로 입력하세요."
@@ -213,6 +224,45 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         visualTransformation = PasswordVisualTransformation(),
                         helperText = if (MobileModelEndpoint.isLocalAddress(candidate.url)) "인증 없는 휴대폰 로컬 서비스는 비워 둘 수 있습니다." else "원격 서비스는 API Key가 필요합니다.",
                         errorText = keyError.takeIf { showErrors })
+                    ToolOutlinedButton(onClick = {
+                        val address = candidate.url
+                        val token = candidate.key
+                        catalogBusy = true
+                        catalog = emptyList()
+                        catalogNotice = ""
+                        catalogScope.launch {
+                            try {
+                                val ids = withContext(Dispatchers.IO) { ApiModelCatalog.list(address, token) }
+                                if (latestAddress == address && latestKey == token) {
+                                    catalog = ids
+                                    catalogNotice = if (ids.isEmpty()) "제공자가 반환한 모델이 없습니다." else "모델 ${ids.size}개 조회 · 실제 추론 가능 여부는 별도 확인"
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                if (latestAddress == address && latestKey == token)
+                                    catalogNotice = "모델 목록 조회 실패 · 주소, 인증, GET /models 지원 여부를 확인하세요."
+                            } finally { catalogBusy = false }
+                        }
+                    }, enabled = model.aiSwitchAllowed && !catalogBusy && urlError == null && keyError == null,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(if (catalogBusy) "모델 목록 조회 중…" else "공급자 모델 목록 조회")
+                    }
+                    if (catalogNotice.isNotBlank()) Text(catalogNotice, style = MaterialTheme.typography.bodySmall)
+                    if (catalog.isNotEmpty()) {
+                        OpticalOutlinedField(catalogFilter, { catalogFilter = it }, "모델 ID 검색",
+                            modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        val matching = catalog.filter { it.contains(catalogFilter.trim(), ignoreCase = true) }
+                        matching.take(30).forEach { modelId ->
+                            ToolOutlinedButton(onClick = { name = modelId }, enabled = !catalogBusy,
+                                modifier = Modifier.fillMaxWidth()) {
+                                Text(modelId + if (name == modelId) " · 입력됨" else "")
+                            }
+                        }
+                        if (matching.isEmpty()) Text("검색 결과 없음", style = MaterialTheme.typography.bodySmall)
+                        if (matching.size > 30) Text("검색어로 범위를 좁히세요. 처음 30개 표시.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    UiDetails("모델 목록 조회", "입력한 주소와 API Key로 GET /models를 한 번 호출합니다. 질문·기록·AI 추론은 보내지 않습니다. 조회 결과는 임시 목록이며 모델 선택 및 저장은 별도입니다.")
                     if (showErrors && !valid) OpticalStateLine("입력한 연결 정보를 확인하세요. 아직 저장하지 않았습니다.", OpticalStatusTone.ERROR)
                     Note("키는 휴대폰에 암호화 저장합니다. 원격 서비스는 HTTPS, 휴대폰 로컬 서버만 HTTP를 허용합니다. 저장 시 연결 테스트나 결제가 자동 실행되지는 않습니다.")
                 }
