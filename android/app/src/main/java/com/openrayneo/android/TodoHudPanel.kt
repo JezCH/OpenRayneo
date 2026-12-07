@@ -24,15 +24,17 @@ import java.util.UUID
 
 /** Explicit phone review of the native todo list; no AI, separate data store,
  * official companion dependency, or automatic mutation from an old HUD page. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, phoneInputActive: Boolean) {
     val owner = if (device != null) runCatching { model.service().content }.getOrNull() else null
     val revision = owner?.todoReviewRevision
     var snapshot by remember(device, owner, revision) { mutableStateOf<List<TodoHudItem>?>(null) }
-    var page by remember(device, owner, revision) { mutableIntStateOf(0) }
+    val display = model.todoHudDisplay
+    var page by remember(device, owner, revision, display.mode, display.rows) { mutableIntStateOf(0) }
     var message by remember(device, owner, revision) { mutableStateOf("") }
-    var review by remember(device, owner, revision) { mutableStateOf<TodoHudItem?>(null) }
-    var lastSent by remember(device, owner, revision) { mutableStateOf<TodoHudPages.Page?>(null) }
+    var review by remember(device, owner, revision, display.mode, display.rows) { mutableStateOf<TodoHudItem?>(null) }
+    var lastSent by remember(device, owner, revision, display.mode, display.rows) { mutableStateOf<TodoHudPages.Page?>(null) }
     var exportReview by remember(device, owner, revision) { mutableStateOf<TodoHudPages.Manuscript?>(null) }
     var fileSnapshot by remember { mutableStateOf<TodoHudPages.Manuscript?>(null) }
     var exporting by remember { mutableStateOf(false) }
@@ -65,10 +67,26 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
     val currentPending = runCatching { TodoHudItem.snapshot(currentRows) }.getOrNull()
     val unknown = currentRows.count { it.optString("syncState") == "outcome_unknown" }
     val fresh = snapshot != null && snapshot == currentPending && device != null
-    val pages = remember(snapshot) { runCatching { snapshot?.let(TodoHudPages::build).orEmpty() } }
+    val pages = remember(snapshot, display.mode, display.rows) { runCatching { snapshot?.let { TodoHudPages.build(it, display) }.orEmpty() } }
     val frame = pages.getOrNull()?.getOrNull(page)
     val canAct = editable && !phoneInputActive && !model.reviewedHudBusy && device != null && owner != null && revision != null
     val hudReady = canAct && runCatching { model.service().checkExternalHudReady() }.isSuccess
+    fun sendPage(target: Int) {
+        val expected = device ?: return
+        val reviewed = snapshot ?: return
+        val reviewedOwner = owner ?: return
+        val reviewedRevision = revision ?: return
+        val targetFrame = pages.getOrNull()?.getOrNull(target) ?: return
+        if (!hudReady || !fresh) return
+        lastSent = targetFrame
+        model.sendTodoHudPage(target, targetFrame.text, expected, reviewedOwner, reviewedRevision, reviewed, display)
+    }
+    fun movePage(target: Int) {
+        if (!canAct || !fresh || target !in pages.getOrNull().orEmpty().indices) return
+        if (display.pushOnPage && !hudReady) return
+        page = target
+        if (display.pushOnPage) sendPage(target)
+    }
     fun read() {
         val expected = device ?: return
         model.attempt {
@@ -197,6 +215,29 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
         pages.exceptionOrNull()?.let { OpticalStateLine(it.message ?: "HUD 페이지 구성 실패", OpticalStatusTone.ERROR) }
         if (fresh && frame != null) {
             val pageCount = pages.getOrThrow().size
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TodoHudPages.Mode.entries.forEach { mode ->
+                    FilterChip(selected = display.mode == mode,
+                        onClick = { model.setTodoHudDisplay(display.copy(mode = mode)) },
+                        enabled = canAct, label = { Text(mode.label) },
+                        modifier = Modifier.heightIn(min = 48.dp))
+                }
+            }
+            if (display.mode == TodoHudPages.Mode.PAGED) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    ToolOutlinedButton(onClick = { model.setTodoHudDisplay(display.copy(rows = display.rows - 1)) },
+                        enabled = canAct && display.rows > 2) { Text("−") }
+                    Text("페이지당 최대 ${display.rows}개", modifier = Modifier.weight(1f))
+                    ToolOutlinedButton(onClick = { model.setTodoHudDisplay(display.copy(rows = display.rows + 1)) },
+                        enabled = canAct && display.rows < 10) { Text("+") }
+                }
+            }
+            if (display.mode == TodoHudPages.Mode.FULL) Note("전체 미완료 항목 · 안경 전송 길이에 맞춰 자동 분할합니다.")
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("페이지 이동 시 바로 전송", modifier = Modifier.weight(1f))
+                Switch(checked = display.pushOnPage,
+                    onCheckedChange = { model.setTodoHudDisplay(display.copy(pushOnPage = it)) }, enabled = canAct)
+            }
             val transfer = model.todoHudTransfer
             val currentTransfer = lastSent == frame && transfer.page == page &&
                 transfer.phase != ExternalHudTransfer.Phase.IDLE
@@ -212,23 +253,15 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             }
             if (pageCount > 1) OpticalQuickPair(
                 first = { modifier ->
-                    ToolOutlinedButton(onClick = { page-- }, enabled = canAct && page > 0,
-                        modifier = modifier.heightIn(min = 48.dp)) { Text("이전 페이지") }
+                    ToolOutlinedButton(onClick = { movePage(page - 1) }, enabled = canAct && page > 0 && (!display.pushOnPage || hudReady),
+                        modifier = modifier.heightIn(min = 48.dp)) { Text(if (display.pushOnPage) "이전 표시" else "이전 페이지") }
                 },
                 second = { modifier ->
-                    ToolOutlinedButton(onClick = { page++ }, enabled = canAct && page < pageCount - 1,
-                        modifier = modifier.heightIn(min = 48.dp)) { Text("다음 페이지") }
+                    ToolOutlinedButton(onClick = { movePage(page + 1) }, enabled = canAct && page < pageCount - 1 && (!display.pushOnPage || hudReady),
+                        modifier = modifier.heightIn(min = 48.dp)) { Text(if (display.pushOnPage) "다음 표시" else "다음 페이지") }
                 },
             )
-            ToolButton(onClick = {
-                val expected = device ?: return@ToolButton
-                if (!canAct || !fresh) return@ToolButton
-                val reviewed = snapshot ?: return@ToolButton
-                val reviewedOwner = owner ?: return@ToolButton
-                val reviewedRevision = revision ?: return@ToolButton
-                lastSent = frame
-                model.sendTodoHudPage(page, frame.text, expected, reviewedOwner, reviewedRevision, reviewed)
-            }, enabled = hudReady, modifier = Modifier.fillMaxWidth()) { Text("이 페이지 안경에 표시") }
+            ToolButton(onClick = { sendPage(page) }, enabled = hudReady, modifier = Modifier.fillMaxWidth()) { Text("이 페이지 안경에 표시") }
             if (!hudReady) OpticalStateLine(
                 if (phoneInputActive) "휴대폰 음성 입력을 먼저 종료하세요." else "안경 연결·화면 제어·집중 모드를 확인하세요.",
                 OpticalStatusTone.ACTION)

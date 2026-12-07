@@ -21,6 +21,14 @@ internal data class TodoHudItem(val id: Long, val title: String, val modified: L
 }
 
 internal object TodoHudPages {
+    enum class Mode(val label: String) { FOCUS("항목 집중"), PAGED("페이지"), FULL("전체 목록") }
+    data class Display(val mode: Mode = Mode.PAGED, val rows: Int = 3, val pushOnPage: Boolean = false) {
+        val rowLimit: Int get() = when (mode) {
+            Mode.FOCUS -> 1
+            Mode.PAGED -> rows.coerceIn(2, 10)
+            Mode.FULL -> Int.MAX_VALUE
+        }
+    }
     data class Page(val text: String, val items: List<TodoHudItem>)
     data class Manuscript(val title: String, val text: String, val count: Int, val unknown: Int)
 
@@ -54,10 +62,11 @@ internal object TodoHudPages {
         return Manuscript(title, body.toString(), items.size, unknown)
     }
 
-    /** Pack up to three short rows. Long rows keep their complete text in consecutive
-     * pages, with the same reviewed item identity, using the existing grapheme-safe
-     * wire paginator. Never invent an item or truncate a title. */
-    fun build(items: List<TodoHudItem>): List<Page> {
+    /** Focus presents one item, paged mode caps the number of rows, and full mode
+     * packs as many as the verified wire limit permits. Long rows keep their complete
+     * text in consecutive pages with the same reviewed identity. */
+    fun build(items: List<TodoHudItem>, display: Display = Display()): List<Page> {
+        require(items.map { it.id }.distinct().size == items.size) { "중복 할 일 ID를 확인하세요." }
         if (items.isEmpty()) return listOf(Page("기기 미완료 할 일 0개", emptyList()))
         val result = mutableListOf<Page>()
         val prefix = "남은 ${items.size}개 | "
@@ -78,7 +87,7 @@ internal object TodoHudPages {
                 ExternalHudText.pages(prefix + line).forEach { fragment -> result += Page(fragment, listOf(item)) }
             } else {
                 val separator = if (batch.isEmpty()) "" else " / "
-                if (batch.size >= 3 || text.length + separator.length + line.length > ExternalHudText.PAGE_LENGTH) flush()
+                if (batch.size >= display.rowLimit || text.length + separator.length + line.length > ExternalHudText.PAGE_LENGTH) flush()
                 text += (if (batch.isEmpty()) "" else " / ") + line
                 batch += item
             }

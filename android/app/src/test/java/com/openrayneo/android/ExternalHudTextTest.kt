@@ -59,6 +59,25 @@ class ExternalHudTextTest {
         assertFalse(failed.busy)
         assertEquals(ExternalHudTransfer.Phase.FAILED, failed.phase)
     }
+    @Test fun todoDisplayModesKeepReviewedIdentityAndWireLimit() {
+        val items = (1L..10L).map { TodoHudItem(it, "항목$it", 1L, 1L, false) }
+        val focus = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.FOCUS))
+        assertEquals(items.map { listOf(it) }, focus.map { it.items })
+        val paged = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.PAGED, 2))
+        assertEquals(listOf(2, 2, 2, 2, 2), paged.map { it.items.size })
+        val all = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.FULL))
+        assertTrue(all.size < paged.size)
+        assertEquals(items, all.flatMap { it.items })
+        assertTrue((focus + paged + all).all { ExternalHudText.validPage(it.text) })
+        val longItem = items.first().copy(title = "한".repeat(240))
+        for (mode in TodoHudPages.Mode.entries) {
+            val pages = TodoHudPages.build(listOf(longItem) + items.drop(1), TodoHudPages.Display(mode))
+            assertTrue(pages.all { ExternalHudText.validPage(it.text) })
+            assertEquals(listOf(longItem) + items.drop(1), pages.flatMap { it.items }.distinct())
+            assertEquals(240, pages.joinToString("") { it.text }.count { it == '한' })
+        }
+        assertEquals(1, TodoHudPages.build(emptyList(), TodoHudPages.Display(TodoHudPages.Mode.FULL)).size)
+    }
     @Test fun reviewedTodoManuscriptPreservesOrderAndDistinguishesUncertainRows() {
         val first = TodoHudItem(4L, "현장 확인", 1L, 1L, true)
         val second = TodoHudItem(7L, "자료 정리\r\n보고", 2L, 2L, false)

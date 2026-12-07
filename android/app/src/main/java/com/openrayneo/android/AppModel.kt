@@ -332,12 +332,26 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         private set
     val reviewedHudBusy: Boolean get() = externalHudTransfer.busy || todoHudTransfer.busy
 
+    var todoHudDisplay by mutableStateOf(TodoHudPages.Display(
+        mode = runCatching { TodoHudPages.Mode.valueOf(preferences.getString("todoHudMode", "PAGED").orEmpty()) }
+            .getOrDefault(TodoHudPages.Mode.PAGED),
+        rows = preferences.getInt("todoHudRows", 3).coerceIn(2, 10),
+        pushOnPage = preferences.getBoolean("todoHudPushOnPage", false)
+    ))
+        private set
+    fun setTodoHudDisplay(value: TodoHudPages.Display) {
+        val safe = value.copy(rows = value.rows.coerceIn(2, 10))
+        todoHudDisplay = safe
+        preferences.edit().putString("todoHudMode", safe.mode.name).putInt("todoHudRows", safe.rows)
+            .putBoolean("todoHudPushOnPage", safe.pushOnPage).apply()
+    }
+
     // The checklist owns its reviewed pages; never overwrite a user's external text draft.
     fun sendTodoHudPage(page: Int, text: String, device: String, owner: CompanionContent,
-                        revision: Long, reviewed: List<TodoHudItem>) = attempt {
+                        revision: Long, reviewed: List<TodoHudItem>, display: TodoHudPages.Display = TodoHudPages.Display()) = attempt {
         check(!reviewedHudBusy) { "현재 HUD 전송 결과를 먼저 기다리세요." }
         todoHudTransfer = ExternalHudTransfer()
-        require(ExternalHudText.validPage(text))
+        require(ExternalHudText.validPage(text) && TodoHudPages.build(reviewed, display).getOrNull(page)?.text == text) { "검토한 할 일 페이지를 다시 확인하세요." }
         val current = service()
         check(current.authenticatedNavigationDevice == device) { "안경 연결이 변경되었습니다." }
         check(current.content === owner && owner.todoReviewRevision == revision && !owner.state.busy &&
