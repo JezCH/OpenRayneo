@@ -124,7 +124,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     }
     /** A verified local command is an explicit phone turn, not a model answer or reusable memory.
      * Do not acquire an assistant HUD permit: a native navigation session owns that display. */
-    fun completeLocal(questionText: String, result: String) {
+    fun completeLocal(questionText: String, result: String, retainHistory: Boolean = true) {
         check(!running) { "답변을 기다리거나 먼저 중지하세요" }
         generation++
         requestId = null
@@ -132,7 +132,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         sharedTurn = null
         question = questionText
         answer = result
-        ephemeral = false
+        ephemeral = !retainHistory
         memoryAttachmentTrace = null
         status = "휴대폰 직접 실행 결과"
         changed()
