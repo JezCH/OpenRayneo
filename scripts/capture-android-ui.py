@@ -696,6 +696,22 @@ def check_settings_tasks(root, size, out, case):
     node, _ = seek_label(root, "검색어 지우기", size, direction=-1)
     tap_node(node)
     _, root = tree()
+    root = type_field(root, size, "설정 찾기", "records")
+    node, root = seek_label(root, "일상·회의 기록", size)
+    tap_node(node)
+    _, root = tree()
+    _, root = seek_label(root, "원문, 인물, 기억 검색", size)
+    save_check(out, case + "-settings-memory-shortcut", tree()[0])
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(.8)
+    _, root = tree()
+    _, root = seek_label(root, "설정 찾기", size, direction=-1)
+    assert any(n.get("class", "").endswith("EditText") and "records" in n.get("text", "")
+               for n in root.iter("node")), "settings search query lost after memory shortcut"
+    save_check(out, case + "-settings-memory-return", tree()[0])
+    node, _ = seek_label(root, "검색어 지우기", size, direction=-1)
+    tap_node(node)
+    _, root = tree()
     node, _ = seek_label(root, "언어 및 음성 재생", size)
     tap_node(node)
     try:
@@ -723,7 +739,8 @@ def check_settings_tasks(root, size, out, case):
         node, _ = seek_label(root, "기본 한국어로 복원", size)
         tap_node(node)
         return {"model_browse_without_change": True, "credential_editor_cancelled": True,
-                "voice_category_switch": True, "voice_draft_preserved": True}
+                "voice_category_switch": True, "voice_draft_preserved": True,
+                "memory_shortcut_search_return": True}
     except (AssertionError, RuntimeError, subprocess.SubprocessError):
         raw, _ = tree()
         save_check(out, case + "-voice-failure-before-back", raw)

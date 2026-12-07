@@ -72,7 +72,7 @@ internal object CompanionRoutePolicy {
         Feature("local-clock", Owner.TOOLS, route = "local-clock", tool = Entry("생활", "타이머 · 스톱워치", "생활 및 업무 직접 시작 남은 시간 정지 시간 측정", "")),
         Feature("content-tasks", Owner.TOOLS, route = "content-tasks", tool = Entry("업무", "할 일", "생활 및 업무 할 일 목록 할 일 관리 TODO 체크리스트", "")),
         Feature("content-schedule", Owner.TOOLS, route = "content-schedule", tool = Entry("업무", "일정", "생활 및 업무 일정 확인 달력 캘린더 약속", "")),
-        Feature("records", Owner.MEMORY, tab = 2, tool = Entry("업무", "일상·회의 기록", "AI 및 기록 대화 기록 시작 원문 및 요약 보기", "기억 바로가기 · 전사 · 요약")),
+        Feature("records", Owner.MEMORY, tab = 2, tool = Entry("업무", "일상·회의 기록", "AI 및 기록 대화 기록 시작 원문 및 요약 보기 records memory", "기억 바로가기 · 전사 · 요약")),
         Feature("phone-media", Owner.TOOLS, route = "phone-media", tool = Entry("미디어", "음악 및 미디어 제어", "생활 및 업무 현재 곡 재생 일시 정지 이전 다음 가사 LRC", "음악 · 미디어 · 플레이어 · 음성 제어")),
         Feature("korean-wake", Owner.SETTINGS, route = "korean-wake", tool = Entry("AI·기기 바로가기", "한국어 호출", "AI 및 기록 내 호출어 설정 듣기 시작 중지", "음성 및 호출 바로가기"), setting = Entry("음성 및 호출", "한국어 호출어", "깨우기 듣기 시작 중지", "")),
         Feature("display-controls", Owner.DEVICE, route = "display-controls", tool = Entry("AI·기기 바로가기", "안경 화면 및 오디오", "안경 확인 현재 표시 수신 상태 중지", "기기 바로가기")),
@@ -169,8 +169,14 @@ internal object CompanionRoutePolicy {
         return ReceiptDestination(route, label)
     }
 
+    // Search opens the existing memory library as a detail with the same
+    // saveable state key as its top-level tab. Back returns to the search.
+    fun searchTabRoute(tab: Int): String? = if (tab == 2) "memory-library" else null
+    fun detailStateKey(route: String): Any = if (route == "memory-library") 2 else "route:$route"
+    fun retainDetailState(route: String): Boolean = route == "memory-library"
+
     fun title(target: String, validation: Boolean = false): String? =
-        titles[focusedEntries[target] ?: target] ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
+        (if (target == "memory-library") "기억" else titles[focusedEntries[target] ?: target]) ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
 
     fun open(stack: List<String>, target: String, validation: Boolean = false): List<String> {
         if (title(target, validation) == null) return stack

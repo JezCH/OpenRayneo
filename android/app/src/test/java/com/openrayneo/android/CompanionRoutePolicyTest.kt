@@ -131,6 +131,25 @@ class CompanionRoutePolicyTest {
             assertNull(CompanionRoutePolicy.receiptDestination(tool))
     }
 
+    @Test fun settingsMemoryShortcutRetainsOriginAndSharesTheExistingTabState() {
+        val target = requireNotNull(CompanionRoutePolicy.searchTabRoute(2))
+        val origin = listOf("settings")
+        val next = CompanionRoutePolicy.open(origin, target)
+        assertEquals(listOf("settings", "memory-library"), next)
+        assertEquals("기억", CompanionRoutePolicy.title(target))
+        assertEquals(origin, CompanionRoutePolicy.back(next))
+        assertEquals(2, CompanionRoutePolicy.detailStateKey(target))
+        assertEquals("route:settings", CompanionRoutePolicy.detailStateKey("settings"))
+        assertTrue(CompanionRoutePolicy.retainDetailState(target))
+        assertFalse(CompanionRoutePolicy.retainDetailState("settings"))
+        assertEquals(listOf("memory-library"), CompanionRoutePolicy.removed(next, origin))
+        assertEquals(listOf("records"), CompanionRoutePolicy.toolShortcuts(CompanionRoutePolicy.searchTerms("records")).map { it.id })
+        for (tab in listOf(-1, 0, 1, 3, 4, 5)) assertNull(CompanionRoutePolicy.searchTabRoute(tab))
+        val nested = CompanionRoutePolicy.open(next, "voice-profiles")
+        assertEquals(next, CompanionRoutePolicy.back(nested))
+        assertEquals(origin, CompanionRoutePolicy.open(nested, "settings"))
+    }
+
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {
         val stack = listOf("settings")
         assertEquals(stack, CompanionRoutePolicy.open(stack, "unknown"))
