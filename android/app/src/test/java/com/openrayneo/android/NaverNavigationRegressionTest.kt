@@ -351,7 +351,8 @@ class NaverNavigationRegressionTest {
         val limits = NativeNavigationCapabilities.RasterLimits(4096,
             NativeNavigationCapabilities.ViewLimits(184, 90, 65536, 16),
             NativeNavigationCapabilities.ViewLimits(540, 220, 262144, 64))
-        for (pendingReply in listOf(false, true)) {
+        for (scenario in listOf("silent", "pending", "unsent", "commit-before-unsent")) {
+            val pendingReply = scenario == "pending"
             val session = NativeNavigationStartup.Session(params, sid)
             session.configureRaster(NativeNavigationCapabilities(true, false, true, true, limits))
             session.acceptInitialPresetFrame(1)
@@ -391,18 +392,40 @@ class NaverNavigationRegressionTest {
                 .put("crc32", header.getLong("crc32")).put("code", 43)
             stamp = 6200L
             send(3, 6200, 0x34)
-            send(4, 6201, 0x3a)
-            if (pendingReply) session.receive(ProtocolCodec.Message(0x37, pending.toString(), null, 1, 0, 1))
-            stamp = 11201L
-            // Query timeout advances QUERYING to AWAITING_COMMIT before
-            // the second bounded query; a Pending reply already did so.
-            send(5, 11201, 0x34)
-            if (!pendingReply) assertNull(live.next(6, 11202))
-            send(7, 11203, 0x3a)
-            if (pendingReply) session.receive(ProtocolCodec.Message(0x37, pending.toString(), null, 1, 0, 1))
-            stamp = 16203L
-            send(8, 16203, 0x34)
-            assertNull(live.next(9, 16204))
+            if (scenario == "unsent" || scenario == "commit-before-unsent") {
+                val queued = checkNotNull(live.next(4, 6201))
+                assertEquals(0x3a, message(queued).type)
+                assertTrue(live.canWrite(queued, 6201))
+                val committed = scenario == "commit-before-unsent"
+                if (committed) session.receive(ProtocolCodec.Message(0x36,
+                    org.json.JSONObject(pending.toString()).put("code", 0).toString(), null, 1, 0, 1))
+                // The GPS stamp used to admit this read-only query expired
+                // before OutputStream.write. Explicit no-submission, not I/O failure.
+                assertFalse(live.canWrite(queued, 9200))
+                live.written(queued, false, 9200, notSubmitted = true)
+                assertNull(live.failure)
+                stamp = 9300L
+                send(5, 9300, 0x34)
+                if (committed) {
+                    assertEquals(NativeRasterTransfer.State.COMMITTED, session.rasterState)
+                    assertTrue(session.mapCommitObserved)
+                    live.close()
+                    continue
+                }
+            } else {
+                send(4, 6201, 0x3a)
+                if (pendingReply) session.receive(ProtocolCodec.Message(0x37, pending.toString(), null, 1, 0, 1))
+                stamp = 11201L
+                // Query timeout advances QUERYING to AWAITING_COMMIT before
+                // the second bounded query; a Pending reply already did so.
+                send(5, 11201, 0x34)
+                if (!pendingReply) assertNull(live.next(6, 11202))
+                send(7, 11203, 0x3a)
+                if (pendingReply) session.receive(ProtocolCodec.Message(0x37, pending.toString(), null, 1, 0, 1))
+                stamp = 16203L
+                send(8, 16203, 0x34)
+                assertNull(live.next(9, 16204))
+            }
             assertEquals(NativeRasterTransfer.State.WAITING_VIEW, session.rasterState)
             assertFalse(session.mapCommitObserved)
             assertTrue(session.displayEvidence.contains("지도 저장 회신 미확인"))
