@@ -2376,7 +2376,9 @@ internal class BridgeService : Service() {
         if (AiModelSelection.legacy(settings.read()) && settings.read().optBoolean("localAgentEnabled")) {
             runCatching { agentServer.start() }.onFailure { onLog("AI 연결 초기화 실패 · 나머지 기능은 계속 사용 가능") }
         }
-        codex = CodexClient(settings, ::notifyUI) { question, answer -> completed(AnswerSource.COMPUTER_CODEX, question, answer) }
+        codex = CodexClient(settings, ::notifyUI, agentServer::bindPcTurn, agentServer::recoverPcTurn) { question, answer ->
+            completed(AnswerSource.COMPUTER_CODEX, question, answer)
+        }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("bridge", "백그라운드 서비스", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "서비스 유지용. 안경 연결 상태는 앱에서 확인합니다."
