@@ -159,7 +159,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "local-clock" -> LocalClockScreen(model)
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
-                "voice-settings", "voice-asr" -> VoiceSettingsScreen(model, actions, initialCategory = if (route == "voice-asr") 0 else 1) { openRoute("about-you") }
+                "voice-settings", "voice-asr", "voice-call", "voice-recording", "voice-memory", "voice-summary", "voice-automation" ->
+                    VoiceSettingsScreen(model, actions, initialCategory = checkNotNull(CompanionRoutePolicy.voiceCategory(route))) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model) { devices = true }
                 "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
@@ -176,7 +177,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "phone-media" -> PhoneMediaScreen(model, actions)
                 "record-migration" -> RecordMigrationScreen(model)
                 "display-controls" -> GlassesScreen(model, { devices = true }, { tab = it; closeRoutes() },
-                    { openRoute("diagnostics") }, { openRoute(it) })
+                    { openRoute(it) })
                     else -> Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("지원되지 않는 화면입니다.", style = MaterialTheme.typography.titleMedium)
                         ToolButton(onClick = { closeRoutes() }) { Text("기본 화면으로 돌아가기") }
@@ -281,7 +282,6 @@ private fun GlassesScreen(
     model: AppModel,
     connect: () -> Unit,
     navigate: (Int) -> Unit,
-    diagnostics: () -> Unit,
     configure: (String) -> Unit,
 ) {
     val state = model.state.glasses
@@ -301,13 +301,11 @@ private fun GlassesScreen(
                 Note(if (linked) "BLE·SPP 연결 · " + model.state.deviceSettings.readback.label else state.link.detail)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToolOutlinedButton(
-                        onClick =
-                            if (linked || state.link.phase == LinkPhase.BLE_ONLY) diagnostics
-                            else connect,
+                        onClick = connect,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            if (linked || state.link.phase == LinkPhase.BLE_ONLY) "관리"
+                            if (linked || state.link.phase == LinkPhase.BLE_ONLY) "연결 관리"
                             else if (busy) "연결 진행 상황" else "연결"
                         )
                     }
@@ -478,8 +476,8 @@ internal fun UiDetails(label: String, detail: String) {
 private fun DevicePicker(model: AppModel, actions: UiActions) {
     val s = model.state
     val ready = s.glasses.link.phase in setOf(LinkPhase.FULL, LinkPhase.BLE_ONLY)
-    val connecting =
-        s.glasses.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
+    val connecting = s.glasses.disconnecting || s.glasses.link.reconnectWaiting ||
+        s.glasses.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 24.dp),
@@ -494,10 +492,7 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
         Text(s.glasses.link.detail, color = MaterialTheme.colorScheme.primary)
         s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
         if (s.glasses.link.reconnectWaiting) Note("현재 안경은 미연결 상태입니다. 자동 재연결을 기다리거나 아래에서 다시 스캔하세요.")
-                if (ready || connecting)
-                    ToolOutlinedButton(onClick = { model.attempt { model.service().disconnect() } }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (ready) "안경 연결 해제" else "연결 취소")
-                    }
+                ConnectionReleaseControls(model)
             }
         }
         item {
