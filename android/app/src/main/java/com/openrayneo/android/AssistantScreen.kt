@@ -833,6 +833,7 @@ private fun HudRemoteCard(model: AppModel, source: AnswerSource) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AgentProbeCard(model: AppModel, initiallyExpanded: Boolean = false) {
     val s = model.state
@@ -846,7 +847,7 @@ internal fun AgentProbeCard(model: AppModel, initiallyExpanded: Boolean = false)
             Text(if (expanded) "AI 연결 진단 접기" else "AI 연결 및 안경 표시 진단")
         }
         if (expanded) {
-            Note("현재 선택 모델에 무작위 코드만 보내 응답을 확인합니다. 원문·개인화 정보·업무 자료·도구를 사용하지 않습니다. 이용량 또는 요금이 발생할 수 있습니다. 일반 Agent 업무 실행이나 제조사 AI 이용권을 검증하지 않습니다.")
+            Note("테스트 코드 한 건 · 개인 자료 및 도구 사용 없음 · 이용량 또는 비용 발생 가능")
             if (model.aiLegacy) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = target == AgentProbePolicy.Target.DEFAULT, onClick = { target = AgentProbePolicy.Target.DEFAULT }, label = { Text("기본 질문 모델") }, enabled = p.phase != AgentProbePolicy.Phase.WAITING)
                 FilterChip(selected = target == AgentProbePolicy.Target.AMBIENT, onClick = { target = AgentProbePolicy.Target.AMBIENT }, label = { Text("상시 힌트 모델") }, enabled = p.phase != AgentProbePolicy.Phase.WAITING)
@@ -870,7 +871,7 @@ internal fun AgentProbeCard(model: AppModel, initiallyExpanded: Boolean = false)
                     }
                 } else if (p.phase != AgentProbePolicy.Phase.WAITING)
                     Note(if (model.aiLegacy) "모델 경로 미보고 · DSH 플러그인 연결 확인" else "공급자 모델명 미보고")
-                UiDetails("진단 범위", "최근 테스트 응답의 근거입니다. 실제 공급자 내부 모델·계정·과금, 일반 업무 실행 또는 안경 마이크까지 검증하지 않습니다.")
+                UiDetails("진단 범위", "최근 테스트 응답의 근거입니다. 실제 공급자 내부 모델·계정·과금, 일반 업무 실행, 제조사 AI 이용권 또는 안경 마이크까지 검증하지 않습니다.")
             }
             if (p.elapsedMs != null) Note("전체 대기·응답 시간: ${p.elapsedMs}ms")
             if (p.code.isNotBlank()) Note("테스트 코드: ${p.code}")
@@ -878,6 +879,7 @@ internal fun AgentProbeCard(model: AppModel, initiallyExpanded: Boolean = false)
                 TextButton(onClick = { model.attempt { model.service().cancelAgentProbe() } }) { Text("진단 취소") }
             } else {
                 ToolButton(onClick = { consent = true }, enabled = canStart) { Text("AI 응답 진단 실행") }
+                if (!canStart) Note(if (!s.available) "휴대폰 서비스 연결 필요" else if (!model.aiConfigured) "모델 연결 설정 필요" else "진행 중인 작업 종료 후 실행")
             }
             if (p.phase == AgentProbePolicy.Phase.PASSED) {
                 when (p.hud) {
