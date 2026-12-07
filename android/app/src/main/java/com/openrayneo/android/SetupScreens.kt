@@ -248,6 +248,11 @@ private fun CompletionRow(title: String, done: Boolean, complete: String, incomp
     }
 }
 
+private data class SettingsEntry(
+    val title: String, val summary: String, val icon: ImageVector,
+    val aliases: String = "", val click: () -> Unit,
+)
+
 @Composable
 internal fun SettingsScreen(
     model: AppModel,
@@ -255,92 +260,87 @@ internal fun SettingsScreen(
     open: (String) -> Unit,
     replay: () -> Unit,
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    fun matches(text: String) = terms.all { text.contains(it, ignoreCase = true) }
+    val groups = listOf(
+        "AI 및 계정" to listOf(
+            SettingsEntry("모델 선택", model.aiStatus, Icons.Outlined.Smartphone, "AI 모델 ChatGPT Gemini 계정 API") { open("model") },
+            SettingsEntry("컴퓨터 Codex", if (model.state.computerConnected) "연결됨" else "연결 설정 필요", Icons.Outlined.Computer, "PC 연결 업무 실행") { open("computer") },
+            SettingsEntry("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub, "에이전트 동기화 서버") { open("agent-api") },
+        ),
+        "음성 및 호출" to listOf(
+            SettingsEntry("음성·기억 설정", "언어 · 음성 재생", Icons.Outlined.Mic, "TTS 답변 언어 이어폰 음성 출력") { open("voice-settings") },
+            SettingsEntry("음성 인식 모델", "안경 음성 인식 · 자막", Icons.Outlined.Mic, "ASR STT 오프라인 다운로드 전문용어") { open("voice-asr") },
+            SettingsEntry("한국어 호출어", "", Icons.Outlined.Mic, "웨이크 깨우기 Hey RayNeo") { open("korean-wake") },
+            SettingsEntry("기본 호출 및 알림", "", Icons.Outlined.Mic, "음성 자동 답변 집중 모드") { open("voice-call") },
+        ),
+        "기억 및 기록" to listOf(
+            SettingsEntry("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People, "나에 대해 기억 개인화") { open("about-you") },
+            SettingsEntry("기억 추천 및 개인화", "", Icons.Outlined.People, "AI 참조 범위 기억 추천 기간") { open("voice-memory") },
+            SettingsEntry("녹음 보존 및 화자 분리", "", Icons.Outlined.Mic, "원본 음성 저장 위치 날씨") { open("voice-record") },
+            SettingsEntry("기록 요약 모델", "", Icons.Outlined.Hub, "회의 일상 요약 프롬프트") { open("voice-summary") },
+            SettingsEntry("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People, "화자 식별 인물 관리") { open("voice-profiles") },
+            SettingsEntry("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen, "백업 복원 데이터 이전") { open("record-migration") },
+        ),
+        "자동화 및 알림" to listOf(
+            SettingsEntry("자동 기능 관리", "호출 · 힌트 · 기억 · 알림", Icons.Outlined.Tune, "기능 허용 설정 자동화 선제적 힌트") { open("feature-controls") },
+            SettingsEntry("휴대폰 알림", "앱별 전달", Icons.Outlined.NotificationsNone, "전화 문자 카톡") { open("phone-notifications") },
+            SettingsEntry("집중 모드 · 알림 설정", "", Icons.Outlined.NotificationsActive, "방해 금지") { open("voice-call") },
+        ),
+        "안경 및 도구" to listOf(
+            SettingsEntry("안경 설정", "밝기 · 화면 위치 · 깨우기", Icons.Outlined.Settings, "절전 다이얼 제스처 마이크 언어 단위") { open("device-settings") },
+            SettingsEntry("홈 화면 및 콘텐츠", "위젯 · 레이아웃", Icons.Outlined.Dashboard, "안경 대시보드 할 일 일정 날씨") { open("content") },
+            SettingsEntry("프롬프터 원고함", "", Icons.Outlined.Description, "텔레프롬프터 원고") { open("teleprompter") },
+            SettingsEntry("길 안내", "경로 공급자 · 설정", Icons.Outlined.NearMe, "지도 내비게이션 네이버 TMAP GPX 카카오 BRouter") { open("navigation") },
+            SettingsEntry("날씨", "위치 · 자동 갱신", Icons.Outlined.Dashboard, "날씨 위치 기온") { open("content-weather") },
+        ),
+        "휴대폰 권한" to listOf(
+            SettingsEntry("근처 기기", if (model.bluetoothAllowed) "허용됨" else "안경 연결 시 필요", Icons.Outlined.Bluetooth, "블루투스 Bluetooth 권한") { actions.appSettings() },
+            SettingsEntry("알림 접근 권한", if (model.notificationAllowed) "허용됨 · ${model.state.notificationReadStatus}" else "내비게이션 추종 시 필요", Icons.Outlined.NotificationsNone, "알림 읽기 접근") { actions.notificationAccess() },
+            SettingsEntry("백그라운드 상태 알림", if (model.backgroundNotifications) "허용됨" else "선택 사항 · 미허용", Icons.Outlined.NotificationsActive, "시스템 알림 권한") {
+                if (model.backgroundNotifications) actions.appSettings() else actions.notificationPermission()
+            },
+        ),
+        "시스템 및 문제 해결" to buildList {
+            if (AppUpdate.supported) add(SettingsEntry("앱 업데이트", model.updateCheck.summary, Icons.Outlined.Settings, "버전 설치 APK") { open("app-update") })
+            add(SettingsEntry("기기 및 진단", "통합 복사 · 연결 문제 해결 및 복구", Icons.Outlined.Tune, "로그 상태 진단 오류") { open("diagnostics") })
+            add(SettingsEntry("사용 안내 다시 보기", "", Icons.Outlined.Explore, "온보딩 초기 설정 도움말", replay))
+        },
+    )
+    val visibleGroups = groups.mapNotNull { (group, entries) ->
+        val found = entries.filter { matches("$group ${it.title} ${it.summary} ${it.aliases}") }
+        if (found.isEmpty()) null else group to found
+    }
+    val showAppearance = matches("화면 모드 테마 시스템 라이트 다크 밝은 어두운 디자인")
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (AppUpdate.supported) SettingsGroup {
-            SettingsRow("앱 업데이트", model.updateCheck.summary, Icons.Outlined.Settings) { open("app-update") }
+        OpticalSearchField(query, { query = it }, "설정 찾기")
+        if (terms.isNotEmpty() && visibleGroups.isEmpty() && !showAppearance) {
+            Note("검색 결과 없음")
+            ToolOutlinedButton(onClick = { query = "" }, modifier = Modifier.fillMaxWidth()) { Text("전체 설정 보기") }
         }
-        SectionLabel("AI 연결")
-        SettingsGroup {
-            SettingsRow(
-                "모델 선택",
-                model.aiStatus,
-                Icons.Outlined.Smartphone,
-            ) {
-                open("model")
-            }
-            SettingsRow(
-                "컴퓨터 Codex",
-                if (model.state.computerConnected) "연결됨" else "연결 설정 필요",
-                Icons.Outlined.Computer,
-            ) {
-                open("computer")
-            }
-            SettingsRow("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub) { open("agent-api") }
-        }
-        SectionLabel("음성 및 기억")
-        SettingsGroup {
-            SettingsRow("자동 기능 관리", "호출 · 힌트 · 기억 · 알림", Icons.Outlined.Tune) { open("feature-controls") }
-            SettingsRow("음성·기억 설정", "내장 음성 모델 · 언어 · 기억 및 요약", Icons.Outlined.Mic) { open("voice-settings") }
-            SettingsRow("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People) { open("about-you") }
-            SettingsRow("한국어 호출어", "", Icons.Outlined.Mic) { open("korean-wake") }
-            SettingsRow("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People) { open("voice-profiles") }
-        }
-        SectionLabel("기록 및 데이터")
-        SettingsGroup {
-            SettingsRow("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
-        }
-        SectionLabel("안경")
-        SettingsGroup {
-            SettingsRow("안경 설정", "밝기, 화면 위치 및 깨우기", Icons.Outlined.Settings) { open("device-settings") }
-            SettingsRow("홈 화면 및 콘텐츠", "위젯, 할 일, 일정 및 날씨", Icons.Outlined.Dashboard) { open("content") }
-            SettingsRow("프롬프터 원고함", "", Icons.Outlined.Description) { open("teleprompter") }
-
-            SettingsRow("기기 및 진단", "통합 복사, 연결 문제 해결 및 복구", Icons.Outlined.Tune) { open("diagnostics") }
-        }
-        SectionLabel("휴대폰 권한")
-        SettingsGroup {
-            SettingsRow(
-                "근처 기기",
-                if (model.bluetoothAllowed) "허용됨" else "안경 연결 시 필요",
-                Icons.Outlined.Bluetooth,
-            ) {
-                actions.appSettings()
-            }
-            SettingsRow("휴대폰 알림", "앱별 전달", Icons.Outlined.NotificationsNone) { open("phone-notifications") }
-            SettingsRow(
-                "알림 접근 권한",
-                if (model.notificationAllowed) "허용됨 · ${model.state.notificationReadStatus}"
-                else "내비게이션 추종 시 필요",
-                Icons.Outlined.NotificationsNone,
-                actions.notificationAccess,
-            )
-            SettingsRow(
-                "백그라운드 상태 알림",
-                if (model.backgroundNotifications) "허용됨" else "선택 사항 · 미허용",
-                Icons.Outlined.NotificationsActive,
-            ) {
-                if (model.backgroundNotifications) actions.appSettings()
-                else actions.notificationPermission()
+        visibleGroups.forEach { (group, entries) ->
+            SectionLabel(group)
+            SettingsGroup {
+                entries.forEach { entry -> SettingsRow(entry.title, entry.summary, entry.icon, entry.click) }
             }
         }
-        SectionLabel("화면 모드")
-        OpticalPanel {
-            Column(Modifier.fillMaxWidth().selectableGroup()) {
-                listOf("system" to "시스템 설정 따르기", "light" to "라이트", "dark" to "다크").forEach { (key, title) ->
-                    OpticalRadioRow(selected = model.appearance == key, onClick = { model.changeAppearance(key) },
-                        label = title, labelStyle = MaterialTheme.typography.bodyLarge)
+        if (showAppearance) {
+            SectionLabel("화면 모드")
+            OpticalPanel {
+                Column(Modifier.fillMaxWidth().selectableGroup()) {
+                    listOf("system" to "시스템 설정 따르기", "light" to "라이트", "dark" to "다크").forEach { (key, title) ->
+                        OpticalRadioRow(selected = model.appearance == key, onClick = { model.changeAppearance(key) },
+                            label = title, labelStyle = MaterialTheme.typography.bodyLarge)
+                    }
                 }
             }
         }
-        SectionLabel("앱 정보")
-        SettingsGroup {
-            SettingsRow("사용 안내 다시 보기", "", Icons.Outlined.Explore, replay)
-        }
-        Note(
+        if (terms.isEmpty()) Note(
             "OpenRayneo ${BuildConfig.VERSION_NAME} · 빌드 ${BuildConfig.GIT_COMMIT} (${BuildConfig.VERSION_CODE})",
             Modifier.padding(vertical = 12.dp),
         )
