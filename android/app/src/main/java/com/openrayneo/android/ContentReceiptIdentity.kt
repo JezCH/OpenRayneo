@@ -95,3 +95,30 @@ internal object ContentReceiptIdentity {
         return stateHash(ref.substring(3, 67), state) == ref.substring(68)
     }
 }
+
+// Only order reports on the existing seconds/milliseconds boundary. Neither
+// an ID-only report nor a cached status constitutes a full write readback.
+internal object TodoStatusObservation {
+    data class Stamp(val id: Long, val created: Long, val modified: Long?, val offlineModified: Long?, val unresolved: Boolean)
+    data class Report(val id: Long, val modified: Long, val status: Int?, val important: Boolean?)
+    // Existing macOS TodoOwnershipStore documents ms firmware reports and s app fields.
+    // Compare at common second precision; equal-second conflicting reports are ambiguous.
+    fun seconds(value: Long): Long? = if (value <= 0) null else
+        if (value > 100_000_000_000L) value / 1000 else value
+    private fun latest(stamp: Stamp): Long? {
+        val created = seconds(stamp.created) ?: return null
+        return maxOf(created, stamp.modified?.let(::seconds) ?: created,
+            stamp.offlineModified?.let(::seconds) ?: created)
+    }
+    fun accepts(stamp: Stamp, report: Report): Boolean {
+        if (stamp.id < 0 || stamp.id != report.id || stamp.unresolved ||
+            (report.status == null && report.important == null) ||
+            (report.status != null && report.status !in 0..1)) return false
+        val incoming = seconds(report.modified) ?: return false
+        return incoming > (latest(stamp) ?: return false)
+    }
+    fun retainStatus(cached: Stamp, fresh: Stamp): Boolean =
+        !cached.unresolved && !fresh.unresolved && cached.id >= 0 && cached.id == fresh.id &&
+            cached.created > 0 && cached.created == fresh.created &&
+            (latest(cached) ?: 0) > (latest(fresh) ?: Long.MAX_VALUE)
+}

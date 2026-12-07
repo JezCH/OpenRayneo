@@ -29,9 +29,39 @@ internal class CompanionContent(private val context: Context, private val reques
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
     private fun device() = checkNotNull(address()) { "먼저 안경을 완전히 연결하세요" }
-    private fun cacheKey() = "todos:" + device()
-    private fun cachedTodos() = JSONArray(local.getString(cacheKey(), "[]")).objects()
-    private fun cache(items: List<JSONObject>) { check(local.edit().putString(cacheKey(), JSONArray(items).toString()).commit()) }
+    private fun cachedTodos(deviceId: String = device()) = JSONArray(local.getString("todos:" + deviceId, "[]")).objects()
+    private fun cache(items: List<JSONObject>, deviceId: String = device()) {
+        check(local.edit().putString("todos:" + deviceId, JSONArray(items).toString()).commit())
+    }
+    private val todoStateLock = Any()
+    private fun publishTodos(target: ContentReceiptIdentity.Target, rows: List<JSONObject>) {
+        synchronized(todoStateLock) {
+            check(receiptTarget() == target) { "안경 연결이 변경되어 이전 할 일 목록 폐기" }
+            state = state.copy(todos = rows)
+        }
+    }
+    private fun strictLong(value: Any?): Long? = when (value) {
+        is Long -> value
+        is Int -> value.toLong()
+        else -> null
+    }
+    private fun todoStamp(row: JSONObject): TodoStatusObservation.Stamp? {
+        if (strictLong(row.opt("eventType")) != 1L) return null
+        val id = strictLong(row.opt("eventID")) ?: return null
+        val created = strictLong(row.opt("createTime"))?.takeIf { it > 0 } ?: return null
+        return TodoStatusObservation.Stamp(id, created, strictLong(row.opt("lastModifiedTime")),
+            strictLong(row.opt("offlineCompletedModifiedTime")), row.optString("syncState") == "outcome_unknown")
+    }
+    private fun todoReport(row: JSONObject, single: Boolean): TodoStatusObservation.Report? {
+        if (strictLong(row.opt("eventType")) != 1L) return null
+        val id = strictLong(row.opt("eventID"))?.takeIf { it >= 0 } ?: return null
+        val modified = strictLong(row.opt("lastModifiedTime"))?.takeIf { it > 0 } ?: return null
+        val status = strictLong(row.opt("status"))?.takeIf { it in 0L..1L }?.toInt()
+        val important = row.opt("isImportant") as? Boolean
+        if ((row.has("status") && status == null) || (row.has("isImportant") && important == null) ||
+            (single && status == null) || (status == null && important == null)) return null
+        return TodoStatusObservation.Report(id, modified, status, important)
+    }
     @Volatile private var weatherAttemptAt = 0L
     @Volatile private var weatherRetryDelay = 30 * 60_000L
     @Volatile private var linkRevision = 0L
@@ -145,9 +175,12 @@ internal class CompanionContent(private val context: Context, private val reques
         }
     }
     fun disconnected() {
-        linkRevision++; weatherSettingsRevision.incrementAndGet(); initialDeviceSyncFinished = false; weatherAttemptAt = 0; weatherRetryDelay = 30 * 60_000L
+        synchronized(todoStateLock) {
+            linkRevision++; state = CompanionContentState()
+        }
+        weatherSettingsRevision.incrementAndGet(); initialDeviceSyncFinished = false; weatherAttemptAt = 0; weatherRetryDelay = 30 * 60_000L
         peerHomePending = false; peerDetailPending = false; peerWeatherLastStart = 0
-        state = CompanionContentState(); changed()
+        changed()
     }
     fun run(work: () -> JSONObject) = runWithResult(work) {}
     fun runWithResult(work: () -> JSONObject, completion: (Result<JSONObject>) -> Unit) {
@@ -192,6 +225,7 @@ internal class CompanionContent(private val context: Context, private val reques
         return JSONObject().put("readBack", same).put("config", actual).put("message", if (same) "홈 레이아웃이 재조회로 확인됨" else "기기 레이아웃이 요청과 다릅니다. 위젯 콘텐츠가 설정되었는지 확인하세요")
     }
     fun events(eventType: Int): List<JSONObject> {
+        val target = checkNotNull(receiptTarget()) { "먼저 안경을 완전히 연결하세요" }
         val rows = mutableListOf<JSONObject>(); var last: JSONObject? = null
         requests.request(22, 15, JSONObject().put("queryType", 0).put("eventType", eventType)
             .put("lastSyncTime", 0).put("eventIDList", JSONArray()).put("needFullData", true)) { type, body ->
@@ -203,13 +237,32 @@ internal class CompanionContent(private val context: Context, private val reques
         val response = checkNotNull(last)
         check(response.optBoolean("needFullData") && response.getInt(if (eventType == 1) "todoTotal" else "scheduleTotal") == rows.size &&
             rows.map { it.getLong("eventID") }.distinct().size == rows.size) { "기기 목록이 완전히 반환되지 않아 변경하지 않았습니다" }
+        check(receiptTarget() == target) { "안경 연결이 변경되어 이전 목록 폐기" }
         if (eventType == 1) {
+            val previous = cachedTodos(target.device)
+            // Preserve a strictly newer observed glasses status for the same creation identity.
+            // Raw rows still return below for write verification; local history is never wire proof.
+            val merged = rows.map { fresh ->
+                val freshStamp = todoStamp(fresh)
+                val old = previous.singleOrNull { strictLong(it.opt("eventID")) == freshStamp?.id &&
+                    it.optString("syncState") == "confirmed_by_glasses" }
+                val oldStamp = old?.let(::todoStamp)
+                if (old != null && oldStamp != null && freshStamp != null &&
+                    TodoStatusObservation.retainStatus(oldStamp, freshStamp)) JSONObject(fresh.toString()).apply {
+                    listOf("status", "isImportant", "lastModifiedTime").forEach { if (old.has(it)) put(it, old.opt(it)) }
+                    put("syncState", "confirmed_by_glasses")
+                } else fresh
+            }
             // An absent row is not proof that an unconfirmed add/restore was never applied.
-            // Keep unresolved records for explicit recovery instead of permitting a duplicate.
-            val retained = cachedTodos().filter { (it.optInt("status") == 1 || it.optString("syncState") == "outcome_unknown") &&
+            val retained = previous.filter { (it.optInt("status") == 1 || it.optString("syncState") == "outcome_unknown") &&
                 rows.none { row -> row.getLong("eventID") == it.getLong("eventID") } }
-            cache(rows + retained); state = state.copy(todos = rows + retained)
-        } else state = state.copy(schedules = rows)
+            check(receiptTarget() == target)
+            cache(merged + retained, target.device)
+            publishTodos(target, merged + retained)
+        } else synchronized(todoStateLock) {
+            check(receiptTarget() == target)
+            state = state.copy(schedules = rows)
+        }
         return rows
     }
     /** Both voice entry points use the same device list and mutation ledger as the phone UI. */
@@ -612,15 +665,40 @@ internal class CompanionContent(private val context: Context, private val reques
         else -> error("구현되지 않은 기기 도구: $name")
     }
     fun observe(type: Int, body: JSONObject) {
-        if (type !in setOf(4,10) || address() == null) return
-        val updates = if (type == 4) listOf(body) else body.optJSONArray("eventList").objects()
-        val cached = cachedTodos().toMutableList()
-        for (update in updates) {
-            val old = cached.firstOrNull { it.optLong("eventID") == update.optLong("eventID", -1) } ?: continue
-            listOf("status", "isImportant", "lastModifiedTime").forEach { if (update.has(it)) old.put(it, update.opt(it)) }
-            if (old.optString("syncState") != "outcome_unknown") old.put("syncState", "confirmed_by_glasses")
+        if (type !in setOf(4,10)) return
+        val target = receiptTarget() ?: return
+        val updates = if (type == 4) listOf(body) else {
+            val array = body.optJSONArray("eventList") ?: return
+            (0 until array.length()).mapNotNull { array.optJSONObject(it) }
         }
-        cache(cached); state = state.copy(todos = cached); changed()
+        val reports = updates.mapNotNull { todoReport(it, type == 4) }
+            .groupBy { it.id }.values.mapNotNull { it.singleOrNull() }
+        if (reports.isEmpty()) return
+        // The receiver runs on main; share the existing device worker with mutations and reads.
+        // This task only reads/writes the local cache, never sends a device command.
+        requests.perform({
+            check(receiptTarget() == target)
+            val cached = cachedTodos(target.device)
+            var modified = false
+            for (report in reports) {
+                val old = cached.singleOrNull { strictLong(it.opt("eventID")) == report.id } ?: continue
+                val stamp = todoStamp(old) ?: continue
+                if (!TodoStatusObservation.accepts(stamp, report)) continue
+                report.status?.let { old.put("status", it) }
+                report.important?.let { old.put("isImportant", it) }
+                old.put("lastModifiedTime", TodoStatusObservation.seconds(report.modified))
+                old.put("syncState", "confirmed_by_glasses")
+                modified = true
+            }
+            if (modified) {
+                check(receiptTarget() == target)
+                cache(cached, target.device)
+                publishTodos(target, cached)
+            }
+            modified
+        }) { result ->
+            if (receiptTarget() == target && result.getOrNull() == true) changed()
+        }
     }
     fun close() { weatherWorker.shutdownNow(); http.dispatcher.cancelAll(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }
     private fun get(url: String): JSONObject = http.newCall(Request.Builder().url(url).build()).execute().use { response ->

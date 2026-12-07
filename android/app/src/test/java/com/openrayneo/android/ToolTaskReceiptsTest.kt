@@ -105,6 +105,24 @@ class ToolTaskReceiptsTest {
         assertFalse(ContentReceiptIdentity.confirmsWrite(expectedSchedule, ToolTaskReceipts.contentItem(JSONObject(schedule.toString()).put("startTime", "100"))))
     }
 
+    @Test fun glassesTodoReportsCannotOverwriteNewerOrUnresolvedItems() {
+        val old = TodoStatusObservation.Stamp(42, now, now / 1000 + 2, null, false)
+        val report = TodoStatusObservation.Report(42, now + 4000, 1, null)
+        assertTrue(TodoStatusObservation.accepts(old, report))
+        assertTrue(TodoStatusObservation.accepts(old, report.copy(modified = now / 1000 + 4)))
+        assertFalse(TodoStatusObservation.accepts(old, report.copy(modified = now + 2999 - 1000)))
+        assertFalse(TodoStatusObservation.accepts(old, report.copy(modified = now + 2001)))
+        assertFalse(TodoStatusObservation.accepts(old, report.copy(id = 43)))
+        assertFalse(TodoStatusObservation.accepts(old, report.copy(status = 2)))
+        assertFalse(TodoStatusObservation.accepts(old, report.copy(modified = 0)))
+        assertFalse(TodoStatusObservation.accepts(old.copy(unresolved = true), report))
+        assertFalse(TodoStatusObservation.accepts(old.copy(created = now + 5000), report))
+        assertFalse(TodoStatusObservation.accepts(old.copy(offlineModified = now + 5000), report))
+        assertTrue(TodoStatusObservation.retainStatus(old.copy(modified = now / 1000 + 4), old))
+        assertFalse(TodoStatusObservation.retainStatus(old.copy(created = now + 1000, modified = now / 1000 + 4), old))
+        assertFalse(TodoStatusObservation.retainStatus(old, old))
+    }
+
     @Test fun stockScheduleReadbackOmitsCreationButCanCompareRequestedValues() {
         val target = ContentReceiptIdentity.Target("device-a", 1)
         val row = JSONObject().put("eventType", 0).put("eventID", 42L)
