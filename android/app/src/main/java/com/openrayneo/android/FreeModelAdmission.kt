@@ -117,8 +117,12 @@ internal class FreeModelAdmission(
     }
 
     data class Usage(val promptTokens: Int?, val completionTokens: Int?) {
-        val total: Int? get() = if (promptTokens == null && completionTokens == null) null
-            else (promptTokens ?: 0) + (completionTokens ?: 0)
+        val total: Int? get() {
+            val prompt = promptTokens ?: return null
+            val completion = completionTokens ?: return null
+            if (prompt < 0 || completion < 0) return null
+            return (prompt.toLong() + completion.toLong()).takeIf { it <= Int.MAX_VALUE }?.toInt()
+        }
     }
 
     /**
