@@ -531,7 +531,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 }
                 if (s.agentReceipts.isNotEmpty()) agentReceiptItems(model, s.agentReceipts,
                     receiptHistoryExpanded, { receiptHistoryExpanded = !receiptHistoryExpanded },
-                    receiptAttentionExpanded, { receiptAttentionExpanded = !receiptAttentionExpanded })
+                    receiptAttentionExpanded, { receiptAttentionExpanded = !receiptAttentionExpanded }, configure)
             }
             if (mobile && s.nativeStartTestStatus.isNotBlank() &&
                 !s.nativeStartTestStatus.startsWith("순정 시작·종료 시험 미실행") &&
@@ -991,7 +991,8 @@ private fun ConversationTurn(question: String, answer: String, origin: String? =
 }
 
 private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<LocalAgentServer.Receipt>,
-    historyExpanded: Boolean, toggleHistory: () -> Unit, attentionExpanded: Boolean, toggleAttention: () -> Unit) {
+    historyExpanded: Boolean, toggleHistory: () -> Unit, attentionExpanded: Boolean, toggleAttention: () -> Unit,
+    openDestination: (String) -> Unit) {
     val active = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
     val attention = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
     val history = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.HISTORY }
@@ -1023,7 +1024,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
             }
         }
         (if (attentionExpanded) attention else emptyList()).forEach { receipt ->
-            item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt) } }
+            item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt, openDestination) } }
         }
     }
     if (history.isNotEmpty()) {
@@ -1038,14 +1039,14 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
             // place the user sees it is also the one place the end of that window is stated.
             item(key = "receipt-history-notice") { Note(TaskReceiptBook.retentionNotice()) }
             history.forEach { receipt ->
-                item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt) } }
+                item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt, openDestination) } }
             }
         }
     }
 }
 
 @Composable
-private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt) {
+private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt, openDestination: ((String) -> Unit)? = null) {
     // Queue grouping is not proof of successful execution. History stays
     // neutral even for completed receipts; preserve the authoritative status.
     val tone = when (receipt.kind) {
@@ -1062,6 +1063,14 @@ private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt) {
         if (receipt.detail.isNotBlank()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SelectionContainer { Text(receipt.detail, style = MaterialTheme.typography.bodyMedium) }
+        }
+        if (openDestination != null && receipt.kind != AiWorkQueuePolicy.Kind.ACTIVE) {
+            CompanionRoutePolicy.receiptDestination(receipt.name)?.let { destination ->
+                ToolOutlinedButton(onClick = { openDestination(destination.route) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(destination.label)
+                }
+                Note("현재 상태 확인용 · 이 작업의 실행 결과를 보증하거나 재실행하지 않습니다.")
+            }
         }
     }
 }

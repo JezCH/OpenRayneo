@@ -66,6 +66,10 @@ class TaskReceiptBookTest {
         opened(book)
         val other = book.open(task, "turn-1", "pc-agent", args)
         assertEquals("conflict", (other as TaskReceiptBook.Admission.Rejected).code)
+        val otherContext = book.open(task, "turn-2", "phone-agent", args)
+        assertEquals("conflict", (otherContext as TaskReceiptBook.Admission.Rejected).code)
+        assertEquals("turn-1", book.receipt(task)!!.contextId)
+        assertTrue(book.open(task, "turn-1", "phone-agent", args) is TaskReceiptBook.Admission.Existing)
     }
 
     @Test fun malformedIdentifiersAndFingerprintsAreRefused() {
@@ -148,6 +152,22 @@ class TaskReceiptBookTest {
         val receipt = book.receipt(task)!!
         assertEquals(TaskReceiptBook.Execution.COMPLETED, receipt.execution)
         assertEquals("event:42", receipt.resultRef)
+
+        val store = MemoryStore()
+        val bound = book(store)
+        opened(bound)
+        val ref = TaskReceiptBook.fingerprint("pc-original-turn")
+        val unrelated = TaskReceiptBook.fingerprint("pc-other-turn")
+        assertNull(bound.transition(task, execution = TaskReceiptBook.Execution.RUNNING))
+        assertTrue(bound.bindResultRef(task, ref))
+        assertNull(bound.transition(task, execution = TaskReceiptBook.Execution.OUTCOME_UNKNOWN))
+        val restarted = book(store)
+        val before = restarted.receipt(task)
+        assertFalse(restarted.resolveOutcomeUnknown(task, completed = true, resultRef = unrelated))
+        assertEquals(before, restarted.receipt(task))
+        assertTrue(restarted.resolveOutcomeUnknown(task, completed = true, resultRef = ref))
+        assertEquals(ref, restarted.receipt(task)!!.resultRef)
+        assertEquals(TaskReceiptBook.Execution.COMPLETED, restarted.receipt(task)!!.execution)
     }
 
     @Test fun deliveryCanStillBeReportedAfterCompletion() {
