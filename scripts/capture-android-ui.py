@@ -137,20 +137,34 @@ def visible_exact_action(root, token, size):
     return None
 
 def check_home(root, size, scale, out, case):
-    targets = ("AI에게 질문", "회의 기록", "실시간 힌트", "한국어 호출",
-               "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내", "일상 기록")
+    targets = ("AI에서 이어서", "회의 기록", "실시간 힌트", "한국어 호출",
+               "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내", "일상 기록", "할 일", "일정", "날씨")
     def visible_shortcuts(tree_root):
         return {target for target in targets
                 if visible_exact_action(tree_root, target, size) is not None}
     seen = visible_shortcuts(root)
     initial = sorted(seen)
-    initial_ok = scale != 1.0 or set(targets[:4]) <= seen
+    initial_ok = scale != 1.0 or (set(targets[:4]) <= seen and editable_node(root) is not None)
     trace = [{"initial": initial, "labels": sorted(labels(root))[:60]}]
     try:
         for step in range(18):
             if len(seen) == len(targets):
                 assert initial_ok, f"first four shortcuts not visible: {initial}"
-                return {"initial": initial, "reachable": sorted(seen)}
+                if case == "dark-393dp":
+                    _, root = seek_label(root, "EDITH 질문 초안", size, direction=-1)
+                    root = type_field(root, size, "EDITH 질문 초안", "EdithHomeDraft")
+                    root = action(root, "AI에서 이어서", size, direction=-1)
+                    _, root = seek_label(root, "EdithHomeDraft", size)
+                    assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
+                               if n.get("class", "").endswith("EditText")), "home draft not shared with AI"
+                    save_check(out, case + "-home-draft-in-ai", tree()[0])
+                    enter_tab("홈")
+                    _, root = tree()
+                    _, root = seek_label(root, "EdithHomeDraft", size, direction=-1)
+                    assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
+                               if n.get("class", "").endswith("EditText")), "draft lost on return home"
+                    save_check(out, case + "-home-draft-return", tree()[0])
+                return {"initial": initial, "reachable": sorted(seen), "draft_handoff_checked": case == "dark-393dp"}
             gesture = scroll_content(root, size, 1 if step < 12 else -1)
             raw, root = tree()
             visible = visible_shortcuts(root)
@@ -669,7 +683,6 @@ def check_settings_tasks(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
     _, root = tree()
-    # Search aliases must open the requested section, rather than the default.
     root = type_field(root, size, "설정 찾기", "ASR")
     node, root = seek_label(root, "음성 인식 모델", size)
     tap_node(node)
@@ -744,7 +757,7 @@ def open_tool(root, size, name):
     tap_node(node)
     return tree()[1]
 
-def type_field(root, size, label, value):
+def type_field(root, size, label, value, prepend=False):
     # Match the visible editable field itself or its labeled child, not a heading.
     for _ in range(20):
         for node in root.iter("node"):
@@ -757,7 +770,11 @@ def type_field(root, size, label, value):
                     assert any(n.get("class", "").endswith("EditText") and n.get("focused") == "true"
                                and any(label in c.get("text", "") or label in c.get("content-desc", "") for c in n.iter())
                                for n in focused.iter("node")), "target field focus not observed: " + label
-                    adb("shell", "input", "text", value)
+                    if prepend:
+                        adb("shell", "input", "keyevent", "122")
+                    # Quote shell metacharacters in literal input (LRC timestamps).
+                    import shlex
+                    adb("shell", "input", "text", shlex.quote(value))
                     time.sleep(.6)
                     _, focused = tree()
                     assert any(value in n.get("text", "") and n.get("focused") == "true" for n in focused.iter("node") if n.get("class", "").endswith("EditText")), "field input not observed: " + label
@@ -801,6 +818,31 @@ def check_prompter(root, size, out, case):
         return {"script_draft_retained": True, "play_preparation": True}
     finally:
         back_to_root(out, case, "prompter")
+
+def check_lyrics_input(root, size, out, case):
+    # Real editor only: no notification grant, media session spoof or HUD write.
+    root = open_tool(root, size, "음악 및 미디어 제어")
+    try:
+        field = "LRC 가사 원고"
+        start = "저장·안경 동기화"
+        invalid = "NoTimestamp"
+        root = type_field(root, size, field, invalid)
+        _, root = seek_label(root, "시간표가 없는 LRC 줄", size, steps=24)
+        save_check(out, case + "-lyrics-invalid", tree()[0])
+        _, root = seek_label(root, start, size, steps=24)
+        assert_disabled_action(root, start, size)
+        _, root = seek_label(root, "가사 HUD", size, direction=-1, steps=24)
+        root = type_field(root, size, field, "[00:01]", prepend=True)
+        _, root = seek_label(root, "[00:01]NoTimestamp", size, direction=-1, steps=24)
+        _, root = seek_label(root, "줄마다 시간표 입력", size, steps=24)
+        assert not matching_nodes(root, "시간표가 없는 LRC 줄"), "stale field error after correction"
+        save_check(out, case + "-lyrics-corrected", tree()[0])
+        _, root = seek_label(root, start, size, steps=24)
+        assert_disabled_action(root, start, size)
+        return {"invalid_format_feedback": True, "draft_retained_and_corrected": True,
+                "disconnected_start_disabled": True}
+    finally:
+        back_to_root(out, case, "lyrics-input")
 
 def check_notifications(root, size, out, case):
     enter_tab("기기")
@@ -848,10 +890,9 @@ def check_content_tasks(root, size, out, case):
         back_to_root(out, case, "content-before-direct")
         _, root = tree()
         root = open_tool(root, size, "일정")
-        # An unsaved schedule must reopen its existing editor, not a fresh list.
         _, root = seek_label(root, "일정 제목", size)
         _, root = seek_label(root, "OpticalEvent", size)
-        assert matching_nodes(root, "OpticalEvent"), "direct schedule entry lost the existing draft"
+        assert matching_nodes(root, "OpticalEvent"), "direct schedule entry lost draft"
         save_check(out, case + "-content-schedule-direct", tree()[0])
         back_to_root(out, case, "content-before-weather")
         _, root = tree()
@@ -909,6 +950,7 @@ def main():
     p.add_argument("--clock-ux", action="store_true", help="check actual timer preparation and disconnected guard")
     p.add_argument("--caption-ux", action="store_true", help="verify three direct caption entry modes without capture")
     p.add_argument("--optical-controls", action="store_true", help="verify actual system filters and disconnected device read guard")
+    p.add_argument("--lyrics-ux", action="store_true", help="verify native LRC error feedback and correction without a device write")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
@@ -1031,6 +1073,17 @@ def main():
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                             raw, _ = tree()
                             save_check(a.out, case + "-" + check + "-failure", raw)
+                if a.lyrics_ux and index == 3:
+                    check = "lyrics-input"
+                    try:
+                        _, root = tree()
+                        result = check_lyrics_input(root, size, a.out, case)
+                        checks.append({"case": case, "check": check, "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                 if a.daily_tools and index == 4 and case == "dark-393dp":
                     for check, run in (("prompter-workspace", check_prompter), ("notification-audit", check_notifications),
                                        ("content-drafts", check_content_tasks), ("wake-disclosure", check_wake_tasks)):
@@ -1074,6 +1127,7 @@ def main():
     expected_checks += 2 if a.clock_ux else 0
     expected_checks += 2 if a.caption_ux else 0
     expected_checks += 6 if a.optical_controls else 0
+    expected_checks += 3 if a.lyrics_ux else 0
     assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 

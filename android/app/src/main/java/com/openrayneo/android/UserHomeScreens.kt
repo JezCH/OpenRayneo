@@ -9,6 +9,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
@@ -36,7 +38,9 @@ private data class HomeActivityAction(
 )
 
 @Composable
-internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String) -> Unit, connect: () -> Unit) {
+internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String) -> Unit, connect: () -> Unit, openQuestion: () -> Unit) {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val s = model.state
     val linked = s.hasFullLink
     val c = s.conversation
@@ -132,15 +136,11 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             add(HomeActivityAction("안경 기본 호출 처리 중", "호출 상태 확인") { open("korean-wake") })
     }
     val primaryAction = activityActions.firstOrNull()
-    // The command center prioritizes active controls and recovery. When idle
-    // and ready, EDITH's conversation is the primary entry, not a recording.
-    val questionFirst = primaryAction == null && s.available && !c.summarizing &&
-        dailyEntry.kind == SystemStatusPolicy.HomeEntryKind.CONSENT
-    val primaryLabel = if (questionFirst) "AI에게 질문" else primaryAction?.action ?: dailyLabel
-    val primaryEnabled = if (questionFirst) true else primaryAction?.let { it.enabled && s.available } ?: !c.stopping
-    val runPrimary: () -> Unit = if (questionFirst) ({ navigate(1) })
-        else primaryAction?.run ?: { enterRecording(ConversationMode.DAILY) }
-    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val primaryLabel = primaryAction?.action ?: dailyLabel
+    val primaryEnabled = primaryAction?.let { it.enabled && s.available } ?: !c.stopping
+    val runPrimary: () -> Unit = primaryAction?.run ?: { enterRecording(ConversationMode.DAILY) }
+    val idleCommand = primaryAction == null && s.available && !c.summarizing && dailyEntry.kind == SystemStatusPolicy.HomeEntryKind.CONSENT
+    LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "current-activity") {
             OpticalHeroPanel {
                 // Identity is a static optical mark; activity is the actual policy
@@ -161,18 +161,17 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                         if (wide) OpticalSignature(Modifier.size(artSize))
                     }
                 }
-                if (!questionFirst && primaryAction == null) {
-                    OpticalQuickPair(first = { modifier ->
-                        ToolButton(onClick = runPrimary, enabled = primaryEnabled, modifier = modifier) { Text(primaryLabel) }
-                    }, second = { modifier ->
-                        ToolOutlinedButton(onClick = { navigate(1) }, modifier = modifier) { Text("AI에게 질문") }
+                // Stop/recovery stays first. The Home and AI surfaces share one
+                // draft; the arrow opens the actual composer without sending.
+                if (!idleCommand) ToolButton(onClick = runPrimary, enabled = primaryEnabled,
+                    modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
+                OpticalOutlinedField(model.phoneDraft, { model.phoneDraft = it },
+                    "EDITH 질문 초안", modifier = Modifier.fillMaxWidth(), maxLines = 2,
+                    trailingIcon = {
+                        IconButton(onClick = { focus.clearFocus(); keyboard?.hide(); openQuestion() }) {
+                            Icon(Icons.Outlined.ArrowForward, "AI에서 이어서")
+                        }
                     })
-                } else {
-                    ToolButton(onClick = runPrimary, enabled = primaryEnabled,
-                        modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
-                    if (!questionFirst) ToolOutlinedButton(onClick = { navigate(1) },
-                        modifier = Modifier.fillMaxWidth()) { Text("AI에게 질문") }
-                }
                 if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -284,6 +283,17 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 }
                 if (s.glasses.link.reconnectWaiting) TextButton(onClick = { model.attempt { model.service().disconnect() } },
                     enabled = s.available, modifier = Modifier.heightIn(min = 48.dp)) { Text("자동 재연결 중지") }
+            }
+        }
+        item(key = "today-tools") {
+            OpticalPanel {
+                SectionLabel("오늘")
+                OpticalQuickPair(first = { modifier ->
+                    OpticalLaunchTile("할 일", "", OpticalCommand.TASKS, modifier) { open("content-tasks") }
+                }, second = { modifier ->
+                    OpticalLaunchTile("일정", "", OpticalCommand.CLOCK, modifier) { open("content-schedule") }
+                })
+                ToolOutlinedButton(onClick = { open("content-weather") }, modifier = Modifier.fillMaxWidth()) { Text("날씨") }
             }
         }
         item { FeatureLink("모든 도구", "자막 · 프롬프터 · 길 안내 · 일정", Icons.Outlined.Dashboard) { navigate(3) } }

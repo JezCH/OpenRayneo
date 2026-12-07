@@ -288,9 +288,11 @@ internal fun SettingsScreen(
             route("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen, "record-migration", "백업 복원 이전"),
         ),
         "안경" to listOf(
-            route("안경 설정", "밝기 · 화면 위치 · 깨우기", Icons.Outlined.Settings, "device-settings"),
+            route("안경 설정", "밝기 · 화면 위치 · 깨우기", Icons.Outlined.Settings, "device-settings", "밝기 화면 위치 제스처 다이얼 절전 마이크 언어"),
             route("홈 화면 및 콘텐츠", "위젯 · 할 일 · 일정 · 날씨", Icons.Outlined.Dashboard, "content", "안경 홈 위젯"),
             route("프롬프터 원고함", "", Icons.Outlined.Description, "teleprompter", "원고 읽기"),
+            route("길 안내", "경로 공급자", Icons.Outlined.NearMe, "navigation", "내비게이션 지도 GPX BRouter TMAP 네이버 카카오"),
+            route("날씨", "위치 · 갱신", Icons.Outlined.Dashboard, "content-weather", "기온 날씨"),
             route("기기 및 진단", "연결 문제 해결 및 복구", Icons.Outlined.Tune, "diagnostics", "통합 복사 로그"),
         ),
         "휴대폰 권한" to listOf(
@@ -312,7 +314,7 @@ internal fun SettingsScreen(
     )
     val matches = groups.mapNotNull { (group, rows) ->
         val filtered = rows.filter { row ->
-            val searchable = searchKey("$group ${row.title} ${row.aliases}")
+            val searchable = searchKey("$group ${row.title} ${row.summary} ${row.aliases}")
             terms.all { searchable.contains(it) }
         }
         if (filtered.isEmpty()) null else group to filtered
@@ -365,7 +367,7 @@ private data class SettingsDestination(
 private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.small,
+        shape = OpticalFrameShape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {

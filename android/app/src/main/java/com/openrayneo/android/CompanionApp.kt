@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.collect
 @Composable
 internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: String? = null, statusOpenRequest: Int = 0) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var homeQuestionRequested by rememberSaveable { mutableStateOf(false) }
     var routeStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val pages = rememberSaveableStateHolder()
     val route = routeStack.lastOrNull().orEmpty()
@@ -188,8 +189,12 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
             } else {
                 pages.SaveableStateProvider(tab) {
                     when (tab) {
-                        0 -> HomeScreen(model, { tab = it }, { openRoute(it) }, { devices = true })
-                        1 -> AssistantScreen(model, actions, keyboardVisible, openMemory = { source ->
+                        0 -> HomeScreen(model, { tab = it }, { openRoute(it) }, { devices = true }) {
+                            homeQuestionRequested = true
+                            tab = 1
+                        }
+                        1 -> AssistantScreen(model, actions, keyboardVisible, homeQuestionRequested = homeQuestionRequested,
+                            onHomeQuestionOpened = { homeQuestionRequested = false }, openMemory = { source ->
                             model.memorySourceOpenRequested = source
                             tab = 2
                         }) { openRoute(it) }
