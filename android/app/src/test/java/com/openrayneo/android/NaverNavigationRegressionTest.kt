@@ -528,6 +528,80 @@ class NaverNavigationRegressionTest {
         }
     }
 
+    @Test fun oversizedLocalMapKeepsGuidanceAndAllowsFreshBoundedReplacement() {
+        val sid = "0123456789abcdef0123456789abcdef"
+        val params = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
+            2, "ko-KR", "KR", 1, 1, "overseas", "fixture")
+        val small = fixturePng(false)
+        val large = fixturePng(true)
+        assertTrue(small.size <= 4096 && large.size > 4096)
+        for (exhaustBudget in listOf(false, true)) {
+            val session = NativeNavigationStartup.Session(params, sid)
+            session.configureRaster(NativeNavigationCapabilities(true, false, true, true,
+                NativeNavigationCapabilities.RasterLimits(4096,
+                    NativeNavigationCapabilities.ViewLimits(184, 90, 4096, 1),
+                    NativeNavigationCapabilities.ViewLimits(540, 220, 262144, 64))))
+            session.acceptInitialPresetFrame(1)
+            session.receive(ProtocolCodec.Message(4, params.profileJson().put("sid", sid)
+                .put("runtime_version", "fixture").toString(), null, 1, 0, 2))
+            var stamp = 1000L
+            var png = large
+            val route = object : NativeLiveNavigation.Route {
+                override val parameters = params
+                override val generation = 1L
+                override val token = "fixture-route"
+                override fun observation() = NativeLiveNavigation.Observation(
+                    NativePhoneGuidance.Snapshot(stamp, 1, 0, 0, 0, -1,
+                        100, 300, -1, "", "", "fixture", false, false), png, null)
+                override fun close() {}
+            }
+            val live = NativeLiveNavigation(session, route)
+            fun send(seq: Int, now: Long, type: Int): ProtocolCodec.Message {
+                val w = checkNotNull(live.next(seq, now))
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(w.packet).single().payload)
+                assertEquals(type, m.type)
+                assertTrue(live.canWrite(w, now))
+                live.written(w, true, now)
+                return m
+            }
+            send(1, 1100L, 0x34)
+            val view = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 1).put("view_mode", "MINI")
+                .put("width", 184).put("height", 90).put("codec", "PNG")
+            session.receive(ProtocolCodec.Message(0x39, view.toString(), null, 1, 0, 2))
+            repeat(4) { assertNull(live.next(2 + it, 1200L + it)) }
+            assertEquals(NativeRasterTransfer.State.WAITING_IMAGE, session.rasterState)
+            assertTrue(session.displayEvidence.contains("지도 PNG 크기 제한"))
+            assertFalse(session.mapCommitObserved)
+            assertNull(live.failure)
+            if (exhaustBudget) {
+                for (i in 2..3) {
+                    stamp = i * 1000L
+                    send(10+i, stamp, 0x34)
+                    assertNull(live.next(20+i, stamp+1))
+                }
+                assertEquals(NativeRasterTransfer.State.WAITING_VIEW, session.rasterState)
+                stamp = 4000L
+                png = small
+                send(30, stamp, 0x34)
+                assertNull(live.next(31, stamp+1))
+                session.receive(ProtocolCodec.Message(0x39, view.put("view_generation", 2).toString(), null, 1, 0, 2))
+            } else {
+                stamp = 2000L
+                png = small
+            }
+            // Interleaving gives a newly admissible raster its turn before
+            // the next measured guidance if the last successful write was guidance.
+            val header = org.json.JSONObject(send(32, stamp+2, 0x35).json!!)
+            assertEquals(1L, header.getLong("frame_seq")) // no sequence consumed by local rejects
+            assertEquals(if (exhaustBudget) 2L else 1L, header.getLong("view_generation"))
+            if (!exhaustBudget) send(33, stamp+3, 0x34)
+            assertFalse(session.displayEvidence.contains("지도 PNG 크기 제한"))
+            assertNull(live.failure)
+            live.close()
+        }
+    }
+
     // Standard RGB PNG using only classes on Android's unit-test compile
     // classpath. A constant image fits one fragment; seeded noise spans many.
     private fun fixturePng(noise: Boolean): ByteArray {
