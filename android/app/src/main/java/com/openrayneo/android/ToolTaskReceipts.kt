@@ -142,6 +142,10 @@ internal class ToolTaskReceipts(
         val current = book.receipt(id) ?: return false
         return current.contextId == "model:" + PcDelegation.TASK && book.bindResultRef(id, reference)
     }
+    fun hasCompletedPcTurn(reference: String): Boolean = book.receipts().filter {
+        it.contextId == "model:" + PcDelegation.TASK && it.resultRef == reference
+    }.singleOrNull()?.execution == TaskReceiptBook.Execution.COMPLETED
+
     fun recoverPcTurn(reference: String, status: String): String? {
         if (status !in setOf("completed", "failed", "interrupted")) return null
         val current = book.receipts().filter { it.contextId == "model:" + PcDelegation.TASK && it.resultRef == reference }

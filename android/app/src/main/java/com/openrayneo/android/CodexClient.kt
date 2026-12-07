@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit
 internal class CodexClient(private val settings: AppSettings, private val changed: () -> Unit,
     private val bindPcTurn: (String, String) -> Boolean,
     private val recoverPcTurn: (String, String) -> Unit,
+    private val hasCompletedPcTurn: (String) -> Boolean,
     private val finalAnswer: (String, String) -> Unit) {
     data class Request(val id: Any, val method: String, val params: JSONObject, val details: String)
     private val main = Handler(Looper.getMainLooper())
@@ -63,6 +64,25 @@ internal class CodexClient(private val settings: AppSettings, private val change
     // WebSocket write or a lost connection is not a remote completion.
     private enum class WorkEvidence { NONE, SUBMITTED, ACTIVE, COMPLETED, INTERRUPTED, FAILED, UNKNOWN }
     private var workEvidence = WorkEvidence.NONE
+    private var latestCompletedReference: String? = null
+    // Only the current thread's last completed EDITH delegation. Do not fall
+    // back to a different task, incomplete output, or an old connection.
+    fun delegationAnswer(maxChars: Int = 1000): String {
+        val config = settings.read()
+        if (!connected || connectionScope != scope(config) || threadID != config.optString("codexThread"))
+            return "PC 실행기를 다시 연결해 현재 세션을 확인하세요."
+        if (running || preflight != null) return "현재 PC 작업 결과가 아직 확정되지 않았습니다."
+        val reference = latestCompletedReference
+        if (workEvidence != WorkEvidence.COMPLETED || reference == null || !hasCompletedPcTurn(reference))
+            return "현재 PC 세션의 마지막 완료 작업이 EDITH 위임 기록과 일치하지 않습니다. PC 실행기에서 확인하세요."
+        if (answer.isBlank()) return "PC 서버 완료 보고 · 답변 원문 미확인. PC 실행기에서 확인하세요."
+        val limit = maxChars.coerceIn(60, 1000)
+        val heading = "PC 위임 결과(서버 보고) · 효과 별도 확인\n"
+        val suffix = "\n전체: PC 실행기"
+        val room = (limit - heading.length - suffix.length - 1).coerceAtLeast(1)
+        val excerpt = answer.take(room).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
+        return heading + excerpt + (if (answer.length > excerpt.length) "…" + suffix else "")
+    }
     fun workStatus(): String {
         val observed = when (workEvidence) {
             WorkEvidence.NONE -> if (connected) "확인된 최근 PC 작업 없음" else "PC 작업 상태 미조회"
@@ -164,6 +184,8 @@ internal class CodexClient(private val settings: AppSettings, private val change
                 last == null -> WorkEvidence.NONE
                 else -> terminalEvidence(last.optString("status"))
             }
+            latestCompletedReference = if (workEvidence == WorkEvidence.COMPLETED && last != null)
+                resultReference(last.optString("id")) else null
             messages.clear(); answer = ""; question = ""
             last?.optJSONArray("items")?.let { items -> for (i in 0 until items.length()) acceptItem(items.getJSONObject(i)) }
             status = if (running) "컴퓨터에서 실행 중인 작업을 복구함" else "Codex 연결됨, 작업 전송 가능"
@@ -225,6 +247,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         val id = checkNotNull(threadID)
         check(localStart == null) { "이전 PC 요청의 서버 접수 확인을 기다리세요" }
         localStart = start
+        latestCompletedReference = null
         turnID = null; items.clear(); requests.clear()
         question = text; answer = ""; messages.clear(); running = true; workEvidence = WorkEvidence.SUBMITTED
         status = "컴퓨터에서 처리 중…"; changed()
@@ -315,6 +338,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
                     // no locally submitted answer permit or previous output.
                     messages.clear(); items.clear(); requests.clear(); question = ""; answer = ""
                 }
+                latestCompletedReference = null
                 running = true; turnID = id; workEvidence = WorkEvidence.ACTIVE; status = "컴퓨터에서 처리 중…"
             }
             "item/agentMessage/delta" -> {
@@ -365,6 +389,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         while (retiredTurns.size > 16) retiredTurns.remove(retiredTurns.first())
         running = false; turnID = null; localStart = null; requests.clear(); items.clear()
         workEvidence = terminalEvidence(turn.optString("status"))
+        latestCompletedReference = if (workEvidence == WorkEvidence.COMPLETED) resultReference(id) else null
         status = when (workEvidence) {
             WorkEvidence.COMPLETED -> "컴퓨터 작업 완료 보고"
             WorkEvidence.INTERRUPTED -> "컴퓨터 작업 중지 보고"
@@ -406,7 +431,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         loseWorkEvidence()
         generation++; socket?.cancel(); socket = null; connected = false; running = false
         pending.clear(); requests.clear(); items.clear(); retiredTurns.clear()
-        threadID = null; connectionScope = null; turnID = null; localStart = null; status = message
+        threadID = null; connectionScope = null; latestCompletedReference = null; turnID = null; localStart = null; status = message
         checking?.done?.invoke(Result.failure(IllegalStateException("PC 연결이 끊겼습니다 · 실행하지 않았습니다.")))
         if (start?.done != null) start.done.invoke(Result.failure(IllegalStateException("PC 실행 결과 미확인 · 기존 스레드를 확인하세요. 자동 재실행하지 않습니다.")))
         else if (start != null) finalAnswer(question, "") // revoke only the outstanding local answer permit
