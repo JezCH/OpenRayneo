@@ -12,6 +12,25 @@ internal object PcDelegation {
         if (clean.length > 2000 || clean.any { it.isISOControl() }) return null
         return prefix.matchEntire(clean)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
     }
+    // The actual server reply, not just the local settings, must establish
+    // the reviewed workspace, provider and approval boundary. Keep the existing
+    // single-workspace policy; refuse extra writable roots and pre-enabled network.
+    data class WorkerContract(val workspace: String, val sandboxJson: String) {
+        fun applyTo(params: JSONObject): JSONObject = params.put("cwd", workspace)
+            .put("approvalPolicy", "on-request").put("approvalsReviewer", "user")
+            .put("sandboxPolicy", JSONObject(sandboxJson)).put("serviceTier", "default")
+    }
+    fun workerContract(reply: JSONObject, configuredWorkspace: String): WorkerContract? {
+        val workspace = reply.optString("cwd")
+        if (configuredWorkspace.isBlank() || workspace != configuredWorkspace || workspace.any { it.isISOControl() }) return null
+        if (reply.optString("modelProvider") != "openai" || reply.optString("approvalPolicy") != "on-request" ||
+            reply.optString("approvalsReviewer") != "user") return null
+        val sandbox = reply.optJSONObject("sandbox") ?: return null
+        if (sandbox.optString("type") != "workspaceWrite" || sandbox.opt("networkAccess") != false) return null
+        val roots = sandbox.optJSONArray("writableRoots") ?: return null
+        if ((0 until roots.length()).any { roots.opt(it) != workspace }) return null
+        return WorkerContract(workspace, sandbox.toString())
+    }
     // Fail closed on older/ambiguous server schemas. Included quota is not
     // a promise about future billing; do not purchase, reset or enable credits.
     fun includedUsageOnly(value: JSONObject): Boolean {
