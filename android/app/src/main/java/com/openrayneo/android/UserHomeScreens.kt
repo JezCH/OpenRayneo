@@ -161,10 +161,18 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                         if (wide) OpticalSignature(Modifier.size(artSize))
                     }
                 }
-                ToolButton(onClick = runPrimary, enabled = primaryEnabled,
-                    modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
-                if (!questionFirst) ToolOutlinedButton(onClick = { navigate(1) },
-                    modifier = Modifier.fillMaxWidth()) { Text("AI에게 질문") }
+                if (!questionFirst && primaryAction == null) {
+                    OpticalQuickPair(first = { modifier ->
+                        ToolButton(onClick = runPrimary, enabled = primaryEnabled, modifier = modifier) { Text(primaryLabel) }
+                    }, second = { modifier ->
+                        ToolOutlinedButton(onClick = { navigate(1) }, modifier = modifier) { Text("AI에게 질문") }
+                    })
+                } else {
+                    ToolButton(onClick = runPrimary, enabled = primaryEnabled,
+                        modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
+                    if (!questionFirst) ToolOutlinedButton(onClick = { navigate(1) },
+                        modifier = Modifier.fillMaxWidth()) { Text("AI에게 질문") }
+                }
                 if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -443,7 +451,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
             ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
         ),
         "업무 및 기록" to listOf(
-            ToolDestination("할 일", "할 일 목록 · 일정 · 날씨 관리 · 할 일 · 일정 · 날씨", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
+            ToolDestination("할 일", "할 일 목록 · 업무 · 체크리스트", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
             ToolDestination("일정", "캘린더 · 약속 · 일정 확인", Icons.Outlined.DateRange) { open("content-schedule") },
             ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus, symbol = OpticalCommand.RECORD, capabilities = "전사 · 요약 · 기억") { navigate(2) },
         ),
@@ -471,7 +479,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("도구 및 바로가기 ${groups.sumOf { it.second.size }}개",
+            Text("전체 도구 및 바로가기 ${groups.sumOf { it.second.size }}개",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
             OpticalSearchField(query, { query = it }, "도구 찾기")
