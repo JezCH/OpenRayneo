@@ -415,8 +415,23 @@ def check_memory(root, size, scale, out, case):
     assert not matching_nodes(root, "일상 기록 시작"), "recording setup did not collapse"
     raw, _ = tree()
     save_check(out, case + "-memory-library", raw)
+    if case == "dark-393dp":
+        root = action(root, "회의 기록", size)
+        assert selected_label(root, "회의 기록"), "meeting scope not selected"
+        _, root = seek_label(root, "전체 기간 검색", size)
+        save_check(out, case + "-memory-meeting-scope", tree()[0])
+        root = action(root, "모든 유형", size, direction=-1)
+        assert selected_label(root, "모든 유형"), "all record types not restored"
+        root = action(root, "나에 대한 정보", size)
+        _, root = seek_label(root, "개인화와 자동 참조", size)
+        save_check(out, case + "-memory-personalization", tree()[0])
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+        _, root = tree()
+        _, root = seek_label(root, "기억 활용 설정", size)
+        assert not matching_nodes(root, "일상 기록 시작"), "record setup reopened"
     return {"search_initial": initial, "search_reachable": True,
-            "record_setup_opened_and_closed": True}
+            "record_setup_opened_and_closed": True, "mode_and_personalization_checked": case == "dark-393dp"}
 
 def check_navigation_task(root, size, out, case):
     # Search an actual provider name through the tool library. No network call,
