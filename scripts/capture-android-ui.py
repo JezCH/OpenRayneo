@@ -422,6 +422,15 @@ def check_memory(root, size, scale, out, case):
     _, root = seek_label(root, "일상 기록 시작", size)
     raw, _ = tree()
     save_check(out, case + "-memory-record-setup", raw)
+    if case == "dark-393dp":
+        # Only open the canonical connection page; never start a scan or release.
+        root = action(root, "안경 연결 관리", size)
+        _, root = seek_label(root, "공식 앱 / OpenRayneo 전환", size)
+        save_check(out, case + "-memory-connection-management", tree()[0])
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+        _, root = tree()
+        _, root = seek_label(root, "일상 기록 시작", size)
     node, _ = seek_label(root, "새 기록 설정 접기", size, direction=-1)
     tap_node(node)
     _, root = tree()
@@ -429,8 +438,24 @@ def check_memory(root, size, scale, out, case):
     assert not matching_nodes(root, "일상 기록 시작"), "recording setup did not collapse"
     raw, _ = tree()
     save_check(out, case + "-memory-library", raw)
+    if case == "dark-393dp":
+        root = action(root, "회의 기록", size)
+        assert selected_label(root, "회의 기록"), "meeting scope not selected"
+        _, root = seek_label(root, "전체 기간 검색", size)
+        save_check(out, case + "-memory-meeting-scope", tree()[0])
+        root = action(root, "모든 유형", size, direction=-1)
+        assert selected_label(root, "모든 유형"), "all record types not restored"
+        root = action(root, "나에 대한 정보", size)
+        _, root = seek_label(root, "개인화와 자동 참조", size)
+        save_check(out, case + "-memory-personalization", tree()[0])
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+        _, root = tree()
+        _, root = seek_label(root, "기억 활용 설정", size)
+        assert not matching_nodes(root, "일상 기록 시작"), "record setup reopened"
     return {"search_initial": initial, "search_reachable": True,
-            "record_setup_opened_and_closed": True}
+            "record_setup_opened_and_closed": True, "mode_and_personalization_checked": case == "dark-393dp",
+            "connection_recovery_checked": case == "dark-393dp"}
 
 def check_navigation_task(root, size, out, case):
     # Search an actual provider name through the tool library. No network call,

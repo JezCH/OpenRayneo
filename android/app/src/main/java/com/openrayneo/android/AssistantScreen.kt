@@ -1033,7 +1033,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
             }
         }
         (if (attentionExpanded) attention else emptyList()).forEach { receipt ->
-            item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt, openDestination) } }
+            item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt, openDestination, model) } }
         }
     }
     if (history.isNotEmpty()) {
@@ -1048,14 +1048,15 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
             // place the user sees it is also the one place the end of that window is stated.
             item(key = "receipt-history-notice") { Note(TaskReceiptBook.retentionNotice()) }
             history.forEach { receipt ->
-                item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt, openDestination) } }
+                item(key = "receipt:${receipt.origin}:${receipt.id}") { OpticalPanel { AgentReceiptLine(receipt, openDestination, model) } }
             }
         }
     }
 }
 
 @Composable
-private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt, openDestination: ((String) -> Unit)? = null) {
+private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt, openDestination: ((String) -> Unit)? = null,
+    model: AppModel? = null) {
     // Queue grouping is not proof of successful execution. History stays
     // neutral even for completed receipts; preserve the authoritative status.
     val tone = when (receipt.kind) {
@@ -1073,6 +1074,8 @@ private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt, openDestination:
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SelectionContainer { Text(receipt.detail, style = MaterialTheme.typography.bodyMedium) }
         }
+        if (model != null && receipt.contentResultRef != null && receipt.kind != AiWorkQueuePolicy.Kind.ACTIVE)
+            ContentReceiptCheck(model, receipt)
         if (openDestination != null && receipt.kind != AiWorkQueuePolicy.Kind.ACTIVE) {
             CompanionRoutePolicy.receiptDestination(receipt.name)?.let { destination ->
                 ToolOutlinedButton(onClick = { openDestination(destination.route) }, modifier = Modifier.fillMaxWidth()) {
@@ -1082,6 +1085,35 @@ private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt, openDestination:
             }
         }
     }
+}
+
+@Composable
+private fun ContentReceiptCheck(model: AppModel, receipt: LocalAgentServer.Receipt) {
+    val reference = receipt.contentResultRef ?: return
+    val service = if (model.state.available) runCatching { model.service() }.getOrNull() else null
+    val target = service?.content?.receiptTarget()
+    var checking by remember(receipt.id, reference, service, target) { mutableStateOf(false) }
+    var observation by remember(receipt.id, reference, service, target) { mutableStateOf<String?>(null) }
+    ToolOutlinedButton(onClick = {
+        val owner = service ?: return@ToolOutlinedButton
+        checking = true
+        observation = null
+        runCatching {
+            owner.content.verifyReceiptItem(receipt.id, receipt.name, reference) { result ->
+                checking = false
+                observation = if (runCatching { model.service() === owner && owner.content.receiptTarget() == target }.getOrDefault(false)) {
+                    result.fold({
+                        if (it.opt("matched") == true) "재조회 시 일치: " + it.optString("title")
+                        else "현재 목록에서 해당 항목 미확인 · 삭제 여부나 과거 작업 실패를 확정할 수 없음"
+                    }, { "항목 재조회 실패 · 연결 상태 확인" })
+                } else null
+            }
+        }.onFailure { checking = false; observation = "항목 재조회 불가 · 연결 및 진행 작업 확인" }
+    }, enabled = target != null && !model.state.content.busy && !checking, modifier = Modifier.fillMaxWidth()) {
+        Text(if (checking) "항목 확인 중…" else "해당 항목 다시 확인")
+    }
+    observation?.let { Note(it) }
+    if (target == null) Note("안경 연결 후 확인할 수 있습니다.")
 }
 
 @Composable
