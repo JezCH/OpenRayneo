@@ -4,6 +4,12 @@ package com.openrayneo.android
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -219,6 +225,41 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             }) { Text("편집 내용 버리기") } },
             dismissButton = { OpticalDialogDismiss(onClick = { replacement = null }) { Text("계속 편집") } })
     }
+    val context = LocalContext.current
+    val importScope = rememberCoroutineScope()
+    var importing by remember { mutableStateOf(false) }
+    var importError by remember { mutableStateOf("") }
+    val importText = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !importing) {
+            importing = true
+            importError = ""
+            val original = listOf(draft.currentId(), draft.title, draft.text, draft.playback)
+            importScope.launch {
+                try {
+                    val imported = withContext(Dispatchers.IO) {
+                        val resolver = context.contentResolver
+                        val displayName = runCatching {
+                            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                        }.getOrNull()
+                        val body = checkNotNull(resolver.openInputStream(uri)) { "파일을 열 수 없습니다." }
+                            .use(TeleprompterTextImport::read)
+                        TeleprompterTextImport.title(displayName) to body
+                    }
+                    if (original != listOf(draft.currentId(), draft.title, draft.text, draft.playback)) {
+                        importError = "편집 내용이 변경되어 가져오지 않았습니다. 파일을 다시 선택하세요."
+                    } else {
+                        finishEditingInput()
+                        choose(name = imported.first, body = imported.second)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    importError = error.message?.takeIf { error is IllegalArgumentException } ?: "텍스트 파일을 읽지 못했습니다. 다시 선택하세요."
+                } finally { importing = false }
+            }
+        }
+    }
     val scriptReady = title.isNotBlank() && text.isNotBlank()
     // Only the view selection is saveable. After process death the in-memory draft is gone.
     LaunchedEffect(workspace, scriptReady) {
@@ -276,6 +317,15 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = Modifier.fillMaxWidth()) { Text("편집 중인 원고로 이동") }
         }
         ToolOutlinedButton(onClick = { choose() }, modifier = Modifier.fillMaxWidth()) { Text("새 원고 작성") }
+        ToolOutlinedButton(onClick = {
+            importError = ""
+            importText.launch(arrayOf("text/plain", "text/markdown"))
+        }, enabled = !importing && replacement == null, modifier = Modifier.fillMaxWidth()) {
+            Text(if (importing) "텍스트 읽는 중…" else "텍스트 파일 가져오기")
+        }
+        if (importError.isNotBlank()) Text(importError, color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall)
+        UiDetails("텍스트 파일 형식", "UTF-8 또는 BOM이 있는 UTF-16 TXT·Markdown. 100,000 UTF-8 바이트 이하. 가져온 내용은 편집 후 직접 저장하며 자동으로 안경이나 AI에 전송하지 않습니다.")
         OpticalSearchField(search, { search = it }, "제목·본문 검색")
         Note("${documents.size}개 원고 · 휴대폰에 저장")
         UiDetails("원고 고정 안내", "고정한 원고는 원고함 위에 표시합니다. 최근 원고는 수정 시각순입니다. 고정 상태는 휴대폰에 저장하고 해당 원고 재생 전송 시 안경에 전달합니다.")
