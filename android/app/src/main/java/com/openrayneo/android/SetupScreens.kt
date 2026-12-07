@@ -285,6 +285,7 @@ internal fun SettingsScreen(
             "voice-summary" -> Icons.Outlined.Description
             "voice-profiles" -> Icons.Outlined.People
             "record-migration" -> Icons.Outlined.FolderOpen
+            "connection" -> Icons.Outlined.Bluetooth
             "device-settings" -> Icons.Outlined.Settings
             "content" -> Icons.Outlined.Dashboard
             "teleprompter" -> Icons.Outlined.Description

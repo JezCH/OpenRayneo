@@ -730,7 +730,7 @@ def open_tool(root, size, name):
     tap_node(node)
     return tree()[1]
 
-def type_field(root, size, label, value):
+def type_field(root, size, label, value, prepend=False):
     # Match the visible editable field itself or its labeled child, not a heading.
     for _ in range(20):
         for node in root.iter("node"):
@@ -743,7 +743,11 @@ def type_field(root, size, label, value):
                     assert any(n.get("class", "").endswith("EditText") and n.get("focused") == "true"
                                and any(label in c.get("text", "") or label in c.get("content-desc", "") for c in n.iter())
                                for n in focused.iter("node")), "target field focus not observed: " + label
-                    adb("shell", "input", "text", value)
+                    if prepend:
+                        adb("shell", "input", "keyevent", "122")
+                    # Quote shell metacharacters in literal input (LRC timestamps).
+                    import shlex
+                    adb("shell", "input", "text", shlex.quote(value))
                     time.sleep(.6)
                     _, focused = tree()
                     assert any(value in n.get("text", "") and n.get("focused") == "true" for n in focused.iter("node") if n.get("class", "").endswith("EditText")), "field input not observed: " + label
@@ -787,6 +791,31 @@ def check_prompter(root, size, out, case):
         return {"script_draft_retained": True, "play_preparation": True}
     finally:
         back_to_root(out, case, "prompter")
+
+def check_lyrics_input(root, size, out, case):
+    # Real editor only: no notification grant, media session spoof or HUD write.
+    root = open_tool(root, size, "음악 및 미디어 제어")
+    try:
+        field = "LRC 가사 원고"
+        start = "저장·안경 동기화"
+        invalid = "NoTimestamp"
+        root = type_field(root, size, field, invalid)
+        _, root = seek_label(root, "시간표가 없는 LRC 줄", size, steps=24)
+        save_check(out, case + "-lyrics-invalid", tree()[0])
+        _, root = seek_label(root, start, size, steps=24)
+        assert_disabled_action(root, start, size)
+        _, root = seek_label(root, "가사 HUD", size, direction=-1, steps=24)
+        root = type_field(root, size, field, "[00:01]", prepend=True)
+        _, root = seek_label(root, "[00:01]NoTimestamp", size, direction=-1, steps=24)
+        _, root = seek_label(root, "줄마다 시간표 입력", size, steps=24)
+        assert not matching_nodes(root, "시간표가 없는 LRC 줄"), "stale field error after correction"
+        save_check(out, case + "-lyrics-corrected", tree()[0])
+        _, root = seek_label(root, start, size, steps=24)
+        assert_disabled_action(root, start, size)
+        return {"invalid_format_feedback": True, "draft_retained_and_corrected": True,
+                "disconnected_start_disabled": True}
+    finally:
+        back_to_root(out, case, "lyrics-input")
 
 def check_notifications(root, size, out, case):
     enter_tab("기기")
@@ -881,6 +910,7 @@ def main():
     p.add_argument("--clock-ux", action="store_true", help="check actual timer preparation and disconnected guard")
     p.add_argument("--caption-ux", action="store_true", help="verify three direct caption entry modes without capture")
     p.add_argument("--optical-controls", action="store_true", help="verify actual system filters and disconnected device read guard")
+    p.add_argument("--lyrics-ux", action="store_true", help="verify native LRC error feedback and correction without a device write")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
@@ -1003,6 +1033,17 @@ def main():
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                             raw, _ = tree()
                             save_check(a.out, case + "-" + check + "-failure", raw)
+                if a.lyrics_ux and index == 3:
+                    check = "lyrics-input"
+                    try:
+                        _, root = tree()
+                        result = check_lyrics_input(root, size, a.out, case)
+                        checks.append({"case": case, "check": check, "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                 if a.daily_tools and index == 4 and case == "dark-393dp":
                     for check, run in (("prompter-workspace", check_prompter), ("notification-audit", check_notifications),
                                        ("content-drafts", check_content_tasks), ("wake-disclosure", check_wake_tasks)):
@@ -1046,6 +1087,7 @@ def main():
     expected_checks += 2 if a.clock_ux else 0
     expected_checks += 2 if a.caption_ux else 0
     expected_checks += 6 if a.optical_controls else 0
+    expected_checks += 3 if a.lyrics_ux else 0
     assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 

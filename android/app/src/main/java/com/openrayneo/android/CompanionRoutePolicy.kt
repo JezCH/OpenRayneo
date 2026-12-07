@@ -20,6 +20,7 @@ internal object CompanionRoutePolicy {
         "teleprompter" to "프롬프터 자료",
         "agent-api" to "AI 연결 및 동기화",
         "navigation" to "길 안내",
+        "connection" to "안경 연결 관리",
         "display-controls" to "안경 화면 및 오디오",
         "translation" to "실시간 자막",
         "captions" to "실시간 자막",
@@ -56,7 +57,6 @@ internal object CompanionRoutePolicy {
         else -> 0
     }
 
-
     // Metadata only. The UI owns callbacks, and the service owns readiness and permission checks.
     enum class Owner { TOOLS, MEMORY, DEVICE, SETTINGS }
     data class Entry(val group: String, val title: String, val aliases: String, val detail: String)
@@ -90,6 +90,7 @@ internal object CompanionRoutePolicy {
         Feature("voice-summary", Owner.SETTINGS, route = "voice-summary", setting = Entry("기억 및 개인정보", "기록 요약 모델", "기억 귀속 프롬프트", "요약 모델 및 기억 정리")),
         Feature("voice-profiles", Owner.MEMORY, route = "voice-profiles", setting = Entry("기억 및 개인정보", "목소리 및 인물", "", "본인 등록 · 목소리 · 연락처")),
         Feature("record-migration", Owner.SETTINGS, route = "record-migration", setting = Entry("기억 및 개인정보", "기존 기록 가져오기", "백업 복원 이전", "전사 · 요약 · 음성 이전")),
+        Feature("connection", Owner.DEVICE, route = "connection", setting = Entry("안경", "안경 연결 관리", "BLE SPP 블루투스 재연결 스캔 공식 앱", "연결 상태 · 연결 해제 · 공식 앱 전환")),
         Feature("device-settings", Owner.DEVICE, route = "device-settings", setting = Entry("안경", "안경 설정", "제스처 다이얼 절전 마이크 언어 표시등", "밝기 · 화면 위치 · 깨우기")),
         Feature("content", Owner.DEVICE, route = "content", setting = Entry("안경", "홈 화면 및 콘텐츠", "안경 홈 위젯", "위젯 · 할 일 · 일정 · 날씨")),
         Feature("diagnostics", Owner.DEVICE, route = "diagnostics", setting = Entry("안경", "기기 및 진단", "통합 복사 로그", "연결 문제 해결 및 복구")),
@@ -97,7 +98,7 @@ internal object CompanionRoutePolicy {
     )
     val tools = features.filter { it.tool != null }
     // Preserve the previously shipped settings ordering, independent of tools.
-    val settings = listOf("model", "computer", "agent-api", "voice-asr", "voice-settings", "korean-wake", "feature-controls", "voice-alerts", "phone-notifications", "voice-memory", "about-you", "voice-recording", "voice-summary", "voice-profiles", "record-migration", "device-settings", "content", "teleprompter", "diagnostics", "app-update")
+    val settings = listOf("model", "computer", "agent-api", "voice-asr", "voice-settings", "korean-wake", "feature-controls", "voice-alerts", "phone-notifications", "voice-memory", "about-you", "voice-recording", "voice-summary", "voice-profiles", "record-migration", "connection", "device-settings", "content", "teleprompter", "diagnostics", "app-update")
         .map { id -> features.single { it.id == id } }
 
     private fun searchKey(value: String): String =
