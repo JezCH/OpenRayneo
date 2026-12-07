@@ -29,7 +29,8 @@ import org.json.JSONObject
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1, openPersonalization: () -> Unit) {
+internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1,
+    onCategoryChanged: (Int) -> Unit = {}, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
     val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
@@ -44,6 +45,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
     val changedVocabularyError = vocabularyError?.takeIf { vocabularyDraft != model.config.optString(vocabularyKey) }
     var error by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableIntStateOf(initialCategory) }
+    LaunchedEffect(category) { onCategoryChanged(category) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
     var showExamples by rememberSaveable { mutableStateOf(false) }
     var showCalibration by rememberSaveable { mutableStateOf(false) }
