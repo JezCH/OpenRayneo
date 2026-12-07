@@ -549,7 +549,7 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                 if (linked) Note("안경 표시·음성 수신 미확인")
                 else if (s.available && s.glasses.link.detail.isNotBlank() && s.glasses.link.detail != connection.label)
                     Note(s.glasses.link.detail)
-                ToolButton(onClick = { if (managing) open("display-controls") else connect() },
+                ToolButton(onClick = connect,
                     modifier = Modifier.fillMaxWidth()) { Text(if (managing) "연결 관리" else "안경 연결") }
                 if (!linked || s.glasses.link.lastFailure != null) {
                     TextButton(onClick = { open("diagnostics") }, modifier = Modifier.fillMaxWidth()) {
