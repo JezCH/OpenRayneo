@@ -37,7 +37,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private val recordAPI: (String, String, JSONObject) -> JSONObject?,
     private val taskReceipts: ToolTaskReceipts,
     private val preparePc: (String, String) -> JSONObject,
-    private val stopPc: (String) -> Unit) {
+    private val stopPc: (String) -> Unit,
+    private val executePc: (JSONObject, () -> Boolean, () -> Unit, (Result<JSONObject>) -> Unit) -> Unit) {
     data class Review(val id: String, val name: String, val arguments: String, val expiresAt: Long)
     data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long,
         val kind: AiWorkQueuePolicy.Kind = AiWorkQueuePolicy.Kind.HISTORY, val canCancelRemaining: Boolean = false,
@@ -51,6 +52,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         @Volatile var cancelled: Boolean = false, var state: String = "running",
         var phase: String = if (approval) SelectedWorkAuthority.AWAITING_APPROVAL else "executing",
         var result: JSONObject? = null, var error: String? = null,
+        var pcSubmittedAt: Long? = null,
         val receiptId: String? = null,
         val ownerAllowed: () -> Boolean = { true }, val completion: ((Result<JSONObject>) -> Unit)? = null)
     private val tasks = linkedMapOf<String, Task>() // Main-thread owned.
@@ -78,6 +80,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     }
     private val reviewMs = 40_000L
     private val taskMs = 120_000L
+    // Observation only: never extend the original approval or submission deadline.
+    private val pcObservationMs = 60 * 60 * 1_000L
+    private fun observationCurrent(task: Task, now: Long = SystemClock.elapsedRealtime()): Boolean =
+        task.pcSubmittedAt?.let { now - it < pcObservationMs } ?: (now - task.startedAt < taskMs)
     val reviews: List<Review> get() = tasks.values.filter { it.state == "running" && it.phase == SelectedWorkAuthority.AWAITING_APPROVAL &&
         it.ownerAllowed() && SystemClock.elapsedRealtime() - it.startedAt < reviewMs }.map {
         Review(it.id, it.name, it.args.toString(2), it.createdAt + reviewMs)
@@ -99,10 +105,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     result.opt("acceptedNewRoute") == true && result.opt("started") != true && result.opt("pending") == true
                 val status = when {
                     navigationAccepted -> "요청 접수 · 안내 시작 미확인"
+                    task.phase == "executing" && task.name == PcDelegation.TASK ->
+                        if (task.pcSubmittedAt != null) "PC 응답 대기 · 작업 결과 미확인" else "PC 실행 조건 확인 중"
                     task.phase == "executing" -> "실행 중"
                     task.phase == "not_executed" -> "미실행"
                     task.phase == "outcome_unknown" -> "결과 미확인"
                     task.phase == "failed" -> "실패"
+                    task.name == PcDelegation.TASK && result?.has("pcStatus") == true -> PcDelegation.status(result)
                     result?.opt("duplicate") == true -> "중복 요청 · 재조회 필요"
                     delivery == TaskReceiptBook.Delivery.FAILED -> "전송 안 됨"
                     verification == TaskReceiptBook.Verification.VERIFIED -> when {
@@ -121,6 +130,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     verification == TaskReceiptBook.Verification.UNKNOWN || verification == TaskReceiptBook.Verification.FAILED ||
                     delivery == TaskReceiptBook.Delivery.FAILED)
                 val detail = when {
+                    task.name == PcDelegation.TASK && task.phase == "outcome_unknown" ->
+                        "PC 실행기에서 결과 확인 · 자동 재실행하지 않습니다."
+                    task.name == PcDelegation.TASK && task.phase == "not_executed" -> task.error.orEmpty()
                     task.phase == "outcome_unknown" -> "이미 실행된 변경이 있을 수 있습니다. 재조회하세요."
                     task.name == "native_navigation_start" -> result?.optString("status").orEmpty()
                     else -> ""
@@ -237,13 +249,15 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     }
     private fun end(task: Task, reason: String) {
         if (task.state != "running") return
-        val executing = task.phase == "executing"
+        val executing = task.phase == "executing" && (task.name != PcDelegation.TASK || task.pcSubmittedAt != null)
+        val pcChecking = task.name == PcDelegation.TASK && task.phase == "executing" && task.pcSubmittedAt == null
         task.cancelled = true; task.state = "cancelled"
         task.phase = if (executing) "outcome_unknown" else "not_executed"
         task.error = reason + if (executing && task.name == PcDelegation.TASK)
             " · PC 작업이 계속될 수 있습니다. PC 실행기에서 현재 상태를 확인하세요."
             else if (executing) " · 이미 실행된 변경은 취소되지 않을 수 있습니다. 재조회하세요." else " · 실행하지 않았습니다."
         if (executing && task.name == RemoteMcpWorkspace.TASK) remoteMcp.cancel(task.args.optString("request_id"))
+        if (pcChecking) stopPc(task.args.optString("request_id"))
         task.receiptId?.let { taskReceipts.ended(it, executed = executing) }
         changed()
         task.completion?.invoke(Result.failure(IllegalStateException(task.error ?: "업무 요청 취소")))
@@ -254,8 +268,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         check(canCancelRemaining(task)) {
             "현재 취소할 수 있는 실행 중 작업이 아닙니다. 작업 결과를 확인하세요."
         }
+        val stopSubmittedPc = task.name == PcDelegation.TASK && task.pcSubmittedAt != null
         end(task, "사용자가 남은 실행을 취소함")
-        if (task.name == PcDelegation.TASK) stopPc(task.args.optString("request_id"))
+        if (stopSubmittedPc) stopPc(task.args.optString("request_id"))
     }
     /**
      * B4: an approval is bound to the process it was granted in. When the id only resolves to a
@@ -281,7 +296,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         if (task.state != "running") return
         val age = SystemClock.elapsedRealtime() - task.startedAt
         val withdrawn = SelectedWorkAuthority.withdrawnWithTurn(task.phase, task.ownerAllowed())
-        if (withdrawn || age >= taskMs ||
+        if (withdrawn || !observationCurrent(task) ||
             (task.phase == SelectedWorkAuthority.AWAITING_APPROVAL && age >= reviewMs)) end(task, "요청 시간 만료 또는 취소")
     }
     fun review(id: String, approve: Boolean) {
@@ -301,7 +316,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         }
         fun finish(result: Result<JSONObject>) {
             if (task.state != "running") return
-            if (!allowed()) { end(task, "요청 시간 만료 또는 취소"); return }
+            val maySettle = if (task.name == PcDelegation.TASK && task.pcSubmittedAt != null)
+                !task.cancelled && observationCurrent(task) else allowed()
+            if (!maySettle) { end(task, "요청 시간 만료 또는 취소"); return }
+            if (task.name == PcDelegation.TASK && task.pcSubmittedAt == null && result.isFailure) {
+                end(task, result.exceptionOrNull()?.message ?: "PC 실행 조건 미확인")
+                return
+            }
             // A returned tool value is not a committed receipt. If settlement
             // fails, stop this turn without reporting success or running the tool again.
             val settlementError = if (result.isSuccess)
@@ -342,6 +363,14 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         changed() // Running is observable even when no separate review was needed.
         try {
             if (task.name == RemoteMcpWorkspace.TASK) remoteMcp.execute(JSONObject(task.args.toString()), allowed, ::finish)
+            else if (task.name == PcDelegation.TASK) executePc(JSONObject(task.args.toString()), allowed, {
+                // Synchronous WebSocket enqueue evidence, not server acceptance.
+                // This callback is main-thread owned and follows the successful send.
+                check(task.state == "running" && task.pcSubmittedAt == null)
+                task.pcSubmittedAt = SystemClock.elapsedRealtime()
+                main.postDelayed({ expire(task) }, pcObservationMs)
+                changed()
+            }, ::finish)
             else execute(task.name, JSONObject(task.args.toString()), allowed, ::finish)
         }
         catch (error: Exception) { finish(Result.failure(error)) }
