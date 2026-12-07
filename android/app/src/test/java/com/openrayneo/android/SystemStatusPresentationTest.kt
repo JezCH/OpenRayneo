@@ -6,6 +6,20 @@ import org.junit.Test
 import com.openrayneo.android.SystemStatusPolicy.Phase
 
 class SystemStatusPresentationTest {
+    @Test fun unreadableSharedArchiveCannotBeOverwrittenByConsentOrReset() {
+        var writes = 0
+        val chat = ChatContinuity({ throw IllegalStateException("unreadable") }, { writes++ })
+        assertEquals(null, chat.ticket("질문"))
+        assertEquals(null, chat.wakeArchiveTicket())
+        org.junit.Assert.assertTrue(chat.latestAnswer().contains("원본을 보존"))
+        for (operation in listOf<() -> Unit>({ chat.configure(true) }, { chat.configure(false) },
+            { chat.clear() }, { chat.configureWakeArchive(true) }, { chat.configureWakeArchive(false) })) {
+            org.junit.Assert.assertTrue(runCatching(operation).isFailure)
+        }
+        assertEquals(0, writes)
+        assertEquals(ChatContinuity.State(), chat.state)
+    }
+
     @Test fun dedicatedWakeArchiveIsSeparateConsentedAndNeverReusableContext() {
         var saved = ChatContinuity.State()
         val chat = ChatContinuity({ saved }, { saved = it })

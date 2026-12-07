@@ -1047,6 +1047,11 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             require(AiModelSelection.legacy(updated) || AiModelSelection.direct(updated) != null)
         }
         val mobileChanged = old.optString("mobileAgentBackend") != updated.optString("mobileAgentBackend")
+        // Do not commit a new conversation backend when its required reset cannot
+        // safely read the original store. Keep the offline instance for the reset.
+        val continuityToClear = if (mobileChanged) {
+            (bridge?.chatContinuity ?: ChatContinuityStore.open(context)).also { it.requireReadable() }
+        } else null
         val computerChanged =
             listOf("codexUrl", "codexToken", "codexCwd").any {
                 old.optString(it) != updated.optString(it)
@@ -1076,7 +1081,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         config = committed
         // Only clear the old conversation after the configuration change is saved.
         if (mobileChanged) {
-            if (bridge != null) service().clearAgent() else ChatContinuityStore.open(context).clear()
+            if (bridge != null) service().clearAgent() else checkNotNull(continuityToClear).clear()
         }
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
         if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
