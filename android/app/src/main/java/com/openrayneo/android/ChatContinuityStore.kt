@@ -7,10 +7,11 @@ import org.json.JSONObject
 
 /** Independent encrypted namespace, not included in general settings import/export or record sync. */
 internal object ChatContinuityStore {
+    private val persistence = ChatContinuity.PersistenceGate()
     fun open(context: Context): ChatContinuity {
         val storage = AppSettings(context, "ordinary-chat-context")
         return ChatContinuity({
-            val row = storage.read()
+            val row = persistence.read(storage::read)
             if (!row.keys().hasNext()) ChatContinuity.State()
             else {
                 check(row.opt("version") == 1 && row.opt("enabled") is Boolean)
@@ -33,8 +34,10 @@ internal object ChatContinuityStore {
                 ChatContinuity.State(row.getBoolean("enabled"), readTurns(items), wakeEnabled, readTurns(wakeItems))
             }
         }, { state ->
-            storage.save(JSONObject().put("version", 1).put("enabled", state.enabled).put("turns", json(state.turns))
-                .put("wakeArchiveEnabled", state.wakeArchiveEnabled).put("wakeTurns", json(state.wakeTurns)))
+            persistence.write {
+                storage.save(JSONObject().put("version", 1).put("enabled", state.enabled).put("turns", json(state.turns))
+                    .put("wakeArchiveEnabled", state.wakeArchiveEnabled).put("wakeTurns", json(state.wakeTurns)))
+            }
         })
     }
     fun json(turns: List<ChatContinuity.Turn>): JSONArray = JSONArray(turns.map {

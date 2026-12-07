@@ -6,6 +6,33 @@ import org.junit.Test
 import com.openrayneo.android.SystemStatusPolicy.Phase
 
 class SystemStatusPresentationTest {
+    @Test fun uncertainPersistenceSurvivesReopeningTheStoreUntilSuccessfulWrite() {
+        val gate = ChatContinuity.PersistenceGate()
+        var cached = ChatContinuity.State(true)
+        var disk = cached
+        var fail = true
+        fun open() = ChatContinuity({ gate.read { cached } }, { next ->
+            gate.write {
+                cached = next
+                check(!fail) { "commit failed after cache update" }
+                disk = next
+            }
+        })
+        val first = open()
+        org.junit.Assert.assertTrue(runCatching { first.configure(false) }.isFailure)
+        assertEquals(ChatContinuity.State(), cached)
+        assertEquals(ChatContinuity.State(true), disk)
+        val reopened = open()
+        org.junit.Assert.assertTrue(runCatching { reopened.prepareBackendChange() }.isFailure)
+        org.junit.Assert.assertTrue(runCatching { reopened.clear() }.isFailure)
+        fail = false
+        first.configure(false)
+        assertEquals(ChatContinuity.State(), disk)
+        val settled = open()
+        settled.prepareBackendChange()
+        assertEquals(disk, settled.state)
+    }
+
     @Test fun backendChangeRequiresReadableEmptyConversationWithoutWriting() {
         val ordinary = checkNotNull(ChatContinuity.turn("phone", "질문", "답변"))
         val wake = checkNotNull(ChatContinuity.turn("glasses", "호출", "응답"))
