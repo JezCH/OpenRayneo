@@ -34,6 +34,7 @@ internal object PhoneMediaSession {
                 LocalMediaPolicy.Action.PAUSE -> PlaybackState.ACTION_PAUSE
                 LocalMediaPolicy.Action.NEXT -> PlaybackState.ACTION_SKIP_TO_NEXT
                 LocalMediaPolicy.Action.PREVIOUS -> PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                LocalMediaPolicy.Action.SEARCH -> PlaybackState.ACTION_PLAY_FROM_SEARCH
             }
             return actions and mask != 0L
         }
@@ -108,9 +109,12 @@ internal object PhoneMediaSession {
     fun clear() { mainThread(); selected = null; voiceRequests.clear() }
 
     fun execute(context: Context, action: LocalMediaPolicy.Action, allowed: () -> Boolean = { true },
-                requestId: String? = null, expected: MediaSession.Token? = selected): Result {
+                requestId: String? = null, expected: MediaSession.Token? = selected, searchTarget: String? = null): Result {
         mainThread()
         if (!allowed()) return Result("미디어 요청 만료 · 실행하지 않음")
+        val query = if (action == LocalMediaPolicy.Action.SEARCH)
+            searchTarget?.let(LocalMediaPolicy::validSearchTarget) ?: return Result("곡 또는 가수 검색어를 확인하세요.")
+        else null
         if (requestId != null) {
             if (!voiceRequests.add(requestId)) return Result("이미 처리한 음성 요청 · 다시 실행하지 않음")
             while (voiceRequests.size > 32) voiceRequests.remove(voiceRequests.first())
@@ -143,9 +147,14 @@ internal object PhoneMediaSession {
                 LocalMediaPolicy.Action.PAUSE -> controls.pause()
                 LocalMediaPolicy.Action.NEXT -> controls.skipToNext()
                 LocalMediaPolicy.Action.PREVIOUS -> controls.skipToPrevious()
+                LocalMediaPolicy.Action.SEARCH -> controls.playFromSearch(checkNotNull(query), android.os.Bundle())
                 LocalMediaPolicy.Action.READ -> error("read is not a command")
             }
         } catch (error: Exception) { return Result("${action.label} 결과 미확인 · 자동 재전송하지 않음", dispatched = true) }
+        // A search callback has no correlation to the actual matched song. Never
+        // claim it played the requested song even if metadata changes immediately.
+        if (action == LocalMediaPolicy.Action.SEARCH)
+            return Result("선택한 재생 앱에 검색 재생 요청 전달 · 곡 일치 및 재생 결과 미확인. 재생 정보를 확인하세요.", dispatched = true)
         val after = snapshot(context).current?.takeIf { it.token == item.token }
         val observed = after != null && when (action) {
             LocalMediaPolicy.Action.PLAY -> after.playback == PlaybackState.STATE_PLAYING
@@ -153,7 +162,7 @@ internal object PhoneMediaSession {
             LocalMediaPolicy.Action.NEXT, LocalMediaPolicy.Action.PREVIOUS ->
                 (live.mediaId.isNotBlank() && after.mediaId.isNotBlank() && live.mediaId != after.mediaId) ||
                     (live.title.isNotBlank() && after.title.isNotBlank() && (live.title != after.title || live.artist != after.artist))
-            LocalMediaPolicy.Action.READ -> false
+            LocalMediaPolicy.Action.READ, LocalMediaPolicy.Action.SEARCH -> false
         }
         return if (observed) Result("${action.label} 요청 · 선택 세션 상태 확인\n${after?.status} · ${after?.label()}", true, true)
             else Result("${action.label} 요청 전달 · 실제 변경 미확인. 재생 정보를 다시 확인하세요.", true)

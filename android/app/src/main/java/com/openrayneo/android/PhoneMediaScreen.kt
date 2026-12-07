@@ -25,6 +25,8 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
     val context = LocalContext.current.applicationContext
     var snapshot by remember { mutableStateOf(PhoneMediaSession.snapshot(context)) }
     var mediaNotice by remember { mutableStateOf("") }
+    var songQuery by remember { mutableStateOf("") }
+    var rejectedSearch by remember { mutableStateOf(false) }
     var lyricsNotice by remember { mutableStateOf("") }
     var lrc by remember { mutableStateOf("") }
     // Do not silently truncate a pasted lyric: retain the previous draft and
@@ -66,10 +68,10 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
         }
     }
     val item = snapshot.current
-    fun send(action: LocalMediaPolicy.Action) {
+    fun send(action: LocalMediaPolicy.Action, searchTarget: String? = null) {
         val token = item?.token ?: return
         model.attempt {
-            val result = PhoneMediaSession.execute(context, action, expected = token)
+            val result = PhoneMediaSession.execute(context, action, expected = token, searchTarget = searchTarget)
             mediaNotice = result.message
             refresh()
             if (result.dispatched) refreshAfterWrite++
@@ -113,6 +115,21 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                     }, second = { control ->
                         ToolOutlinedButton(onClick = { send(LocalMediaPolicy.Action.NEXT) }, enabled = item.supports(LocalMediaPolicy.Action.NEXT), modifier = control) { Text("다음 곡") }
                     })
+                    if (item.supports(LocalMediaPolicy.Action.SEARCH)) {
+                        OpticalOutlinedField(value = songQuery, onValueChange = {
+                            if (it.length > 100) rejectedSearch = true
+                            else { songQuery = it; rejectedSearch = false }
+                        }, label = "곡 또는 가수", modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            errorText = when {
+                                rejectedSearch -> "검색어는 100자 이하로 입력하세요. 이전 입력 유지."
+                                songQuery.isNotBlank() && LocalMediaPolicy.validSearchTarget(songQuery) == null -> "검색어 형식을 확인하세요."
+                                else -> null
+                            })
+                        Note("선택한 재생 앱에 검색어를 전달합니다. 앱의 스트리밍·계정 정책이 적용됩니다.")
+                        ToolOutlinedButton(onClick = { send(LocalMediaPolicy.Action.SEARCH, songQuery) },
+                            enabled = !rejectedSearch && LocalMediaPolicy.validSearchTarget(songQuery) != null,
+                            modifier = Modifier.fillMaxWidth()) { Text("검색 재생") }
+                    }
                 }
                 // Dispatch receipts stay separate from lyrics results and remain visible even if the session ends.
                 if (mediaNotice.isNotBlank()) Note(mediaNotice)
@@ -205,7 +222,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                 if (lyricsNotice.isNotBlank()) Note(lyricsNotice)
                 UiDetails("동기화 범위", "사용 권한이 있는 LRC를 붙여넣고 현재 곡과 맞는지 확인하세요. 원고는 기존 휴대폰·안경 프롬프터 자료에 저장됩니다. 선택 세션과 동일 곡의 재생 시간으로만 위치를 전송하고, 곡 변경·연결 종료·전송 실패 시 자동 재시작하지 않습니다. 온라인 가사 검색·번역은 제공하지 않습니다. 실제 렌즈 표시는 별도 확인해야 합니다.")
             }
-            UiDetails("음성 제어 및 개인정보", "선택한 현재 세션만 휴대폰·안경의 명시 요청으로 제어합니다. 앱이나 세션이 종료되면 다시 선택해야 합니다. 예: 음악 현재 곡 알려줘, 음악 다음 곡, 음악 일시 정지, 음악 다시 재생해 줘. 모델에 재생 정보를 자동 전송하지 않습니다. 음성 응답은 기존 기록 정책에 따라 남을 수 있습니다. 미디어 앱이 공개하지 않은 곡 정보나 기능은 확인할 수 없습니다.")
+            UiDetails("음성 제어 및 개인정보", "선택한 현재 세션만 휴대폰·안경의 명시 요청으로 제어합니다. 앱이나 세션이 종료되면 다시 선택해야 합니다. 예: 음악 현재 곡 알려줘, 음악 다음 곡, 음악 일시 정지, 음악 다시 재생해 줘. 선택 앱이 검색 재생을 지원하면 '음악 검색 재생 아이유 밤편지'처럼 요청할 수 있습니다. 검색어는 선택 앱으로 전달되며 실제 일치 곡·재생 여부는 다시 확인하세요. 모델에 재생 정보를 자동 전송하지 않습니다. 음성 응답은 기존 기록 정책에 따라 남을 수 있습니다. 미디어 앱이 공개하지 않은 곡 정보나 기능은 확인할 수 없습니다.")
     }
 }
 
