@@ -32,7 +32,7 @@ internal data class AgentServerState(val enabled: Boolean = false, val port: Int
 /** Explicitly enabled, loopback-only API. No model credentials, raw audio or voice vectors are returned. */
 internal class LocalAgentServer(private val main: Handler, private val settings: AppSettings, private val changed: () -> Unit,
     private val status: () -> JSONObject, private val records: () -> JSONArray,
-    private val execute: (String, JSONObject, () -> Boolean, (Result<JSONObject>) -> Unit) -> Unit,
+    private val execute: (String, JSONObject, () -> Boolean, (Result<JSONObject>) -> Unit, ContentMutationPrepared?) -> Unit,
     private val harness: () -> DshRelay,
     private val recordAPI: (String, String, JSONObject) -> JSONObject?,
     private val taskReceipts: ToolTaskReceipts,
@@ -395,7 +395,18 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 main.postDelayed({ expire(task) }, pcObservationMs)
                 changed()
             }, ::finish)
-            else execute(task.name, JSONObject(task.args.toString()), allowed, ::finish)
+            else {
+                val id = task.receiptId
+                val prepare: ContentMutationPrepared? = if (id != null && ContentReceiptIdentity.type(task.name) != null) {
+                    { target, row ->
+                        check(allowed() && originalContentTarget != null && originalContentTarget == target) {
+                            "작업 대상 안경 또는 권한이 변경되었습니다"
+                        }
+                        taskReceipts.prepareContent(id, task.name, target, row)
+                    }
+                } else null
+                execute(task.name, JSONObject(task.args.toString()), allowed, ::finish, prepare)
+            }
         }
         catch (error: Exception) { finish(Result.failure(error)) }
     }

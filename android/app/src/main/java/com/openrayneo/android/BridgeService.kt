@@ -2303,7 +2303,7 @@ internal class BridgeService : Service() {
                 .put("phoneId", nativeIdentity().getString("phoneId")).put("link", state.link.phase.name).put("display", state.displayDescription).put("conversationRunning", conversations.state.running)
         }, {
             org.json.JSONArray(conversations.repository.records.map { it.json().apply { remove("speakerSamples") } })
-        }, { name, args, allowed, completion -> requests.withPermission(allowed) { executeTool(name, args, completion) } },
+        }, { name, args, allowed, completion, prepare -> requests.withPermission(allowed) { executeTool(name, args, completion, prepare) } },
         { agent.harness }, ::recordAPI, AgentTaskReceipts.initialize(filesDir),
         { text, id -> codex.prepareDelegation(text, id) }, { id -> codex.cancelDelegation(id) },
         { args, allowed, submitted, completion -> codex.executeDelegation(args, allowed, submitted, completion) },
@@ -6693,7 +6693,8 @@ internal class BridgeService : Service() {
         return true
     }
 
-    private fun executeTool(name: String, args: JSONObject, done: (Result<JSONObject>) -> Unit) {
+    private fun executeTool(name: String, args: JSONObject, done: (Result<JSONObject>) -> Unit,
+                            prepare: ContentMutationPrepared? = null) {
         val registered = CompanionTools.definitions()
         val known = name.takeIf { candidate -> (0 until registered.length()).any {
             registered.getJSONObject(it).getJSONObject("function").getString("name") == candidate
@@ -6816,7 +6817,7 @@ internal class BridgeService : Service() {
             "display_clear" -> { check(state.session?.mode == PageMode.PROMPT && state.ownership == DisplayOwnership.APP) { "이 앱이 소유한 실시간 힌트 페이지가 없습니다" }; clearDisplay(); completion(Result.success(JSONObject().put("queued", true))) }
             "device_read" -> requests.perform({ deviceSettings.readForTool() }, completion)
             else -> if (name.startsWith("device_")) deviceSettings.tool(name, args, completion)
-                else content.execute(name, args, completion)
+                else content.execute(name, args, completion, prepare)
         } } catch (error: Exception) { diagnosticFailure("ai-tool", error); throw error }
     }
     /** Inspect only protocol type/mode/version and known integer result codes.

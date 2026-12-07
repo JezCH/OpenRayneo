@@ -16,6 +16,9 @@ internal data class CompanionContentState(val dashboard: JSONObject? = null, val
     val weather: WeatherCard? = null, val homeWeather: HomeWeather? = null, val automaticWeather: Boolean = false,
     val weatherStatus: String = "날씨 동기화 대기")
 
+/** Local-only callback from the admitted receipt, never a model or HTTP argument. */
+internal typealias ContentMutationPrepared = (ContentReceiptIdentity.Target, JSONObject) -> Unit
+
 /** Device-backed content shared by manual pages, model tools and the local Agent API. */
 internal class CompanionContent(private val context: Context, private val requests: GlassesRequests,
     private val address: () -> String?, private val changed: () -> Unit,
@@ -128,7 +131,10 @@ internal class CompanionContent(private val context: Context, private val reques
             check(receiptTarget() == target) { "안경 연결이 변경되었습니다" }
             val item = ContentReceiptIdentity.find(taskId, name, target, reference, rows)
             JSONObject().put("matched", item != null).apply {
-                if (item != null) put("title", item.title)
+                if (item != null) {
+                    put("title", item.title)
+                    ContentReceiptIdentity.requestedStateMatches(reference, item)?.let { put("requestedStateMatches", it) }
+                }
                 put("message", if (item != null) "현재 기기에서 해당 항목 확인" else "현재 기기 목록에서 해당 항목을 확인하지 못했습니다")
             }
         }) { result ->
@@ -159,7 +165,8 @@ internal class CompanionContent(private val context: Context, private val reques
         }
     }
     fun execute(work: () -> JSONObject, completion: (Result<JSONObject>) -> Unit) = requests.perform(work, completion)
-    fun execute(name: String, args: JSONObject, completion: (Result<JSONObject>) -> Unit) = execute({ tool(name, args) }, completion)
+    fun execute(name: String, args: JSONObject, completion: (Result<JSONObject>) -> Unit,
+                prepare: ContentMutationPrepared? = null) = execute({ tool(name, args, prepare) }, completion)
 
     fun dashboard(): JSONObject {
         val id = device(); val revision = linkRevision
@@ -223,7 +230,7 @@ internal class CompanionContent(private val context: Context, private val reques
         return todo(action, args, voice = command)
     }
     fun todo(action: String, args: JSONObject, reviewed: TodoHudItem? = null,
-             voice: LocalTodoPolicy.Command? = null): JSONObject {
+             voice: LocalTodoPolicy.Command? = null, prepare: ContentMutationPrepared? = null): JSONObject {
         val key = "mutation:" + device() + ":" + args.optString("request_id").ifBlank { UUID.randomUUID().toString() }
         local.getString(key, null)?.let { saved ->
             val old = JSONObject(saved); return JSONObject().put("eventID", old.getLong("id")).put("duplicate", true)
@@ -266,6 +273,7 @@ internal class CompanionContent(private val context: Context, private val reques
         if (args.has("important")) target.put("isImportant", args.getBoolean("important"))
         if (args.has("completed")) target.put("status", if (args.getBoolean("completed")) 1 else 0)
         target.put("lastModifiedTime", now / 1000)
+        if (action in setOf("add", "update")) prepare?.invoke(checkNotNull(receiptTarget()), target)
         check(local.edit().putString(key, JSONObject().put("id", id).put("action", action).put("item", target).toString()).commit())
         target.put("syncState", "outcome_unknown")
         cache(cachedTodos().filter { it.getLong("eventID") != id } + target)
@@ -285,7 +293,7 @@ internal class CompanionContent(private val context: Context, private val reques
         return JSONObject().put("eventID", id).put("readBack", confirmed).put("pendingRemoved", old != null && found == null)
             .put("items", JSONArray(state.todos)).put("message", if (confirmed) "할 일이 재조회로 확인됨" else "할 일 변경을 전송했습니다. 미완료 목록은 재조회했지만 결과는 추가 확인이 필요합니다")
     }
-    fun schedule(action: String, args: JSONObject): JSONObject {
+    fun schedule(action: String, args: JSONObject, prepare: ContentMutationPrepared? = null): JSONObject {
         val mutationKey = "scheduleMutation:" + device() + ":" + args.optString("request_id").ifBlank { UUID.randomUUID().toString() }
         local.getString(mutationKey, null)?.let { prior ->
             return JSONObject().put("eventID", prior.toLong()).put("duplicate", true).put("readBack", false)
@@ -307,6 +315,7 @@ internal class CompanionContent(private val context: Context, private val reques
                 .put("isTomorrowSchedule", instant.atZone(zone).toLocalDate() == LocalDate.now(zone).plusDays(1)).put("lastModifiedTime", System.currentTimeMillis())
             items.remove(existing); items += target
         }
+        if (action in setOf("add", "update")) prepare?.invoke(checkNotNull(receiptTarget()), target)
         check(local.edit().putString(mutationKey, id.toString()).commit())
         requests.request(22, 5, JSONObject().put("scheduleTotal", items.size).put("isLastBatch", true).put("eventList", JSONArray(items)), wait = false)
         val actual = events(0); val row = actual.firstOrNull { it.getLong("eventID") == id }
@@ -578,11 +587,11 @@ internal class CompanionContent(private val context: Context, private val reques
         return checkNotNull(requests.request(15, 18, JSONObject().put("cmd", command).put("payload", JSONObject()
             .put("value", 0).put("mode", 0).put("data", data).put("ts", timestamp))) { type, body -> type == 19 && body.optString("cmd") == command })
     }
-    fun tool(name: String, args: JSONObject): JSONObject = when (name) {
+    fun tool(name: String, args: JSONObject, prepare: ContentMutationPrepared? = null): JSONObject = when (name) {
         "todo_read" -> JSONObject().put("items", JSONArray(events(1))).put("localItems", JSONArray(state.todos))
-        "todo_add", "todo_update", "todo_delete" -> todo(name.substringAfter('_'), args)
+        "todo_add", "todo_update", "todo_delete" -> todo(name.substringAfter('_'), args, prepare = prepare)
         "schedule_read" -> JSONObject().put("items", JSONArray(events(0)))
-        "schedule_add", "schedule_update", "schedule_delete" -> schedule(name.substringAfter('_'), args)
+        "schedule_add", "schedule_update", "schedule_delete" -> schedule(name.substringAfter('_'), args, prepare = prepare)
         "weather_search_cities" -> searchCities(args.getString("query"))
         "weather_current" -> currentWeather()
         "location_current" -> phoneLocation.current()
