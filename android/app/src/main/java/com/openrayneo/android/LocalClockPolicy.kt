@@ -108,7 +108,7 @@ internal object LocalClockPolicy {
                 when {
                     until == null -> "실행 중인 타이머가 없습니다."
                     now >= until -> "타이머 완료 처리 중입니다."
-                    else -> { pausedRemaining = until - now; deadline = null; "$timerLabel 일시정지." }
+                    else -> { pausedRemaining = until - now; deadline = null; if (timerName == null) "타이머를 일시정지했습니다." else "$timerLabel 일시정지." }
                 }
             }
             Kind.TIMER_RESUME -> {
