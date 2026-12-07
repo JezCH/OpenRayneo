@@ -62,6 +62,24 @@ class CompanionRoutePolicyTest {
         }
     }
 
+    @Test fun searchableCatalogueKeepsVisibleSettingsAndToolAliasesDiscoverable() {
+        fun tools(query: String) = CompanionRoutePolicy.tools.filter {
+            CompanionRoutePolicy.matchesTool(it, CompanionRoutePolicy.searchTerms(query))
+        }.map { it.id }
+        fun settings(query: String) = CompanionRoutePolicy.settings.filter {
+            CompanionRoutePolicy.matchesSetting(it, CompanionRoutePolicy.searchTerms(query))
+        }.map { it.id }
+        for (query in listOf("밝기", "화면 위치", "제스처", "다이얼", "절전", "표시등")) {
+            assertTrue(query, "device-settings" in settings(query))
+            assertTrue(query, CompanionRoutePolicy.settingShortcuts(CompanionRoutePolicy.searchTerms(query), false).any { it.id == "device-settings" })
+        }
+        assertEquals(listOf("phone-media"), tools("LRC"))
+        assertEquals(listOf("content-weather"), tools("날씨"))
+        assertEquals(setOf("content-tasks", "content-schedule", "content-weather"), tools("할 일 일정 날씨").toSet())
+        assertEquals(listOf("phone-media"), CompanionRoutePolicy.toolShortcuts(CompanionRoutePolicy.searchTerms("LRC")).map { it.id })
+        assertFalse(CompanionRoutePolicy.toolShortcuts(CompanionRoutePolicy.searchTerms("원고")).any { it.id == "teleprompter" })
+    }
+
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {
         val stack = listOf("settings")
         assertEquals(stack, CompanionRoutePolicy.open(stack, "unknown"))

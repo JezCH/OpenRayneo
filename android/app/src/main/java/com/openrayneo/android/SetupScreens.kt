@@ -292,7 +292,8 @@ internal fun SettingsScreen(
             "app-update" -> Icons.Outlined.Settings
             else -> Icons.Outlined.Settings
         }
-        return SettingsDestination(entry.title, summary, icon, entry.aliases, id = feature.id) {
+        // Match the same stable catalogue fields as settingShortcuts; never index live status.
+        return SettingsDestination(entry.title, summary, icon, listOf(entry.aliases, entry.detail).joinToString(" "), id = feature.id) {
             open(checkNotNull(feature.route))
         }
     }

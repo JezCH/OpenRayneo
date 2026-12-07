@@ -73,7 +73,7 @@ internal object CompanionRoutePolicy {
         Feature("content-tasks", Owner.TOOLS, route = "content-tasks", tool = Entry("업무", "할 일", "생활 및 업무 할 일 목록 할 일 관리 TODO 체크리스트", "")),
         Feature("content-schedule", Owner.TOOLS, route = "content-schedule", tool = Entry("업무", "일정", "생활 및 업무 일정 확인 달력 캘린더 약속", "")),
         Feature("records", Owner.MEMORY, tab = 2, tool = Entry("업무", "일상·회의 기록", "AI 및 기록 대화 기록 시작 원문 및 요약 보기", "기억 바로가기 · 전사 · 요약")),
-        Feature("phone-media", Owner.TOOLS, route = "phone-media", tool = Entry("미디어", "음악 및 미디어 제어", "생활 및 업무 현재 곡 재생 일시 정지 이전 다음", "음악 · 미디어 · 플레이어 · 음성 제어")),
+        Feature("phone-media", Owner.TOOLS, route = "phone-media", tool = Entry("미디어", "음악 및 미디어 제어", "생활 및 업무 현재 곡 재생 일시 정지 이전 다음 가사 LRC", "음악 · 미디어 · 플레이어 · 음성 제어")),
         Feature("korean-wake", Owner.SETTINGS, route = "korean-wake", tool = Entry("AI·기기 바로가기", "한국어 호출", "AI 및 기록 내 호출어 설정 듣기 시작 중지", "음성 및 호출 바로가기"), setting = Entry("음성 및 호출", "한국어 호출어", "깨우기 듣기 시작 중지", "")),
         Feature("display-controls", Owner.DEVICE, route = "display-controls", tool = Entry("AI·기기 바로가기", "안경 화면 및 오디오", "안경 확인 현재 표시 수신 상태 중지", "기기 바로가기")),
         Feature("model", Owner.SETTINGS, route = "model", setting = Entry("AI 및 계정", "모델 선택", "GPT ChatGPT API 구독 로컬 모델", "")),
@@ -90,7 +90,7 @@ internal object CompanionRoutePolicy {
         Feature("voice-summary", Owner.SETTINGS, route = "voice-summary", setting = Entry("기억 및 개인정보", "기록 요약 모델", "기억 귀속 프롬프트", "요약 모델 및 기억 정리")),
         Feature("voice-profiles", Owner.MEMORY, route = "voice-profiles", setting = Entry("기억 및 개인정보", "목소리 및 인물", "", "본인 등록 · 목소리 · 연락처")),
         Feature("record-migration", Owner.SETTINGS, route = "record-migration", setting = Entry("기억 및 개인정보", "기존 기록 가져오기", "백업 복원 이전", "전사 · 요약 · 음성 이전")),
-        Feature("device-settings", Owner.DEVICE, route = "device-settings", setting = Entry("안경", "안경 설정", "", "밝기 · 화면 위치 · 깨우기")),
+        Feature("device-settings", Owner.DEVICE, route = "device-settings", setting = Entry("안경", "안경 설정", "제스처 다이얼 절전 마이크 언어 표시등", "밝기 · 화면 위치 · 깨우기")),
         Feature("content", Owner.DEVICE, route = "content", setting = Entry("안경", "홈 화면 및 콘텐츠", "안경 홈 위젯", "위젯 · 할 일 · 일정 · 날씨")),
         Feature("diagnostics", Owner.DEVICE, route = "diagnostics", setting = Entry("안경", "기기 및 진단", "통합 복사 로그", "연결 문제 해결 및 복구")),
         Feature("app-update", Owner.SETTINGS, route = "app-update", setting = Entry("시스템", "앱 업데이트", "버전 설치", "")),
@@ -119,7 +119,7 @@ internal object CompanionRoutePolicy {
 
     fun matchesSetting(feature: Feature, terms: List<String>): Boolean {
         val entry = feature.setting ?: return false
-        return matches(terms, entry.group, entry.title, entry.aliases)
+        return matches(terms, entry.group, entry.title, entry.aliases, entry.detail)
     }
 
     // Search expands the workspace only after explicit input. Results are navigation,
