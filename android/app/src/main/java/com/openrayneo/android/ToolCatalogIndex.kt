@@ -175,7 +175,7 @@ internal object ToolCatalogIndex {
             companions = listOf("weather_get")),
         Entry("weather_get", ToolSchemaScope.Group.CONTEXT, aliases = listOf(
             "도시날씨", "지정도시", "그도시", "도시설정", "cityweather", "weatherforcity", "setcityweather"
-        )),
+        ), companions = listOf("weather_search_cities")),
         Entry("weather_push", ToolSchemaScope.Group.CONTEXT, aliases = listOf(
             "날씨동기화", "날씨새로", "홈날씨", "새로고침", "날씨업데이트", "pushweather", "syncweather", "refreshweather"
         ), subjects = listOf("날씨", "weather"), verbs = listOf("동기화", "새로", "업데이트", "refresh", "sync", "update")),
