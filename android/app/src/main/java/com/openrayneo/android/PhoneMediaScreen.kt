@@ -169,7 +169,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                             lyricsError != null && blocker == "가사 원고 수정 필요" -> OpticalStatusTone.ERROR
                             else -> OpticalStatusTone.ACTION
                         })
-                    Text(item?.label() ?: "가사를 연결할 현재 곡 선택", style = MaterialTheme.typography.titleMedium)
+                    if (item != null) Text(item.label(), style = MaterialTheme.typography.titleMedium)
                     Text("사용 권한이 있는 가사를 현재 곡과 확인하세요. 원고는 휴대폰·안경 프롬프터에 저장됩니다.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OpticalOutlinedField(
@@ -179,14 +179,14 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                             else { lrc = it; rejectedPaste = false }
                             lyricsNotice = ""
                         },
-                        label = "보유한 LRC 가사 붙여넣기",
+                        label = "LRC 가사 원고",
                         placeholder = "[00:01.50] 첫 줄\n[00:05.20] 다음 줄",
                         minLines = if (compact) 1 else 3,
                         maxLines = if (compact) 3 else 6,
                         modifier = Modifier.fillMaxWidth().bringIntoViewRequester(lyricsField)
                             .onFocusChanged { lyricsFocused = it.isFocused },
                         errorText = lyricsError,
-                        helperText = "줄마다 재생 시간표를 입력하세요 · UTF-8 최대 64KB",
+                        helperText = "줄마다 시간표 입력 · UTF-8 64KB 이하",
                     )
                     if (rejectedPaste && lrc.isNotBlank()) {
                         ToolOutlinedButton(onClick = { rejectedPaste = false },
@@ -200,7 +200,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                             }
                         }
                     }, enabled = canStart,
-                        modifier = Modifier.fillMaxWidth()) { Text("가사 원고 저장 및 안경 동기화") }
+                        modifier = Modifier.fillMaxWidth()) { Text("저장·안경 동기화") }
                 }
                 if (lyricsNotice.isNotBlank()) Note(lyricsNotice)
                 UiDetails("동기화 범위", "사용 권한이 있는 LRC를 붙여넣고 현재 곡과 맞는지 확인하세요. 원고는 기존 휴대폰·안경 프롬프터 자료에 저장됩니다. 선택 세션과 동일 곡의 재생 시간으로만 위치를 전송하고, 곡 변경·연결 종료·전송 실패 시 자동 재시작하지 않습니다. 온라인 가사 검색·번역은 제공하지 않습니다. 실제 렌즈 표시는 별도 확인해야 합니다.")
