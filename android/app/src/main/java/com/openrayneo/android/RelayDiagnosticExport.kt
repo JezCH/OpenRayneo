@@ -26,12 +26,76 @@ internal object RelayDiagnosticExport {
      */
     fun exportable(kind: String, hasInput: Boolean, source: String, backfill: Boolean,
                    purpose: String, hasHistory: Boolean): Boolean =
-        (kind == "task" && (!hasInput || source == "NATIVE") && !backfill) ||
-            (purpose == "explicit_question" && hasHistory)
+        !backfill && ((kind == "task" && (!hasInput || source == "NATIVE")) ||
+            (purpose == "explicit_question" && hasHistory && source in setOf("", "NATIVE")))
+
+    /** Labels describe the actual entry path, not inferred speakers or provider identity. */
+    fun source(kind: String, hasInput: Boolean, source: String, purpose: String): String = when {
+        purpose == "korean_wake" -> "glasses-korean-wake"
+        source == "NATIVE" -> "glasses-native"
+        purpose == "explicit_question" && source.isEmpty() -> "phone-explicit"
+        kind == "task" && !hasInput -> "task-no-source"
+        source == "ALWAYS_ON" || source == "REALTIME" -> "passive"
+        else -> "other"
+    }
+
+    /** Keep the existing failure taxonomy; never retain the exception message or server body. */
+    fun failureCategory(error: Throwable): String {
+        val message = error.message.orEmpty()
+        val status = Regex("HTTP ([1-5][0-9]{2})").find(message)?.groupValues?.get(1)
+        return when {
+            status != null -> "http-$status"
+            error is java.net.SocketTimeoutException -> "timeout"
+            error is java.io.IOException -> "transport"
+            message.contains("구독 사용량 한도") -> "subscription-limit"
+            message.contains("구독 추론") -> "subscription-unavailable"
+            message.contains("만료") || message.contains("취소") -> "expired-or-cancelled"
+            message.contains("도보 목적지") -> "navigation-validation"
+            message.contains("도구") -> "tool-contract-or-execution"
+            message.contains("미완료") || message.contains("빈 AI") -> "incomplete-response"
+            else -> "other"
+        }
+    }
+
+    /** Per-request, live-memory metadata only. Owned by DshRelay's existing lock.
+     * No request IDs, raw arguments/results, free-text errors or persistent new journal.
+     * A returned callback is not proof of execution, readback or physical HUD output. */
+    class Evidence(private val restored: Boolean = false) {
+        class Step internal constructor(internal val name: String) {
+            internal var callback = "pending-or-unobserved"
+            internal var flags = ""
+        }
+        private val steps = mutableListOf<Step>()
+        private var omitted = 0
+        private var failure = "unobserved"
+        fun startTool(name: String, known: Boolean): Step? {
+            if (steps.size >= 12) { omitted++; return null }
+            val label = if (known && name.matches(Regex("[a-z_]{1,64}"))) name else "other"
+            return Step(label).also { steps.add(it) }
+        }
+        fun toolReturned(step: Step?, success: Boolean, flags: Map<String, Boolean>) {
+            if (step == null || step !in steps || step.callback != "pending-or-unobserved") return
+            step.callback = if (success) "returned" else "failure-or-rejected"
+            step.flags = FLAG_NAMES.mapNotNull { key -> flags[key]?.let { "$key=$it" } }.joinToString(",")
+        }
+        fun failed(error: Throwable) { failure = failureCategory(error) }
+        fun render(source: String): String = buildString {
+            append("source=").append(source)
+            append(" trace=").append(if (restored) "restored-no-live-trace" else "live-retained")
+            append(" directFailure=").append(failure)
+            append(" toolSteps=").append(steps.size).append(" toolStepsOmitted=").append(omitted)
+            steps.forEachIndexed { index, step ->
+                append(" step").append(index + 1).append('=').append(step.name).append(':').append(step.callback)
+                if (step.flags.isNotEmpty()) append('(').append(step.flags).append(')')
+            }
+        }
+    }
+
+    val FLAG_NAMES = listOf("started", "pending", "acceptedNewRoute", "queued", "persisted", "following", "readBack", "isError")
 
     /** The one-line stage record; fixed vocabulary, never the text of a request. */
-    fun stage(createdAt: Long, kind: String, state: String, direct: Boolean, delivered: Boolean): String =
-        "at=$createdAt kind=$kind state=$state direct=$direct delivered=$delivered"
+    fun stage(createdAt: Long, kind: String, state: String, direct: Boolean, delivered: Boolean, metadata: String = ""): String =
+        "at=$createdAt kind=$kind state=$state direct=$direct delivered=$delivered" + if (metadata.isEmpty()) "" else " $metadata"
 
     /**
      * The answer line. Text is shown only when the caller kept it and may export it; every other
@@ -47,8 +111,8 @@ internal object RelayDiagnosticExport {
 
     /** One exported row: stage line, question, answer. */
     fun turn(createdAt: Long, kind: String, state: String, direct: Boolean, delivered: Boolean,
-             question: String, answer: String?, retained: Boolean): String = buildString {
-        append(stage(createdAt, kind, state, direct, delivered)); append('\n')
+             question: String, answer: String?, retained: Boolean, metadata: String = ""): String = buildString {
+        append(stage(createdAt, kind, state, direct, delivered, metadata)); append('\n')
         append("Q: ").append(question.take(QUESTION_CHARS)); append('\n')
         append("A: ").append(answer(state, answer, retained).take(ANSWER_CHARS))
     }

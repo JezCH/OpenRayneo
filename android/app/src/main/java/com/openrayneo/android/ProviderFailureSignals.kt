@@ -54,11 +54,13 @@ internal object ProviderFailureSignals {
      * What one reply says about the bucket it just spent, in numbers only.
      *
      * [retryAfterSeconds] is `Retry-After` resolved to a wait; the `x-ratelimit-*` fields are the
-     * counters Groq, OpenRouter and Cloudflare publish beside every answer. [remainingRequests] is
-     * 0 exactly when the provider has told the account that this bucket is spent, and
-     * [resetRequestsSeconds] / [resetTokensSeconds] are the wait it names for each of the two
-     * windows — the only way an unpublished shrink of a free limit reaches the app before it is
-     * refused. A reply that carries none of them reports nulls here, never zeros.
+     * counters Groq, OpenRouter and Cloudflare publish beside every answer. [remainingRequests] and
+     * [remainingTokens] are 0 exactly when the provider has told the account that this bucket is
+     * spent, and [resetRequestsSeconds] / [resetTokensSeconds] are the wait it names for each of
+     * the two windows — the only way an unpublished shrink of a free limit reaches the app before
+     * it is refused. [limitRequests] / [limitTokens] are the bucket's own size, so a limit the
+     * sheet does not know about is learned from the reply instead of from the next refusal. A
+     * reply that carries none of them reports nulls here, never zeros.
      */
     data class RateLimitHeaders(
         val retryAfterSeconds: Long? = null,
@@ -66,11 +68,13 @@ internal object ProviderFailureSignals {
         val remainingTokens: Int? = null,
         val limitRequests: Int? = null,
         val resetRequestsSeconds: Long? = null,
-        val resetTokensSeconds: Long? = null
+        val resetTokensSeconds: Long? = null,
+        val limitTokens: Int? = null
     ) {
         val isEmpty: Boolean
             get() = retryAfterSeconds == null && remainingRequests == null && remainingTokens == null &&
-                limitRequests == null && resetRequestsSeconds == null && resetTokensSeconds == null
+                limitRequests == null && resetRequestsSeconds == null && resetTokensSeconds == null &&
+                limitTokens == null
     }
 
     /** Enough to hold a structured error document; the app never keeps this text. */
