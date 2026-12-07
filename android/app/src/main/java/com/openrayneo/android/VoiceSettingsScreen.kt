@@ -258,7 +258,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         OpticalCheckRow(checked = replyCoach, onCheckedChange = { drafts[ReplyCoachPolicy.KEY] = it.toString() }) {
             Text("실시간 힌트 · 대화 응답 제안")
         }
-        if (replyCoach) Note("선택한 AI에 기존 실시간 듣기 문맥을 보내 확인할 쟁점과 응답 초안 2개를 표시합니다. 상대의 실제 의도나 실행 결과는 아닙니다. 대화 참여자 동의와 장소의 보안 규칙을 확인하세요.")
+        if (replyCoach) Note("선택한 AI에 기존 실시간 듣기 문맥을 보내 확인할 쟁점과 응답 초안 2개를 표시합니다. 듀얼 마이크의 바깥 채널 발화가 대상이며 화자 신원은 확정하지 않습니다. 대화 참여자 동의와 장소의 보안 규칙을 확인하세요.")
         UiDetails("대화 응답 제안 상세", "기존 실시간 듣기 모드에서만 일반 힌트를 대체합니다. 별도 녹음·모델·자동 실행 없이 같은 요청에서 제안하며, 완성된 카드만 표시합니다. 종일 기록·직접 깨우기·번역 및 자막 원문은 변경하지 않습니다. 새 발화나 만료 시 이전 제안을 지웁니다. 사용자가 직접 판단하여 응답하세요.")
         val fastRealtimeHints = drafts["fastRealtimeHints"] == "true"
         OpticalCheckRow(checked = fastRealtimeHints, enabled = !replyCoach, onCheckedChange = { drafts["fastRealtimeHints"] = it.toString() }) {
