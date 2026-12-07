@@ -54,7 +54,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
             if (result.dispatched) refreshAfterWrite++
         }
     }
-    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    LazyColumn(modifier = Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             OpticalHeroPanel {
@@ -138,12 +138,15 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                         !model.state.available -> "서비스 연결 필요"
                         model.state.glasses.link.phase != LinkPhase.FULL || model.state.glasses.disconnecting -> "안경 연결 필요"
                         prompter.active != null || prompter.busy -> "현재 프롬프터 작업 종료 필요"
+                        item.title.isBlank() || (item.mediaId.isBlank() && item.artist.isBlank()) -> "곡 식별 정보 부족 · 재생 정보 확인 필요"
+                        item.playback !in setOf(PlaybackState.STATE_PLAYING, PlaybackState.STATE_PAUSED, PlaybackState.STATE_BUFFERING) ||
+                            item.position < 0L || (item.duration >= 0L && item.position >= item.duration) -> "재생 시간 확인 필요"
                         lyricsError != null -> "가사 원고 수정 필요"
                         lrc.isBlank() -> "가사 원고 입력 필요"
                         else -> null
                     }
                     val canStart = blocker == null
-                    OpticalStateLine(blocker ?: "원고 형식 확인 · 동기화 요청 가능",
+                    OpticalStateLine(blocker ?: "조회 조건 충족 · 실행 전 재확인",
                         when {
                             canStart -> OpticalStatusTone.READY
                             lyricsError != null && blocker == "가사 원고 수정 필요" -> OpticalStatusTone.ERROR
@@ -152,32 +155,24 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                     Text(item?.label() ?: "가사를 연결할 현재 곡 선택", style = MaterialTheme.typography.titleMedium)
                     Text("사용 권한이 있는 가사를 현재 곡과 확인하세요. 원고는 휴대폰·안경 프롬프터에 저장됩니다.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(
+                    OpticalOutlinedField(
                         value = lrc,
                         onValueChange = {
-                            if (it.length > 65_536) rejectedPaste = true
+                            if (it.length > 65_536 || it.toByteArray(Charsets.UTF_8).size > 65_536) rejectedPaste = true
                             else { lrc = it; rejectedPaste = false }
                             lyricsNotice = ""
                         },
-                        label = { Text("보유한 LRC 가사 붙여넣기") },
-                        shape = OpticalControlShape,
-                        placeholder = { Text("[00:01.50] 첫 줄\n[00:05.20] 다음 줄") },
+                        label = "보유한 LRC 가사 붙여넣기",
+                        placeholder = "[00:01.50] 첫 줄\n[00:05.20] 다음 줄",
                         minLines = 3,
                         maxLines = 6,
                         modifier = Modifier.fillMaxWidth(),
-                        isError = lyricsError != null,
-                        supportingText = { Text(lyricsError ?: "줄마다 재생 시간표를 입력하세요 · UTF-8 최대 64KB") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                        ),
+                        errorText = lyricsError,
+                        helperText = "줄마다 재생 시간표를 입력하세요 · UTF-8 최대 64KB",
                     )
                     if (rejectedPaste && lrc.isNotBlank()) {
-                        TextButton(onClick = { rejectedPaste = false },
-                            modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget),
-                            shape = OpticalControlShape) { Text("이전 입력 사용") }
+                        ToolOutlinedButton(onClick = { rejectedPaste = false },
+                            modifier = Modifier.fillMaxWidth()) { Text("이전 입력 사용") }
                     }
                     ToolButton(onClick = {
                         val track = item ?: return@ToolButton
