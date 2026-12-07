@@ -38,13 +38,15 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private val taskReceipts: ToolTaskReceipts,
     private val preparePc: (String, String) -> JSONObject,
     private val stopPc: (String) -> Unit,
-    private val executePc: (JSONObject, () -> Boolean, () -> Unit, (Result<JSONObject>) -> Unit) -> Unit) {
+    private val executePc: (JSONObject, () -> Boolean, () -> Unit, (Result<JSONObject>) -> Unit) -> Unit,
+    private val contentTarget: () -> ContentReceiptIdentity.Target? = { null }) {
     data class Review(val id: String, val name: String, val arguments: String, val expiresAt: Long)
     data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long,
         val kind: AiWorkQueuePolicy.Kind = AiWorkQueuePolicy.Kind.HISTORY, val canCancelRemaining: Boolean = false,
         val origin: String = "기기 도구",
         /** When this row leaves the list, as the receipt book computes it; no end = a live task. */
-        val expiresAt: Long = Long.MAX_VALUE)
+        val expiresAt: Long = Long.MAX_VALUE,
+        val contentResultRef: String? = null)
     private data class Task(val name: String, val args: JSONObject, val approval: Boolean,
         val channel: ToolTaskReceipts.Channel,
         /** The id the caller was answered with; equal to [receiptId] whenever the call is recorded. */
@@ -148,7 +150,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 }
                 Receipt(task.id, task.name, status, detail, task.createdAt,
                     AiWorkQueuePolicy.liveKind(executing, attention), cancel,
-                    origin = AgentTaskScope.label(task.name))
+                    origin = AgentTaskScope.label(task.name),
+                    contentResultRef = task.receiptId?.let { taskReceipts.row(it)?.contentResultRef })
             }
         // The existing book is bounded. Do not discard an older unknown outcome
         // merely because more recent completed calls were made.
@@ -168,7 +171,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 } else null
                 Receipt(row.id, row.name, pcStatus ?: if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인" else statusOf(row.screen),
                     if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
-                    else row.detail, row.createdAt, kind, origin = AgentTaskScope.label(row.name), expiresAt = row.expiresAt)
+                    else row.detail, row.createdAt, kind, origin = AgentTaskScope.label(row.name), expiresAt = row.expiresAt,
+                    contentResultRef = row.contentResultRef)
             }
         // Read the separate relay book too, without exposing its fingerprint,
         // question, result, or an unverified per-task remote cancel action.
@@ -329,6 +333,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             SelectedWorkAuthority.keepsRunning(task.phase, task.ownerAllowed(), task.cancelled,
                 SystemClock.elapsedRealtime() - task.startedAt, taskMs)
         }
+        val originalContentTarget = if (ContentReceiptIdentity.type(task.name) != null) contentTarget() else null
         fun finish(result: Result<JSONObject>) {
             if (task.state != "running") return
             val maySettle = if (task.name == PcDelegation.TASK && task.pcSubmittedAt != null)
@@ -341,7 +346,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             // A returned tool value is not a committed receipt. If settlement
             // fails, stop this turn without reporting success or running the tool again.
             val settlementError = if (result.isSuccess)
-                task.receiptId?.let { taskReceipts.completed(it, result.getOrNull()) } else null
+                task.receiptId?.let { id ->
+                    val ref = if (originalContentTarget != null) ToolTaskReceipts.contentReference(
+                        id, task.name, originalContentTarget, contentTarget(), result.getOrNull()) else null
+                    taskReceipts.completed(id, result.getOrNull(), ref)
+                } else null
             if (settlementError != null) {
                 task.state = "failed"; task.phase = "outcome_unknown"; task.result = null
                 val message = "실행 영수증 저장 미확인 · 이미 변경되었을 수 있습니다 · 재조회하세요 · 자동 재실행 금지"

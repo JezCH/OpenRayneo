@@ -408,6 +408,15 @@ def check_memory(root, size, scale, out, case):
     _, root = seek_label(root, "일상 기록 시작", size)
     raw, _ = tree()
     save_check(out, case + "-memory-record-setup", raw)
+    if case == "dark-393dp":
+        # Only open the canonical connection page; never start a scan or release.
+        root = action(root, "안경 연결 관리", size)
+        _, root = seek_label(root, "공식 앱 / OpenRayneo 전환", size)
+        save_check(out, case + "-memory-connection-management", tree()[0])
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+        _, root = tree()
+        _, root = seek_label(root, "일상 기록 시작", size)
     node, _ = seek_label(root, "새 기록 설정 접기", size, direction=-1)
     tap_node(node)
     _, root = tree()
@@ -431,7 +440,8 @@ def check_memory(root, size, scale, out, case):
         _, root = seek_label(root, "기억 활용 설정", size)
         assert not matching_nodes(root, "일상 기록 시작"), "record setup reopened"
     return {"search_initial": initial, "search_reachable": True,
-            "record_setup_opened_and_closed": True, "mode_and_personalization_checked": case == "dark-393dp"}
+            "record_setup_opened_and_closed": True, "mode_and_personalization_checked": case == "dark-393dp",
+            "connection_recovery_checked": case == "dark-393dp"}
 
 def check_navigation_task(root, size, out, case):
     # Search an actual provider name through the tool library. No network call,

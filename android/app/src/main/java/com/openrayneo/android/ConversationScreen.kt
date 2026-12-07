@@ -206,7 +206,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                             !state.modelReady -> "내장 음성 모델 상태를 확인하세요."
                             else -> "현재 연결된 화면·음성·AI 또는 기록 이전 작업을 종료하세요."
                         })
-                        if (!linked) TextButton(onClick = { open("display-controls") }) { Text("안경 연결 관리") }
+                        if (!linked) TextButton(onClick = { open("connection") }) { Text("안경 연결 관리") }
                         else if (!state.modelReady) TextButton(onClick = { open("voice-asr") }) { Text("음성 상태 확인") }
                     }
                 } else {

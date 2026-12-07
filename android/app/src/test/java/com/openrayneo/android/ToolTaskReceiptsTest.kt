@@ -51,6 +51,55 @@ class ToolTaskReceiptsTest {
         assertEquals("completed", row.state)
     }
 
+    @Test fun contentReferenceUsesExactDeviceAndCreationAndSurvivesRestart() {
+        val store = MemoryStore()
+        val first = runner(store)
+        admitted(first)
+        assertNull(first.started(requestId))
+        val target = ContentReceiptIdentity.Target("device-a", 1)
+        val row = JSONObject().put("eventType", 1).put("eventID", 80000L)
+            .put("createTime", now).put("title", "치과 예약")
+        val result = JSONObject().put("eventID", 80000L).put("readBack", true)
+            .put("items", org.json.JSONArray().put(row))
+        val ref = checkNotNull(ToolTaskReceipts.contentReference(requestId, "todo_add", target, target, result))
+        assertNull(ToolTaskReceipts.contentReference(requestId, "todo_add", target, target.copy(linkRevision = 2), result))
+        assertNull(ToolTaskReceipts.contentReference(requestId, "todo_add", target, target,
+            JSONObject(result.toString()).put("duplicate", true)))
+        assertNull(ToolTaskReceipts.contentReference(requestId, "todo_add", target, target,
+            JSONObject(result.toString()).put("readBack", false)))
+        assertNull(ToolTaskReceipts.contentReference(requestId, "todo_delete", target, target, result))
+        assertNull(first.completed(requestId, result, ref))
+        val restarted = runner(store)
+        assertEquals(ref, restarted.row(requestId)!!.contentResultRef)
+        assertFalse(checkNotNull(store.payload).contains("치과 예약"))
+        assertFalse(checkNotNull(store.payload).contains("device-a"))
+        val item = checkNotNull(ToolTaskReceipts.contentItem(row))
+        assertEquals(item, ContentReceiptIdentity.find(requestId, "todo_add", target.copy(linkRevision = 2), ref, listOf(item)))
+        assertNull(ContentReceiptIdentity.find(requestId, "todo_add", target.copy(device = "device-b"), ref, listOf(item)))
+        assertNull(ContentReceiptIdentity.find(requestId, "todo_add", target, ref, listOf(item.copy(createdAt = now + 1))))
+        assertEquals("terminal", restarted.started(requestId))
+    }
+
+    @Test fun contentReferenceAndCompletionAreCommittedAtomically() {
+        val store = MemoryStore()
+        val first = runner(store)
+        admitted(first)
+        assertNull(first.started(requestId))
+        val target = ContentReceiptIdentity.Target("device-a", 1)
+        val item = ContentReceiptIdentity.Item(1, 80000L, now, "title", false)
+        val ref = checkNotNull(ContentReceiptIdentity.bind(requestId, "todo_add", target, target, true, false, item.id, listOf(item)))
+        assertEquals("result-reference", first.completed(requestId, JSONObject().put("readBack", false), ref))
+        assertNull(first.row(requestId)!!.contentResultRef)
+        store.failWrite = true
+        assertEquals("receipt-store", first.completed(requestId, JSONObject().put("readBack", true), ref))
+        assertNull(first.row(requestId)!!.contentResultRef)
+        store.failWrite = false
+        val restarted = runner(store)
+        assertEquals(1, restarted.reconcileAfterRestart())
+        assertEquals(TaskReceiptBook.Screen.OUTCOME_UNKNOWN, restarted.row(requestId)!!.screen)
+        assertNull(restarted.row(requestId)!!.contentResultRef)
+    }
+
     @Test fun aChangedArgumentOnTheSameIdIsRefusedAndKeepsTheRecord() {
         val receipts = runner()
         admitted(receipts)
