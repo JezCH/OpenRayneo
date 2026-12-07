@@ -1094,8 +1094,14 @@ private fun ContentReceiptCheck(model: AppModel, receipt: LocalAgentServer.Recei
                 checking = false
                 observation = if (runCatching { model.service() === owner && owner.content.receiptTarget() == target }.getOrDefault(false)) {
                     result.fold({
-                        if (it.opt("matched") == true) "재조회 시 일치: " + it.optString("title")
-                        else "현재 목록에서 해당 항목 미확인 · 삭제 여부나 과거 작업 실패를 확정할 수 없음"
+                        if (it.opt("matched") == true) {
+                            val label = when (it.opt("requestedStateMatches")) {
+                                true -> "현재 요청값 일치"
+                                false -> "동일 항목 · 현재 값 다름"
+                                else -> "동일 항목 · 요청값 비교 불가"
+                            }
+                            (if (ContentReceiptIdentity.isIntent(reference)) label else "재조회 시 일치") + ": " + it.optString("title")
+                        } else "현재 목록에서 해당 항목 미확인 · 삭제 여부나 과거 작업 실패를 확정할 수 없음"
                     }, { "항목 재조회 실패 · 연결 상태 확인" })
                 } else null
             }
@@ -1104,6 +1110,7 @@ private fun ContentReceiptCheck(model: AppModel, receipt: LocalAgentServer.Recei
         Text(if (checking) "항목 확인 중…" else "해당 항목 다시 확인")
     }
     observation?.let { Note(it) }
+    if (ContentReceiptIdentity.isIntent(reference)) Note("현재 목록과 요청값 비교 · 과거 전송 성공을 확정하거나 재실행하지 않습니다.")
     if (target == null) Note("안경 연결 후 확인할 수 있습니다.")
 }
 

@@ -218,6 +218,15 @@ internal class TaskReceiptBook(
         }
     }
 
+    /** Prepare a content reference only while the exact admitted operation is running. */
+    fun bindContentIntent(taskId: String, name: String, reference: String): Boolean = synchronized(lock) {
+        if (!ContentReceiptIdentity.isIntent(reference) || ContentReceiptIdentity.type(name) == null) return@synchronized false
+        val current = receipts[taskId] ?: return@synchronized false
+        if (current.execution != Execution.RUNNING || current.executor != "phone-tools" ||
+            current.contextId !in setOf("model:" + name, "agent:" + name)) return@synchronized false
+        bindResultRef(taskId, reference)
+    }
+
     /** Bind an already admitted remote execution to its opaque result reference once. */
     fun bindResultRef(taskId: String, reference: String): Boolean {
         if (!validFingerprint(reference)) return false

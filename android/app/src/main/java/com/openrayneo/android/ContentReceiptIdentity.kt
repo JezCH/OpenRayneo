@@ -4,7 +4,7 @@ package com.openrayneo.android
 /** Local correlation only. A reference is not approval, proof of a current effect or a retry key. */
 internal object ContentReceiptIdentity {
     data class Target(val device: String, val linkRevision: Long)
-    data class Item(val type: Int, val id: Long, val createdAt: Long, val title: String, val unresolved: Boolean)
+    data class Item(val type: Int, val id: Long, val createdAt: Long, val title: String, val unresolved: Boolean, val state: String? = null)
     fun type(name: String): Int? = when (name) {
         "todo_add", "todo_update" -> 1
         "schedule_add", "schedule_update" -> 0
@@ -27,9 +27,30 @@ internal object ContentReceiptIdentity {
         val item = items.filter { it.type == type && it.id == id }.singleOrNull() ?: return null
         return reference(taskId, before.device, item)
     }
+    // A prepared reference retains both identity and requested value fingerprints.
+    // The 128-bit value suffix fits the existing receipt codec; no raw item data is added.
+    private val intentPattern = Regex("c2_[a-f0-9]{64}_[a-f0-9]{32}")
+    fun isIntent(ref: String?): Boolean = ref != null && intentPattern.matches(ref)
+    private fun stateHash(identity: String, state: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(("content-state-v2:" + identity + ":" + state).toByteArray(Charsets.UTF_8))
+            .take(16).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    fun prepare(taskId: String, name: String, target: Target, item: Item): String? {
+        if (type(name) != item.type) return null
+        val identity = reference(taskId, target.device, item) ?: return null
+        val state = item.state ?: return null
+        return "c2_" + identity + "_" + stateHash(identity, state)
+    }
     fun find(taskId: String, name: String, target: Target, ref: String, items: List<Item>): Item? {
         val type = type(name) ?: return null
-        val item = items.filter { it.type == type && reference(taskId, target.device, it) == ref }.singleOrNull() ?: return null
+        val identity = if (isIntent(ref)) ref.substring(3, 67) else ref
+        val item = items.filter { it.type == type && reference(taskId, target.device, it) == identity }.singleOrNull() ?: return null
         return item.takeIf { items.count { candidate -> candidate.type == type && candidate.id == item.id } == 1 }
+    }
+    // Null means requested values were not captured or cannot be read strictly.
+    fun requestedStateMatches(ref: String, item: Item): Boolean? {
+        if (!isIntent(ref)) return null
+        val state = item.state ?: return null
+        return stateHash(ref.substring(3, 67), state) == ref.substring(68)
     }
 }

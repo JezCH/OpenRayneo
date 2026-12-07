@@ -155,6 +155,13 @@ internal class ToolTaskReceipts(
         return current.taskId.takeIf { book.resolveOutcomeUnknown(it, status == "completed", reference) }
     }
 
+    // Invoked only by the local executor immediately before a new mutation, not by model arguments.
+    fun prepareContent(id: String, name: String, target: ContentReceiptIdentity.Target, row: JSONObject) {
+        val item = contentItem(row) ?: return
+        val reference = ContentReceiptIdentity.prepare(id, name, target, item) ?: return
+        check(book.bindContentIntent(id, name, reference)) { "작업의 대상 참조를 저장하지 못했습니다. 변경을 전송하지 않습니다." }
+    }
+
     /** The tool answered; null means the completion and its evidence were committed. */
     fun completed(id: String, result: JSONObject?, contentResultRef: String? = null): String? {
         val current = book.receipt(id) ?: return "unknown-task"
@@ -167,7 +174,7 @@ internal class ToolTaskReceipts(
             else -> TaskReceiptBook.Execution.OUTCOME_UNKNOWN
         } else TaskReceiptBook.Execution.COMPLETED
         return book.transition(id, execution = execution, verification = verification, delivery = delivery,
-            contentResultRef = contentResultRef)
+            contentResultRef = contentResultRef.takeUnless { ContentReceiptIdentity.isIntent(current.resultRef) })
     }
 
     /** The tool answered with an error and nothing was attempted on the device. */
@@ -244,9 +251,11 @@ internal class ToolTaskReceipts(
             retention = TaskReceiptBook.retentionLine(expiresAt, now),
             pcTurnBound = receipt.contextId == "model:" + PcDelegation.TASK && receipt.resultRef != null,
             contentResultRef = receipt.resultRef.takeIf {
-                receipt.execution == TaskReceiptBook.Execution.COMPLETED &&
-                    receipt.verification == TaskReceiptBook.Verification.VERIFIED &&
-                    ContentReceiptIdentity.type(receipt.contextId.substringAfter(':')) != null
+                ContentReceiptIdentity.type(receipt.contextId.substringAfter(':')) != null &&
+                    ((ContentReceiptIdentity.isIntent(receipt.resultRef) &&
+                        receipt.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)) ||
+                        (receipt.execution == TaskReceiptBook.Execution.COMPLETED &&
+                            receipt.verification == TaskReceiptBook.Verification.VERIFIED))
             }
         )
     }
@@ -264,7 +273,16 @@ internal class ToolTaskReceipts(
             val id = integer(row.opt("eventID")) ?: return null
             val created = integer(row.opt("createTime")) ?: return null
             val title = row.opt("title") as? String ?: return null
-            return ContentReceiptIdentity.Item(type, id, created, title, row.optString("syncState") == "outcome_unknown")
+            val state = if (type == 1) {
+                val status = integer(row.opt("status"))?.takeIf { it in 0L..1L }
+                val important = row.opt("isImportant") as? Boolean
+                if (status == null || important == null) null else JSONArray().put(title).put(status).put(important).toString()
+            } else {
+                val start = integer(row.opt("startTime"))
+                val end = integer(row.opt("endTime"))
+                if (start == null || end == null || end <= start) null else JSONArray().put(title).put(start).put(end).toString()
+            }
+            return ContentReceiptIdentity.Item(type, id, created, title, row.optString("syncState") == "outcome_unknown", state)
         }
 
         fun contentReference(id: String, name: String, before: ContentReceiptIdentity.Target?,
