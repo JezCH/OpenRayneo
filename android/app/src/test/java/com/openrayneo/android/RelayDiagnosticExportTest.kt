@@ -108,9 +108,26 @@ class RelayDiagnosticExportTest {
         assertFalse(RelayDiagnosticExport.exportable("hint", true, "NATIVE", true, "explicit_question", true))
         assertFalse(RelayDiagnosticExport.exportable("hint", true, "REALTIME", false, "explicit_question", true))
         assertTrue(RelayDiagnosticExport.exportable("hint", true, "", false, "explicit_question", true))
-        assertEquals("glasses-korean-wake", RelayDiagnosticExport.source("hint", true, "", "korean_wake"))
+        assertEquals("korean-wake-entry-unknown", RelayDiagnosticExport.source("hint", true, "", "korean_wake"))
+        assertEquals("glasses-korean-wake", RelayDiagnosticExport.source("hint", true, "", "korean_wake", RelayDiagnosticExport.WakeEntry.DEDICATED))
+        assertEquals("ambient-explicit-wake", RelayDiagnosticExport.source("hint", true, "", "korean_wake", RelayDiagnosticExport.WakeEntry.AMBIENT))
         assertEquals("phone-explicit", RelayDiagnosticExport.source("hint", true, "", "explicit_question"))
         assertEquals("task-no-source", RelayDiagnosticExport.source("task", false, "", ""))
+    }
+
+    @Test fun localFindingSeparatesReplyCompletionFromToolEffectsAndFailure() {
+        val evidence = RelayDiagnosticExport.Evidence()
+        assertTrue(evidence.finding("completed", false).contains("delivery not observed"))
+        assertTrue(evidence.finding("completed", true).contains("physical HUD"))
+        val step = evidence.startTool("native_navigation_start", true)
+        assertTrue(evidence.finding("completed", true).contains("incomplete"))
+        evidence.toolReturned(step, false, emptyMap())
+        assertTrue(evidence.finding("completed", true).contains("failed or was rejected"))
+        evidence.failed(IllegalStateException("HTTP 429 private text"))
+        assertTrue(evidence.finding("failed", false).contains("quota"))
+        assertFalse(evidence.finding("failed", false).contains("private text"))
+        assertTrue(evidence.finding("unknown", false).contains("before any retry"))
+        assertTrue(evidence.finding("cancelled", false).contains("may still have executed"))
     }
 
     @Test fun theStageLineKeepsItsFixedVocabulary() {

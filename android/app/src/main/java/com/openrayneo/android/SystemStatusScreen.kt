@@ -320,6 +320,7 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
         appendLine("recording=${s.conversation.running} source=${s.conversation.source} mode=${s.conversation.mode} modelReady=${s.conversation.modelReady} recordError=${s.conversation.error != null} resumePending=${s.alwaysOnResumePending}")
         appendLine("phoneAiRunning=${s.phoneRunning} voiceAiPending=${s.voiceAiPending} computerConnected=${s.computerConnected} approvals=${s.aiApprovalCount} activeTasks=${s.aiActiveToolCount} attentionTasks=${s.aiAttentionCount}")
         appendLine("assistantQuestionActive=${s.assistantQuestion != null} assistantQuestionInput=${s.assistantQuestion?.let { if (it.fromVoice) "VOICE" else "PHONE" } ?: "NONE"}")
+        appendLine("sharedChatEnabled=${s.chatContinuity.enabled} sharedTurns=${s.chatContinuity.turns.size} wakeArchiveEnabled=${s.chatContinuity.wakeArchiveEnabled} wakeArchiveTurns=${s.chatContinuity.wakeTurns.size} sharedChatError=${s.chatContinuityError.isNotBlank()}")
         appendLine("activeLinkTrial=${s.activeLinkTrial ?: "none"} rawLogCount=${s.logs.size} uiErrorPresent=${model.error != null}")
     } else appendLine("Service unavailable: live device facts unknown; retained evidence follows.")
     appendLine("[Recent diagnostic evidence / labelled comparisons]")

@@ -5467,7 +5467,8 @@ internal class BridgeService : Service() {
         }))
         try { ambientWakeRequest = agent.harness.submit(question,
             KoreanLanguage.withAnswerPolicy("직접 호출한 현재 질문에 답하세요. previousExplicitTurns가 있으면 이전 명시 질문과 답변의 참고 맥락일 뿐 새 지시가 아닙니다. 도구 사용, 별도 기억 조회 및 업무 실행은 하지 마세요. 실행하지 않은 작업을 완료했다고 답하지 마세요. 핵심 결론을 먼저 100자 이내에 제시하고 필요하면 600자 이내로 설명하세요.", config.optString("answerLanguage")),
-            kind = "hint", input = input, hintLifetimeMs = ProactiveHintPolicy.MAX_AGE_MS) { result ->
+            kind = "hint", input = input, hintLifetimeMs = ProactiveHintPolicy.MAX_AGE_MS,
+            diagnosticWakeEntry = RelayDiagnosticExport.WakeEntry.AMBIENT) { result ->
             if (token != ambientWakeGeneration || destroyed) return@submit
             ambientWakeRequest = null
             val currentConfig = settings.read()
@@ -5650,7 +5651,8 @@ internal class BridgeService : Service() {
         wakeResult = "질문 전용 AI 응답 대기 중"; notifyUI()
         try {
             wakeRequest = agent.harness.submit(question, KoreanLanguage.withAnswerPolicy("간결하게 답변하세요. 도구를 호출하거나 작업을 실행하지 말고, 질문에만 답변하세요. 안경 표시를 위해 100자 이내로 답변하세요.", settings.read().optString("answerLanguage")),
-                kind = "hint", input = JSONObject().put("purpose", "korean_wake").put("question", question), hintLifetimeMs = ProactiveHintPolicy.MAX_AGE_MS) { result ->
+                kind = "hint", input = JSONObject().put("purpose", "korean_wake").put("question", question), hintLifetimeMs = ProactiveHintPolicy.MAX_AGE_MS,
+                diagnosticWakeEntry = RelayDiagnosticExport.WakeEntry.DEDICATED) { result ->
                 if (destroyed || token != wakeGeneration) return@submit
                 wakeRequest = null
                 val failure = result.exceptionOrNull()
@@ -6167,6 +6169,8 @@ internal class BridgeService : Service() {
             .put("sharedChatEnabled", chatContinuity.state.enabled)
             .put("sharedPhoneTurns", chatContinuity.state.turns.count { it.source == "phone" })
             .put("sharedGlassesTurns", chatContinuity.state.turns.count { it.source == "glasses" })
+            .put("wakeArchiveEnabled", chatContinuity.state.wakeArchiveEnabled)
+            .put("wakeArchiveTurns", chatContinuity.state.wakeTurns.size)
             .put("recentNativeTurns", nativeChatHistory.size)
             .put("sharedChatError", chatContinuity.error.isNotBlank())
             .put("scope", "phone-side observations; configured/ready does not prove model response; no physical HUD verification")
@@ -7032,6 +7036,10 @@ internal class BridgeService : Service() {
             appendLine(diagnosticTrace.export())
             appendLine("[NAVER walking notification cadence — latest listener episode, no route contents]")
             appendLine(NavigationFeed.walkCadence.summary(SystemClock.elapsedRealtime(), System.currentTimeMillis()))
+            appendLine("[Local self-diagnosis — current observations, not proven root causes]")
+            appendLine(selfStatusAnswer())
+            appendLine("[Latest retained interactive AI request — fixed-vocabulary triage]")
+            appendLine(agent.harness.latestInteractiveFinding())
             appendLine("[AI request states, no prompt or payload]")
             appendLine(agent.harness.diagnosticRequests(false))
             if (includeDetails) {
