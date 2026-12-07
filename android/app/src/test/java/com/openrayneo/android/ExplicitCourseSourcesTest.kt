@@ -66,6 +66,17 @@ class ExplicitCourseSourcesTest {
             start,end,10000L) }.isFailure)
     }
 
+    @Test fun providerSessionAndRerouteRequireOriginalAcceptedSettings() {
+        var originalSettingsCurrent = true
+        val original = { originalSettingsCurrent }
+        assertTrue(OfflineNativeRoute.settingsPermitNewSession(true, original))
+        originalSettingsCurrent = false
+        assertFalse(OfflineNativeRoute.settingsPermitNewSession(true, original))
+        assertFalse(OfflineNativeRoute.settingsPermitNewSession(true, null))
+        assertFalse(OfflineNativeRoute.settingsPermitNewSession(true) { error("unreadable") })
+        assertTrue(OfflineNativeRoute.settingsPermitNewSession(false, null))
+    }
+
     @Test fun importedCourseFollowsGeometryWithoutInventedGuidance() {
         val course=NaverWalkingCourse.Course(listOf(start,middle,end))
         val r=checkNotNull(GpxCourseRoute.from(course))
