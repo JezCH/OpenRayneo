@@ -59,6 +59,19 @@ class ExternalHudTextTest {
         assertFalse(failed.busy)
         assertEquals(ExternalHudTransfer.Phase.FAILED, failed.phase)
     }
+    @Test fun reviewedTodoManuscriptPreservesOrderAndDistinguishesUncertainRows() {
+        val first = TodoHudItem(4L, "현장 확인", 1L, 1L, true)
+        val second = TodoHudItem(7L, "자료 정리\r\n보고", 2L, 2L, false)
+        val script = TodoHudPages.manuscript(listOf(first, second), 2)
+        assertEquals(2, script.count)
+        assertEquals(2, script.unknown)
+        assertTrue(script.text.contains("변경 결과 미확인 2개 제외"))
+        assertTrue(script.text.contains("1. [ ] 현장 확인\n\n2. [ ] 자료 정리\n    보고"))
+        assertTrue(TodoHudPages.manuscript(emptyList(), 0).text.contains("확인된 미완료 항목 없음"))
+        assertTrue(runCatching { TodoHudPages.manuscript(listOf(first, first), 0) }.isFailure)
+        assertTrue(runCatching { TodoHudPages.manuscript(listOf(first.copy(title = "가".repeat(34_000))), 0) }.isFailure)
+        assertTrue(runCatching { TodoHudPages.manuscript(listOf(first.copy(title = "bad\u0000title")), 0) }.isFailure)
+    }
     @Test(expected = IllegalArgumentException::class)
     fun oversizedInputRejected() { ExternalHudText.pages("가".repeat(4001)) }
 }

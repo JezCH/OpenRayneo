@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -24,6 +33,34 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
     var message by remember(device, owner, revision) { mutableStateOf("") }
     var review by remember(device, owner, revision) { mutableStateOf<TodoHudItem?>(null) }
     var lastSent by remember(device, owner, revision) { mutableStateOf<TodoHudPages.Page?>(null) }
+    var exportReview by remember(device, owner, revision) { mutableStateOf<TodoHudPages.Manuscript?>(null) }
+    var fileSnapshot by remember { mutableStateOf<TodoHudPages.Manuscript?>(null) }
+    var exporting by remember { mutableStateOf(false) }
+    var exportNotice by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val captured = fileSnapshot
+        fileSnapshot = null
+        if (uri == null || captured == null) {
+            exporting = false
+            exportNotice = if (uri == null) "TXT 저장 취소" else "저장할 목록이 없습니다. 다시 읽으세요."
+        } else {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "선택한 파일을 열 수 없습니다." }
+                            .use { it.write(captured.text.toByteArray(Charsets.UTF_8)) }
+                    }
+                    exportNotice = "검토한 할 일 목록 TXT 저장 완료"
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    exportNotice = "TXT 저장 실패 · 선택한 파일의 내용이 불완전할 수 있습니다."
+                } finally { exporting = false }
+            }
+        }
+    }
     val currentRows = model.state.content.todos
     val currentPending = runCatching { TodoHudItem.snapshot(currentRows) }.getOrNull()
     val unknown = currentRows.count { it.optString("syncState") == "outcome_unknown" }
@@ -55,6 +92,51 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
                 }.onFailure { message = it.message ?: "할 일 조회 실패" }
             }
         }
+    }
+    fun checkedManuscript(): TodoHudPages.Manuscript {
+        val expected = checkNotNull(device)
+        val service = model.service()
+        check(canAct && fresh && service.authenticatedNavigationDevice == expected &&
+            service.content === owner && service.content.todoReviewRevision == revision &&
+            !service.content.state.busy && TodoHudItem.snapshot(service.content.state.todos) == snapshot) {
+            "할 일 또는 연결 상태가 변경되었습니다. 다시 읽으세요."
+        }
+        return TodoHudPages.manuscript(checkNotNull(snapshot),
+            service.content.state.todos.count { it.optString("syncState") == "outcome_unknown" })
+    }
+    exportReview?.let { script ->
+        val valid = canAct && fresh && !exporting && runCatching { checkedManuscript() == script }.getOrDefault(false)
+        OpticalDecisionDialog(onDismissRequest = { exportReview = null },
+            title = { Text("할 일 목록 내보내기") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Note("기기에서 읽은 미완료 목록의 사본입니다. 완료 항목 및 변경 결과 미확인 항목은 포함하지 않습니다. 원본 할 일은 변경하지 않습니다.")
+                    Text(script.text, style = opticalReadingStyle())
+                    if (!valid) OpticalStateLine("목록 변경 · 다시 읽으세요.", OpticalStatusTone.ACTION)
+                    ToolOutlinedButton(onClick = {
+                        model.attempt {
+                            check(checkedManuscript() == script && !exporting)
+                            fileSnapshot = script
+                            exporting = true
+                            exportNotice = ""
+                            try { exportFile.launch("할 일 목록.txt") }
+                            catch (error: Exception) { fileSnapshot = null; exporting = false; throw error }
+                            exportReview = null
+                        }
+                    }, enabled = valid, modifier = Modifier.fillMaxWidth()) { Text("TXT 파일 저장") }
+                }
+            }, confirmButton = { OpticalDialogConfirm(enabled = valid && !model.state.teleprompter.busy &&
+                model.state.teleprompter.active == null, onClick = {
+                model.attempt {
+                    check(checkedManuscript() == script)
+                    val library = model.service().teleprompter
+                    check(!library.state.busy && library.state.active == null) { "프롬프터 재생 또는 전송을 먼저 종료하세요." }
+                    library.save(script.title, script.text)
+                    exportReview = null
+                    exportNotice = "새 원고가 휴대폰 원고함에 저장되었습니다. 안경 재생은 원고함에서 직접 시작하세요."
+                }
+            }) { Text("원고함에 저장") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { exportReview = null }) { Text("취소") } })
     }
     review?.let { item ->
         val valid = canAct && fresh && frame?.items?.firstOrNull() == item
@@ -105,6 +187,10 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
         ToolOutlinedButton(onClick = { read() }, enabled = canAct, modifier = Modifier.fillMaxWidth()) {
             Text(if (snapshot == null) "기기 할 일 읽기" else "목록 다시 읽기")
         }
+        if (exportNotice.isNotBlank()) Text(exportNotice, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        if (fresh) ToolOutlinedButton(onClick = { model.attempt { exportReview = checkedManuscript() } },
+            enabled = canAct && !exporting, modifier = Modifier.fillMaxWidth()) { Text("할 일 목록 내보내기") }
         if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         if (unknown > 0) OpticalStateLine("변경 결과 미확인 ${unknown}개 · 아래 목록에서 확인하세요.", OpticalStatusTone.WAITING)

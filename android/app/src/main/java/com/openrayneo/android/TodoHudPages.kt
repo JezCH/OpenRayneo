@@ -22,6 +22,37 @@ internal data class TodoHudItem(val id: Long, val title: String, val modified: L
 
 internal object TodoHudPages {
     data class Page(val text: String, val items: List<TodoHudItem>)
+    data class Manuscript(val title: String, val text: String, val count: Int, val unknown: Int)
+
+    /** Export only the reviewed, device-returned pending rows. Cached completed
+     * entries and uncertain mutations are not silently represented as device truth. */
+    fun manuscript(items: List<TodoHudItem>, unknown: Int): Manuscript {
+        require(unknown >= 0 && items.map { it.id }.distinct().size == items.size)
+        val title = "기기 미완료 할 일 · ${items.size}개"
+        val body = StringBuilder()
+        var bytes = 0
+        fun append(value: String) {
+            val encoded = value.toByteArray(Charsets.UTF_8)
+            require(encoded.size <= TeleprompterTextImport.MAX_TEXT_BYTES - bytes) {
+                "원고가 100,000 UTF-8 바이트를 초과합니다. 목록을 줄인 후 다시 시도하세요."
+            }
+            bytes += encoded.size
+            body.append(value)
+        }
+        append(title + "\n\n")
+        if (unknown > 0) append("변경 결과 미확인 ${unknown}개 제외 · 휴대폰 목록 확인 필요\n\n")
+        if (items.isEmpty()) append("확인된 미완료 항목 없음\n")
+        items.forEachIndexed { index, item ->
+            val text = item.title.replace("\r\n", "\n").replace('\r', '\n')
+            require(text.length <= TeleprompterTextImport.MAX_TEXT_BYTES &&
+                text.none { it.isISOControl() && it != '\n' && it != '\t' } &&
+                text == text.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)) {
+                "할 일 제목에 원고로 옮길 수 없는 문자가 있습니다."
+            }
+            append("${index + 1}. [ ] " + text.ifBlank { "(제목 없음)" }.replace("\n", "\n    ") + "\n\n")
+        }
+        return Manuscript(title, body.toString(), items.size, unknown)
+    }
 
     /** Pack up to three short rows. Long rows keep their complete text in consecutive
      * pages, with the same reviewed item identity, using the existing grapheme-safe
