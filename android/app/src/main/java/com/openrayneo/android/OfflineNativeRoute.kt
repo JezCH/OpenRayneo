@@ -33,6 +33,11 @@ internal class OfflineNativeRoute(
         fun maneuver(code: Int?): Int? = if(code==null) noManeuver else maneuvers[code]
     }
     companion object {
+        internal fun settingsPermitNewSession(requiresProviderSelection: Boolean,
+                                             settingsCurrent: (() -> Boolean)?): Boolean =
+            !requiresProviderSelection ||
+                (settingsCurrent != null && runCatching { settingsCurrent() }.getOrDefault(false))
+
         /** The correlated peer END must report MOBILE_APP_CLOSE. A user/peer
          * stop, timeout, disconnect, changed consent or other reason never restarts. */
         fun mayRestartAfterEnd(reason: Int, sameEpoch: Boolean, connected: Boolean): Boolean =
@@ -111,6 +116,13 @@ internal class OfflineNativeRoute(
                 0, speedMpsX100 ?: -1, -1, progress.remainingMeters, -1, "", "",
                 "목적지 도착 범위 확인", false, true)
     }
+    // Starting a new session or provider request must still use the original
+    // accepted settings. A manually imported course has no provider consent.
+    fun acceptedSettingsCurrent(): Boolean =
+        settingsPermitNewSession(requiresProviderSelection, recoverySettingsCurrent)
+    fun rerouteSettings(): (() -> Boolean)? =
+        recoverySettingsCurrent?.takeIf { requiresProviderSelection && acceptedSettingsCurrent() }
+
     // At most one automatic replacement per explicitly selected journey.
     // A replacement route inherits a zero budget; no endless restart loop.
     internal val provider get() = course.provider
