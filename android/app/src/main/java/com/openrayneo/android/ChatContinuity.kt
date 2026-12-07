@@ -36,20 +36,29 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     data class WakeArchiveTicket internal constructor(val epoch: Long)
     private var epoch = 0L
     var error = ""; private set
+    private var readFailed = false
     var state: State = try { load() } catch (_: Exception) {
-        error = "저장된 대화 맥락을 읽지 못했습니다. 자동 공유하지 않습니다."
+        readFailed = true
+        error = "저장된 대화를 읽지 못했습니다. 원본을 보존하며 자동 공유·변경을 중지합니다. 앱을 다시 시작해 확인하세요."
         State()
     }; private set
+    // An unreadable store is not an empty store. Never replace its only copy.
+    // A new service instance can retry the read; a failed write is not a read failure.
+    fun requireReadable() { check(!readFailed) { error } }
+
     // Consent changes are committed before they affect any subsequent request.
     fun configure(enabled: Boolean) {
+        requireReadable()
         if (state.enabled == enabled && error.isEmpty()) return
         replace(State(enabled))
     }
     fun clear() {
+        requireReadable()
         if (state.turns.isEmpty() && state.wakeTurns.isEmpty() && error.isEmpty()) { epoch++; return }
         replace(State(state.enabled, wakeArchiveEnabled = state.wakeArchiveEnabled))
     }
     fun configureWakeArchive(enabled: Boolean) {
+        requireReadable()
         require(!enabled || state.enabled) { "먼저 대화 이어가기를 켜 주세요." }
         if (state.wakeArchiveEnabled == enabled && error.isEmpty()) return
         replace(state.copy(wakeArchiveEnabled = enabled, wakeTurns = emptyList()))
@@ -87,6 +96,7 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
      * Never fall back to private per-device history, PC receipts, or attached memory. */
     fun latestAnswer(maxChars: Int = 1900): String {
         require(maxChars >= 64)
+        if (readFailed) return clip(error, maxChars)
         if (!state.enabled) return "대화 이어가기를 먼저 켜 주세요."
         val latest = state.turns.lastOrNull() ?: return "저장된 공유 대화 답변이 없습니다."
         val header = (if (latest.source == "glasses") "안경" else "휴대폰") + " 공유 답변 · 저장본\n"
