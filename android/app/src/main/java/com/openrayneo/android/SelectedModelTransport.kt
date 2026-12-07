@@ -157,14 +157,9 @@ internal object SelectedModelTransport : LlmPort {
         }
         val source = checkNotNull(response.body).source()
         check(!source.request(MAX_RESPONSE_BYTES + 1)) { "AI 응답 길이 초과" }
-        val body = JSONObject(source.readUtf8())
+        val body = StrictCommandJson.objectValue(source.readUtf8(), MAX_RESPONSE_BYTES.toInt())
         val usage = body.optJSONObject("usage")?.let { row ->
-            FreeModelAdmission.Usage(
-                // `has` is true for a JSON null too, and optInt would read that as 0 tokens — a
-                // spend of nothing, which hands the reserved budget back to the next request.
-                if (!row.isNull("prompt_tokens")) row.optInt("prompt_tokens") else null,
-                if (!row.isNull("completion_tokens")) row.optInt("completion_tokens") else null
-            )
+            FreeModelAdmission.Usage(tokenCount(row.opt("prompt_tokens")), tokenCount(row.opt("completion_tokens")))
         }
         admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), usage)
         // A successful reply is where a provider says its bucket is spent before refusing: the
@@ -177,9 +172,24 @@ internal object SelectedModelTransport : LlmPort {
             // the reservation it was charged against stayed honest either way.
             if (finish == "length") "답변이 상한에서 잘렸습니다 · 문맥을 줄여 다시 시도하세요" else "AI 답변 미완료"
         }
-        return LlmPort.Answer(choice.getJSONObject("message").getString("content").trim().ifBlank { error("빈 AI 답변") },
-            body.optString("model").takeIf { it.isNotBlank() }, usage)
+        val message = choice.getJSONObject("message")
+        check(!message.has("tool_calls") || message.isNull("tool_calls") ||
+            message.optJSONArray("tool_calls")?.length() == 0) { "지원되지 않는 모델 도구 응답" }
+        val answer = (message.opt("content") as? String)?.trim()?.takeIf { it.isNotBlank() }
+            ?: error("빈 AI 답변 또는 응답 형식 오류")
+        return LlmPort.Answer(answer, reportedModel(body), usage)
     }
+
+    // Android JSONObject.optInt/getString coerce values differently from the
+    // JVM decoder. Neither an invalid counter nor a partial counter is proof
+    // that the provider spent less than the reserved budget.
+    private fun tokenCount(value: Any?): Int? {
+        val n = (value as? Number)?.toDouble() ?: return null
+        return n.takeIf { it.isFinite() && it >= 0 && it <= Int.MAX_VALUE && it % 1.0 == 0.0 }?.toInt()
+    }
+    private fun reportedModel(body: JSONObject): String? =
+        (body.opt("model") as? String)?.trim()?.takeIf { it.isNotBlank() }
+
 
     /**
      * Reads the numbers a provider publishes beside its answer, or nulls when it publishes none.
@@ -234,13 +244,15 @@ internal object SelectedModelTransport : LlmPort {
         val delta = StringBuilder()
         fun finishEvent(): LlmPort.Answer? {
             if (data.isEmpty()) return null
-            val event = JSONObject(data.toString())
+            val event = StrictCommandJson.objectValue(data.toString(), MAX_RESPONSE_BYTES.toInt())
             data.setLength(0)
-            return when (event.optString("type")) {
+            val type = event.opt("type") as? String ?: error("ChatGPT 구독 이벤트 형식 오류")
+            return when (type) {
                 "response.output_text.delta" -> {
-                    delta.append(event.getString("delta")); check(delta.length <= MAX_RESPONSE_BYTES); null
+                    val text = event.opt("delta") as? String ?: error("ChatGPT 구독 응답 형식 오류")
+                    delta.append(text); check(delta.length <= MAX_RESPONSE_BYTES); null
                 }
-                "response.failed", "response.incomplete", "error" -> {
+                "response.failed", "response.incomplete", "response.cancelled", "error" -> {
                     val code = event.optJSONObject("response")?.optJSONObject("error")?.optString("code")
                         ?: event.optString("code")
                     error(when (code) {
@@ -252,20 +264,35 @@ internal object SelectedModelTransport : LlmPort {
                 "response.completed" -> {
                     val response = event.getJSONObject("response")
                     check(response.optString("status") == "completed") { "ChatGPT 구독 응답 미완료" }
-                    val output = response.optJSONArray("output") ?: JSONArray()
                     val texts = mutableListOf<String>()
-                    for (i in 0 until output.length()) {
-                        val item = output.optJSONObject(i) ?: continue
-                        if (item.optString("type") != "message") continue
-                        val parts = item.optJSONArray("content") ?: continue
-                        for (j in 0 until parts.length()) {
-                            val part = parts.optJSONObject(j) ?: continue
-                            if (part.optString("type") == "output_text") texts.add(part.optString("text"))
+                    // When the terminal event supplies output, it is authoritative.
+                    // A stale partial delta cannot turn an explicitly empty, refused
+                    // or malformed terminal result into a successful answer.
+                    val answer = if (response.has("output")) {
+                        val output = response.optJSONArray("output") ?: error("ChatGPT 구독 최종 응답 형식 오류")
+                        for (i in 0 until output.length()) {
+                            val item = output.optJSONObject(i) ?: error("ChatGPT 구독 최종 응답 형식 오류")
+                            val itemType = item.opt("type") as? String ?: error("ChatGPT 구독 최종 응답 형식 오류")
+                            check(itemType in setOf("message", "reasoning")) { "지원되지 않는 ChatGPT 구독 출력" }
+                            if (itemType != "message") continue
+                            check(!item.has("status") || item.opt("status") == "completed") { "ChatGPT 구독 메시지 미완료" }
+                            check(!item.has("role") || item.opt("role") == "assistant") { "ChatGPT 구독 응답 역할 오류" }
+                            val parts = item.optJSONArray("content") ?: error("ChatGPT 구독 최종 응답 형식 오류")
+                            for (j in 0 until parts.length()) {
+                                val part = parts.optJSONObject(j) ?: error("ChatGPT 구독 최종 응답 형식 오류")
+                                when (part.opt("type")) {
+                                    "output_text" -> texts.add(part.opt("text") as? String
+                                        ?: error("ChatGPT 구독 최종 응답 형식 오류"))
+                                    "refusal" -> error("ChatGPT 구독 요청 거부 · 최종 답변 없음")
+                                    else -> error("지원되지 않는 ChatGPT 구독 응답 형식")
+                                }
+                            }
                         }
-                    }
-                    val answer = (if (texts.isNotEmpty()) texts.joinToString("\n") else delta.toString()).trim()
-                    check(answer.isNotBlank()) { "빈 ChatGPT 구독 응답" }
-                    LlmPort.Answer(answer, response.optString("model").takeIf { it.isNotBlank() })
+                        texts.joinToString("\n")
+                    } else delta.toString()
+                    val clean = answer.trim()
+                    check(clean.isNotBlank()) { "빈 ChatGPT 구독 응답" }
+                    LlmPort.Answer(clean, reportedModel(response))
                 }
                 else -> null
             }

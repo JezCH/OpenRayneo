@@ -42,9 +42,9 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
     var routeStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val pages = rememberSaveableStateHolder()
     val route = routeStack.lastOrNull().orEmpty()
-    // A deliberate settings entry is distinct from back-stack restoration.
     var voiceFocusTarget by rememberSaveable { mutableStateOf("") }
     var voiceFocusRequest by rememberSaveable { mutableIntStateOf(0) }
+    var voiceSection by remember(route) { mutableStateOf(CompanionRoutePolicy.voiceCategory(route)) }
     fun changeRoutes(next: List<String>) {
         // Preserve existing rememberSaveable scroll/selection state only while
         // a detail remains on the back stack. Popped routes start fresh.
@@ -56,7 +56,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
             model.notice = "지원되지 않는 화면입니다."
             return
         }
-        if (CompanionRoutePolicy.voiceCategory(target) != null) {
+        if (CompanionRoutePolicy.isVoiceEntry(target)) {
             voiceFocusTarget = target
             voiceFocusRequest++
         }
@@ -121,7 +121,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 val compactFrame = keyboardVisible || LocalConfiguration.current.screenWidthDp <= 360 ||
                     LocalDensity.current.fontScale > 1.3f
                 OpticalFrameHeader(
-                    title = CompanionRoutePolicy.title(route, AppUpdate.supported)
+                    title = (if (CompanionRoutePolicy.isVoiceEntry(route)) CompanionRoutePolicy.voiceCategoryTitle(voiceSection) else null)
+                        ?: CompanionRoutePolicy.title(route, AppUpdate.supported)
                         ?: listOf("홈", "AI", "기억", "도구", "기기")[tab.coerceIn(0, 4)],
                     isDetail = route.isNotEmpty(), compact = compactFrame,
                     back = { backRoute() }, settings = { openRoute("settings") },
@@ -166,12 +167,13 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "local-clock" -> LocalClockScreen(model)
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
-                "voice-settings", "voice-asr", "voice-wake", "voice-recording", "voice-memory", "voice-summary", "voice-focus" ->
-                    VoiceSettingsScreen(model, actions, initialCategory = checkNotNull(CompanionRoutePolicy.voiceCategory(route)),
-                        focusRequest = if (voiceFocusTarget == route) voiceFocusRequest else 0) { openRoute("about-you") }
+                "voice-settings", "voice-asr", "voice-alerts", "voice-recording", "voice-memory", "voice-summary", "voice-focus" ->
+                    VoiceSettingsScreen(model, actions, initialCategory = CompanionRoutePolicy.voiceCategory(route),
+                        focusRequest = if (voiceFocusTarget == route) voiceFocusRequest else 0,
+                        onCategoryChanged = { voiceSection = it }) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model) { devices = true }
-                "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
+                "content", "content-tasks", "content-schedule", "content-weather" -> CompanionContentScreen(model, contentDrafts, initialPage = CompanionRoutePolicy.contentPage(route), locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
                 "teleprompter" -> TeleprompterScreen(model, manuscript)
                 "agent-api" -> AgentServerScreen(model, actions.bluetoothPermission)
                 "navigation" -> NavigationScreen(model, actions, { sources = true }, { selectNavigation(it) }, { devices = true })

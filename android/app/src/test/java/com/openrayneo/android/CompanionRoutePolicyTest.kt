@@ -50,16 +50,30 @@ class CompanionRoutePolicyTest {
         assertEquals(listOf("content-tasks"), CompanionRoutePolicy.open(emptyList(), "content-tasks"))
         assertEquals(focused, CompanionRoutePolicy.open(focused, "voice-asr"))
         assertNull(CompanionRoutePolicy.title("voice-unknown"))
-        assertNull(CompanionRoutePolicy.voiceCategory("voice-unknown"))
-        val categories = mapOf("voice-settings" to 1, "voice-asr" to 0, "voice-wake" to 2,
-            "voice-recording" to 3, "voice-memory" to 4, "voice-summary" to 5, "voice-focus" to 6)
-        categories.forEach { (target, category) ->
-            assertEquals(category, CompanionRoutePolicy.voiceCategory(target))
-            assertEquals(CompanionRoutePolicy.title("voice-settings"), CompanionRoutePolicy.title(target))
-            val opened = CompanionRoutePolicy.open(listOf("settings"), target)
-            assertEquals(listOf("settings", target), opened)
-            assertEquals(listOf("settings"), CompanionRoutePolicy.back(opened))
+        listOf("voice-asr", "voice-settings", "voice-alerts", "voice-recording", "voice-memory", "voice-summary").forEachIndexed { index, route ->
+            assertEquals(index, CompanionRoutePolicy.voiceCategory(route))
+            assertEquals(CompanionRoutePolicy.title("voice-settings"), CompanionRoutePolicy.title(route))
+            assertEquals(stack + route, CompanionRoutePolicy.open(stack, route))
         }
+        listOf("content", "content-tasks", "content-schedule", "content-weather").forEachIndexed { index, route ->
+            assertEquals(index, CompanionRoutePolicy.contentPage(route))
+            assertEquals(CompanionRoutePolicy.title("content"), CompanionRoutePolicy.title(route))
+            assertEquals(stack + route, CompanionRoutePolicy.open(stack, route))
+        }
+    }
+
+    @Test fun separatedVoiceSectionsPreserveExistingRoutesAndTitles() {
+        val targets = listOf("voice-asr", "voice-settings", "voice-alerts", "voice-recording", "voice-memory", "voice-summary", "voice-focus")
+        val labels = listOf("음성 인식 모델", "언어 및 음성 재생", "기본 AI 호출", "녹음·화자 설정", "기억·개인화 설정", "기록 요약 모델", "자동화·집중 모드")
+        targets.forEachIndexed { i, target ->
+            assertTrue(CompanionRoutePolicy.isVoiceEntry(target))
+            assertEquals(i, CompanionRoutePolicy.voiceCategory(target))
+            assertEquals(labels[i], CompanionRoutePolicy.voiceCategoryTitle(i))
+            assertEquals(listOf("settings", target), CompanionRoutePolicy.open(listOf("settings"), target))
+        }
+        assertFalse(CompanionRoutePolicy.isVoiceEntry("content-weather"))
+        assertFalse(CompanionRoutePolicy.isVoiceEntry("voice-unknown"))
+        assertNull(CompanionRoutePolicy.voiceCategoryTitle(7))
     }
 
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {
