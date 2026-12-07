@@ -839,4 +839,205 @@ class DirectModelInferenceTest {
             server.shutdown()
         }
     }
+
+    // ---- a free failover target is measured against its own ceiling, not the first one
+
+    /** Three saved free connections in router order; model-b publishes the smallest ceiling. */
+    private fun freeRouter3(): Pair<RouterPort, List<AiModelSelection.Profile>> {
+        fun profile(id: String, model: String) =
+            AiModelSelection.Profile(id, model, "https://$model.examplefree.com/v1", model, "key")
+        val profiles = listOf(
+            profile("custom-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "model-a"),
+            profile("custom-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "model-b"),
+            profile("custom-cccccccc-cccc-cccc-cccc-cccccccccccc", "model-c"))
+        fun planned() = listOf(
+            PlannedCandidate("a", "model-a", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true),
+            PlannedCandidate("b", "model-b", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true),
+            PlannedCandidate("c", "model-c", emptyList(), true, false, CapabilityRegistry.Status.ACTIVE, true, true))
+        val plan = ProviderPlan(1, cascade = false, quotaFailover = true,
+            plans = listOf(TaskClass.CONVERSATION, TaskClass.LONG_TEXT, TaskClass.TOOL_TASK)
+                .associateWith { planned() })
+        val port = object : RouterPort {
+            override fun plan() = plan
+            override fun route(profile: AiModelSelection.Profile) = FreeModelAdmission.Route(
+                profile.model.substringAfter('-'), FreeModelAdmission.Kind.FREE,
+                FreeModelAdmission.Limit(requestsPerMinute = 10), "테스트")
+            override fun quota(providerId: String, modelId: String) = null
+        }
+        return port to profiles
+    }
+
+    private class RoutedResult(val answer: DirectModelInference.Answer?, val failure: Throwable?)
+
+    private fun textReply(text: String) = MockResponse().setBody(JSONObject().put("model", "m")
+        .put("choices", org.json.JSONArray().put(JSONObject().put("finish_reason", "stop")
+            .put("message", JSONObject().put("content", text)))).toString())
+
+    /** Submits from `model-a`; only the models that have a server here are saved alternates. */
+    private fun submitFailover(id: String, question: String, payload: JSONObject?, servers: Map<String, MockWebServer>,
+                               budgets: Map<String, Int>, executor: SelectedToolExecutor? = null): RoutedResult {
+        val (port, profiles) = freeRouter3()
+        ModelRouter.usePortForTest(port)
+        val inference = DirectModelInference(inputBudget = { candidate, _ -> budgets.getValue(candidate.model) })
+        try {
+            val alternates = profiles.filter { it.model != "model-a" && it.model in servers }
+                .map { it.copy(url = servers.getValue(it.model).url("/v1").toString()) }
+            val done = CountDownLatch(1)
+            val answer = AtomicReference<DirectModelInference.Answer>()
+            val failure = AtomicReference<Throwable>()
+            inference.submit(id, profiles[0].copy(url = servers.getValue("model-a").url("/v1").toString()),
+                question, "", payload, null, { true }, toolExecutor = executor, alternates = alternates) {
+                it.onSuccess { value -> answer.set(value) }.onFailure { error -> failure.set(error) }
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            return RoutedResult(answer.get(), failure.get())
+        } finally {
+            inference.close()
+            ModelRouter.usePortForTest(null)
+        }
+    }
+
+    /** The tokens of one request the app actually sent, as the free policy charges them. */
+    private fun tokensSent(server: MockWebServer): Int {
+        val body = JSONObject(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
+        return SelectedModelTransport.estimate(body.getJSONArray("messages"))
+    }
+
+    @Test fun aSmallerAlternateIsChargedItsOwnCeilingAndTheRouteRecordsWhatItSaw() {
+        // model-b publishes a ceiling smaller than model-a's. The turn still fits it, so it is
+        // sent there and the route and notice describe that model's own fit.
+        val a = MockWebServer().apply { enqueue(MockResponse().setResponseCode(429)) }
+        val b = MockWebServer().apply { enqueue(textReply("둘째 답")) }
+        val payload = JSONObject().put("purpose", "explicit_question").put("voiceContext", "가".repeat(2_000))
+        a.start(); b.start()
+        try {
+            val result = submitFailover("failover-1", "질문", payload, mapOf("model-a" to a, "model-b" to b),
+                mapOf("model-a" to 4_000, "model-b" to 3_000))
+            assertNull(result.failure)
+            val answer = requireNotNull(result.answer)
+            assertEquals("둘째 답", answer.text)
+            val route = answer.route.orEmpty()
+            assertTrue(route, route.contains("QUOTA_FAILOVER"))
+            assertTrue(route, route.contains("b:model-b"))
+            assertTrue(route, route.contains("context=full"))
+            assertTrue("the turn was sent inside the second model's own ceiling", tokensSent(b) <= 3_000)
+        } finally {
+            a.shutdown(); b.shutdown()
+        }
+    }
+
+    @Test fun anAlternateWhoseTurnCannotFitIsSkippedWithoutSendingItAndTheNextOneAnswers() {
+        // The turn has no reducible part left for model-b's ceiling. Sending it anyway is what a
+        // provider answers with 413 (not a quota failure), which ends the whole turn and narrows
+        // model-b's learned ceiling. The candidate must be skipped by size alone.
+        val a = MockWebServer().apply { enqueue(MockResponse().setResponseCode(429)) }
+        val b = MockWebServer().apply { enqueue(MockResponse().setResponseCode(413)) }
+        val c = MockWebServer().apply { enqueue(textReply("셋째 답")) }
+        val payload = JSONObject().put("purpose", "explicit_question").put("voiceContext", "가".repeat(2_000))
+        a.start(); b.start(); c.start()
+        try {
+            val result = submitFailover("failover-2", "질문", payload,
+                mapOf("model-a" to a, "model-b" to b, "model-c" to c),
+                mapOf("model-a" to 4_000, "model-b" to 1_000, "model-c" to 4_000))
+            assertNull(result.failure)
+            val answer = requireNotNull(result.answer)
+            assertEquals("셋째 답", answer.text)
+            assertEquals("a candidate is never asked a request it can only refuse", 0, b.requestCount)
+            assertEquals(1, c.requestCount)
+            val route = answer.route.orEmpty()
+            assertTrue(route, route.contains("c:model-c"))
+            assertTrue(route, route.contains("context=full"))
+            assertFalse("nothing was given up, so nothing is announced", answer.text.contains("참고:"))
+            assertTrue("the turn was sent inside the answering model's ceiling", tokensSent(c) <= 4_000)
+        } finally {
+            a.shutdown(); b.shutdown(); c.shutdown()
+        }
+    }
+
+    @Test fun aTurnThatNoAlternateCanHoldKeepsTheQuotaRefusalWithoutChargingAnyOfThem() {
+        val a = MockWebServer().apply { enqueue(MockResponse().setResponseCode(429)) }
+        val b = MockWebServer().apply { enqueue(MockResponse().setResponseCode(413)) }
+        val payload = JSONObject().put("purpose", "explicit_question").put("voiceContext", "가".repeat(2_000))
+        a.start(); b.start()
+        try {
+            val result = submitFailover("failover-3", "질문", payload, mapOf("model-a" to a, "model-b" to b),
+                mapOf("model-a" to 4_000, "model-b" to 1_000))
+            assertNull("no candidate can carry the turn, so there is no answer", result.answer)
+            val text = requireNotNull(result.failure).message.orEmpty()
+            assertTrue(text, text.contains("HTTP 429"))
+            assertEquals("the smaller model is not charged for a refusal it never made", 0, b.requestCount)
+        } finally {
+            a.shutdown(); b.shutdown()
+        }
+    }
+
+    @Test fun aToolTurnMovedToASmallerAlternateKeepsEveryRoundInThatCeiling() {
+        // The first round moves to model-b, whose ceiling is far below model-a's. The tool round
+        // and the answer round must both stay inside that ceiling, and the route records the
+        // model that actually answered.
+        val a = MockWebServer().apply { enqueue(MockResponse().setResponseCode(429)) }
+        val b = MockWebServer()
+        b.enqueue(modelReply("""{"tool":"device_read","arguments":{}}"""))
+        b.enqueue(modelReply("""{"answer":"배터리는 73%입니다"}"""))
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val executor: SelectedToolExecutor = { _, _, _, completion ->
+            calls.incrementAndGet()
+            completion(Result.success(JSONObject().put("battery", 73)))
+            val cancel: () -> Unit = {}
+            cancel
+        }
+        a.start(); b.start()
+        try {
+            val result = submitFailover("failover-4", "안경 배터리 확인해줘",
+                JSONObject().put("purpose", "explicit_question"),
+                mapOf("model-a" to a, "model-b" to b), mapOf("model-a" to 20_000, "model-b" to 3_000), executor)
+            assertNull(result.failure)
+            val answer = requireNotNull(result.answer)
+            assertEquals(1, calls.get())
+            assertEquals(2, b.requestCount)
+            assertEquals("배터리는 73%입니다", answer.text.substringBefore("\n· "))
+            assertTrue(answer.usedTools)
+            val route = answer.route.orEmpty()
+            assertTrue(route, route.contains("b:model-b"))
+            assertTrue(route, route.contains("context=full"))
+            repeat(2) {
+                assertTrue("every round stays inside the ceiling of the model it is sent to",
+                    tokensSent(b) <= 3_000)
+            }
+        } finally {
+            a.shutdown(); b.shutdown()
+        }
+    }
+
+    @Test fun aToolTurnSkipsAnAlternateThatCannotHoldItsFirstRound() {
+        val a = MockWebServer().apply { enqueue(MockResponse().setResponseCode(429)) }
+        val b = MockWebServer().apply { enqueue(MockResponse().setResponseCode(413)) }
+        val c = MockWebServer()
+        c.enqueue(modelReply("""{"tool":"device_read","arguments":{}}"""))
+        c.enqueue(modelReply("""{"answer":"배터리는 73%입니다"}"""))
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val executor: SelectedToolExecutor = { _, _, _, completion ->
+            calls.incrementAndGet()
+            completion(Result.success(JSONObject().put("battery", 73)))
+            val cancel: () -> Unit = {}
+            cancel
+        }
+        a.start(); b.start(); c.start()
+        try {
+            val result = submitFailover("failover-5", "안경 배터리 확인해줘",
+                JSONObject().put("purpose", "explicit_question"),
+                mapOf("model-a" to a, "model-b" to b, "model-c" to c),
+                mapOf("model-a" to 20_000, "model-b" to 1_000, "model-c" to 20_000), executor)
+            assertNull(result.failure)
+            val answer = requireNotNull(result.answer)
+            assertEquals("the tool runs once, on the model that actually answered", 1, calls.get())
+            assertEquals(0, b.requestCount)
+            assertEquals(2, c.requestCount)
+            assertEquals("배터리는 73%입니다", answer.text.substringBefore("\n· "))
+            assertTrue(answer.route.orEmpty(), answer.route.orEmpty().contains("c:model-c"))
+        } finally {
+            a.shutdown(); b.shutdown(); c.shutdown()
+        }
+    }
 }
