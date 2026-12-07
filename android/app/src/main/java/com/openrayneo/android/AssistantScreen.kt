@@ -1005,6 +1005,7 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
     val active = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
     val attention = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
     val history = receipts.filter { it.kind == AiWorkQueuePolicy.Kind.HISTORY }
+    val dismissible = attention.filter { it.canDismissAttention }
     item(key = "agent-receipts") {
         OpticalPanel {
             Text("작업 기록", style = MaterialTheme.typography.titleMedium,
@@ -1030,6 +1031,14 @@ private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<Loca
         item(key = "receipt-attention-toggle") {
             TextButton(onClick = toggleAttention, modifier = Modifier.fillMaxWidth()) {
                 Text("대기·재확인 ${attention.size}건 · " + if (attentionExpanded) "접기" else "보기")
+            }
+            if (dismissible.isNotEmpty()) {
+                ToolOutlinedButton(onClick = {
+                    model.attempt { model.service().agentServer.dismissReceiptAttention(dismissible.mapTo(mutableSetOf()) { it.attentionKey }) }
+                }, enabled = model.state.available, modifier = Modifier.fillMaxWidth()) {
+                    Text("재확인 알림 ${dismissible.size}건 정리")
+                }
+                Note("실행 결과는 바뀌지 않으며 작업 기록은 보존됩니다.")
             }
         }
         (if (attentionExpanded) attention else emptyList()).forEach { receipt ->
@@ -1073,6 +1082,17 @@ private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt, openDestination:
         if (receipt.detail.isNotBlank()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SelectionContainer { Text(receipt.detail, style = MaterialTheme.typography.bodyMedium) }
+        }
+        if (model != null && receipt.kind == AiWorkQueuePolicy.Kind.ATTENTION && receipt.canDismissAttention) {
+            ToolOutlinedButton(onClick = {
+                model.attempt { model.service().agentServer.dismissReceiptAttention(setOf(receipt.attentionKey)) }
+            }, enabled = model.state.available, modifier = Modifier.fillMaxWidth()) { Text("재확인 알림 해제") }
+        }
+        if (model != null && receipt.attentionDismissed) {
+            Note("재확인 알림 해제됨 · 실행 결과는 그대로입니다.")
+            ToolOutlinedButton(onClick = {
+                model.attempt { model.service().agentServer.restoreReceiptAttention(receipt.attentionKey) }
+            }, enabled = model.state.available, modifier = Modifier.fillMaxWidth()) { Text("재확인 목록에 다시 표시") }
         }
         if (model != null && receipt.contentResultRef != null && receipt.kind != AiWorkQueuePolicy.Kind.ACTIVE)
             ContentReceiptCheck(model, receipt)

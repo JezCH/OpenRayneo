@@ -46,7 +46,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val origin: String = "기기 도구",
         /** When this row leaves the list, as the receipt book computes it; no end = a live task. */
         val expiresAt: Long = Long.MAX_VALUE,
-        val contentResultRef: String? = null)
+        val contentResultRef: String? = null,
+        val canDismissAttention: Boolean = false,
+        val attentionDismissed: Boolean = false) {
+        val attentionKey: String get() = "$origin:$id:$createdAt"
+    }
     private data class Task(val name: String, val args: JSONObject, val approval: Boolean,
         val channel: ToolTaskReceipts.Channel,
         /** The id the caller was answered with; equal to [receiptId] whenever the call is recorded. */
@@ -151,7 +155,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 Receipt(task.id, task.name, status, detail, task.createdAt,
                     AiWorkQueuePolicy.liveKind(executing, attention), cancel,
                     origin = AgentTaskScope.label(task.name),
-                    contentResultRef = task.receiptId?.let { taskReceipts.row(it)?.contentResultRef })
+                    contentResultRef = task.receiptId?.let { taskReceipts.row(it)?.contentResultRef },
+                    canDismissAttention = attention && task.state != "running")
             }
         // The existing book is bounded. Do not discard an older unknown outcome
         // merely because more recent completed calls were made.
@@ -172,7 +177,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 Receipt(row.id, row.name, pcStatus ?: if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인" else statusOf(row.screen),
                     if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
                     else row.detail, row.createdAt, kind, origin = AgentTaskScope.label(row.name), expiresAt = row.expiresAt,
-                    contentResultRef = row.contentResultRef)
+                    contentResultRef = row.contentResultRef,
+                    canDismissAttention = kind == AiWorkQueuePolicy.Kind.ATTENTION && !unresolved)
             }
         // Read the separate relay book too, without exposing its fingerprint,
         // question, result, or an unverified per-task remote cancel action.
@@ -197,10 +203,34 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             }
             Receipt(row.taskId, "외부 Agent 요청", status, detail, row.createdAt,
                 AiReceiptKind.relayRow(execution), origin = "외부 Agent",
-                expiresAt = TaskReceiptBook.expiresAt(row))
+                expiresAt = TaskReceiptBook.expiresAt(row),
+                canDismissAttention = execution == TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
         }
-        return AiWorkQueuePolicy.visible(live + durable + relay, { it.kind }, { it.createdAt },
-            { it.expiresAt })
+        val dismissed = settings.dismissedReceiptAttention()
+        val projected = (live + durable + relay).map { row ->
+            if (row.kind == AiWorkQueuePolicy.Kind.ATTENTION && row.canDismissAttention && row.attentionKey in dismissed)
+                row.copy(kind = AiWorkQueuePolicy.Kind.HISTORY, attentionDismissed = true)
+            else row
+        }
+        return AiWorkQueuePolicy.visible(projected, { it.kind }, { it.createdAt }, { it.expiresAt })
+    }
+
+    /** Acknowledge the notification only; never resolve, retry, cancel or delete a receipt. */
+    fun dismissReceiptAttention(keys: Set<String>) {
+        val current = receipts
+        val eligible = current.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION && it.canDismissAttention }
+            .mapTo(mutableSetOf()) { it.attentionKey }
+        val selected = keys.intersect(eligible)
+        if (selected.isEmpty()) return
+        val retained = current.mapTo(mutableSetOf()) { it.attentionKey }
+        settings.saveDismissedReceiptAttention(settings.dismissedReceiptAttention().intersect(retained) + selected)
+        changed()
+    }
+
+    fun restoreReceiptAttention(key: String) {
+        if (receipts.none { it.attentionKey == key && it.attentionDismissed }) return
+        settings.saveDismissedReceiptAttention(settings.dismissedReceiptAttention() - key)
+        changed()
     }
     // The same queue feeds the phone UI and explicit spoken/text work-status
     // questions. Only fixed labels and state words, never arguments or results.

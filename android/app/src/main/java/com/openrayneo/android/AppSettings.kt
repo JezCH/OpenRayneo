@@ -16,6 +16,12 @@ import javax.crypto.spec.GCMParameterSpec
 internal class AppSettings(context: Context, private val namespace: String = "settings") {
     private val preferences = context.getSharedPreferences(namespace, Context.MODE_PRIVATE)
     private val alias = "openrayneo.$namespace"
+    // Local presentation preference only. Never changes the authoritative receipt or its proof.
+    private val receiptAttention = context.getSharedPreferences("agent_receipt_attention", Context.MODE_PRIVATE)
+    fun dismissedReceiptAttention(): Set<String> = receiptAttention.getStringSet("dismissed", emptySet()).orEmpty().toSet()
+    fun saveDismissedReceiptAttention(keys: Set<String>) {
+        check(receiptAttention.edit().putStringSet("dismissed", keys).commit()) { "재확인 알림 설정을 저장하지 못했습니다." }
+    }
     private val transaction = SettingsTransaction(namespace, ::readStoredUnlocked, ::saveUnlocked) { it.toString() }
 
     private fun key(): SecretKey {
