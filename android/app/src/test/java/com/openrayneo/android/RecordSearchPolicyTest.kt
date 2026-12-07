@@ -5,6 +5,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecordSearchPolicyTest {
+    @Test fun findsMemoBodyWithoutMislabelingItAsSpeechOrFollowUp() {
+        val record = ConversationRecord(mode = ConversationMode.DAILY, revision = 3)
+        fun note(id: String, text: String, agent: String = "phone-user", sourceRevision: Int = 3, stale: Boolean = false) =
+            RecordDerived(id = id, recordId = record.id, kind = "note", text = text, agent = agent,
+                sourceRevision = sourceRevision, stale = stale)
+        val withNotes = record.copy(derived = listOf(
+            note("user", "납품 일자 12월 9일"),
+            note("external", "외부 분석 메모", "agent"),
+            note("old", "이전 공정 변경", sourceRevision = 2),
+            note("stale", "이전 검토 메모", stale = true),
+            note(FollowUpPolicy.PREFIX + "internal", "내부후속식별자")))
+        assertEquals("내 메모 · 납품 일자 12월 9일", RecordSearchPolicy.excerpt(withNotes, emptyMap(), "납품일자"))
+        assertTrue(RecordSearchPolicy.matches(withNotes, emptyMap(), "납품"))
+        assertEquals("연결된 메모 · 외부 분석 메모", RecordSearchPolicy.excerpt(withNotes, emptyMap(), "외부 분석"))
+        assertTrue(RecordSearchPolicy.excerpt(withNotes, emptyMap(), "공정 변경").startsWith("내 메모 (원본 변경) · "))
+        assertTrue(RecordSearchPolicy.excerpt(withNotes, emptyMap(), "이전 검토").startsWith("내 메모 (원본 변경) · "))
+        assertFalse(RecordSearchPolicy.matches(withNotes, emptyMap(), "내부후속식별자"))
+        assertFalse(RecordSearchPolicy.matches(withNotes, emptyMap(), "납품 외부"))
+        val speech = withNotes.copy(segments = listOf(SpeechSegment("s", 0, 1000, "납품 일자 확인")))
+        assertEquals("원문 · 납품 일자 확인", RecordSearchPolicy.excerpt(speech, emptyMap(), "납품"))
+    }
+
     @Test fun searchesOldRecordAndShowsMatchingPassage() {
         val record = ConversationRecord(mode = ConversationMode.DAILY, createdAt = 1L,
             segments = listOf(SpeechSegment("s", 0, 1000, "가".repeat(250) + "공사비 검토" + "나".repeat(250))))
