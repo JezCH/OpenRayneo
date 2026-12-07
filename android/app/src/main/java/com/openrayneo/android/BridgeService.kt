@@ -2376,7 +2376,8 @@ internal class BridgeService : Service() {
         if (AiModelSelection.legacy(settings.read()) && settings.read().optBoolean("localAgentEnabled")) {
             runCatching { agentServer.start() }.onFailure { onLog("AI 연결 초기화 실패 · 나머지 기능은 계속 사용 가능") }
         }
-        codex = CodexClient(settings, ::notifyUI, agentServer::bindPcTurn, agentServer::recoverPcTurn) { question, answer ->
+        codex = CodexClient(settings, ::notifyUI, agentServer::bindPcTurn, agentServer::recoverPcTurn,
+            agentServer::hasCompletedPcTurn) { question, answer ->
             completed(AnswerSource.COMPUTER_CODEX, question, answer)
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -4187,9 +4188,17 @@ internal class BridgeService : Service() {
                     NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                     NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
                     NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
+                    NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER -> codex.delegationAnswer()
                 }
-                input.put("derivedId", java.util.UUID.randomUUID().toString())
-                deliverExternalVoice(request.text, answer, input)
+                if (statusQuestion == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER) {
+                    // Explicit read in the current native wake only; no derived
+                    // record, shared memory, provider context or delayed notification.
+                    val accepted = voiceTransport.reply(answer, request.text, wake)
+                    diagnosticEvent("ai-routing", "pc-delegation-read accepted=$accepted peerHudUnknown=true")
+                } else {
+                    input.put("derivedId", java.util.UUID.randomUUID().toString())
+                    deliverExternalVoice(request.text, answer, input)
+                }
             } else diagnosticEvent("ai-tool", "local-read=$statusQuestion rejected: stale or mixed wake")
             return true
         }
@@ -5426,6 +5435,11 @@ internal class BridgeService : Service() {
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
         clearNativeRouteCorrection()
         val workRead = NativeStatusQuestion.parseExplicit(question)
+        if (workRead == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER) {
+            val submitted = runCatching { sendCompanionNotification("PC 위임 답변", codex.delegationAnswer(100), FocusPolicy.Output.DIRECT_ANSWER) }.getOrDefault(false)
+            wakeResult = if (submitted) "PC 위임 답변 표시 요청 · 실제 표시 미확인" else "안경 표시 불가 · PC 실행기에서 확인하세요."
+            notifyUI(); return
+        }
         if (workRead in setOf(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.Kind.WORK_RESULT, NativeStatusQuestion.Kind.PC_WORK, NativeStatusQuestion.Kind.PHONE_BATTERY)) {
             wakeResult = when (workRead) {
                 NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
@@ -6035,6 +6049,14 @@ internal class BridgeService : Service() {
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         val workRead = NativeStatusQuestion.parseExplicit(text)
+        if (source == AnswerSource.MOBILE_AGENT && references == null && memoryAllowed == null &&
+            workRead == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER) {
+            check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
+            phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+            invalidateAnswer(source); voiceReply = null
+            agent.completeLocal(text, codex.delegationAnswer(), retainHistory = false)
+            return
+        }
         if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.PHONE_BATTERY &&
             (retainHistory || !allowTools) && references == null && memoryAllowed == null) {
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }

@@ -58,6 +58,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private val tasks = linkedMapOf<String, Task>() // Main-thread owned.
     private val selectedTurns = SelectedTurnWork.Index()
     fun bindPcTurn(id: String, reference: String): Boolean = taskReceipts.bindPcTurn(id, reference)
+    fun hasCompletedPcTurn(reference: String): Boolean = taskReceipts.hasCompletedPcTurn(reference)
     fun recoverPcTurn(reference: String, status: String) {
         val id = taskReceipts.recoverPcTurn(reference, status) ?: return
         // A live stale unknown row must not mask the recovered durable receipt.
