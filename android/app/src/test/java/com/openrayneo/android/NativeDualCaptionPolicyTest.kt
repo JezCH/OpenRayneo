@@ -6,6 +6,25 @@ import org.junit.Assert.*
 import org.json.JSONObject
 
 class NativeDualCaptionPolicyTest {
+    @org.junit.Test fun replyCoachScenarioAndThreeOptionsKeepStrictCardContract() {
+        val work = ReplyCoachPolicy.Scene.WORK
+        org.junit.Assert.assertEquals(work, ReplyCoachPolicy.scene("work"))
+        org.junit.Assert.assertEquals(ReplyCoachPolicy.Scene.AUTO, ReplyCoachPolicy.scene("unknown"))
+        org.junit.Assert.assertEquals(2, ReplyCoachPolicy.optionCount("invalid"))
+        org.junit.Assert.assertEquals(3, ReplyCoachPolicy.optionCount("3"))
+        val prompt = ReplyCoachPolicy.prompt(240, work, 3)
+        org.junit.Assert.assertTrue(prompt.contains(work.guidance) && prompt.contains("C: "))
+        val two = "Q: 일정 확인\nA: 날짜를 확인하겠습니다.\nB: 범위를 먼저 협의하겠습니다."
+        val three = two + "\nC: 가능한 대안을 검토하겠습니다."
+        org.junit.Assert.assertNotNull(ReplyCoachPolicy.decode(two, 240))
+        org.junit.Assert.assertNull(ReplyCoachPolicy.decode(three, 240))
+        org.junit.Assert.assertNull(ReplyCoachPolicy.decode(two, 240, 3))
+        org.junit.Assert.assertNotNull(ReplyCoachPolicy.decode(three, 240, 3))
+        org.junit.Assert.assertNull(ReplyCoachPolicy.decode(two + "\nC: 날짜를 확인하겠습니다.", 240, 3))
+        org.junit.Assert.assertNull(ReplyCoachPolicy.decode(three, 20, 3))
+        org.junit.Assert.assertNull(ReplyCoachPolicy.decode("[PASS]", 240, 3))
+    }
+
     private val zip = "zipformer-ko"
     private val nem = "nemotron-multilingual"
     private val legacy = "sensevoice"

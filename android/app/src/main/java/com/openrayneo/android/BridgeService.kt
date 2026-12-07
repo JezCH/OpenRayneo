@@ -4400,11 +4400,14 @@ internal class BridgeService : Service() {
             val coach = cfg.optBoolean(ReplyCoachPolicy.KEY)
             val stream = cfg.optBoolean("fastRealtimeHints") && !coach
             val coachLimit = ReplyCoachPolicy.limit(maxChars)
+            val coachScene = ReplyCoachPolicy.scene(cfg.optString(ReplyCoachPolicy.SCENE_KEY))
+            val coachCount = ReplyCoachPolicy.optionCount(cfg.optString(ReplyCoachPolicy.COUNT_KEY))
             val payload = request.hintContext
             val lifetime = ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt)
             if (payload == null || lifetime == 0L || request.recordId.isNullOrBlank()) return true
             input.put("realtimeHint", true).put("streamHint", stream).put("voiceContext", payload)
                 .put("replyCoach", coach).put("replyCoachLimit", coachLimit)
+                .put("replyCoachScene", coachScene.id).put("replyCoachOptions", coachCount)
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
             if (coach && (coachLimit < 16 || !request.replyCoachEligible)) {
                 // An actual wearer reply invalidates previous advice but does
@@ -4425,7 +4428,7 @@ internal class BridgeService : Service() {
             latestRealtimeRequest = ++nextAnswer
             input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
             if (!isRealtimeStreamCurrent(input)) { request.retainInAgentContext = false; return true }
-            val instruction = if (coach) ReplyCoachPolicy.prompt(coachLimit)
+            val instruction = if (coach) ReplyCoachPolicy.prompt(coachLimit, coachScene, coachCount)
                 else conversations.modePolicy.proactiveHintPrompt + limit
             diagnosticEvent("hint-action", "realtime request submitted")
             realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(instruction, settings.read().optString("answerLanguage")),
@@ -4678,6 +4681,8 @@ internal class BridgeService : Service() {
                 input.optLong("displayRevision", -1) == state.revision)) &&
             ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline")) > 0L &&
             input.optBoolean("replyCoach") == settings.read().optBoolean(ReplyCoachPolicy.KEY) &&
+            (!input.optBoolean("replyCoach") || (input.optString("replyCoachScene") == ReplyCoachPolicy.scene(settings.read().optString(ReplyCoachPolicy.SCENE_KEY)).id &&
+                input.optInt("replyCoachOptions") == ReplyCoachPolicy.optionCount(settings.read().optString(ReplyCoachPolicy.COUNT_KEY)))) &&
             input.optBoolean("streamHint") == (settings.read().optBoolean("fastRealtimeHints") && !input.optBoolean("replyCoach"))
     }
     fun cancelRealtimeStream() {
@@ -4706,7 +4711,7 @@ internal class BridgeService : Service() {
         realtimeStreamId = null
         val raw = result.getOrNull()?.trim().orEmpty()
         val coach = input.optBoolean("replyCoach")
-        val answer = if (coach) ReplyCoachPolicy.decode(raw, input.optInt("replyCoachLimit")).orEmpty() else raw
+        val answer = if (coach) ReplyCoachPolicy.decode(raw, input.optInt("replyCoachLimit"), input.optInt("replyCoachOptions", 2)).orEmpty() else raw
         val displayText = if (coach) answer.takeIf { it.isNotBlank() }
             else HintStreamPolicy.preview(answer.take(HintStreamPolicy.MAX_CHARS).trimEnd())
         diagnosticEvent("hint-result", "displayEligible=${displayText != null} pass=${answer == "[PASS]"}")
