@@ -157,7 +157,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
             .put("endpoint", config.optString("codexUrl")).put("workspace", config.optString("codexCwd"))
             .put("review_notice", "PC의 별도 Codex 계정과 작업 공간에 이 요청만 전달합니다. 추가 결제·자동 충전이 꺼져 있는지 확인하세요. 구독 포함 사용량과 추가 크레딧 상태 미확인 시 실행하지 않습니다. PC의 기존 승인 정책은 유지됩니다.")
     }
-    fun executeDelegation(args: JSONObject, allowed: () -> Boolean, done: (Result<JSONObject>) -> Unit) {
+    fun executeDelegation(args: JSONObject, allowed: () -> Boolean, submitted: () -> Unit, done: (Result<JSONObject>) -> Unit) {
         val id = args.getString("request_id")
         fun targetCurrent(): Boolean {
             val config = settings.read()
@@ -186,7 +186,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
                 if (preflight !== ticket) return@limits
                 if (!targetCurrent() || !PcDelegation.includedUsageOnly(limits)) { fail(unavailable); return@limits }
                 preflight = null
-                try { startTurn(args.getString("text"), LocalStart(id, done)) }
+                try { startTurn(args.getString("text"), LocalStart(id, done), submitted) }
                 catch (error: Exception) { done(Result.failure(error)) }
             }
         }
@@ -196,7 +196,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         if (localStart?.delegationId == requestId) cancel()
     }
     fun submit(text: String) = startTurn(text, LocalStart())
-    private fun startTurn(text: String, start: LocalStart) {
+    private fun startTurn(text: String, start: LocalStart, submitted: () -> Unit = {}) {
         check(connected && !running && preflight == null) { "컴퓨터를 연결하고 현재 작업이 끝날 때까지 기다리세요" }
         val id = checkNotNull(threadID)
         check(localStart == null) { "이전 PC 요청의 서버 접수 확인을 기다리세요" }
@@ -204,7 +204,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
         turnID = null; items.clear(); requests.clear()
         question = text; answer = ""; messages.clear(); running = true; workEvidence = WorkEvidence.SUBMITTED
         status = "컴퓨터에서 처리 중…"; changed()
-        rpc("turn/start", JSONObject().put("threadId", id).put("input", JSONArray().put(JSONObject().put("type", "text").put("text", KoreanLanguage.withAnswerPolicy(text, settings.read().optString("answerLanguage")))))) {
+        val sent = rpc("turn/start", JSONObject().put("threadId", id).put("input", JSONArray().put(JSONObject().put("type", "text").put("text", KoreanLanguage.withAnswerPolicy(text, settings.read().optString("answerLanguage")))))) {
             if (localStart !== start || !connected) return@rpc
             val accepted = it.getJSONObject("turn").getString("id")
             if (accepted.isBlank() || accepted in retiredTurns || (turnID != null && turnID != accepted)) {
@@ -219,6 +219,7 @@ internal class CodexClient(private val settings: AppSettings, private val change
             else if (start.stopRequested) cancel()
             changed()
         }
+        if (sent) submitted()
     }
     fun cancel() {
         if (!connected || !running || localStart?.terminal != null) return
@@ -353,13 +354,14 @@ internal class CodexClient(private val settings: AppSettings, private val change
         }
     }
     private fun rpc(method: String, params: JSONObject, onFailure: ((String) -> Unit)? = null,
-                    complete: (JSONObject) -> Unit) {
+                    complete: (JSONObject) -> Unit): Boolean {
         val id = ++nextID
         pending[id] = PendingRpc(complete, onFailure ?: ::disconnected)
         if (socket?.send(JSONObject().put("id", id).put("method", method).put("params", params).toString()) != true) {
-            pending.remove(id); disconnected("컴퓨터 연결을 사용할 수 없습니다. 다시 연결해 상태를 확인하세요"); return
+            pending.remove(id); disconnected("컴퓨터 연결을 사용할 수 없습니다. 다시 연결해 상태를 확인하세요"); return false
         }
         main.postDelayed({ pending.remove(id)?.failed?.invoke("컴퓨터 요청 시간 초과: $method. 다시 연결해 상태를 확인하세요") }, 30_000)
+        return true
     }
     private fun send(message: JSONObject) { check(socket?.send(message.toString()) == true) { "컴퓨터 연결을 사용할 수 없음" } }
     private fun disconnected(message: String) {

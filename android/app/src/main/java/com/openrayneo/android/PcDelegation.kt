@@ -22,13 +22,14 @@ internal object PcDelegation {
         return credits.opt("hasCredits") == false && credits.opt("unlimited") == false &&
             bucket.opt("spendControlReached") != true
     }
-    fun answer(value: JSONObject): String {
-        val status = when (value.optString("pcStatus")) {
+    fun status(value: JSONObject): String = when (value.optString("pcStatus")) {
             "completed" -> "PC 서버 완료 보고 · 실제 효과 별도 확인"
             "interrupted" -> "PC 서버 중지 보고 · 이미 실행된 변경은 별도 확인"
             "failed" -> "PC 서버 실패 보고 · 실제 효과 별도 확인"
             else -> "PC 결과 미확인"
         }
+    fun answer(value: JSONObject): String {
+        val status = status(value)
         val answer = value.optString("answer").take(1000).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
         return status + if (answer.isBlank()) "" else "\n" + answer + "\n전체 답변: PC 실행기"
     }
