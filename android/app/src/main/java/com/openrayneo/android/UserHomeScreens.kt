@@ -440,12 +440,12 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
             ),
         "생활" to listOf(
                 ToolDestination("길 안내", "생활 및 업무 · 네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, capabilities = "네이버지도 · 카카오 · TMAP · GPX · BRouter", status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
-                ToolDestination("날씨", "생활 및 업무 · 할 일 · 일정 · 현재 위치 · 도시 · 예보 · 날씨 관리", Icons.Outlined.Dashboard) { open("content-weather") },
+                ToolDestination("날씨", "생활 및 업무 · 현재 위치 · 도시 · 예보 · 날씨 관리", Icons.Outlined.Dashboard) { open("content-weather") },
                 ToolDestination("타이머 · 스톱워치", "생활 및 업무 · 직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
             ),
         "업무" to listOf(
-                ToolDestination("할 일", "생활 및 업무 · 할 일 목록 · 일정 · 날씨 · 할 일 관리", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
-                ToolDestination("일정", "생활 및 업무 · 할 일 · 일정 확인 · 날씨 · 달력 · 캘린더", Icons.Outlined.Dashboard) { open("content-schedule") },
+                ToolDestination("할 일", "생활 및 업무 · 할 일 목록 · 할 일 관리 · TODO", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
+                ToolDestination("일정", "생활 및 업무 · 일정 확인 · 달력 · 캘린더", Icons.Outlined.Dashboard) { open("content-schedule") },
             ),
         "미디어" to listOf(
                 ToolDestination("음악 및 미디어 제어", "생활 및 업무 · 현재 곡 · 재생 · 일시 정지 · 이전 · 다음", Icons.Outlined.GraphicEq, capabilities = "음악 · 미디어 · 플레이어 · 음성 제어") { open("phone-media") },
