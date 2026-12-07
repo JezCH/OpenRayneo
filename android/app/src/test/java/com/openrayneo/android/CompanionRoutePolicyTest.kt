@@ -50,6 +50,16 @@ class CompanionRoutePolicyTest {
         assertEquals(listOf("content-tasks"), CompanionRoutePolicy.open(emptyList(), "content-tasks"))
         assertEquals(focused, CompanionRoutePolicy.open(focused, "voice-asr"))
         assertNull(CompanionRoutePolicy.title("voice-unknown"))
+        assertNull(CompanionRoutePolicy.voiceCategory("voice-unknown"))
+        val categories = mapOf("voice-settings" to 1, "voice-asr" to 0, "voice-wake" to 2,
+            "voice-recording" to 3, "voice-memory" to 4, "voice-summary" to 5, "voice-focus" to 6)
+        categories.forEach { (target, category) ->
+            assertEquals(category, CompanionRoutePolicy.voiceCategory(target))
+            assertEquals(CompanionRoutePolicy.title("voice-settings"), CompanionRoutePolicy.title(target))
+            val opened = CompanionRoutePolicy.open(listOf("settings"), target)
+            assertEquals(listOf("settings", target), opened)
+            assertEquals(listOf("settings"), CompanionRoutePolicy.back(opened))
+        }
     }
 
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {
