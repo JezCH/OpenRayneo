@@ -315,13 +315,13 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         if (searchQuery.isNotBlank()) {
                             Note("검색 일치 내용")
                             Text(recordSearch.excerpt(row, peopleById), style = MaterialTheme.typography.bodyMedium)
-                        } else {
+                        } else if (selectedPersonId != null) {
                             val linkedSpeech = row.segments.firstOrNull { (it.personId ?: row.speakerPeople[it.speaker]) == selectedPersonId }
                             if (linkedSpeech != null) {
                                 Note("선택한 인물의 연결된 원문")
                                 Text(linkedSpeech.text.take(160), style = MaterialTheme.typography.bodyMedium)
                             } else MemoryRecordExcerpt(row)
-                        }
+                        } else MemoryRecordExcerpt(row)
                         if (row.summaryStale) Note("이전 요약 · 새로 고침 대기")
                         state.recordSummaryNotes[row.id]?.let { Note(it) }
                         if (row.transcriptIncomplete) Note("전사 누락 구간 있음")
