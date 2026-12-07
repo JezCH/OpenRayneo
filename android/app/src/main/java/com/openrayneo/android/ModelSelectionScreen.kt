@@ -25,10 +25,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -177,7 +175,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
         var catalog by remember(id, candidate.url, candidate.key) { mutableStateOf<List<String>>(emptyList()) }
         var catalogFilter by remember(id, candidate.url, candidate.key) { mutableStateOf("") }
         var catalogNotice by remember(id, candidate.url, candidate.key) { mutableStateOf("") }
-        var catalogBusy by remember(id, candidate.url, candidate.key) { mutableStateOf(false) }
+        var catalogBusy by remember(id) { mutableStateOf(false) }
         val catalogScope = rememberCoroutineScope()
         val latestAddress by rememberUpdatedState(candidate.url)
         val latestKey by rememberUpdatedState(candidate.key)
@@ -210,7 +208,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             helperText = "최대 60자", errorText = labelError.takeIf { showErrors })
                         OpticalOutlinedField(url, { url = it }, "Chat Completions 호환 서비스 주소",
-                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !catalogBusy,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                             errorText = urlError.takeIf { showErrors })
                     }
@@ -219,11 +217,12 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                         helperText = "제공자가 지정한 모델 ID · 최대 256자", errorText = modelError.takeIf { showErrors })
                     OpticalOutlinedField(key, { key = it }, "개인 API Key",
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !catalogBusy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                         visualTransformation = PasswordVisualTransformation(),
                         helperText = if (MobileModelEndpoint.isLocalAddress(candidate.url)) "인증 없는 휴대폰 로컬 서비스는 비워 둘 수 있습니다." else "원격 서비스는 API Key가 필요합니다.",
                         errorText = keyError.takeIf { showErrors })
+                    Text("목록 조회는 입력한 공급자에게 API Key를 전송합니다. 질문이나 기록은 보내지 않습니다.", style = MaterialTheme.typography.bodySmall)
                     ToolOutlinedButton(onClick = {
                         val address = candidate.url
                         val token = candidate.key
@@ -232,7 +231,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         catalogNotice = ""
                         catalogScope.launch {
                             try {
-                                val ids = withContext(Dispatchers.IO) { ApiModelCatalog.list(address, token) }
+                                val ids = ApiModelCatalog.list(address, token)
                                 if (latestAddress == address && latestKey == token) {
                                     catalog = ids
                                     catalogNotice = if (ids.isEmpty()) "제공자가 반환한 모델이 없습니다." else "모델 ${ids.size}개 조회 · 실제 추론 가능 여부는 별도 확인"
@@ -267,7 +266,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                     Note("키는 휴대폰에 암호화 저장합니다. 원격 서비스는 HTTPS, 휴대폰 로컬 서버만 HTTP를 허용합니다. 저장 시 연결 테스트나 결제가 자동 실행되지는 않습니다.")
                 }
             },
-            confirmButton = { OpticalDialogConfirm(enabled = model.aiSwitchAllowed,
+            confirmButton = { OpticalDialogConfirm(enabled = model.aiSwitchAllowed && !catalogBusy,
                 onClick = {
                     if (!valid) showErrors = true
                     else { pending = candidate; editId = null; key = "" }
