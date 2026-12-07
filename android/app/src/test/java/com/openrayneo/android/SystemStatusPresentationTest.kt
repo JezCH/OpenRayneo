@@ -46,6 +46,16 @@ class SystemStatusPresentationTest {
         chat.prepareBackendChange()
         assertEquals(empty, chat.state)
         assertEquals(2, failedWrites)
+        writeAvailable = false
+        org.junit.Assert.assertTrue(runCatching { chat.configure(false) }.isFailure)
+        assertEquals(empty, chat.state)
+        org.junit.Assert.assertTrue(runCatching { chat.prepareBackendChange() }.isFailure)
+        assertEquals(3, failedWrites)
+        writeAvailable = true
+        chat.configure(false)
+        chat.prepareBackendChange()
+        assertEquals(ChatContinuity.State(), chat.state)
+        assertEquals(4, failedWrites)
     }
 
     @Test fun dedicatedWakeArchiveIsSeparateConsentedAndNeverReusableContext() {

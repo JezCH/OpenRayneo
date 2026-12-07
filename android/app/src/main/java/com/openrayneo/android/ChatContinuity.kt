@@ -90,7 +90,12 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     }
 
     private fun replace(next: State) {
-        save(next)
+        try {
+            save(next)
+        } catch (failure: Exception) {
+            error = "대화 설정 저장 실패 · 이전 저장 상태를 유지합니다. 다시 시도하세요."
+            throw failure
+        }
         state = next
         epoch++
         error = ""
