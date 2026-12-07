@@ -20,6 +20,7 @@ internal object CompanionRoutePolicy {
         "teleprompter" to "프롬프터 자료",
         "agent-api" to "AI 연결 및 동기화",
         "navigation" to "길 안내",
+        "connection" to "안경 연결 관리",
         "display-controls" to "안경 화면 및 오디오",
         "translation" to "실시간 자막",
         "captions" to "실시간 자막",

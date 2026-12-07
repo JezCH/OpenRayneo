@@ -855,9 +855,8 @@ def check_notifications(root, size, out, case):
         back_to_root(out, case, "notifications")
 
 def check_content_tasks(root, size, out, case):
-    root = open_tool(root, size, "할 일 · 일정 · 날씨")
+    root = open_tool(root, size, "할 일")
     try:
-        root = action(root, "할 일", size)
         _, root = seek_label(root, "할 일 목록", size)
         assert not matching_nodes(root, "할 일 제목"), "editor unexpectedly visible in list"
         root = action(root, "새 할 일 작성", size)
