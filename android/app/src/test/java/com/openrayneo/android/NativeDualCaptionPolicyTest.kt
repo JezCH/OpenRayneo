@@ -6,6 +6,24 @@ import org.junit.Assert.*
 import org.json.JSONObject
 
 class NativeDualCaptionPolicyTest {
+    @Test fun decoderQueueBoundsActualDurationAndSeparatesGenerations() {
+        val old = DecoderQueueBudget()
+        repeat(40) { assertTrue(old.reserve(120_000L)) }
+        assertEquals(4_800_000L, old.pendingUs())
+        assertFalse(old.reserve(2_500L))
+        val current = DecoderQueueBudget()
+        assertTrue(current.reserve(60_000L))
+        old.release(120_000L)
+        assertEquals(60_000L, current.pendingUs())
+        assertTrue(old.reserve(120_000L))
+        current.release(60_000L)
+        assertEquals(0L, current.pendingUs())
+        val short = DecoderQueueBudget()
+        repeat(256) { assertTrue(short.reserve(2_500L)) }
+        assertFalse(short.reserve(2_500L))
+        assertTrue(runCatching { current.reserve(120_001L) }.isFailure)
+    }
+
     @org.junit.Test fun replyCoachScenarioAndThreeOptionsKeepStrictCardContract() {
         val work = ReplyCoachPolicy.Scene.WORK
         org.junit.Assert.assertEquals(work, ReplyCoachPolicy.scene("work"))

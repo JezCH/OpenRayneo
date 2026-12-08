@@ -91,3 +91,23 @@ internal object VoicePacketActivity {
         }
     }
 }
+
+/** Bound actual queued Opus duration, not an assumed fixed packet length.
+ * Each decoder generation owns its own budget; retiring it never borrows
+ * capacity from a later generation. Reservations include in-flight work. */
+internal class DecoderQueueBudget(private val maxDurationUs: Long = 4_800_000L,
+                                  private val maxPackets: Int = 256) {
+    private var durationUs = 0L
+    private var packets = 0
+    @Synchronized fun reserve(duration: Long): Boolean {
+        require(duration in 2500L..120000L)
+        if (packets >= maxPackets || duration > maxDurationUs - durationUs) return false
+        packets++; durationUs += duration
+        return true
+    }
+    @Synchronized fun release(duration: Long) {
+        check(packets > 0 && duration in 2500L..durationUs)
+        packets--; durationUs -= duration
+    }
+    @Synchronized fun pendingUs(): Long = durationUs
+}
