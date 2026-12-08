@@ -140,6 +140,20 @@ class ConversationSummaryFailoverTest {
 
     // ---- summarize: the whole record moves to a model with a smaller ceiling
 
+    @Test fun oneRequestStillKeepsAnOriginalRuleTheModelOmitted() {
+        val lane = Lane("model-only", 12_000)
+        lane.start()
+        route(listOf(lane))
+        val record = recording(1).let { original ->
+            original.copy(segments = original.segments.map { it.copy(text = "숫자는 출처와 함께.") })
+        }
+        val result = summarizer(listOf(lane)).summarize(record, emptyList(), config(listOf(lane)))
+        assertEquals(1, lane.sent.size)
+        assertFalse(result.summaryStale)
+        assertTrue(result.summary.contains("숫자는 출처와 함께."))
+        assertEquals("구간 1문장", SummaryConservation.narrative(result.summary))
+    }
+
     @Test fun aQuotaRefusalWritesTheRecordInPartsTheSmallerModelAccepts() {
         val big = Lane("model-big", 12_000).also { it.exhausted = true }
         val small = Lane("model-small", 1_500)

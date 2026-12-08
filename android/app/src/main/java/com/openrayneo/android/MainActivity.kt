@@ -59,6 +59,7 @@ internal class MainActivity : ComponentActivity() {
     private var dictation by mutableStateOf<PhoneDictation?>(null)
     private var pendingVoice: AnswerSource? = null
     private var visible = false
+    private var reportHostVisible by mutableStateOf(false)
     private val voicePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) {
             pendingVoice = null
@@ -293,6 +294,9 @@ internal class MainActivity : ComponentActivity() {
                         if (session.listening) "마이크 입력 중" else session.status
                     },
                 )
+                DiagnosticExportPanel(model, visible = false,
+                    directRequest = if (reportHostVisible) model.state.developmentReportRequest else null,
+                    phoneInput = dictation?.let { if (it.listening) "마이크 입력 중" else it.status })
                 val activeVoice = dictation
                 val busy = voiceBusy()
                 LaunchedEffect(activeVoice, busy) {
@@ -325,6 +329,7 @@ internal class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         visible = true
+        reportHostVisible = true
         model.setHostVisible(true)
         NaverVoiceLaunch.resumed(this)
         startPendingVoice()
@@ -334,6 +339,7 @@ internal class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         visible = false
+        reportHostVisible = false
         model.setHostVisible(false)
         NaverVoiceLaunch.paused(this)
         cancelVoice()

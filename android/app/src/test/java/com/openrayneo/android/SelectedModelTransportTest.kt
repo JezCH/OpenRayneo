@@ -312,7 +312,24 @@ class SelectedModelTransportTest {
             """{"type":"response.cancelled"}"""
         )
         for (end in bad) assertTrue(end, runCatching { SelectedModelTransport.readSubscription(stream(partial, end)) }.isFailure)
-        assertTrue(runCatching { SelectedModelTransport.readSubscription(stream(partial)) }.isFailure)
+        val terminalFailures = listOf(
+            """{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}""" to "subscription-output-limit",
+            """{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}""" to "subscription-content-filter",
+            """{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_messages"}}}""" to "subscription-message-limit",
+            """{"type":"response.failed","response":{"error":{"code":"server_error","message":"private-example"}}}""" to "subscription-server-error",
+            """{"type":"error","error":{"code":"subscription_sharing_usage_limit_exceeded"}}""" to "subscription-limit",
+            """{"type":"response.cancelled"}""" to "subscription-cancelled",
+            """{"type":"response.completed","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}""" to "subscription-output-limit",
+            """{"type":"response.failed","response":{"error":{"code":"unknown-example","message":"private-example"}}}""" to "subscription-failed"
+        )
+        for ((event, category) in terminalFailures) {
+            val error = checkNotNull(runCatching { SelectedModelTransport.readSubscription(stream(partial, event)) }.exceptionOrNull())
+            assertEquals(category, RelayDiagnosticExport.failureCategory(error))
+            assertTrue(!error.message.orEmpty().contains("private-example"))
+            assertTrue(!error.message.orEmpty().contains("unknown-example"))
+        }
+        val earlyEnd = checkNotNull(runCatching { SelectedModelTransport.readSubscription(stream(partial)) }.exceptionOrNull())
+        assertEquals("subscription-stream-ended", RelayDiagnosticExport.failureCategory(earlyEnd))
         assertTrue(runCatching { SelectedModelTransport.readSubscription(stream("""{"type":"response.output_text.delta","delta":42}""", terminal)) }.isFailure)
         // Preserve the compatible terminal-without-output route, not a plain EOF.
         assertEquals("partial", SelectedModelTransport.readSubscription(stream(partial,

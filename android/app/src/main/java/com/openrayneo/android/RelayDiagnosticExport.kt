@@ -20,18 +20,22 @@ internal object RelayDiagnosticExport {
     const val ANSWER_CHARS = 6000
 
     /**
-     * Which rows the explicit export may show. Kept identical to the previous inline predicate:
-     * a native task, or an explicit question the caller chose to keep history for. Passive and
-     * ambient hints, no-retention questions and backfill never appear with their text.
+     * Which rows the explicit export may show: a native task, or an explicit question
+     * with a history envelope and a permitted local entry path. The history envelope
+     * alone is not consent: native mixed/unknown speech also uses an empty history.
+     * Passive/ambient hints, no-retention questions and backfill stay metadata-only.
      */
     fun exportable(kind: String, hasInput: Boolean, source: String, backfill: Boolean,
-                   purpose: String, hasHistory: Boolean): Boolean =
-        !backfill && ((kind == "task" && (!hasInput || source == "NATIVE")) ||
+                   purpose: String, hasHistory: Boolean, textAllowed: Boolean = true): Boolean =
+        textAllowed && !backfill && ((kind == "task" && (!hasInput || source == "NATIVE")) ||
             (purpose == "explicit_question" && hasHistory && source in setOf("", "NATIVE")))
 
     /** Labels describe the actual entry path, not inferred speakers or provider identity. */
-    fun source(kind: String, hasInput: Boolean, source: String, purpose: String): String = when {
-        purpose == "korean_wake" -> "glasses-korean-wake"
+    enum class WakeEntry(val label: String) {
+        DEDICATED("glasses-korean-wake"), AMBIENT("ambient-explicit-wake")
+    }
+    fun source(kind: String, hasInput: Boolean, source: String, purpose: String, wakeEntry: WakeEntry? = null): String = when {
+        purpose == "korean_wake" -> wakeEntry?.label ?: "korean-wake-entry-unknown"
         source == "NATIVE" -> "glasses-native"
         purpose == "explicit_question" && source.isEmpty() -> "phone-explicit"
         kind == "task" && !hasInput -> "task-no-source"
@@ -41,6 +45,7 @@ internal object RelayDiagnosticExport {
 
     /** Keep the existing failure taxonomy; never retain the exception message or server body. */
     fun failureCategory(error: Throwable): String {
+        if (error is SubscriptionResponseException) return error.reason.category
         val message = error.message.orEmpty()
         val status = Regex("HTTP ([1-5][0-9]{2})").find(message)?.groupValues?.get(1)
         return when {
@@ -79,6 +84,31 @@ internal object RelayDiagnosticExport {
             step.flags = FLAG_NAMES.mapNotNull { key -> flags[key]?.let { "$key=$it" } }.joinToString(",")
         }
         fun failed(error: Throwable) { failure = failureCategory(error) }
+
+        /** Local triage of a retained row. It says what was observed, not why a
+         * provider, device or user behaved that way. Never recommends replaying work. */
+        fun finding(state: String, delivered: Boolean): String = when {
+            state == "queued" -> "queued; admission to executor not established"
+            state == "running" -> "running; terminal outcome not observed"
+            state == "unknown" -> "execution outcome unknown; inspect existing receipt before any retry"
+            state == "cancelled" -> "cancelled; previously approved work may still have executed"
+            state == "failed" -> when {
+                failure == "http-429" || failure == "subscription-limit" ->
+                    "AI request reported a limit; inspect selected service quota"
+                failure == "timeout" || failure == "transport" ->
+                    "AI transport failure observed; inspect connectivity and existing work results"
+                steps.any { it.callback == "failure-or-rejected" } ->
+                    "tool failure or rejection observed; inspect existing work result, do not replay automatically"
+                else -> "request failed; inspect recorded failure category; cause unconfirmed"
+            }
+            state == "completed" && !delivered -> "request completed; callback delivery not observed"
+            state == "completed" && steps.any { it.callback == "failure-or-rejected" } ->
+                "reply completed but at least one tool failed or was rejected; inspect existing work result"
+            state == "completed" && steps.any { it.callback == "pending-or-unobserved" } ->
+                "reply completed; tool callback evidence incomplete"
+            state == "completed" -> "reply callback returned; physical HUD and tool effects not established"
+            else -> "request outcome unconfirmed"
+        }
         fun render(source: String): String = buildString {
             append("source=").append(source)
             append(" trace=").append(if (restored) "restored-no-live-trace" else "live-retained")

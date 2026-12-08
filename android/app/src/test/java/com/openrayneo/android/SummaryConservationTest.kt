@@ -109,6 +109,32 @@ class SummaryConservationTest {
         assertFalse("a label that cannot be resolved is simply omitted", block.contains("null"))
     }
 
+    @Test fun shortOutputRulesWithoutAnObligationVerbAreQuoted() {
+        val items = SummaryConservation.extract(listOf(
+            segment("format", "보고서는 표로, 존댓말로."),
+            segment("source", "숫자는 출처와 함께."),
+            segment("description", "보고서는 표로 작성됐습니다."),
+        )).items
+        assertEquals(listOf("format", "source"), items.map { it.sourceId })
+        assertTrue(items.all { it.kind == SummaryConservation.Kind.CONSTRAINT })
+    }
+
+    @Test fun duplicatesDoNotExhaustTheEvidenceQuotaOrInflateOmissions() {
+        val repeated = (0 until 31).map { segment("dup-$it", "반드시 감리 확인을 받아야 합니다") }
+        val segments = repeated + segment("later", "다른 업체는 제외합니다") + segment("amount", "금액은 100만원")
+        val extracted = SummaryConservation.extract(segments, limit = 2)
+        assertEquals(listOf("dup-0", "later"), extracted.items.map { it.sourceId })
+        assertEquals(1, extracted.omitted)
+    }
+
+    @Test fun aSingleSummaryPreservesQuotesAndBothHeaderVersionsAreReadable() {
+        val summary = SummaryConservation.appendTo("요약", listOf(segment("source", "숫자는 출처와 함께."))) { "09:00" }
+        assertTrue(summary.contains("숫자는 출처와 함께."))
+        assertEquals("요약", SummaryConservation.narrative(summary))
+        assertEquals("요약", SummaryConservation.narrative("요약\n\n원문 그대로 보존 (나눠 요약하며 요약문에서 빠질 수 있는 제약·식별자):\n- 예시"))
+        assertEquals("요약", SummaryConservation.appendTo("요약", listOf(segment("ordinary", "좋은 하루였습니다"))) { null })
+    }
+
     @Test fun nothingKeptMeansNoBlock() {
         val extracted = SummaryConservation.extract(listOf(segment("seg-1", "좋은 하루였습니다")))
         assertNull(SummaryConservation.render(extracted) { "17:00 김철수" })
