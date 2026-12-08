@@ -15,3 +15,10 @@ internal data class NavigationToolReceipt(val destination: String, val status: S
         }
     }
 }
+
+/** An asynchronous local result may update only the exact current turn.
+ * A repeated question, a cancelled turn or a non-local answer grants nothing. */
+internal object LocalAnswerOwnership {
+    fun matches(owner: Int?, current: Int, localResult: Boolean): Boolean =
+        owner != null && owner == current && localResult
+}

@@ -5962,7 +5962,7 @@ internal class BridgeService : Service() {
     // Short-lived task state, independent of optional shared/long-term memory.
     // The original user request, not model prose, owns the candidate consent.
     private data class PhoneNavigationContext(val request: NaverVoiceCommand.Request,
-        val epoch: String, var deadline: Long, var localQuestion: String? = null,
+        val epoch: String, var deadline: Long, var phoneTurn: Int? = null,
         var lastStatus: String? = null, var tracking: Boolean = false,
         var presentedCandidateToken: String? = null,
         var retryScope: PhoneNavigationTurn.RetryScope? = null,
@@ -6003,8 +6003,7 @@ internal class BridgeService : Service() {
     }
     val phoneNavigationCandidateToken: String
         get() = currentPhoneNavigationChoice()?.takeIf {
-            phoneNavigationContext?.localQuestion == agent.question &&
-                agent.status == "휴대폰 직접 실행 결과"
+            agent.ownsLocalAnswer(phoneNavigationContext?.phoneTurn)
         }?.token.orEmpty()
     // The token is acknowledged only by the AI conversation's candidate surface.
     // Rendering is not a selection; a subsequent explicit yes/button is required.
@@ -6046,13 +6045,13 @@ internal class BridgeService : Service() {
             context.tracking = active
         }
     }
-    private val phoneNavigationLiveAnswer: String?
-        get() = phoneNavigationContext?.takeIf {
-            it.localQuestion == agent.question && agent.status == "휴대폰 직접 실행 결과"
-        }?.lastStatus
+    private fun refreshOwnedPhoneNavigationAnswer() {
+        val context = phoneNavigationContext ?: return
+        context.lastStatus?.let { agent.updateLocalAnswer(context.phoneTurn, it) }
+    }
     val phoneNavigationPending: Boolean
         get() = phoneNavigationContext?.let { context ->
-            context.localQuestion == agent.question && agent.status == "휴대폰 직접 실행 결과" &&
+            agent.ownsLocalAnswer(context.phoneTurn) &&
                 context.tracking && (nativeStartProbe?.let { probe ->
                     probe.live?.route?.let { nativeRouteMatchesRequest(it, context.request) } == true &&
                         probe.readyObserved && !probe.closing
@@ -6357,7 +6356,7 @@ internal class BridgeService : Service() {
         if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.PHONE_STATUS) {
             check(references == null && memoryAllowed == null) { "휴대폰 상태는 기억 첨부 없이 확인하세요." }
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
-            phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+            phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
             invalidateAnswer(source); voiceReply = null
             agent.completeLocal(text, readPhoneStatus().answer(), retainHistory = false)
             return
@@ -6365,7 +6364,7 @@ internal class BridgeService : Service() {
         if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.SHARED_ANSWER) {
             check(references == null && memoryAllowed == null) { "공유 답변 재표시는 기억 첨부 없이 요청하세요." }
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
-            phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+            phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
             invalidateAnswer(source); voiceReply = null
             agent.completeLocal(text, chatContinuity.latestAnswer(), retainHistory = false)
             return
@@ -6373,7 +6372,7 @@ internal class BridgeService : Service() {
         if (source == AnswerSource.MOBILE_AGENT && references == null && memoryAllowed == null &&
             workRead == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER) {
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
-            phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+            phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
             invalidateAnswer(source); voiceReply = null
             agent.completeLocal(text, codex.delegationAnswer(), retainHistory = false)
             return
@@ -6381,7 +6380,7 @@ internal class BridgeService : Service() {
         if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.PHONE_BATTERY &&
             (retainHistory || !allowTools) && references == null && memoryAllowed == null) {
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
-            phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+            phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
             invalidateAnswer(source)
             voiceReply = null
             agent.completeLocal(text, readPhoneBatteryStatus(), retainHistory = retainHistory)
@@ -6391,7 +6390,7 @@ internal class BridgeService : Service() {
             workRead in setOf(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.Kind.WORK_RESULT, NativeStatusQuestion.Kind.PC_WORK)) {
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
             // Local read only; no HUD reservation, tool call or memory attachment.
-            phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+            phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
             invalidateAnswer(source)
             voiceReply = null
             agent.completeLocal(text, when (workRead) {
@@ -6423,7 +6422,7 @@ internal class BridgeService : Service() {
                 (media == LocalMediaPolicy.Action.READ || allowTools)) {
                 invalidateAnswer(source)
                 voiceReply = null
-                phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
+                phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
                 val result = PhoneMediaSession.execute(this, media, { !destroyed && foreground && !agent.running },
                     searchTarget = LocalMediaPolicy.searchTarget(text))
                 agent.completeLocal(text, result.message, retainHistory = media != LocalMediaPolicy.Action.SEARCH)
@@ -6458,7 +6457,7 @@ internal class BridgeService : Service() {
                         val now = SystemClock.elapsedRealtime()
                         val epoch = nativePresetConsentEpoch
                         phoneNavigationContext = PhoneNavigationContext(local.request, epoch,
-                            now + 120_000L, localQuestion = text, lastStatus = result,
+                            now + 120_000L, lastStatus = result,
                             retryScope = PhoneNavigationTurn.RetryScope(epoch, now + 300_000L),
                             retrySettings = phoneRetrySettings(local.request), followupDeadline = now + 300_000L)
                         result
@@ -6468,10 +6467,14 @@ internal class BridgeService : Service() {
                     PhoneNavigationTurn.Command.Confirm -> phoneNavigationFollowup(checkNotNull(previous), confirm = true)
                     PhoneNavigationTurn.Command.Retry -> retryPhoneNavigation(checkNotNull(previous))
                 }
-                phoneNavigationContext?.let {
-                    it.localQuestion = text; it.lastStatus = result; it.nativeFollowupAllowed = true
+                val resultContext = phoneNavigationContext
+                resultContext?.let {
+                    it.phoneTurn = null; it.presentedCandidateToken = null
+                    it.lastStatus = result; it.nativeFollowupAllowed = true
                 }
-                agent.completeLocal(text, result)
+                agent.completeLocal(text, result, onTurn = { turn ->
+                    if (phoneNavigationContext === resultContext) resultContext?.phoneTurn = turn
+                })
                 return
             }
             check(aiConfigured() && aiReady()) { "모델 선택에서 선택한 AI 연결을 설정하고 상태를 확인하세요" }
@@ -6503,9 +6506,9 @@ internal class BridgeService : Service() {
         try {
             when (source) {
                 AnswerSource.MOBILE_AGENT -> agent.submit(text, context, allowTools, retainHistory, forceDsh, references, memoryAllowed,
-                    observeNavigation = { question, receipt ->
+                    observeNavigation = { _, receipt ->
                         pendingAnswers[AnswerSource.MOBILE_AGENT]?.ref == ref && voiceReply == null &&
-                            trackNavigationToolReceipt(receipt, question)
+                            trackNavigationToolReceipt(receipt, agent.turnGeneration)
                     })
                 AnswerSource.COMPUTER_CODEX -> codex.submit(text)
             }
@@ -6944,7 +6947,7 @@ internal class BridgeService : Service() {
     }
     // Only called by the still-current selected-model turn observer, not by
     // external HTTP requests, restored jobs or model-authored response text.
-    private fun trackNavigationToolReceipt(value: JSONObject, phoneQuestion: String?): Boolean {
+    private fun trackNavigationToolReceipt(value: JSONObject, phoneTurn: Int?): Boolean {
         val receipt = NavigationToolReceipt.read(value) ?: return false
         if (destroyed || !foreground || state.disconnecting || state.link.phase != LinkPhase.FULL) return false
         val request = NaverVoiceCommand.Request(receipt.destination, NaverVoiceCommand.Mode.UNSPECIFIED)
@@ -6958,11 +6961,14 @@ internal class BridgeService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (existing != null && existing.epoch == nativePresetConsentEpoch &&
             existing.request.destination == receipt.destination) {
-            if (phoneQuestion != null) existing.localQuestion = phoneQuestion
+            // A new native or phone receipt cannot inherit the previous
+            // displayed turn's candidate presentation or answer authority.
+            if (existing.phoneTurn != phoneTurn) existing.presentedCandidateToken = null
+            existing.phoneTurn = phoneTurn
             existing.lastStatus = receipt.status
         } else {
             phoneNavigationContext = PhoneNavigationContext(request, nativePresetConsentEpoch,
-                now + 120_000L, localQuestion = phoneQuestion, lastStatus = receipt.status,
+                now + 120_000L, phoneTurn = phoneTurn, lastStatus = receipt.status,
                 followupDeadline = now + 300_000L)
         }
         // A tool receipt is execution evidence, not permission to replay a
@@ -7226,7 +7232,7 @@ internal class BridgeService : Service() {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { notifyUI() }; return }
         if (initialized && !destroyed) {
             refreshPhoneNavigationContext()
-            phoneNavigationLiveAnswer?.let { agent.updateLocalAnswer(it) }
+            refreshOwnedPhoneNavigationAnswer()
             collectFeatureDiagnostics()
             updateNotification()
             observers.toList().forEach { it() }

@@ -6,6 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NavigationToolReceiptTest {
+    @Test fun localAnswerRequiresExactTurnRatherThanMatchingQuestionText() {
+        assertTrue(LocalAnswerOwnership.matches(4, 4, true))
+        assertFalse(LocalAnswerOwnership.matches(4, 5, true))
+        assertFalse(LocalAnswerOwnership.matches(4, 4, false))
+        assertFalse(LocalAnswerOwnership.matches(null, 4, true))
+        assertFalse(LocalAnswerOwnership.matches(5, 4, true))
+    }
+
     @Test fun requiresActualMatchedDestinationAndExecutionEvidence() {
         val value = JSONObject().put("trackedDestination", "버거킹 청라점").put("status", "GPS 확인 중")
             .put("pending", true)

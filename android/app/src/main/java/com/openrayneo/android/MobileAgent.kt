@@ -18,6 +18,8 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     companion object { const val CHAT_TIMEOUT_MS = 180_000L }
     private val main = Handler(Looper.getMainLooper())
     private var generation = 0
+    // The current displayed turn, not its question text, owns a local result.
+    val turnGeneration: Int get() = generation
     private var requestId: String? = null
     // Keep the current displayed question's exact relay ID even when its
     // answer is canceled or fails; already approved tool work may outlive it.
@@ -124,7 +126,8 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     }
     /** A verified local command is an explicit phone turn, not a model answer or reusable memory.
      * Do not acquire an assistant HUD permit: a native navigation session owns that display. */
-    fun completeLocal(questionText: String, result: String, retainHistory: Boolean = true) {
+    fun completeLocal(questionText: String, result: String, retainHistory: Boolean = true,
+                      onTurn: ((Int) -> Unit)? = null) {
         check(!running) { "답변을 기다리거나 먼저 중지하세요" }
         generation++
         requestId = null
@@ -135,13 +138,17 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         ephemeral = !retainHistory
         memoryAttachmentTrace = null
         status = "휴대폰 직접 실행 결과"
+        // Bind a service-owned result before notifyUI refreshes it.
+        onTurn?.invoke(generation)
         changed()
         finalAnswer(questionText, result)
     }
     // Service-owned async local work updates the same turn, never a new AI request.
     // Called before notifying UI observers; do not recurse through changed().
-    fun updateLocalAnswer(result: String) {
-        if (!running && status == "휴대폰 직접 실행 결과") answer = result
+    fun ownsLocalAnswer(owner: Int?): Boolean =
+        LocalAnswerOwnership.matches(owner, generation, !running && status == "휴대폰 직접 실행 결과")
+    fun updateLocalAnswer(owner: Int?, result: String) {
+        if (ownsLocalAnswer(owner)) answer = result
     }
     fun cancel() { generation++; requestId?.let(harness::cancelRequest); requestId = null; running = false; status = "중지됨. 이미 실행된 작업은 유지됨"; changed() }
     fun resetChatHistory() { chatHistory.clear(); sharedTurn = null; displayedToolTurnId = null }
