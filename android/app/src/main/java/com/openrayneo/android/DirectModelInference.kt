@@ -76,6 +76,15 @@ internal class DirectModelInference(
                 }
                 if (input?.optString("purpose") == "record_followup")
                     input.keys().forEach { key -> input.opt(key)?.let { data.put(key, it) } }
+                if (input?.has(ReplyCoachPolicy.CONTEXT_FIELD) == true) {
+                    require(ReplyCoachPolicy.contextAdmitted(input.optBoolean("realtimeHint"), input.optBoolean("replyCoach"),
+                        input.optString("source"), input.optLong("replyCoachContextRevision"),
+                        input.optBoolean("backfill"), toolExecutor != null))
+                    val note = ReplyCoachPolicy.validateContext(input.get(ReplyCoachPolicy.CONTEXT_FIELD) as? String
+                        ?: error("상황 메모 형식 오류"))
+                    require(note.isNotBlank())
+                    data.put(ReplyCoachPolicy.CONTEXT_FIELD, note)
+                }
                 val prepared = context?.invoke()
                 val automatic = prepared?.current()
                 if (automatic != null) data.put("automaticContext", automatic)
@@ -154,6 +163,7 @@ internal class DirectModelInference(
                     data.has(key) && data.optJSONArray(key)?.length() != 0
                 }
                 val allowAlternate = route.allowQuotaFailover && !hasDialogueContext &&
+                    !data.has(ReplyCoachPolicy.CONTEXT_FIELD) &&
                     MemoryConsentPolicy.allowAlternate(data.has("references"), data.has("automaticContext"))
                 val allowedAlternates = if (allowAlternate) alternates else emptyList()
                 if (tools) return@runCatching answered(runTask(id, profile, route, allowedAlternates, instruction, text, messages, plan, work, valid, toolExecutor,

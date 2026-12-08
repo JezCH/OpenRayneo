@@ -185,6 +185,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         if (input?.optString("recordId")?.isNotBlank() == true) input.put("derivedId", id)
         val config = selectedConfig()
         val useDirect = !AiModelSelection.legacy(config)
+        if (input?.has(ReplyCoachPolicy.CONTEXT_FIELD) == true) {
+            require(useDirect && kind == "hint" && hintLifetimeMs > 0L &&
+                ReplyCoachPolicy.contextAdmitted(input.optBoolean("realtimeHint"), input.optBoolean("replyCoach"),
+                    input.optString("source"), input.optLong("replyCoachContextRevision"),
+                    input.optBoolean("backfill"), toolPermission != null) &&
+                automaticContext == null && memoryAllowed == null) { "상황 메모는 현재 선택 모델의 실시간 응답 제안에만 사용할 수 있습니다." }
+            require(ReplyCoachPolicy.validateContext(input.get(ReplyCoachPolicy.CONTEXT_FIELD) as? String
+                ?: error("상황 메모 형식 오류")).isNotBlank())
+        }
         val profile = if (useDirect) checkNotNull(AiModelSelection.direct(config)) {
             "선택 모델 연결 설정이 필요합니다."
         } else null
@@ -285,7 +294,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             // Only connections the user saved can take over a free turn whose provider ran out of
             // quota. The selected profile itself is never replaced while it still has room.
-            val alternates = if (input?.optString("purpose") == "navigation_recovery") emptyList()
+            val alternates = if (input?.optString("purpose") == "navigation_recovery" ||
+                input?.has(ReplyCoachPolicy.CONTEXT_FIELD) == true) emptyList()
                 else runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
                     .getOrDefault(emptyList<AiModelSelection.Profile>())
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,

@@ -886,7 +886,12 @@ internal fun HistoricalSpeakerDialog(
 /** A context note belongs to the live record, never to saved memory or a later session. */
 @Composable
 private fun ReplyCoachContextEditor(model: AppModel, recordId: String) {
-    val active = runCatching { model.service().replyCoachContextFor(recordId) }.getOrDefault("")
+    // Re-read the authoritative service after any explicit apply, even if the
+    // live record's published state did not otherwise change.
+    var refresh by remember(recordId) { mutableIntStateOf(0) }
+    val active = remember(recordId, refresh, model.state, model.config) {
+        runCatching { model.service().replyCoachContextFor(recordId) }.getOrDefault("")
+    }
     var draft by remember(recordId, active) { mutableStateOf(active) }
     val valid = remember(draft) { runCatching { ReplyCoachPolicy.validateContext(draft) }.isSuccess }
     SectionLabel("이번 대화의 상황 메모")
@@ -894,10 +899,11 @@ private fun ReplyCoachContextEditor(model: AppModel, recordId: String) {
         label = { Text("회의 목표·합의 범위 등") }, minLines = 2, maxLines = 4,
         isError = !valid, supportingText = { Text("${draft.length}/${ReplyCoachPolicy.CONTEXT_MAX_CHARS}자") },
         shape = OpticalControlShape)
-    Note("적용하면 이후 응답 제안 요청에 선택한 AI로 메모를 보냅니다. 현재 기록에만 적용하며 메모 자체는 저장하지 않습니다. 생성된 응답 제안은 기존 기록 정책에 따라 남을 수 있습니다. 민감정보는 입력하지 마세요.")
+    Note("적용하면 이후 응답 제안 요청에 현재 선택한 AI로 메모를 보냅니다. 다른 모델로 자동 전환하지 않습니다. 메모 자체는 앱에 저장하지 않지만 AI 서비스가 처리하며 생성된 응답 제안은 기존 기록 정책에 따라 남을 수 있습니다. 민감정보는 입력하지 마세요.")
     ToolButton(onClick = {
         model.attempt {
             model.service().setReplyCoachContext(recordId, draft)
+            refresh++
             model.notice = if (draft.isBlank()) "상황 메모 해제" else "이번 대화에 상황 메모 적용"
         }
     }, enabled = valid && draft.trim() != active, modifier = Modifier.fillMaxWidth()) {

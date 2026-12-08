@@ -4464,8 +4464,9 @@ internal class BridgeService : Service() {
             latestRealtimeRequest = ++nextAnswer
             input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
             if (!isRealtimeStreamCurrent(input)) { request.retainInAgentContext = false; return true }
+            if (coachContext != null) input.put(ReplyCoachPolicy.CONTEXT_FIELD, coachContext.text)
             val instruction = if (coach) ReplyCoachPolicy.prompt(coachLimit, coachScene, coachCount) +
-                ReplyCoachPolicy.contextInstruction(coachContext?.text.orEmpty())
+                (if (coachContext != null) ReplyCoachPolicy.CONTEXT_GUIDANCE else "")
                 else conversations.modePolicy.proactiveHintPrompt + limit
             diagnosticEvent("hint-action", "realtime request submitted")
             realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(instruction, settings.read().optString("answerLanguage")),
