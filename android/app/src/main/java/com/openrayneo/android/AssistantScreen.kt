@@ -474,6 +474,21 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (mobile && !model.aiLegacy && directQuestionOnly && !localPhoneRead) {
+                        TextButton(onClick = {
+                            val original = model.phoneDraft
+                            val requested = EdithConversationChoices.request(original)
+                            if (requested != null) {
+                                followLatest = true
+                                model.phoneDraft = requested
+                                model.send(AnswerSource.MOBILE_AGENT, questionOnly = true)
+                                if (model.phoneDraft == requested) model.phoneDraft = original
+                            }
+                        }, enabled = providerInputReady && EdithConversationChoices.request(draft) != null,
+                            contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text("선택형 답변 요청", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                     if (mobile && !executeTask) {
                         TextButton(onClick = { autoMemory = suggestMemory && draft.isNotBlank(); memoryQuestion = true },
                             enabled = !assistantBusy && !s.migration.busy && draft.length <= 2000,
@@ -753,6 +768,53 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         if (s.phoneNavigationCandidateToken.isBlank()) Note("길 안내 작업 진행 중 · 실제 시작 확인 대기")
                     } else if (answer.isNotBlank()) {
                         if (status.isNotBlank()) Note(status)
+                        if (mobile && !model.aiLegacy && !assistantBusy &&
+                            !s.phoneNavigationPending && s.agentReviews.isEmpty()) {
+                            val choices = remember(question, answer) {
+                                EdithConversationChoices.parse(question, answer)
+                            }
+                            if (choices.isNotEmpty()) {
+                                val surfaceId = remember(question, answer) {
+                                    "dialogue_" + java.util.UUID.randomUUID().toString()
+                                }
+                                var dismissed by remember(surfaceId) { mutableStateOf(false) }
+                                if (!dismissed) {
+                                    EdithAgentChoiceSurface(EdithChoiceSurface(
+                                        surfaceId = surfaceId,
+                                        title = "선택하여 다음 질문 작성",
+                                        options = choices.mapIndexed { index, label ->
+                                            EdithChoiceOption(index, label, "")
+                                        },
+                                        cancelLabel = "선택지 접기",
+                                        kind = EdithChoiceKind.DIALOGUE,
+                                    )) { event ->
+                                        val current = model.state
+                                        // Model-generated labels are display data, not authorized commands.
+                                        if (event.surfaceId == surfaceId &&
+                                            current.phoneQuestion == question && current.phoneAnswer == answer &&
+                                            !current.phoneRunning && current.assistantQuestion == null &&
+                                            !current.phoneNavigationPending && current.agentReviews.isEmpty() &&
+                                            !model.aiLegacy) {
+                                            when (event.action) {
+                                                EdithChoiceAction.CANCEL -> dismissed = true
+                                                EdithChoiceAction.SELECT -> {
+                                                    val selected = choices.getOrNull(event.optionId ?: -1)
+                                                    if (selected != null && model.phoneDraft.isBlank()) {
+                                                        model.phoneDraft = EdithConversationChoices.followUp(question, selected)
+                                                        directQuestionOnly = true
+                                                        followLatest = true
+                                                        model.notice = "선택 내용을 질문 초안에 넣었습니다. 확인 후 보내세요."
+                                                        dismissed = true
+                                                    } else if (selected != null) {
+                                                        model.notice = "작성 중인 질문을 먼저 보내거나 비워 주세요."
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // One response work surface; HUD remains an explicit user action.
                         // Listening and stopping keep the original audio ownership guards.
                         val context = LocalContext.current
@@ -1286,6 +1348,47 @@ private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
 // The surface identity and option IDs scope events; labels are display data only.
 private enum class EdithChoiceAction { SELECT, CANCEL }
 
+private enum class EdithChoiceKind(val selectEvent: String, val cancelEvent: String) {
+    NAVIGATION("select_navigation", "cancel_navigation"),
+    DIALOGUE("select_dialogue_option", "dismiss_dialogue_choices"),
+}
+
+// The model returns readable text, not executable UI or tool JSON.
+// Opt-in is part of the original question; malformed output remains text.
+private object EdithConversationChoices {
+    private const val MARKER = "선택지:"
+    private const val FORMAT = "\n\n[선택형 답변 요청] 필요한 경우에만 답변 마지막에 선택지: 라는 줄을 쓰고, 그 아래 1. 항목 형식으로 서로 다른 선택지 2~5개를 한 줄씩 작성해. 각 항목은 100자 이내. 코드나 명령 실행 없이 읽을 수 있는 일반 텍스트로 답해."
+    private val item = Regex("^([1-5])\\. (.+)$")
+
+    fun request(question: String): String? {
+        val clean = question.trim()
+        return if (clean.isBlank() || clean.length > 2000 || FORMAT in clean) null else clean + FORMAT
+    }
+
+    fun parse(question: String, answer: String): List<String> {
+        if (!question.endsWith(FORMAT) || answer.length > 16000) return emptyList()
+        val lines = answer.trimEnd().lines()
+        val start = lines.indexOfLast { it.trim() == MARKER }
+        if (start < 0) return emptyList()
+        val tail = lines.drop(start + 1).filter { it.isNotBlank() }
+        if (tail.size !in 2..5) return emptyList()
+        val result = ArrayList<String>(tail.size)
+        tail.forEachIndexed { index, line ->
+            val match = item.matchEntire(line.trim()) ?: return emptyList()
+            if (match.groupValues[1].toInt() != index + 1) return emptyList()
+            val label = match.groupValues[2].trim()
+            if (label.isBlank() || label.length > 100 || label.any { it.isISOControl() } ||
+                label.contains('`') || label in result) return emptyList()
+            result.add(label)
+        }
+        return result
+    }
+
+    fun followUp(question: String, label: String): String =
+        "앞선 질문: " + question.removeSuffix(FORMAT).trim() +
+            "\n선택한 항목: " + label + "\n이 선택에 관해 설명을 이어가 줘."
+}
+
 private data class EdithChoiceOption<T : Any>(
     val id: T,
     val title: String,
@@ -1297,6 +1400,7 @@ private data class EdithChoiceSurface<T : Any>(
     val title: String,
     val options: List<EdithChoiceOption<T>>,
     val cancelLabel: String,
+    val kind: EdithChoiceKind = EdithChoiceKind.NAVIGATION,
 )
 
 private data class EdithChoiceEvent<T : Any>(
@@ -1305,8 +1409,8 @@ private data class EdithChoiceEvent<T : Any>(
     val optionId: T? = null,
 )
 
-// A2UI 1.0 basic catalog subset. Local, trusted tool results are the only
-// producer in this slice; never feed arbitrary model text to this processor.
+// A2UI 1.0 basic catalog subset. Only local projections of tool results or
+// bounded display-only model choices enter this processor; no arbitrary model JSON.
 // No dynamic code, external resources, function calls or tool authority.
 private const val EDITH_A2UI_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
 
@@ -1358,7 +1462,7 @@ private data class EdithA2uiSnapshot(
         if (node.optString("component") != "Button") return null
         val event = node.optJSONObject("action")?.optJSONObject("event") ?: return null
         val name = event.optString("name")
-        if (name !in setOf("select_navigation", "cancel_navigation")) return null
+        if (EdithChoiceKind.entries.none { name == it.selectEvent || name == it.cancelEvent }) return null
         val context = JSONObject()
         val bindings = event.optJSONObject("context") ?: JSONObject()
         val keys = bindings.keys()
@@ -1389,6 +1493,7 @@ private data class EdithA2uiProjection<T : Any>(
     val layout: List<String>,
     val duplicateIds: Boolean,
     val values: Map<String, String>,
+    val kind: EdithChoiceKind,
 ) {
     fun initial(): EdithA2uiSnapshot {
         var snapshot = EdithA2uiSnapshot.create(edithA2uiMessage("createSurface", JSONObject()
@@ -1412,7 +1517,7 @@ private data class EdithA2uiProjection<T : Any>(
             boundText("${id}_detail", "${id}_detail", "caption")
             nodes.put(node("${id}_body", "Column")
                 .put("children", JSONArray().put("${id}_label").put("${id}_detail")))
-            button(id, "${id}_body", "select_navigation",
+            button(id, "${id}_body", kind.selectEvent,
                 JSONObject().put("optionId", edithA2uiBinding("${id}_option")))
         }
         if (duplicateIds) {
@@ -1421,7 +1526,7 @@ private data class EdithA2uiProjection<T : Any>(
         }
         children.put("cancel")
         boundText("cancel_label", "cancelLabel")
-        button("cancel", "cancel_label", "cancel_navigation", JSONObject())
+        button("cancel", "cancel_label", kind.cancelEvent, JSONObject())
         nodes.put(node("root", "Column").put("children", children))
         snapshot = snapshot.update(edithA2uiMessage("updateComponents", JSONObject()
             .put("surfaceId", surfaceId).put("components", nodes)))
@@ -1459,7 +1564,7 @@ private fun <T : Any> EdithChoiceSurface<T>.a2uiProjection(): EdithA2uiProjectio
         }
     }
     return EdithA2uiProjection(surfaceId, unique.toMap(), unique.keys.toList(),
-        unique.size != options.size, values.toMap())
+        unique.size != options.size, values.toMap(), kind)
 }
 
 @Composable
@@ -1518,7 +1623,7 @@ private fun <T : Any> EdithAgentChoiceSurface(
     val projection = remember(surface) { surface.a2uiProjection() }
     val latestProjection by rememberUpdatedState(projection)
     val latestAction by rememberUpdatedState(onAction)
-    var snapshot by remember(projection.surfaceId, projection.layout, projection.duplicateIds) {
+    var snapshot by remember(projection.surfaceId, projection.layout, projection.duplicateIds, projection.kind) {
         mutableStateOf(projection.initial())
     }
     LaunchedEffect(projection.values) {
@@ -1532,17 +1637,18 @@ private fun <T : Any> EdithAgentChoiceSurface(
             // reinterpreted as the user's selection of a newly displayed item.
             if (active.surfaceId == rendered.surfaceId &&
                 active.layout == projection.layout && active.duplicateIds == projection.duplicateIds &&
+                active.kind == projection.kind &&
                 active.values == rendered.data) {
                 val action = envelope.getJSONObject("action")
                 if (action.optString("surfaceId") == active.surfaceId) {
                     val component = action.optString("sourceComponentId")
                     when (action.optString("name")) {
-                        "select_navigation" -> active.options[component]?.let { option ->
+                        active.kind.selectEvent -> active.options[component]?.let { option ->
                             if (action.getJSONObject("context").optString("optionId") == option.id.toString()) {
                                 latestAction(EdithChoiceEvent(active.surfaceId, EdithChoiceAction.SELECT, option.id))
                             }
                         }
-                        "cancel_navigation" -> if (component == "cancel") {
+                        active.kind.cancelEvent -> if (component == "cancel") {
                             latestAction(EdithChoiceEvent(active.surfaceId, EdithChoiceAction.CANCEL))
                         }
                     }
