@@ -1305,50 +1305,249 @@ private data class EdithChoiceEvent<T : Any>(
     val optionId: T? = null,
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+// A2UI 1.0 basic catalog subset. Local, trusted tool results are the only
+// producer in this slice; never feed arbitrary model text to this processor.
+// No dynamic code, external resources, function calls or tool authority.
+private const val EDITH_A2UI_CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
+
+private fun edithA2uiMessage(name: String, payload: JSONObject) =
+    JSONObject().put("version", "1.0").put(name, payload)
+
+private fun edithA2uiBinding(path: String) = JSONObject().put("@path", "/$path")
+
+private data class EdithA2uiSnapshot(
+    val surfaceId: String,
+    val components: Map<String, JSONObject> = emptyMap(),
+    val data: Map<String, String> = emptyMap(),
+) {
+    // Flat scalar data bindings are sufficient for this trusted choice surface.
+    fun resolve(value: Any?): String? = when (value) {
+        is String -> value
+        is JSONObject -> if (value.length() == 1) {
+            val path = value.opt("@path") as? String
+            if (path != null && path.startsWith("/")) data[path.substring(1)] else null
+        } else null
+        else -> null
+    }
+
+    fun update(message: JSONObject): EdithA2uiSnapshot {
+        require(message.optString("version") == "1.0" && message.length() == 2)
+        if (message.has("updateComponents")) {
+            val body = message.getJSONObject("updateComponents")
+            require(body.getString("surfaceId") == surfaceId)
+            val updates = body.getJSONArray("components")
+            val next = components.toMutableMap()
+            for (i in 0 until updates.length()) {
+                val node = updates.getJSONObject(i)
+                require(node.getString("component") in setOf("Column", "Text", "Button"))
+                next[node.getString("id")] = node
+            }
+            return copy(components = next.toMap())
+        }
+        val body = message.getJSONObject("updateDataModel")
+        require(body.getString("surfaceId") == surfaceId)
+        val path = body.getString("path")
+        require(path.startsWith("/") && path.length > 1 && '/' !in path.substring(1))
+        val field = path.substring(1)
+        return if (body.isNull("value")) copy(data = data - field)
+        else copy(data = data + (field to body.getString("value")))
+    }
+
+    fun action(componentId: String): JSONObject? {
+        val node = components[componentId] ?: return null
+        if (node.optString("component") != "Button") return null
+        val event = node.optJSONObject("action")?.optJSONObject("event") ?: return null
+        val name = event.optString("name")
+        if (name !in setOf("select_navigation", "cancel_navigation")) return null
+        val context = JSONObject()
+        val bindings = event.optJSONObject("context") ?: JSONObject()
+        val keys = bindings.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            context.put(key, resolve(bindings.opt(key)) ?: return null)
+        }
+        return edithA2uiMessage("action", JSONObject()
+            .put("name", name).put("surfaceId", surfaceId)
+            .put("sourceComponentId", componentId)
+            .put("timestamp", java.time.Instant.now().toString())
+            .put("context", context))
+    }
+
+    companion object {
+        fun create(message: JSONObject): EdithA2uiSnapshot {
+            require(message.optString("version") == "1.0" && message.length() == 2)
+            val body = message.getJSONObject("createSurface")
+            require(body.getString("catalogId") == EDITH_A2UI_CATALOG)
+            return EdithA2uiSnapshot(body.getString("surfaceId"))
+        }
+    }
+}
+
+private data class EdithA2uiProjection<T : Any>(
+    val surfaceId: String,
+    val options: Map<String, EdithChoiceOption<T>>,
+    val layout: List<String>,
+    val duplicateIds: Boolean,
+    val values: Map<String, String>,
+) {
+    fun initial(): EdithA2uiSnapshot {
+        var snapshot = EdithA2uiSnapshot.create(edithA2uiMessage("createSurface", JSONObject()
+            .put("surfaceId", surfaceId).put("catalogId", EDITH_A2UI_CATALOG)))
+        val nodes = JSONArray()
+        val children = JSONArray().put("heading")
+        fun node(id: String, type: String) = JSONObject().put("id", id).put("component", type)
+        fun boundText(id: String, field: String, variant: String? = null) {
+            val text = node(id, "Text").put("text", edithA2uiBinding(field))
+            if (variant != null) text.put("variant", variant)
+            nodes.put(text)
+        }
+        fun button(id: String, child: String, name: String, context: JSONObject) {
+            nodes.put(node(id, "Button").put("child", child).put("action",
+                JSONObject().put("event", JSONObject().put("name", name).put("context", context))))
+        }
+        boundText("heading", "title", "h3")
+        layout.forEach { id ->
+            children.put(id)
+            boundText("${id}_label", "${id}_title")
+            boundText("${id}_detail", "${id}_detail", "caption")
+            nodes.put(node("${id}_body", "Column")
+                .put("children", JSONArray().put("${id}_label").put("${id}_detail")))
+            button(id, "${id}_body", "select_navigation",
+                JSONObject().put("optionId", edithA2uiBinding("${id}_option")))
+        }
+        if (duplicateIds) {
+            children.put("duplicate_notice")
+            nodes.put(node("duplicate_notice", "Text").put("text", "중복된 선택지는 사용할 수 없습니다."))
+        }
+        children.put("cancel")
+        boundText("cancel_label", "cancelLabel")
+        button("cancel", "cancel_label", "cancel_navigation", JSONObject())
+        nodes.put(node("root", "Column").put("children", children))
+        snapshot = snapshot.update(edithA2uiMessage("updateComponents", JSONObject()
+            .put("surfaceId", surfaceId).put("components", nodes)))
+        return patch(snapshot)
+    }
+
+    // Only changed bindings are emitted. Layout is retained while IDs/order stay
+    // the same. No model request is necessary when a tool changes a data field.
+    fun patch(previous: EdithA2uiSnapshot): EdithA2uiSnapshot {
+        var next = previous
+        values.forEach { (field, value) ->
+            if (next.data[field] != value) {
+                next = next.update(edithA2uiMessage("updateDataModel", JSONObject()
+                    .put("surfaceId", surfaceId).put("path", "/$field").put("value", value)))
+            }
+        }
+        return next
+    }
+}
+
+private fun <T : Any> EdithChoiceSurface<T>.a2uiProjection(): EdithA2uiProjection<T> {
+    // Hex produces stable identifier-safe keys without hashing/collision risk.
+    fun keyFor(id: T) = "option_" + id.toString().toByteArray(Charsets.UTF_8)
+        .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    val groups = options.groupBy { keyFor(it.id) }
+    val unique = linkedMapOf<String, EdithChoiceOption<T>>()
+    val values = linkedMapOf("title" to title, "cancelLabel" to cancelLabel)
+    options.forEachIndexed { index, option ->
+        val id = keyFor(option.id)
+        if (groups[id]?.size == 1) {
+            unique[id] = option
+            values["${id}_title"] = "${index + 1}. ${option.title}"
+            values["${id}_detail"] = option.detail
+            values["${id}_option"] = option.id.toString()
+        }
+    }
+    return EdithA2uiProjection(surfaceId, unique.toMap(), unique.keys.toList(),
+        unique.size != options.size, values.toMap())
+}
+
+@Composable
+private fun EdithA2uiNode(
+    snapshot: EdithA2uiSnapshot,
+    componentId: String,
+    onAction: (JSONObject) -> Unit,
+    depth: Int = 0,
+) {
+    if (depth > 5) return
+    val node = snapshot.components[componentId] ?: return
+    when (node.optString("component")) {
+        "Column" -> {
+            val children = node.optJSONArray("children") ?: return
+            Column(
+                modifier = if (componentId == "root") Modifier.fillMaxWidth().padding(top = 8.dp) else Modifier,
+                verticalArrangement = Arrangement.spacedBy(if (componentId == "root") 6.dp else 0.dp),
+            ) {
+                for (i in 0 until children.length()) {
+                    val id = children.getString(i)
+                    key(id) { EdithA2uiNode(snapshot, id, onAction, depth + 1) }
+                }
+            }
+        }
+        "Text" -> {
+            val text = snapshot.resolve(node.opt("text")) ?: return
+            if (text.isNotBlank()) {
+                if (componentId == "duplicate_notice") {
+                    OpticalStateLine(text, OpticalStatusTone.ACTION)
+                } else when (node.optString("variant")) {
+                    "h3" -> Text(text, style = MaterialTheme.typography.titleSmall)
+                    "caption" -> Text(text, style = MaterialTheme.typography.bodySmall)
+                    else -> Text(text)
+                }
+            }
+        }
+        "Button" -> {
+            val child = node.optString("child")
+            val click: () -> Unit = { snapshot.action(componentId)?.let(onAction); Unit }
+            if (componentId == "cancel") {
+                TextButton(onClick = click) { EdithA2uiNode(snapshot, child, onAction, depth + 1) }
+            } else {
+                ToolOutlinedButton(onClick = click, modifier = Modifier.fillMaxWidth()) {
+                    EdithA2uiNode(snapshot, child, onAction, depth + 1)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun <T : Any> EdithAgentChoiceSurface(
     surface: EdithChoiceSurface<T>,
     onAction: (EdithChoiceEvent<T>) -> Unit,
 ) {
-    val currentSurface by rememberUpdatedState(surface)
-    val currentAction by rememberUpdatedState(onAction)
+    val projection = remember(surface) { surface.a2uiProjection() }
+    val latestProjection by rememberUpdatedState(projection)
+    val latestAction by rememberUpdatedState(onAction)
+    var snapshot by remember(projection.surfaceId, projection.layout, projection.duplicateIds) {
+        mutableStateOf(projection.initial())
+    }
+    LaunchedEffect(projection.values) {
+        snapshot = projection.patch(snapshot)
+    }
+    val rendered = snapshot
     key(surface.surfaceId) {
-        Column(
-            Modifier.fillMaxWidth().padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(surface.title, style = MaterialTheme.typography.titleSmall)
-            val uniqueOptions = surface.options.groupBy { it.id }
-            surface.options.forEachIndexed { index, option ->
-                if (uniqueOptions[option.id]?.size == 1) key(option.id) {
-                    ToolOutlinedButton(
-                        onClick = {
-                            val active = currentSurface
-                            if (active.surfaceId == surface.surfaceId &&
-                                active.options.count { it.id == option.id } == 1) {
-                                currentAction(EdithChoiceEvent(surface.surfaceId, EdithChoiceAction.SELECT, option.id))
+        EdithA2uiNode(rendered, "root", { envelope ->
+            val active = latestProjection
+            // An event from a previous layout or data revision must never be
+            // reinterpreted as the user's selection of a newly displayed item.
+            if (active.surfaceId == rendered.surfaceId &&
+                active.layout == projection.layout && active.duplicateIds == projection.duplicateIds &&
+                active.values == rendered.data) {
+                val action = envelope.getJSONObject("action")
+                if (action.optString("surfaceId") == active.surfaceId) {
+                    val component = action.optString("sourceComponentId")
+                    when (action.optString("name")) {
+                        "select_navigation" -> active.options[component]?.let { option ->
+                            if (action.getJSONObject("context").optString("optionId") == option.id.toString()) {
+                                latestAction(EdithChoiceEvent(active.surfaceId, EdithChoiceAction.SELECT, option.id))
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column {
-                            Text("${index + 1}. ${option.title}")
-                            if (option.detail.isNotBlank()) {
-                                Text(option.detail, style = MaterialTheme.typography.bodySmall)
-                            }
+                        }
+                        "cancel_navigation" -> if (component == "cancel") {
+                            latestAction(EdithChoiceEvent(active.surfaceId, EdithChoiceAction.CANCEL))
                         }
                     }
                 }
             }
-            if (uniqueOptions.size != surface.options.size) {
-                OpticalStateLine("중복된 선택지는 사용할 수 없습니다.", OpticalStatusTone.ACTION)
-            }
-            TextButton(onClick = {
-                if (currentSurface.surfaceId == surface.surfaceId) {
-                    currentAction(EdithChoiceEvent(surface.surfaceId, EdithChoiceAction.CANCEL))
-                }
-            }) { Text(surface.cancelLabel) }
-        }
+        })
     }
 }
