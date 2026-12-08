@@ -40,8 +40,8 @@ import androidx.compose.ui.unit.sp
  * It is deliberately not the global EDITH brand mark.
  */
 @Composable
-private fun OpticalHomeCommandCore(modifier: Modifier = Modifier) {
-    val ink = MaterialTheme.colorScheme.primary
+private fun OpticalHomeCommandCore(modifier: Modifier = Modifier, tone: OpticalStatusTone? = null) {
+    val ink = if (tone == null) MaterialTheme.colorScheme.primary else opticalStatusInk(tone)
     val rail = MaterialTheme.colorScheme.outline
     val face = MaterialTheme.colorScheme.surfaceContainerHigh
     Canvas(modifier) {
@@ -212,7 +212,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     val primaryLabel = primaryAction?.action ?: dailyLabel
     val primaryEnabled = primaryAction?.let { it.enabled && s.available } ?: !c.stopping
     val runPrimary: () -> Unit = primaryAction?.run ?: { enterRecording(ConversationMode.DAILY) }
-    val idleCommand = primaryAction == null && s.available && !c.summarizing && dailyEntry.kind == SystemStatusPolicy.HomeEntryKind.CONSENT
+    // A phone AI question does not require an attached or recording-ready pair of glasses.
+    // Keep active-session controls first; expose recording/link recovery separately when idle.
+    val idleCommand = primaryAction == null && s.available && !c.summarizing && !recordingBlocked
     LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "current-activity") {
             OpticalHeroPanel {
@@ -221,27 +223,33 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val wide = maxWidth >= OpticalMetrics.pairedLayoutWidth &&
                         LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
-                    if (idleCommand && wide) {
-                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OpticalHomeCommandCore(Modifier.fillMaxWidth().height(88.dp))
-                            Text("무엇을 도와드릴까요?", style = MaterialTheme.typography.titleLarge,
-                                modifier = Modifier.semantics { heading() })
-                            Text(activity, style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (idleCommand) {
+                        val ai = selectedAiStatus(model)
+                        val tone = statusTone(ai.phase)
+                        // Keep the optical instrument, but make it share the heading
+                        // row so the actual question and task controls remain above the fold.
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("질문하기", style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.semantics { heading() })
+                                // This is the selected AI's observed readiness, not
+                                // fabricated listening or thinking telemetry.
+                                OpticalStateLine("AI · " + ai.label, tone)
+                            }
+                            if (wide) OpticalHomeCommandCore(Modifier.size(64.dp), tone)
                         }
                     } else {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("EDITH", style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 2.sp),
-                                    color = MaterialTheme.colorScheme.primary)
+                                // Keep the active controls ahead of redundant brand artwork.
                                 Text("현재 활동", style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(activity, style = MaterialTheme.typography.headlineSmall,
                                     modifier = Modifier.semantics { heading() })
                             }
-                            if (wide) OpticalHomeCommandCore(Modifier.size(76.dp))
+                            if (wide) OpticalHomeCommandCore(Modifier.size(48.dp), OpticalStatusTone.NEUTRAL)
                         }
                     }
                 }
@@ -250,12 +258,15 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 if (!idleCommand) ToolButton(onClick = runPrimary, enabled = primaryEnabled,
                     modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
                 OpticalOutlinedField(model.phoneDraft, { model.phoneDraft = it },
-                    "EDITH 질문 초안", modifier = Modifier.fillMaxWidth(), maxLines = 2,
+                    "질문 초안", modifier = Modifier.fillMaxWidth(), maxLines = 2,
                     trailingIcon = {
                         IconButton(onClick = { focus.clearFocus(); keyboard?.hide(); openQuestion() }) {
                             Icon(Icons.Outlined.ArrowForward, "AI에서 이어서")
                         }
                     })
+                if (idleCommand && dailyEntry.kind != SystemStatusPolicy.HomeEntryKind.CONSENT)
+                    ToolOutlinedButton(onClick = runPrimary, enabled = primaryEnabled,
+                        modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
                 if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -309,6 +320,49 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 OpticalLaunchTile("한국어 호출", "", OpticalCommand.WAKE, tileModifier, banked = true) { open("korean-wake") }
             })
         }
+        item(key = "home-system-channels") {
+            val ai = selectedAiStatus(model)
+            val connection = deviceConnectionStatus(s)
+            OpticalPanel {
+                Text("현재 시스템", style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.semantics { heading() })
+                HomeStatusChannel("AI 연결", "AI 설정",
+                    onClick = { open(if (model.aiLegacy) "agent-api" else "model") }) {
+                    OpticalStateLine(ai.label, statusTone(ai.phase))
+                    if (!model.aiLegacy && model.aiConfigured && model.aiStatus != ai.label) Note(model.aiStatus)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HomeStatusChannel(model.deviceName, if (managesConnection(s)) "연결 관리" else "안경 연결",
+                    onClick = { if (managesConnection(model.state)) open("connection") else connect() }) {
+                    OpticalStateLine(connection.label, statusTone(connection.phase))
+                    if (linked) Note("통신 연결 · " + s.deviceSettings.readback.label)
+                    else if (s.glasses.link.detail.isNotBlank() && s.glasses.link.detail != connection.label) Note(s.glasses.link.detail)
+                    if (!linked) s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
+                    if (linked && s.deviceSettings.loaded && s.deviceSettings.readback == DeviceReadback.VERIFIED)
+                        s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 }?.let {
+                            Text("배터리 $it%", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+                        }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HomeStatusChannel("음성 인식", "인식 설정", onClick = { open("voice-asr") }) {
+                    val configured = model.speechConfigured
+                    val speechLabel = when {
+                        !s.available -> "서비스 준비 중"
+                        !configured -> "인식 모델 설정 필요"
+                        !c.modelReady -> "기록 엔진 초기화 대기"
+                        SpeechRounds.model(model.config) == null -> "외부 음성 인식 설정됨"
+                        else -> "기기 내장 모델 확보됨"
+                    }
+                    OpticalStateLine(speechLabel, when {
+                        !s.available || configured && !c.modelReady -> OpticalStatusTone.WAITING
+                        !configured -> OpticalStatusTone.ACTION
+                        else -> OpticalStatusTone.NEUTRAL
+                    })
+                }
+                if (s.glasses.link.reconnectWaiting) TextButton(onClick = { model.attempt { model.service().disconnect() } },
+                    enabled = s.available, modifier = Modifier.heightIn(min = 48.dp)) { Text("자동 재연결 중지") }
+            }
+        }
         item(key = "today-tools") {
             SectionLabel("오늘")
             OpticalHomeToday(open)
@@ -333,45 +387,6 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item(key = "navigation-launch") {
             OpticalLaunchTile("길 안내", "", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
-        }
-        item(key = "speech-status") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Note("음성 인식: " + when {
-                    !s.available -> "서비스 준비 중"
-                    !model.speechConfigured -> "선택한 인식 모델 설정 필요"
-                    SpeechRounds.model(model.config) == null -> "외부 음성 인식 설정됨"
-                    else -> "기기 내장 모델 확보됨"
-                })
-                if (!c.modelReady) Note("기록 엔진 초기화 대기")
-            }
-        }
-        item(key = "home-system-channels") {
-            val ai = selectedAiStatus(model)
-            val connection = deviceConnectionStatus(s)
-            OpticalPanel {
-                Text("시스템 연결", style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.semantics { heading() })
-                HomeStatusChannel("AI 연결", "관리",
-                    onClick = { open(if (model.aiLegacy) "agent-api" else "model") }) {
-                    OpticalStateLine(ai.label, statusTone(ai.phase))
-                    if (!model.aiLegacy && model.aiConfigured && model.aiStatus != ai.label) Note(model.aiStatus)
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                HomeStatusChannel(model.deviceName, if (linked || s.linkRecoveryInProgress) "관리" else "연결",
-                    onClick = { if (model.state.hasFullLink || model.state.linkRecoveryInProgress) navigate(4) else connect() }) {
-                    OpticalStateLine(connection.label, statusTone(connection.phase))
-                    if (linked) Note("통신 연결 · " + s.deviceSettings.readback.label)
-                    else if (s.glasses.link.detail.isNotBlank() && s.glasses.link.detail != connection.label) Note(s.glasses.link.detail)
-                    if (!linked) s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
-                    if (linked && s.deviceSettings.loaded && s.deviceSettings.readback == DeviceReadback.VERIFIED)
-                        s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 }?.let {
-                            Text("배터리 $it%", style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
-                        }
-                }
-                if (s.glasses.link.reconnectWaiting) TextButton(onClick = { model.attempt { model.service().disconnect() } },
-                    enabled = s.available, modifier = Modifier.heightIn(min = 48.dp)) { Text("자동 재연결 중지") }
-            }
         }
         item { FeatureLink("모든 도구", "자막 · 프롬프터 · 길 안내 · 일정", Icons.Outlined.Dashboard) { navigate(3) } }
         item { SectionLabel("관리") }
@@ -620,6 +635,11 @@ internal fun ConnectionReleaseControls(model: AppModel) {
     Note("두 앱의 동시 제어는 검증되지 않았습니다. 앱 전환 시 연결과 자동 재연결을 먼저 종료하세요.")
 }
 
+private fun managesConnection(state: CompanionState): Boolean =
+    state.linkRecoveryInProgress || state.glasses.link.reconnectWaiting || state.glasses.link.phase in setOf(
+        LinkPhase.FULL, LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING,
+    )
+
 @Composable
 internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String) -> Unit) {
     val s = model.state
@@ -627,9 +647,7 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
     val connection = deviceConnectionStatus(s)
     val battery = if (linked && s.deviceSettings.loaded && s.deviceSettings.readback == DeviceReadback.VERIFIED)
         s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 } else null
-    val managing = s.glasses.link.reconnectWaiting || s.glasses.link.phase in setOf(
-        LinkPhase.FULL, LinkPhase.BLE_ONLY, LinkPhase.CONNECTING, LinkPhase.SCANNING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING,
-    )
+    val managing = managesConnection(s)
     LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             OpticalHeroPanel {
@@ -696,6 +714,13 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                 ToolDestination("휴대폰 알림", "앱별 전달 · 본문 표시", Icons.Outlined.NotificationsNone, capabilities = "앱별 전달 · 본문") { open("phone-notifications") },
                 ToolDestination("홈 화면 및 위젯", "레이아웃 · 콘텐츠", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS, capabilities = "레이아웃 · 콘텐츠") { open("content") },
                 ToolDestination("화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility, symbol = OpticalCommand.DISPLAY) { open("display-controls") },
+            ))
+        }
+        item {
+            ToolDestinationGroup("컴퓨터 및 외부 기기", listOf(
+                ToolDestination("컴퓨터 연결", "PC 실행기 · Codex", Icons.Outlined.Computer,
+                    status = if (!s.available) "서비스 준비 중" else if (s.computerConnected) "연결됨" else "연결되지 않음",
+                    capabilities = "PC 실행기 · 연결 설정") { open("computer") },
             ))
         }
         item {
