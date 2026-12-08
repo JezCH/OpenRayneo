@@ -107,6 +107,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     // The memory tab is a library first. Recording setup/live transcript is a separate
     // task, while the current session and emergency stop stay in the compact header.
     var recordingExpanded by rememberSaveable { mutableStateOf(false) }
+    var managementExpanded by rememberSaveable { mutableStateOf(false) }
     val liveRecording = state.running || state.stopping || s.alwaysOnResumePending
     val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
     val startReady = linked && state.modelReady && model.recommendedEditable &&
@@ -242,7 +243,9 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         label = { Text(title) }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
                 }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Do not devote a separate row to an unavailable person filter.
+            // Preserve a stale selection and its explicit reset; management remains discoverable below.
+            if (state.people.isNotEmpty() || personFilterId != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box {
                     ToolOutlinedButton(onClick = { personMenu = true }, enabled = state.people.isNotEmpty()) {
                         Text(selectedPerson?.let { "인물 · " + it.name } ?: "인물로 찾기")
@@ -267,11 +270,21 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         }
         item(key = "memory-topics") { TopicPanel(topicState, topicId) { topicId = it } }
         item(key = "memory-management") {
-            SectionLabel("기억 관리")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { open("voice-profiles") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("인물 관리") }
-                TextButton(onClick = { open("about-you") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("나에 대한 정보") }
-                TextButton(onClick = { open("voice-memory") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("기억 활용 설정") }
+            // Management is a secondary task; keep the archive's reading plane close
+            // to search and period selection. The explicit disclosure survives navigation.
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { managementExpanded = !managementExpanded },
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (managementExpanded) "기억 관리 접기" else "기억 관리 펼치기")
+                }
+                if (managementExpanded) {
+                    if (state.people.isEmpty()) Note("등록된 인물 없음")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { open("voice-profiles") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("인물 관리") }
+                        TextButton(onClick = { open("about-you") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("나에 대한 정보") }
+                        TextButton(onClick = { open("voice-memory") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("기억 활용 설정") }
+                    }
+                }
             }
         }
         if (chosenTopic != null) {

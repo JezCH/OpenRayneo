@@ -412,6 +412,8 @@ def check_ai_edit(root, size, scale, out, case):
 def check_memory(root, size, scale, out, case):
     # The disconnected, empty debug library must not open recording setup by default.
     assert not matching_nodes(root, "일상 기록 시작"), "recording setup shown on library entry"
+    assert not matching_nodes(root, "인물로 찾기"), "empty library reserves a disabled person filter"
+    assert not matching_nodes(root, "나에 대한 정보"), "memory management expanded on library entry"
     initial = bool(matching_nodes(root, "원문, 인물, 기억 검색"))
     if scale == 1.0:
         assert initial, "library search not visible at standard font size"
@@ -445,6 +447,8 @@ def check_memory(root, size, scale, out, case):
         save_check(out, case + "-memory-meeting-scope", tree()[0])
         root = action(root, "모든 유형", size, direction=-1)
         assert selected_label(root, "모든 유형"), "all record types not restored"
+        root = action(root, "기억 관리 펼치기", size)
+        _, root = seek_label(root, "등록된 인물 없음", size)
         root = action(root, "나에 대한 정보", size)
         _, root = seek_label(root, "개인화와 자동 참조", size)
         save_check(out, case + "-memory-personalization", tree()[0])
@@ -452,6 +456,9 @@ def check_memory(root, size, scale, out, case):
         time.sleep(.7)
         _, root = tree()
         _, root = seek_label(root, "기억 활용 설정", size)
+        root = action(root, "기억 관리 접기", size, direction=-1)
+        _, root = seek_label(root, "기억 관리 펼치기", size)
+        assert not matching_nodes(root, "기억 활용 설정"), "management did not collapse"
         assert not matching_nodes(root, "일상 기록 시작"), "record setup reopened"
     return {"search_initial": initial, "search_reachable": True,
             "record_setup_opened_and_closed": True, "mode_and_personalization_checked": case == "dark-393dp",
