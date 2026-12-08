@@ -38,14 +38,21 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     private val taskReceipts: ToolTaskReceipts,
     private val preparePc: (String, String) -> JSONObject,
     private val stopPc: (String) -> Unit,
-    private val executePc: (JSONObject, () -> Boolean, () -> Unit, (Result<JSONObject>) -> Unit) -> Unit) {
+    private val executePc: (JSONObject, () -> Boolean, () -> Unit, (Result<JSONObject>) -> Unit) -> Unit,
+    private val contentTarget: () -> ContentReceiptIdentity.Target? = { null }) {
     data class Review(val id: String, val name: String, val arguments: String, val expiresAt: Long)
     data class Receipt(val id: String, val name: String, val status: String, val detail: String, val createdAt: Long,
         val kind: AiWorkQueuePolicy.Kind = AiWorkQueuePolicy.Kind.HISTORY, val canCancelRemaining: Boolean = false,
         val origin: String = "기기 도구",
         /** When this row leaves the list, as the receipt book computes it; no end = a live task. */
-        val expiresAt: Long = Long.MAX_VALUE)
+        val expiresAt: Long = Long.MAX_VALUE,
+        val contentResultRef: String? = null,
+        val canDismissAttention: Boolean = false,
+        val attentionDismissed: Boolean = false) {
+        val attentionKey: String get() = "$origin:$id:$createdAt"
+    }
     private data class Task(val name: String, val args: JSONObject, val approval: Boolean,
+        val channel: ToolTaskReceipts.Channel,
         /** The id the caller was answered with; equal to [receiptId] whenever the call is recorded. */
         val id: String = UUID.randomUUID().toString(), val createdAt: Long = System.currentTimeMillis(),
         val startedAt: Long = SystemClock.elapsedRealtime(),
@@ -99,7 +106,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     // Recent receipts contain only the operation name and status, not private arguments/results.
     // Live tasks answer from memory; a task that outlived its process answers from its durable
     // receipt, so a restart does not hide work that may already have happened.
-    val receipts: List<Receipt> get() {
+    private fun receiptRows(): List<Receipt> {
         val live = tasks.values.filter {
             // An ordinary read is visible while it runs, not retained as history.
             (it.state == "running" || it.approval || it.receiptId != null) &&
@@ -145,9 +152,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     task.name == "native_navigation_start" -> result?.optString("status").orEmpty()
                     else -> ""
                 }
-                Receipt(task.id, task.name, status, detail, task.createdAt,
+                val stored = task.receiptId?.let { taskReceipts.row(it) }
+                Receipt(task.id, task.name, status, detail, stored?.createdAt ?: task.createdAt,
                     AiWorkQueuePolicy.liveKind(executing, attention), cancel,
-                    origin = AgentTaskScope.label(task.name))
+                    origin = AgentTaskScope.label(task.name),
+                    expiresAt = stored?.expiresAt ?: Long.MAX_VALUE,
+                    contentResultRef = stored?.contentResultRef,
+                    canDismissAttention = attention && task.state != "running")
             }
         // The existing book is bounded. Do not discard an older unknown outcome
         // merely because more recent completed calls were made.
@@ -167,7 +178,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 } else null
                 Receipt(row.id, row.name, pcStatus ?: if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인" else statusOf(row.screen),
                     if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
-                    else row.detail, row.createdAt, kind, origin = AgentTaskScope.label(row.name), expiresAt = row.expiresAt)
+                    else row.detail, row.createdAt, kind, origin = AgentTaskScope.label(row.name), expiresAt = row.expiresAt,
+                    contentResultRef = row.contentResultRef,
+                    canDismissAttention = kind == AiWorkQueuePolicy.Kind.ATTENTION && !unresolved)
             }
         // Read the separate relay book too, without exposing its fingerprint,
         // question, result, or an unverified per-task remote cancel action.
@@ -192,10 +205,38 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             }
             Receipt(row.taskId, "외부 Agent 요청", status, detail, row.createdAt,
                 AiReceiptKind.relayRow(execution), origin = "외부 Agent",
-                expiresAt = TaskReceiptBook.expiresAt(row))
+                expiresAt = TaskReceiptBook.expiresAt(row),
+                canDismissAttention = execution == TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
         }
-        return AiWorkQueuePolicy.visible(live + durable + relay, { it.kind }, { it.createdAt },
-            { it.expiresAt })
+        return live + durable + relay
+    }
+
+    val receipts: List<Receipt> get() {
+        val dismissed = settings.dismissedReceiptAttention()
+        val projected = receiptRows().map { row ->
+            if (row.kind == AiWorkQueuePolicy.Kind.ATTENTION && row.canDismissAttention && row.attentionKey in dismissed)
+                row.copy(kind = AiWorkQueuePolicy.Kind.HISTORY, attentionDismissed = true)
+            else row
+        }
+        return AiWorkQueuePolicy.visible(projected, { it.kind }, { it.createdAt }, { it.expiresAt })
+    }
+
+    /** Acknowledge the notification only; never resolve, retry, cancel or delete a receipt. */
+    fun dismissReceiptAttention(keys: Set<String>) {
+        val current = receipts
+        val eligible = current.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION && it.canDismissAttention }
+            .mapTo(mutableSetOf()) { it.attentionKey }
+        val selected = keys.intersect(eligible)
+        if (selected.isEmpty()) return
+        val retained = receiptRows().mapTo(mutableSetOf()) { it.attentionKey }
+        settings.saveDismissedReceiptAttention(settings.dismissedReceiptAttention().intersect(retained) + selected)
+        changed()
+    }
+
+    fun restoreReceiptAttention(key: String) {
+        if (receipts.none { it.attentionKey == key && it.attentionDismissed }) return
+        settings.saveDismissedReceiptAttention(settings.dismissedReceiptAttention() - key)
+        changed()
     }
     // The same queue feeds the phone UI and explicit spoken/text work-status
     // questions. Only fixed labels and state words, never arguments or results.
@@ -328,6 +369,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             SelectedWorkAuthority.keepsRunning(task.phase, task.ownerAllowed(), task.cancelled,
                 SystemClock.elapsedRealtime() - task.startedAt, taskMs)
         }
+        val originalContentTarget = if (ContentReceiptIdentity.type(task.name) != null) contentTarget() else null
         fun finish(result: Result<JSONObject>) {
             if (task.state != "running") return
             val maySettle = if (task.name == PcDelegation.TASK && task.pcSubmittedAt != null)
@@ -340,7 +382,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             // A returned tool value is not a committed receipt. If settlement
             // fails, stop this turn without reporting success or running the tool again.
             val settlementError = if (result.isSuccess)
-                task.receiptId?.let { taskReceipts.completed(it, result.getOrNull()) } else null
+                task.receiptId?.let { id ->
+                    val ref = if (originalContentTarget != null) ToolTaskReceipts.contentReference(
+                        id, task.name, originalContentTarget, contentTarget(), result.getOrNull()) else null
+                    taskReceipts.completed(id, result.getOrNull(), ref)
+                } else null
             if (settlementError != null) {
                 task.state = "failed"; task.phase = "outcome_unknown"; task.result = null
                 val message = "실행 영수증 저장 미확인 · 이미 변경되었을 수 있습니다 · 재조회하세요 · 자동 재실행 금지"
@@ -412,7 +458,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             require(requestId.length <= 128) { "request_id는 128자 이하여야 합니다" }
             val prior = tasks.values.firstOrNull { it.args.optString("request_id") == requestId }
             if (prior != null) {
-                check(prior.name == name && canonical(prior.args) == canonical(args)) { "같은 request_id에 다른 작업을 제출할 수 없습니다" }
+                // Live reuse must observe the same channel boundary as the durable receipt.
+                check(prior.channel == channel && prior.name == name && canonical(prior.args) == canonical(args)) {
+                    "같은 request_id에 다른 작업을 제출할 수 없습니다"
+                }
                 check(completion == null) { "중복 직접 도구 요청" }
                 expire(prior)
                 return taskJSON(prior)
@@ -449,7 +498,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 is ToolTaskReceipts.Admission.New -> Unit
             }
         }
-        val task = Task(name, JSONObject(args.toString()), approval, id = identity.id,
+        val task = Task(name, JSONObject(args.toString()), approval, channel = channel, id = identity.id,
             ownerAllowed = ownerAllowed, completion = completion, receiptId = receiptId)
         tasks[task.id] = task
         if (channel == ToolTaskReceipts.Channel.SELECTED_MODEL && origin != null)

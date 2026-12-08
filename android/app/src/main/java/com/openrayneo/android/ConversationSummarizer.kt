@@ -59,8 +59,9 @@ internal class ConversationSummarizer(
      * A record long enough to need more parts than one run's wait budget is not abandoned: the
      * next automatic summary continues where this one stopped, so the free minute windows are
      * spent on new parts instead of on rewriting the same ones every minute. Any change to the
-     * transcript, the mode or the incomplete flag starts over, and a stored run is only reused
-     * when the remaining parts are exactly the ones this plan produced.
+     * transcript, the mode or the incomplete flag starts over, and a stored run is reused only
+     * while the parts it wrote still cover the record from its first sentence: a run that moved to
+     * another free model continues from the same place, with the rest cut for that model.
      */
     private val progress = object : LinkedHashMap<String, Progress>(4, 0.75f, true) {}
 
@@ -71,9 +72,10 @@ internal class ConversationSummarizer(
      * can end the run after some parts landed, and the next automatic attempt must continue instead
      * of paying for the same parts again. Parts are keyed by what they were written from, so a
      * record whose summary changed (or a new record of that day) starts the day over rather than
-     * mixing two days' text.
+     * mixing two days' text. The parts each run wrote are kept with their own sections, so a run
+     * that moved to another model mid-day continues from the same place instead of rewriting them.
      */
-    private val dayProgress = object : LinkedHashMap<String, List<String>>(4, 0.75f, true) {}
+    private val dayProgress = object : LinkedHashMap<String, DayRun>(4, 0.75f, true) {}
 
     fun summarize(record: ConversationRecord, people: List<VoicePerson>, config: JSONObject): ConversationRecord {
         cancelled = false
@@ -84,70 +86,109 @@ internal class ConversationSummarizer(
             val turn = messagesOf(segments)
             return tokensFor(target, turn, SUMMARY_ANSWER_TOKENS) ?: estimateFor(turn)
         }
-        val plan = SummaryPacking.plan(record.segments, budgetFor(profile, SUMMARY_ANSWER_TOKENS)) { segments ->
+        // A sentence the model the user chose cannot hold is the content's own limit, not a
+        // failover's, so it is reported before any request exactly as it always was.
+        val requested = SummaryPacking.plan(record.segments, budgetFor(profile, SUMMARY_ANSWER_TOKENS)) { segments ->
             tokensOf(profile, segments)
         }
-        if (plan is SummaryPacking.Plan.TooLarge)
-            throw SummaryTooLarge("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
-        val chunks = (plan as SummaryPacking.Plan.Ready).chunks
-        val decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
-            AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, chunks.first()))
-        return if (chunks.size <= 1) one(record, people, decision, messagesOf(chunks.first()))
-        else many(record, people, decision, chunks, ::messagesOf, ::tokensOf)
-    }
-
-    /** The whole record in one request: the previous behaviour, down to the answer contract. */
-    private fun one(record: ConversationRecord, people: List<VoicePerson>, decision: ModelRouter.Decision,
-                    messages: JSONArray): ConversationRecord {
-        val answer = send(decision, messages)
-        val parsed = decode(answer.text, record.segments, people)
-        return record.copy(memories = parsed.memories, summary = parsed.summary, summaryStale = false)
-    }
-
-    /** One call per part, with the free bucket's own minute waited for between them. */
-    private fun many(record: ConversationRecord, people: List<VoicePerson>, first: ModelRouter.Decision,
-                     chunks: List<List<SpeechSegment>>,
-                     messagesOf: (List<SpeechSegment>) -> JSONArray,
-                     tokensOf: (AiModelSelection.Profile, List<SpeechSegment>) -> Int): ConversationRecord {
-        val parts = ArrayList<Part>()
-        val pacing = Pacing()
+        if (requested is SummaryPacking.Plan.TooLarge) throw tooLarge("기록의 한 문장", requested.tokens, requested.budget)
+        var decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
+            AiModelSelection.profiles(config).filter { it.configured },
+            tokensOf(profile, (requested as SummaryPacking.Plan.Ready).chunks.first()))
         val fingerprint = fingerprintOf(record)
-        val ids = chunks.map { chunk -> chunk.map { it.id } }
-        val saved = synchronized(progress) { progress[record.id] }
-        val resume = saved != null && saved.fingerprint == fingerprint && saved.written <= ids.size &&
-            saved.chunkIds.size == ids.size &&
-            saved.chunkIds.subList(saved.written, ids.size) == ids.subList(saved.written, ids.size)
-        var start = 0
-        if (resume) { parts += saved!!.parts; start = saved.written }
-        var decision = first
-        chunks.forEachIndexed { index, segments ->
-            if (index < start) return@forEachIndexed
+        val parts = ArrayList<Part>()
+        var done = 0
+        synchronized(progress) { progress[record.id] }?.let { saved ->
+            if (saved.fingerprint == fingerprint) {
+                val covered = saved.covered.flatten()
+                if (covered == record.segments.take(covered.size).map { it.id }) { parts += saved.parts; done = covered.size }
+            }
+        }
+        val pacing = Pacing()
+        var refused: ModelCallRefusal? = null
+        var chunks: List<List<SpeechSegment>> = emptyList()
+        var next = 0
+        if (parts.isEmpty()) {
+            val fit = fitting(decision, record.segments, refused, ::tokensOf)
+            decision = fit.decision
+            chunks = fit.chunks
+            next = 0
+            // One request over the whole record is the behaviour this app had before parts: the
+            // same answer contract, the same quota failover, no pacing.
+            if (chunks.size == 1) {
+                val only = chunks.first()
+                val answer = try {
+                    send(decision, messagesOf(only), { refusal -> refused = refusal }) { target -> fits(target, only, ::tokensOf) }
+                } catch (repack: Repack) {
+                    // The model the free lane moved to needs this record in more than one request.
+                    decision = repack.decision
+                    chunks = emptyList()
+                    next = 0
+                    null
+                }
+                if (answer != null) {
+                    val parsed = decode(answer.text, only, people)
+                    return record.copy(memories = parsed.memories, summary = parsed.summary, summaryStale = false)
+                }
+            }
+        }
+        while (done < record.segments.size) {
+            if (next >= chunks.size) {
+                // Whatever is still unwritten is cut for the model this walk is on *now*: a
+                // smaller failover model must not be handed a bigger model's parts.
+                val fit = fitting(decision, record.segments.drop(done), refused, ::tokensOf)
+                decision = fit.decision
+                chunks = fit.chunks
+                next = 0
+            }
+            val segments = chunks[next]
+            val total = parts.size + chunks.size - next
+            val part = parts.size + 1
+            fun message(reason: SummaryPacing.Reason) = SummaryPacing.message(reason, part, total)
             fun stop(reason: SummaryPacing.Reason): Nothing {
                 // The parts written so far are kept for the next run: nothing is thrown away.
-                remember(record.id, fingerprint, parts, ids)
-                throw IllegalStateException(SummaryPacing.message(reason, index + 1, chunks.size))
+                remember(record.id, fingerprint, parts)
+                throw IllegalStateException(message(reason))
             }
             // The first part asks the provider directly, so a refusal speaks for itself (payment,
             // auth, retired). Every later part asks the bucket first: a part already written means
             // the minute is spent, and a doomed request would only repeat the same refusal.
-            if (index > 0) await(decision.chosen.profile, tokensOf(decision.chosen.profile, segments), pacing, ::stop)
-            val answer = sendPart(decision, messagesOf(segments),
-                tokensOf(decision.chosen.profile, segments), index + 1, chunks.size, pacing, moved = { next ->
-                    decision = next
-                    // A different provider is a different bucket: ask it, not the one that refused.
-                    await(next.chosen.profile, tokensOf(next.chosen.profile, segments), pacing, ::stop)
-                })
+            if (parts.isNotEmpty()) await(decision.chosen.profile, tokensOf(decision.chosen.profile, segments), pacing, ::stop)
+            val answer = try {
+                sendPart(decision, messagesOf(segments), tokensOf(decision.chosen.profile, segments), part, total, pacing,
+                    moved = { target, refusal ->
+                        refused = refusal
+                        decision = target
+                        // The bigger model's remaining parts are not this model's parts.
+                        chunks = emptyList()
+                        // A part the moved-to model cannot hold is re-cut instead of sent.
+                        if (!fits(target, segments, ::tokensOf)) throw Repack(target)
+                        // A different provider is a different bucket: ask it, not the one that refused.
+                        await(target.chosen.profile, tokensOf(target.chosen.profile, segments), pacing, ::stop)
+                    }, messageOf = ::message)
+            } catch (repack: Repack) {
+                // Cut every sentence not yet written for the model the free lane moved to.
+                decision = repack.decision
+                chunks = emptyList()
+                next = 0
+                continue
+            }
             val parsed = decode(answer.text, segments, people)
             parts += Part(segments, parsed.summary, parsed.memories)
-            remember(record.id, fingerprint, parts, ids)
+            remember(record.id, fingerprint, parts)
+            done += segments.size
+            next++
         }
         synchronized(progress) { progress.remove(record.id) }
+        if (parts.size == 1 && parts[0].segments.size == record.segments.size)
+            return record.copy(memories = parts[0].memories, summary = parts[0].summary, summaryStale = false)
         return merge(record, people, parts)
     }
 
-    private fun remember(recordId: String, fingerprint: String, parts: List<Part>, ids: List<List<String>>) {
+    private fun remember(recordId: String, fingerprint: String, parts: List<Part>) {
+        if (parts.isEmpty()) return
         synchronized(progress) {
-            progress[recordId] = Progress(fingerprint, parts.toList(), ids, parts.size)
+            progress[recordId] = Progress(fingerprint, parts.toList(), parts.map { part -> part.segments.map { it.id } })
             while (progress.size > MAX_REMEMBERED_RUNS) progress.remove(progress.keys.first())
         }
     }
@@ -208,34 +249,58 @@ internal class ConversationSummarizer(
         }
         val tail = SummaryCoverage.tail(record)
         if (tail.empty) return RunningOutcome(written = 0, total = 0, stop = null, message = null)
-        val plan = SummaryPacking.plan(tail.segments, budgetFor(profile, SUMMARY_ANSWER_TOKENS)) { segments -> tokensOf(profile, segments) }
-        if (plan is SummaryPacking.Plan.TooLarge)
-            throw SummaryTooLarge("기록의 한 문장이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
-        val chunks = (plan as SummaryPacking.Plan.Ready).chunks
+        val requested = SummaryPacking.plan(tail.segments, budgetFor(profile, SUMMARY_ANSWER_TOKENS)) { segments -> tokensOf(profile, segments) }
+        if (requested is SummaryPacking.Plan.TooLarge) throw tooLarge("기록의 한 문장", requested.tokens, requested.budget)
         var decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
-            AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, chunks.first()))
+            AiModelSelection.profiles(config).filter { it.configured },
+            tokensOf(profile, (requested as SummaryPacking.Plan.Ready).chunks.first()))
         val labels = record.segments.associate { segment -> segment.id to label(record, people, segment) }
-        // One part over a record nothing has covered yet is exactly the whole-record summary this
-        // app wrote before: no time label, the same answer contract.
-        val labelled = chunks.size > 1 || record.summary.isNotBlank()
         val pacing = Pacing()
         var memories = record.memories
         var written = 0
+        var done = 0
+        var total = requested.chunks.size
+        var refused: ModelCallRefusal? = null
+        var chunks: List<List<SpeechSegment>> = emptyList()
+        var next = 0
         try {
-            chunks.forEachIndexed { index, segments ->
-                val message = { reason: SummaryPacing.Reason ->
+            while (done < tail.segments.size) {
+                if (next >= chunks.size) {
+                    // The speech still uncovered is cut for the model this pass is on now, so a
+                    // smaller failover model is never handed a bigger model's parts.
+                    val fit = fitting(decision, tail.segments.drop(done), refused, ::tokensOf)
+                    decision = fit.decision
+                    chunks = fit.chunks
+                    next = 0
+                }
+                val segments = chunks[next]
+                total = written + chunks.size - next
+                // One part over a record nothing has covered yet is exactly the whole-record
+                // summary this app wrote before: no time label, the same answer contract.
+                val labelled = chunks.size > 1 || done > 0 || record.summary.isNotBlank()
+                fun message(reason: SummaryPacing.Reason): String =
                     // Parts already saved are what the user is told about; before the first part
                     // lands the message says which part could not be sent at all.
-                    SummaryPacing.message(reason, if (written > 0) written else index + 1, chunks.size, committed = written > 0)
-                }
+                    SummaryPacing.message(reason, if (written > 0) written else written + 1, total, committed = written > 0)
                 fun halt(reason: SummaryPacing.Reason): Nothing = throw RunStopped(reason, message(reason))
-                if (index > 0) await(decision.chosen.profile, tokensOf(decision.chosen.profile, segments), pacing, ::halt)
-                val answer = sendPart(decision, messagesOf(segments), tokensOf(decision.chosen.profile, segments),
-                    index + 1, chunks.size, pacing, { next ->
-                        decision = next
-                        // A different provider is a different bucket: ask it, not the one that refused.
-                        await(next.chosen.profile, tokensOf(next.chosen.profile, segments), pacing, ::halt)
-                    }, message)
+                if (written > 0) await(decision.chosen.profile, tokensOf(decision.chosen.profile, segments), pacing, ::halt)
+                val answer = try {
+                    sendPart(decision, messagesOf(segments), tokensOf(decision.chosen.profile, segments),
+                        written + 1, total, pacing, moved = { target, refusal ->
+                            refused = refusal
+                            decision = target
+                            chunks = emptyList()
+                            if (!fits(target, segments, ::tokensOf)) throw Repack(target)
+                            // A different provider is a different bucket: ask it, not the one that refused.
+                            await(target.chosen.profile, tokensOf(target.chosen.profile, segments), pacing, ::halt)
+                        }, messageOf = ::message)
+                } catch (repack: Repack) {
+                    // Cut the speech still uncovered for the model the free lane moved to.
+                    decision = repack.decision
+                    chunks = emptyList()
+                    next = 0
+                    continue
+                }
                 val parsed = decode(answer.text, segments, people)
                 val text = buildString {
                     if (labelled) append(rangeLabel(record, segments)).append('\n')
@@ -246,18 +311,23 @@ internal class ConversationSummarizer(
                 memories = dedupe(memories + parsed.memories).take(MAX_MEMORIES)
                 val through = record.endTimeOf(segments.last())
                 val landed = commit(RunningPart(text, memories, through, segments.map { it.id },
-                    SummaryCoverage.fingerprint(record, segments), index + 1, chunks.size))
-                if (!landed) return RunningOutcome(written, chunks.size, null, null)
+                    SummaryCoverage.fingerprint(record, segments), written + 1, total))
+                if (!landed) return RunningOutcome(written, total, null, null)
                 written++
+                done += segments.size
+                next++
             }
         } catch (stopped: RunStopped) {
-            return RunningOutcome(written, chunks.size, stopped.reason, stopped.message)
+            return RunningOutcome(written, total, stopped.reason, stopped.message)
         }
-        return RunningOutcome(written, chunks.size, null, null)
+        return RunningOutcome(written, total, null, null)
     }
 
     /** A free limit that ends a running-summary pass after some of its parts already landed. */
     private class RunStopped(val reason: SummaryPacing.Reason, override val message: String) : Exception(message)
+
+    /** The free lane moved a part to a model that needs the record (or the day) cut differently. */
+    private class Repack(val decision: ModelRouter.Decision) : Exception()
 
     /**
      * A day's summary, written from the summaries its records already have ([DayDigest]).
@@ -295,34 +365,85 @@ internal class ConversationSummarizer(
             val turn = messagesOf(part)
             return tokensFor(target, turn, DAY_ANSWER_TOKENS) ?: estimateFor(turn)
         }
-        val plan = DayDigest.pack(sections, budgetFor(profile, DAY_ANSWER_TOKENS)) { part -> tokensOf(profile, part) }
-        if (plan is DayDigest.Plan.TooLarge)
-            throw SummaryTooLarge("기록 하나의 요약이 무료 모델 한 요청의 입력 한도를 넘습니다(기록 ${plan.section.recordId} / ${plan.tokens}토큰 / 한도 ${plan.budget}토큰) · 이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
-        val parts = (plan as DayDigest.Plan.Ready).parts
+        val requested = DayDigest.pack(sections, budgetFor(profile, DAY_ANSWER_TOKENS)) { part -> tokensOf(profile, part) }
+        if (requested is DayDigest.Plan.TooLarge)
+            throw dayTooLarge(requested.section.recordId, requested.tokens, requested.budget)
         var decision = ModelRouter.decide(profile, TaskClass.SUMMARY_MEMORY, TurnLane.TASK,
-            AiModelSelection.profiles(config).filter { it.configured }, tokensOf(profile, parts.first()))
-        if (parts.size == 1) {
-            val text = decodeDay(send(decision, messagesOf(parts.first())).text)
-            return mergeDay(records, date, people, listOf(parts.first()), listOf(text))
-        }
+            AiModelSelection.profiles(config).filter { it.configured },
+            tokensOf(profile, (requested as DayDigest.Plan.Ready).parts.first()))
         val fingerprint = dayFingerprint(date, sections)
-        val written = ArrayList(synchronized(dayProgress) { dayProgress[fingerprint] }.orEmpty())
+        val groups = ArrayList<List<DayDigest.Section>>()
+        val written = ArrayList<String>()
+        synchronized(dayProgress) { dayProgress[fingerprint] }?.let { saved ->
+            if (saved.written.size == saved.parts.size && saved.parts.flatten() == sections.take(saved.parts.sumOf { it.size })) {
+                groups += saved.parts
+                written += saved.written
+            }
+        }
+        var done = groups.sumOf { it.size }
         val pacing = Pacing()
+        var refused: ModelCallRefusal? = null
+        var parts: List<List<DayDigest.Section>> = emptyList()
+        var next = 0
+        if (done == 0) {
+            val fit = fittingDay(decision, sections, refused, ::tokensOf)
+            decision = fit.decision
+            parts = fit.parts
+            next = 0
+            // A day the chosen model reads in one request keeps the contract it had before parts.
+            if (parts.size == 1) {
+                val only = parts.first()
+                val answer = try {
+                    send(decision, messagesOf(only), { refusal -> refused = refusal }) { target -> fitsDay(target, only, ::tokensOf) }
+                } catch (repack: Repack) {
+                    // The model the free lane moved to needs the day in more than one request.
+                    decision = repack.decision
+                    parts = emptyList()
+                    next = 0
+                    null
+                }
+                if (answer != null) return mergeDay(records, date, people, listOf(only), listOf(decodeDay(answer.text)))
+            }
+        }
         try {
-            parts.forEachIndexed { index, part ->
-                if (index < written.size) return@forEachIndexed
-                fun halt(reason: SummaryPacing.Reason): Nothing =
-                    throw RunStopped(reason, SummaryPacing.message(reason, written.size + 1, parts.size, committed = written.isNotEmpty()))
-                if (index > 0) await(decision.chosen.profile, tokensOf(decision.chosen.profile, part), pacing, ::halt)
-                val answer = sendPart(decision, messagesOf(part), tokensOf(decision.chosen.profile, part),
-                    index + 1, parts.size, pacing, { next ->
-                        decision = next
-                        // A different provider is a different bucket: ask it, not the one that refused.
-                        await(next.chosen.profile, tokensOf(next.chosen.profile, part), pacing, ::halt)
-                    }, { reason -> SummaryPacing.message(reason, written.size + 1, parts.size, committed = written.isNotEmpty()) })
+            while (done < sections.size) {
+                if (next >= parts.size) {
+                    // The records still unwritten are re-packed for the model this day is being
+                    // written on now, so a smaller failover model is never handed a bigger cut.
+                    val fit = fittingDay(decision, sections.drop(done), refused, ::tokensOf)
+                    decision = fit.decision
+                    parts = fit.parts
+                    next = 0
+                }
+                val part = parts[next]
+                val total = groups.size + parts.size - next
+                fun message(reason: SummaryPacing.Reason): String =
+                    SummaryPacing.message(reason, groups.size + 1, total, committed = groups.isNotEmpty())
+                fun halt(reason: SummaryPacing.Reason): Nothing = throw RunStopped(reason, message(reason))
+                if (groups.isNotEmpty()) await(decision.chosen.profile, tokensOf(decision.chosen.profile, part), pacing, ::halt)
+                val answer = try {
+                    sendPart(decision, messagesOf(part), tokensOf(decision.chosen.profile, part),
+                        groups.size + 1, total, pacing, moved = { target, refusal ->
+                            refused = refusal
+                            decision = target
+                            parts = emptyList()
+                            if (!fitsDay(target, part, ::tokensOf)) throw Repack(target)
+                            // A different provider is a different bucket: ask it, not the one that refused.
+                            await(target.chosen.profile, tokensOf(target.chosen.profile, part), pacing, ::halt)
+                        }, messageOf = ::message)
+                } catch (repack: Repack) {
+                    // Re-pack the records still unwritten for the model the free lane moved to.
+                    decision = repack.decision
+                    parts = emptyList()
+                    next = 0
+                    continue
+                }
                 written += decodeDay(answer.text)
+                groups += part
+                done += part.size
+                next++
                 synchronized(dayProgress) {
-                    dayProgress[fingerprint] = written.toList()
+                    dayProgress[fingerprint] = DayRun(groups.toList(), written.toList())
                     while (dayProgress.size > MAX_REMEMBERED_RUNS) dayProgress.remove(dayProgress.keys.first())
                 }
             }
@@ -332,7 +453,7 @@ internal class ConversationSummarizer(
             throw SummaryPacingStop(stopped.reason, stopped.message)
         }
         synchronized(dayProgress) { dayProgress.remove(fingerprint) }
-        return mergeDay(records, date, people, parts, written, parts.size)
+        return mergeDay(records, date, people, groups, written, groups.size)
     }
 
     /** The day's parts in time order, then what must not be compressed away, quoted from the day. */
@@ -387,17 +508,113 @@ internal class ConversationSummarizer(
     /** Which day an instant belongs to, in this device's timezone. */
     private fun dayOf(at: Long): String = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().toString()
 
-    /** One request with the existing quota failover — the single-part path, unchanged. */
-    private fun send(decision: ModelRouter.Decision, messages: JSONArray): LlmPort.Answer {
+    /**
+     * One request with the existing quota failover — the single-part path.
+     *
+     * The move still happens only on a free-lane refusal, but the model it lands on may not be able
+     * to hold the whole record (or the whole day) in one request: [fitsHere] says so, and the
+     * caller is then handed the moved decision as a [Repack] instead of paying for a 413 on a model
+     * whose own learned ceiling would be cut by it.
+     */
+    private fun send(decision: ModelRouter.Decision, messages: JSONArray,
+                     refused: (ModelCallRefusal) -> Unit, fitsHere: (ModelRouter.Decision) -> Boolean): LlmPort.Answer {
         var current = decision
         while (true) {
             try {
                 return execute(current, messages)
             } catch (refusal: ModelCallRefusal) {
-                current = ModelRouter.next(current, refusal) ?: throw refusal
+                refused(refusal)
+                val next = ModelRouter.next(current, refusal) ?: throw refusal
+                if (!fitsHere(next)) throw Repack(next)
+                current = next
             }
         }
     }
+
+    /**
+     * The smallest unit the walk is now on, cut for the model the free lane has actually chosen.
+     *
+     * A model whose own input budget cannot hold even one of the remaining sentences is skipped
+     * without a request — a 413 would only fail the run and teach the free budget a ceiling this
+     * content never had — and [refusal], when the move started from a quota refusal, is what the
+     * caller gets when no free candidate is left. A skip that no refusal caused means no candidate
+     * can write this record at all, which is [SummaryTooLarge].
+     */
+    private fun fitting(decision: ModelRouter.Decision, remaining: List<SpeechSegment>, refusal: ModelCallRefusal?,
+                        tokensOf: (AiModelSelection.Profile, List<SpeechSegment>) -> Int): Fitted {
+        var current = decision
+        while (true) {
+            val plan = SummaryPacking.plan(remaining, budgetFor(current.chosen.profile, SUMMARY_ANSWER_TOKENS)) { segments ->
+                tokensOf(current.chosen.profile, segments)
+            }
+            if (plan is SummaryPacking.Plan.Ready) {
+                val estimate = tokensOf(current.chosen.profile, plan.chunks.first())
+                return Fitted(current.copy(estimateTokens = estimate), plan.chunks)
+            }
+            val large = plan as SummaryPacking.Plan.TooLarge
+            current = onward(current) ?: throw (refusal ?: tooLarge("기록의 한 문장", large.tokens, large.budget))
+        }
+    }
+
+    /** [fitting] for a day's sections: a record's day contribution is what is indivisible there. */
+    private fun fittingDay(decision: ModelRouter.Decision, remaining: List<DayDigest.Section>, refusal: ModelCallRefusal?,
+                           tokensOf: (AiModelSelection.Profile, List<DayDigest.Section>) -> Int): FittedDay {
+        var current = decision
+        while (true) {
+            val plan = DayDigest.pack(remaining, budgetFor(current.chosen.profile, DAY_ANSWER_TOKENS)) { part ->
+                tokensOf(current.chosen.profile, part)
+            }
+            if (plan is DayDigest.Plan.Ready) {
+                val estimate = tokensOf(current.chosen.profile, plan.parts.first())
+                return FittedDay(current.copy(estimateTokens = estimate), plan.parts)
+            }
+            val large = plan as DayDigest.Plan.TooLarge
+            current = onward(current) ?: throw (refusal ?: dayTooLarge(large.section.recordId, large.tokens, large.budget))
+        }
+    }
+
+    /** Whether this one part alone stays inside [target]'s own input budget. */
+    private fun fits(target: ModelRouter.Decision, segments: List<SpeechSegment>,
+                     tokensOf: (AiModelSelection.Profile, List<SpeechSegment>) -> Int): Boolean {
+        val budget = budgetFor(target.chosen.profile, SUMMARY_ANSWER_TOKENS) ?: return true
+        return budget <= 0 || tokensOf(target.chosen.profile, segments) <= budget
+    }
+
+    /** [fits] for one day part. */
+    private fun fitsDay(target: ModelRouter.Decision, part: List<DayDigest.Section>,
+                        tokensOf: (AiModelSelection.Profile, List<DayDigest.Section>) -> Int): Boolean {
+        val budget = budgetFor(target.chosen.profile, DAY_ANSWER_TOKENS) ?: return true
+        return budget <= 0 || tokensOf(target.chosen.profile, part) <= budget
+    }
+
+    /**
+     * The next free candidate in the walk, for a move no quota refusal caused.
+     *
+     * [ModelRouter.next] is still what a refusal uses, so its own budget check and its own record
+     * stay with it; this only advances the walk past a model that cannot hold the content. The
+     * registry's exclusion vocabulary has no "too large" reason, so a skip shows as a later
+     * ordinal in the route record rather than as an exclusion line.
+     */
+    private fun onward(decision: ModelRouter.Decision): ModelRouter.Decision? {
+        val index = decision.ordinal + 1
+        if (index >= decision.candidates.size) return null
+        return decision.copy(ordinal = index, reason = ModelRouter.Reason.QUOTA_FAILOVER,
+            chosen = decision.candidates[index], at = System.currentTimeMillis())
+    }
+
+    private fun tooLarge(subject: String, tokens: Int, budget: Int): SummaryTooLarge = SummaryTooLarge(
+        "${subject}이 무료 모델 한 요청의 입력 한도를 넘습니다(문장 ${tokens}토큰 / 한도 ${budget}토큰) · " +
+            "이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
+
+    private fun dayTooLarge(recordId: String, tokens: Int, budget: Int): SummaryTooLarge = SummaryTooLarge(
+        "기록 하나의 요약이 무료 모델 한 요청의 입력 한도를 넘습니다(기록 ${recordId} / ${tokens}토큰 / 한도 ${budget}토큰) · " +
+            "이전 요약은 그대로 두었습니다 · 유료 경로로 전환하지 않음")
+
+    /** The model a walk settled on, and the parts it takes. */
+    private class Fitted(val decision: ModelRouter.Decision, val chunks: List<List<SpeechSegment>>)
+
+    /** [Fitted] for a day. */
+    private class FittedDay(val decision: ModelRouter.Decision, val parts: List<List<DayDigest.Section>>)
 
     /**
      * One part. A minute window is waited for on the same model — that is all it is; a provider
@@ -406,7 +623,7 @@ internal class ConversationSummarizer(
      */
     private fun sendPart(decision: ModelRouter.Decision, messages: JSONArray, inputTokens: Int,
                          part: Int, total: Int, pacing: Pacing,
-                         moved: (ModelRouter.Decision) -> Unit,
+                         moved: (ModelRouter.Decision, ModelCallRefusal) -> Unit,
                          messageOf: (SummaryPacing.Reason) -> String = { SummaryPacing.message(it, part, total) }): LlmPort.Answer {
         var current = decision
         var waited = 0
@@ -429,7 +646,7 @@ internal class ConversationSummarizer(
                 val next = ModelRouter.next(current, refusal)
                 if (next != null) {
                     current = next
-                    moved(current)
+                    moved(current, refusal)
                     continue
                 }
                 // Nothing free is left to move to; the provider's own cooldown may still lift.
@@ -566,8 +783,11 @@ internal class ConversationSummarizer(
     private data class Part(val segments: List<SpeechSegment>, val summary: String, val memories: List<AttributedMemory>)
 
     /** Parts written so far for one record, and the plan they belong to. */
-    private data class Progress(val fingerprint: String, val parts: List<Part>,
-                                val chunkIds: List<List<String>>, val written: Int)
+    /** Parts written so far for one record; together they must cover it from its first sentence. */
+    private data class Progress(val fingerprint: String, val parts: List<Part>, val covered: List<List<String>>)
+
+    /** Day parts written so far, each with the sections it was written from. */
+    private data class DayRun(val parts: List<List<DayDigest.Section>>, val written: List<String>)
 
     /** How long this run has already waited for free-tier windows. */
     private class Pacing(var spent: Long = 0L)

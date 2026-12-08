@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -9,6 +10,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
@@ -23,10 +26,82 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+/** Home-only optical instrument inspired by the approved concentric HUD reference.
+ * Geometry is static artwork; all real readiness/active state remains in adjacent text.
+ * It is deliberately not the global EDITH brand mark.
+ */
+@Composable
+private fun OpticalHomeCommandCore(modifier: Modifier = Modifier) {
+    val ink = MaterialTheme.colorScheme.primary
+    val rail = MaterialTheme.colorScheme.outline
+    val face = MaterialTheme.colorScheme.surfaceContainerHigh
+    Canvas(modifier) {
+        val radius = size.minDimension * .43f
+        val line = OpticalMetrics.idleStroke.toPx()
+        val accent = OpticalMetrics.focusStroke.toPx()
+        drawCircle(rail, radius, style = Stroke(line, pathEffect =
+            PathEffect.dashPathEffect(floatArrayOf(radius * .08f, radius * .09f))))
+        drawCircle(rail, radius * .78f, style = Stroke(line))
+        drawCircle(rail, radius * .52f, style = Stroke(line))
+        val bounds = Size(radius * 1.9f, radius * 1.9f)
+        val corner = Offset(center.x - bounds.width / 2f, center.y - bounds.height / 2f)
+        listOf(-90f, 90f).forEach { start ->
+            drawArc(ink, start, 90f, false, topLeft = corner, size = bounds, style = Stroke(accent))
+        }
+        drawCircle(face, radius * .23f)
+        drawCircle(ink, radius * .23f, style = Stroke(line))
+        drawCircle(ink, radius * .065f)
+        val inner = radius * 1.18f
+        val outer = size.width / 2f - line
+        if (outer > inner) {
+            drawLine(rail, Offset(center.x - outer, center.y), Offset(center.x - inner, center.y), line)
+            drawLine(rail, Offset(center.x + inner, center.y), Offset(center.x + outer, center.y), line)
+        }
+    }
+}
+
+/** Equal-weight daily shortcuts at normal width; readable full-width controls
+ * at narrow widths or expanded font scale. No query or device write on entry.
+ */
+@Composable
+private fun OpticalHomeToday(open: (String) -> Unit) {
+    val destinations = listOf(
+        Triple("할 일", "content-tasks", Icons.Outlined.Checklist),
+        Triple("일정", "content-schedule", Icons.Outlined.CalendarToday),
+        Triple("날씨", "content-weather", Icons.Outlined.WbSunny),
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= OpticalMetrics.pairedLayoutWidth &&
+            LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                destinations.forEach { (title, route, icon) ->
+                    ToolOutlinedButton(onClick = { open(route) }, modifier = Modifier.weight(1f)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(icon, null, modifier = Modifier.size(18.dp))
+                            Text(title, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                destinations.forEach { (title, route, icon) ->
+                    OpticalQuickTile(title, "", icon, Modifier.fillMaxWidth()) { open(route) }
+                }
+            }
+        }
+    }
+}
 
 private data class HomeActivityAction(
     val title: String,
@@ -36,7 +111,9 @@ private data class HomeActivityAction(
 )
 
 @Composable
-internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String) -> Unit, connect: () -> Unit) {
+internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String) -> Unit, connect: () -> Unit, openQuestion: () -> Unit) {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val s = model.state
     val linked = s.hasFullLink
     val c = s.conversation
@@ -53,7 +130,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         val next = entry(model.state, hint)
         when (next.kind) {
             SystemStatusPolicy.HomeEntryKind.CONNECT -> connect()
-            SystemStatusPolicy.HomeEntryKind.CONNECTION -> navigate(4)
+            SystemStatusPolicy.HomeEntryKind.CONNECTION -> open("connection")
             SystemStatusPolicy.HomeEntryKind.WORKSPACE -> when (val route = next.route) {
                 "records" -> navigate(2)
                 "ai" -> navigate(1)
@@ -135,29 +212,50 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     val primaryLabel = primaryAction?.action ?: dailyLabel
     val primaryEnabled = primaryAction?.let { it.enabled && s.available } ?: !c.stopping
     val runPrimary: () -> Unit = primaryAction?.run ?: { enterRecording(ConversationMode.DAILY) }
-    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val idleCommand = primaryAction == null && s.available && !c.summarizing && dailyEntry.kind == SystemStatusPolicy.HomeEntryKind.CONSENT
+    LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "current-activity") {
             OpticalHeroPanel {
-                // Identity is a static optical mark; activity is the actual policy
-                // label. Keep the action independent from both, including ready idle.
+                // The command core is optical artwork, not fabricated telemetry.
+                // Preserve a compact recovery/activity surface when a task owns the device.
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val wide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
-                    val artSize = if (maxWidth >= 300.dp) 76.dp else 64.dp
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("EDITH", style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 2.sp),
-                                color = MaterialTheme.colorScheme.primary)
-                            Text("현재 활동", style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(activity, style = MaterialTheme.typography.headlineSmall,
+                    val wide = maxWidth >= OpticalMetrics.pairedLayoutWidth &&
+                        LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
+                    if (idleCommand && wide) {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OpticalHomeCommandCore(Modifier.fillMaxWidth().height(88.dp))
+                            Text("무엇을 도와드릴까요?", style = MaterialTheme.typography.titleLarge,
                                 modifier = Modifier.semantics { heading() })
+                            Text(activity, style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (wide) OpticalSignature(Modifier.size(artSize))
+                    } else {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("EDITH", style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 2.sp),
+                                    color = MaterialTheme.colorScheme.primary)
+                                Text("현재 활동", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(activity, style = MaterialTheme.typography.headlineSmall,
+                                    modifier = Modifier.semantics { heading() })
+                            }
+                            if (wide) OpticalHomeCommandCore(Modifier.size(76.dp))
+                        }
                     }
                 }
-                ToolButton(onClick = runPrimary, enabled = primaryEnabled,
+                // Stop/recovery stays first. The Home and AI surfaces share one
+                // draft; the arrow opens the actual composer without sending.
+                if (!idleCommand) ToolButton(onClick = runPrimary, enabled = primaryEnabled,
                     modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
+                OpticalOutlinedField(model.phoneDraft, { model.phoneDraft = it },
+                    "EDITH 질문 초안", modifier = Modifier.fillMaxWidth(), maxLines = 2,
+                    trailingIcon = {
+                        IconButton(onClick = { focus.clearFocus(); keyboard?.hide(); openQuestion() }) {
+                            Icon(Icons.Outlined.ArrowForward, "AI에서 이어서")
+                        }
+                    })
                 if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
                 if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -196,7 +294,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         item(key = "core-launch-bank") {
             OpticalCommandBank(first = { tileModifier ->
-                OpticalLaunchTile("AI에게 질문", "질문 · PC 작업", OpticalCommand.QUESTION, tileModifier, banked = true) { navigate(1) }
+                OpticalLaunchTile("일상 기록", entryHint(false, "전사 · 기억"), OpticalCommand.RECORD, tileModifier, banked = true) {
+                    enterRecording(ConversationMode.DAILY)
+                }
             }, second = { tileModifier ->
                 OpticalLaunchTile("회의 기록", entryHint(false, "전사 · 요약"), OpticalCommand.RECORD, tileModifier, banked = true) {
                     enterRecording(ConversationMode.MEETING)
@@ -208,6 +308,10 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             }, fourth = { tileModifier ->
                 OpticalLaunchTile("한국어 호출", "", OpticalCommand.WAKE, tileModifier, banked = true) { open("korean-wake") }
             })
+        }
+        item(key = "today-tools") {
+            SectionLabel("오늘")
+            OpticalHomeToday(open)
         }
         item(key = "caption-launch-heading") {
             Text("실시간 자막 · 휴대폰에서 시작", style = MaterialTheme.typography.titleMedium,
@@ -355,6 +459,7 @@ private data class ToolDestination(
     val status: String? = null,
     val symbol: OpticalCommand? = null,
     val capabilities: String = "",
+    val id: String = title,
     val open: () -> Unit,
 )
 
@@ -370,7 +475,7 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
         destinations.forEachIndexed { index, destination ->
-            key(destination.title) {
+            key(destination.id) {
                 val colors = MaterialTheme.colorScheme
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
@@ -416,60 +521,80 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val visible = s.available
     val recordingStatus = if (visible && (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending)) recording(s).label else null
     var query by rememberSaveable { mutableStateOf("") }
-    val terms = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-    val groups = listOf(
-        "자막" to listOf(
-            ToolDestination("실시간 자막", "안경 마이크 · YouTube · 미디어 · 원문 · 번역 · 통역", Icons.Outlined.GraphicEq, symbol = OpticalCommand.CAPTION, capabilities = "주변 대화 · 영상 · 번역 · 통역",
-                status = when {
-                    !visible -> null
+    val terms = CompanionRoutePolicy.searchTerms(query)
+    val catalog = CompanionRoutePolicy.tools
+    val groups = catalog.groupBy { checkNotNull(it.tool).group }
+    val matches = groups.mapNotNull { (group, entries) ->
+        val destinations = entries.filter { CompanionRoutePolicy.matchesTool(it, terms) }.map { feature ->
+            val entry = checkNotNull(feature.tool)
+            val symbol = when (feature.id) {
+                "captions" -> OpticalCommand.CAPTION
+                "teleprompter" -> OpticalCommand.PROMPTER
+                "navigation" -> OpticalCommand.ROUTE
+                "local-clock" -> OpticalCommand.CLOCK
+                "content-tasks", "content-schedule", "content-weather" -> OpticalCommand.TASKS
+                "records" -> OpticalCommand.RECORD
+                "korean-wake" -> OpticalCommand.WAKE
+                "display-controls" -> OpticalCommand.DISPLAY
+                else -> null
+            }
+            val icon = when (feature.id) {
+                "teleprompter" -> Icons.Outlined.Description
+                "navigation" -> Icons.Outlined.NearMe
+                "local-clock" -> Icons.Outlined.Timer
+                "content-tasks", "content-schedule", "content-weather" -> Icons.Outlined.Dashboard
+                "korean-wake" -> Icons.Outlined.Mic
+                "display-controls" -> Icons.Outlined.Visibility
+                else -> Icons.Outlined.GraphicEq
+            }
+            val status = if (!visible) null else when (feature.id) {
+                "captions" -> when {
                     s.realtimeCaptionActive -> s.realtimeCaptionLabel
                     s.mediaTranslation.preparing || s.offlinePreparing -> "번역 준비 중"
                     else -> null
-                }) { open("captions") },
-        ),
-        "AI 및 기록" to listOf(
-                ToolDestination("한국어 호출", "내 호출어 설정 · 듣기 시작/중지", Icons.Outlined.Mic, symbol = OpticalCommand.WAKE, status = when {
-                    !visible -> null
+                }
+                "records" -> recordingStatus
+                "teleprompter" -> if (s.teleprompter.active != null || s.teleprompter.busy) s.teleprompter.notice else null
+                "navigation" -> if (s.glasses.navigation.enabled) "안내 중" else null
+                "korean-wake" -> when {
                     s.wakeActive -> "호출 대기 중"
                     s.wakePending -> "질문 응답 대기 중"
                     s.nativeWakeAvailable -> "기본 호출 처리 중"
                     else -> null
-                }) { open("korean-wake") },
-                ToolDestination("일상·회의 기록", "대화 기록 시작 · 원문 및 요약 보기", Icons.Outlined.GraphicEq, status = recordingStatus, symbol = OpticalCommand.RECORD, capabilities = "전사 · 요약 · 기억") { navigate(2) },
-            ),
-        "생활 및 업무" to listOf(
-                ToolDestination("음악 및 미디어 제어", "현재 곡 · 재생 · 일시 정지 · 이전 · 다음", Icons.Outlined.GraphicEq, capabilities = "음악 · 미디어 · 플레이어 · 음성 제어") { open("phone-media") },
-                ToolDestination("프롬프터", "원고 가져오기 · 안경에서 읽기", Icons.Outlined.Description, symbol = OpticalCommand.PROMPTER, capabilities = "원고 · 음성 따라 읽기", status = if (visible && (s.teleprompter.active != null || s.teleprompter.busy)) s.teleprompter.notice else null) { open("teleprompter") },
-                ToolDestination("길 안내", "네이버지도 · 카카오 도보 · TMAP · GPX · BRouter · 오프라인 경로", Icons.Outlined.NearMe, symbol = OpticalCommand.ROUTE, capabilities = "네이버지도 · 카카오 · TMAP · GPX · BRouter", status = if (visible && s.glasses.navigation.enabled) "안내 중" else null) { open("navigation") },
-                ToolDestination("할 일 · 일정 · 날씨", "할 일 목록 · 일정 확인 · 날씨 관리", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS) { open("content-tasks") },
-                ToolDestination("타이머 · 스톱워치", "직접 시작 · 남은 시간 · 정지", Icons.Outlined.Timer, symbol = OpticalCommand.CLOCK) { open("local-clock") },
-            ),
-        "안경 확인" to listOf(
-                ToolDestination("안경 화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility, symbol = OpticalCommand.DISPLAY) { open("display-controls") },
-            ),
-    )
-    val matches = groups.mapNotNull { (group, destinations) ->
-        val results = destinations.filter { destination ->
-            val searchable = "$group ${destination.title} ${destination.searchKeywords} ${destination.capabilities}"
-            terms.all { searchable.contains(it, ignoreCase = true) }
+                }
+                else -> null
+            }
+            ToolDestination(entry.title, entry.aliases, icon, status = status, symbol = symbol, capabilities = entry.detail, id = feature.id) {
+                feature.route?.let(open) ?: feature.tab?.let(navigate)
+            }
         }
-        if (results.isEmpty()) null else group to results
+        if (destinations.isEmpty()) null else group to destinations
+    }
+    val settingShortcuts = CompanionRoutePolicy.settingShortcuts(terms, AppUpdate.supported).map { feature ->
+        val entry = checkNotNull(feature.setting)
+        ToolDestination(entry.title, entry.aliases, Icons.Outlined.Settings,
+            capabilities = "${entry.group} · 설정 바로가기", id = feature.id) {
+            open(checkNotNull(feature.route))
+        }
     }
     LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("전체 도구 ${groups.sumOf { it.second.size }}개",
+            Text("전체 도구 ${catalog.size}개",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
             OpticalSearchField(query, { query = it }, "도구 찾기")
-            if (terms.isNotEmpty()) Text("검색 결과 ${matches.sumOf { it.second.size }}개",
+            if (terms.isNotEmpty()) Text("검색 결과 ${matches.sumOf { it.second.size } + settingShortcuts.size}개",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp))
         }
         matches.forEach { (group, destinations) ->
             item(key = group) { ToolDestinationGroup(group, destinations) }
         }
-        if (matches.isEmpty()) item {
+        if (settingShortcuts.isNotEmpty()) item(key = "settings-shortcuts") {
+            ToolDestinationGroup("설정 바로가기", settingShortcuts)
+        }
+        if (matches.isEmpty() && settingShortcuts.isEmpty()) item {
             Note("검색 결과 없음")
             ToolOutlinedButton(onClick = { query = "" }, modifier = Modifier.fillMaxWidth()) { Text("전체 도구 보기") }
         }
@@ -549,7 +674,7 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
                 if (linked) Note("안경 표시·음성 수신 미확인")
                 else if (s.available && s.glasses.link.detail.isNotBlank() && s.glasses.link.detail != connection.label)
                     Note(s.glasses.link.detail)
-                ToolButton(onClick = { if (managing) open("display-controls") else connect() },
+                ToolButton(onClick = { if (managing) open("connection") else connect() },
                     modifier = Modifier.fillMaxWidth()) { Text(if (managing) "연결 관리" else "안경 연결") }
                 if (!linked || s.glasses.link.lastFailure != null) {
                     TextButton(onClick = { open("diagnostics") }, modifier = Modifier.fillMaxWidth()) {

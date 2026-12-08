@@ -253,80 +253,123 @@ internal fun SettingsScreen(
     model: AppModel,
     actions: UiActions,
     open: (String) -> Unit,
+    navigate: (Int) -> Unit,
     replay: () -> Unit,
 ) {
+    // One visible entry definition owns its destination, aliases and live summary.
+    // The search and ordinary menu use the very same actions.
+    var query by rememberSaveable { mutableStateOf("") }
+    val terms = CompanionRoutePolicy.searchTerms(query)
+    fun row(feature: CompanionRoutePolicy.Feature): SettingsDestination {
+        val entry = checkNotNull(feature.setting)
+        val summary = when (feature.id) {
+            "model" -> model.aiStatus
+            "computer" -> if (model.state.computerConnected) "연결됨" else "연결 설정 필요"
+            "agent-api" -> model.state.agentServer.receiverStatus
+            "app-update" -> model.updateCheck.summary
+            else -> entry.detail
+        }
+        val icon = when (feature.id) {
+            "model" -> Icons.Outlined.Smartphone
+            "computer" -> Icons.Outlined.Computer
+            "agent-api" -> Icons.Outlined.Hub
+            "voice-asr" -> Icons.Outlined.Mic
+            "voice-settings" -> Icons.Outlined.Mic
+            "korean-wake" -> Icons.Outlined.Mic
+            "feature-controls" -> Icons.Outlined.Tune
+            "voice-alerts" -> Icons.Outlined.Mic
+            "voice-focus" -> Icons.Outlined.NotificationsNone
+            "voice-output" -> Icons.Outlined.Visibility
+            "phone-notifications" -> Icons.Outlined.NotificationsNone
+            "voice-memory" -> Icons.Outlined.People
+            "about-you" -> Icons.Outlined.People
+            "voice-recording" -> Icons.Outlined.Mic
+            "voice-summary" -> Icons.Outlined.Description
+            "voice-profiles" -> Icons.Outlined.People
+            "record-migration" -> Icons.Outlined.FolderOpen
+            "connection" -> Icons.Outlined.Bluetooth
+            "device-settings" -> Icons.Outlined.Settings
+            "content" -> Icons.Outlined.Dashboard
+            "teleprompter" -> Icons.Outlined.Description
+            "diagnostics", "system-status" -> Icons.Outlined.Tune
+            "korean-glyphs" -> Icons.Outlined.Visibility
+            "app-update" -> Icons.Outlined.Settings
+            else -> Icons.Outlined.Settings
+        }
+        // Match the same stable catalogue fields as settingShortcuts; never index live status.
+        return SettingsDestination(entry.title, summary, icon, entry.aliases, id = feature.id, searchDetail = entry.detail) {
+            open(checkNotNull(feature.route))
+        }
+    }
+    val catalogGroups = CompanionRoutePolicy.settings
+        .filter { it.id != "app-update" || AppUpdate.supported }
+        .groupBy { checkNotNull(it.setting).group }
+    val groups = catalogGroups.filterKeys { it != "시스템" }.map { (group, entries) ->
+        group to entries.map(::row)
+    } + listOf(
+        "휴대폰 권한" to listOf(
+            SettingsDestination("근처 기기", if (model.bluetoothAllowed) "허용됨" else "안경 연결 시 필요",
+                Icons.Outlined.Bluetooth, "블루투스") { actions.appSettings() },
+            SettingsDestination("위치 접근 권한", "현재 위치 · 날씨 · 길 안내",
+                Icons.Outlined.NearMe, "GPS 현재 위치 날씨") { actions.locationPermission() },
+            SettingsDestination("알림 접근 권한", if (model.notificationAllowed) "허용됨 · ${model.state.notificationReadStatus}" else "내비게이션 추종 시 필요",
+                Icons.Outlined.NotificationsNone, "알림 읽기") { actions.notificationAccess() },
+            SettingsDestination("백그라운드 상태 알림", if (model.backgroundNotifications) "허용됨" else "선택 사항 · 미허용",
+                Icons.Outlined.NotificationsActive, "알림 권한") {
+                if (model.backgroundNotifications) actions.appSettings() else actions.notificationPermission()
+            },
+        ),
+        "시스템" to (catalogGroups["시스템"].orEmpty().map(::row) +
+            SettingsDestination("사용 안내 다시 보기", "", Icons.Outlined.Explore, "온보딩 앱 정보", open = replay)),
+    )
+    val matches = groups.mapNotNull { (group, rows) ->
+        val filtered = rows.filter { row ->
+            CompanionRoutePolicy.matches(terms, group, row.title, row.aliases, row.searchDetail)
+        }
+        if (filtered.isEmpty()) null else group to filtered
+    }
+    val shortcuts = CompanionRoutePolicy.toolShortcuts(terms).map { feature ->
+        val entry = checkNotNull(feature.tool)
+        val icon = when (feature.id) {
+            "navigation" -> Icons.Outlined.NearMe
+            "content-tasks", "content-schedule", "content-weather" -> Icons.Outlined.Dashboard
+            "local-clock" -> Icons.Outlined.Timer
+            "records" -> Icons.Outlined.Description
+            "teleprompter" -> Icons.Outlined.Description
+            "korean-wake" -> Icons.Outlined.Mic
+            "display-controls" -> Icons.Outlined.Visibility
+            else -> Icons.Outlined.GraphicEq
+        }
+        SettingsDestination(entry.title, listOf(entry.group, entry.detail).filter { it.isNotBlank() }.joinToString(" · "),
+            icon, entry.aliases, id = feature.id) {
+            feature.route?.let(open) ?: feature.tab?.let(navigate)
+        }
+    }
+    val showAppearance = CompanionRoutePolicy.matches(terms, "시스템 화면 모드 테마 다크 라이트 색상")
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (AppUpdate.supported) SettingsGroup {
-            SettingsRow("앱 업데이트", model.updateCheck.summary, Icons.Outlined.Settings) { open("app-update") }
-        }
-        SectionLabel("AI 연결")
-        SettingsGroup {
-            SettingsRow(
-                "모델 선택",
-                model.aiStatus,
-                Icons.Outlined.Smartphone,
-            ) {
-                open("model")
-            }
-            SettingsRow(
-                "컴퓨터 Codex",
-                if (model.state.computerConnected) "연결됨" else "연결 설정 필요",
-                Icons.Outlined.Computer,
-            ) {
-                open("computer")
-            }
-            SettingsRow("AI 연결 · DSH Go", model.state.agentServer.receiverStatus, Icons.Outlined.Hub) { open("agent-api") }
-        }
-        SectionLabel("음성 및 기억")
-        SettingsGroup {
-            SettingsRow("자동 기능 관리", "호출 · 힌트 · 기억 · 알림", Icons.Outlined.Tune) { open("feature-controls") }
-            SettingsRow("음성·기억 설정", "내장 음성 모델 · 언어 · 기억 및 요약", Icons.Outlined.Mic) { open("voice-settings") }
-            SettingsRow("About You · 개인화 정보", "프로필 · 선호 · 관심사", Icons.Outlined.People) { open("about-you") }
-            SettingsRow("한국어 호출어", "", Icons.Outlined.Mic) { open("korean-wake") }
-            SettingsRow("목소리 및 인물", "본인 등록 · 목소리 · 연락처", Icons.Outlined.People) { open("voice-profiles") }
-        }
-        SectionLabel("기록 및 데이터")
-        SettingsGroup {
-            SettingsRow("기존 기록 가져오기", "전사 · 요약 · 음성 이전", Icons.Outlined.FolderOpen) { open("record-migration") }
-        }
-        SectionLabel("안경")
-        SettingsGroup {
-            SettingsRow("안경 설정", "밝기, 화면 위치 및 깨우기", Icons.Outlined.Settings) { open("device-settings") }
-            SettingsRow("홈 화면 및 콘텐츠", "위젯, 할 일, 일정 및 날씨", Icons.Outlined.Dashboard) { open("content") }
-            SettingsRow("프롬프터 원고함", "", Icons.Outlined.Description) { open("teleprompter") }
-
-            SettingsRow("기기 및 진단", "통합 복사, 연결 문제 해결 및 복구", Icons.Outlined.Tune) { open("diagnostics") }
-        }
-        SectionLabel("휴대폰 권한")
-        SettingsGroup {
-            SettingsRow(
-                "근처 기기",
-                if (model.bluetoothAllowed) "허용됨" else "안경 연결 시 필요",
-                Icons.Outlined.Bluetooth,
-            ) {
-                actions.appSettings()
-            }
-            SettingsRow("휴대폰 알림", "앱별 전달", Icons.Outlined.NotificationsNone) { open("phone-notifications") }
-            SettingsRow(
-                "알림 접근 권한",
-                if (model.notificationAllowed) "허용됨 · ${model.state.notificationReadStatus}"
-                else "내비게이션 추종 시 필요",
-                Icons.Outlined.NotificationsNone,
-                actions.notificationAccess,
-            )
-            SettingsRow(
-                "백그라운드 상태 알림",
-                if (model.backgroundNotifications) "허용됨" else "선택 사항 · 미허용",
-                Icons.Outlined.NotificationsActive,
-            ) {
-                if (model.backgroundNotifications) actions.appSettings()
-                else actions.notificationPermission()
+        OpticalSearchField(query, { query = it }, "설정 찾기")
+        if (terms.isNotEmpty()) Note("검색 결과 ${matches.sumOf { it.second.size } + shortcuts.size + if (showAppearance) 1 else 0}개")
+        matches.forEach { (group, rows) ->
+            SectionLabel(group)
+            SettingsGroup {
+                rows.forEach { row -> key(row.id) { SettingsRow(row.title, row.summary, row.icon, row.open) } }
             }
         }
+        if (shortcuts.isNotEmpty()) {
+            SectionLabel("도구·기억 바로가기")
+            SettingsGroup {
+                shortcuts.forEach { row -> key(row.id) { SettingsRow(row.title, row.summary, row.icon, row.open) } }
+            }
+        }
+        if (matches.isEmpty() && shortcuts.isEmpty() && !showAppearance) {
+            Note("일치하는 설정이 없습니다.")
+            ToolOutlinedButton(onClick = { query = "" }, modifier = Modifier.fillMaxWidth()) { Text("전체 설정 보기") }
+        }
+        if (showAppearance) {
         SectionLabel("화면 모드")
         OpticalPanel {
             Column(Modifier.fillMaxWidth().selectableGroup()) {
@@ -336,22 +379,29 @@ internal fun SettingsScreen(
                 }
             }
         }
-        SectionLabel("앱 정보")
-        SettingsGroup {
-            SettingsRow("사용 안내 다시 보기", "", Icons.Outlined.Explore, replay)
         }
-        Note(
+        if (terms.isEmpty()) Note(
             "OpenRayneo ${BuildConfig.VERSION_NAME} · 빌드 ${BuildConfig.GIT_COMMIT} (${BuildConfig.VERSION_CODE})",
             Modifier.padding(vertical = 12.dp),
         )
     }
 }
 
+private data class SettingsDestination(
+    val title: String,
+    val summary: String,
+    val icon: ImageVector,
+    val aliases: String,
+    val id: String = title,
+    val searchDetail: String = "",
+    val open: () -> Unit,
+)
+
 @Composable
 private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.small,
+        shape = OpticalFrameShape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {

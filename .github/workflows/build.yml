@@ -30,6 +30,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           python3 - <<'PY'
           import os
@@ -43,6 +44,8 @@ jobs:
               # docs/runbook.md and root assets are bundled by scripts/build-app.sh.
               return path in {
                   b"README.md", b"AGENTS.md",
+                  b".agents/skills/wearable-outcome/SKILL.md",
+                  b"scripts/capture-android-ui.py",
                   b".github/workflows/android-apk.yml",
                   b".github/workflows/android-ui-evidence.yml",
               } or path.startswith((
@@ -57,11 +60,16 @@ jobs:
           event = os.environ["EVENT"]
           try:
               if event == "pull_request":
-                  before = git("rev-parse", "HEAD^1").decode().strip()
-                  # Test the exact synthetic merge against its stated base.
-                  # An absent or moving base must not justify skipping.
+                  # Only trust the exact checked-out synthetic merge, with the
+                  # expected PR head as its second parent. The event base can
+                  # lag the actual first parent when main moves.
+                  actual = git("rev-parse", "HEAD").decode().strip()
+                  parents = git("rev-parse", "HEAD^1", "HEAD^2").decode().split()
+                  if actual != os.environ["GITHUB_SHA"] or len(parents) != 2 or parents[1] != os.environ["PR_HEAD"]:
+                      raise ValueError("PR merge identity mismatch")
+                  before = parents[0]
                   if before != os.environ["PR_BASE"]:
-                      raise ValueError("PR base mismatch")
+                      print("Event base differs; using verified merge first parent:", before)
               elif event == "push":
                   before = os.environ["PUSH_BEFORE"]
                   # Shallow multi-commit pushes may not have the old object.

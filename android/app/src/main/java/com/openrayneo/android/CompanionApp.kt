@@ -39,19 +39,28 @@ import kotlinx.coroutines.flow.collect
 @Composable
 internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: String? = null, statusOpenRequest: Int = 0) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var homeQuestionRequested by rememberSaveable { mutableStateOf(false) }
     var routeStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val pages = rememberSaveableStateHolder()
     val route = routeStack.lastOrNull().orEmpty()
+    var voiceFocusTarget by rememberSaveable { mutableStateOf("") }
+    var voiceFocusRequest by rememberSaveable { mutableIntStateOf(0) }
+    var voiceSection by remember(route) { mutableStateOf(CompanionRoutePolicy.voiceCategory(route)) }
     fun changeRoutes(next: List<String>) {
         // Preserve existing rememberSaveable scroll/selection state only while
         // a detail remains on the back stack. Popped routes start fresh.
-        CompanionRoutePolicy.removed(routeStack, next).forEach { pages.removeState("route:$it") }
+        CompanionRoutePolicy.removed(routeStack, next).filterNot(CompanionRoutePolicy::retainDetailState)
+            .forEach { pages.removeState(CompanionRoutePolicy.detailStateKey(it)) }
         routeStack = ArrayList(next)
     }
     fun openRoute(target: String) {
         if (CompanionRoutePolicy.title(target, AppUpdate.supported) == null) {
             model.notice = "지원되지 않는 화면입니다."
             return
+        }
+        if (CompanionRoutePolicy.isVoiceEntry(target)) {
+            voiceFocusTarget = target
+            voiceFocusRequest++
         }
         changeRoutes(CompanionRoutePolicy.open(routeStack, target, AppUpdate.supported))
     }
@@ -114,7 +123,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 val compactFrame = keyboardVisible || LocalConfiguration.current.screenWidthDp <= 360 ||
                     LocalDensity.current.fontScale > 1.3f
                 OpticalFrameHeader(
-                    title = CompanionRoutePolicy.title(route, AppUpdate.supported)
+                    title = (if (CompanionRoutePolicy.isVoiceEntry(route)) CompanionRoutePolicy.voiceCategoryTitle(voiceSection) else null)
+                        ?: CompanionRoutePolicy.title(route, AppUpdate.supported)
                         ?: listOf("홈", "AI", "기억", "도구", "기기")[tab.coerceIn(0, 4)],
                     isDetail = route.isNotEmpty(), compact = compactFrame,
                     back = { backRoute() }, settings = { openRoute("settings") },
@@ -133,18 +143,24 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-            if (route.isNotEmpty()) pages.SaveableStateProvider("route:$route") {
+            if (route.isNotEmpty()) pages.SaveableStateProvider(CompanionRoutePolicy.detailStateKey(route)) {
                 when (route) {
                 "settings" ->
                     SettingsScreen(
                         model,
                         actions,
                         { openRoute(it) },
+                        { destination ->
+                            val detail = CompanionRoutePolicy.searchTabRoute(destination)
+                            if (detail != null) openRoute(detail)
+                            else { tab = destination; closeRoutes() }
+                        },
                         {
                             model.replaySetup()
                             closeRoutes()
                         },
                     )
+                "memory-library" -> ConversationScreen(model, actions, { openRoute(it) })
                 "system-status" -> SystemStatusScreen(model, phoneInput,
                     { tab = it; closeRoutes() }, { openRoute(it) }, { devices = true })
                 "feature-controls" -> LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -159,10 +175,13 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "local-clock" -> LocalClockScreen(model)
                 "about-you" -> PersonalizationScreen()
                 "diagnostics" -> DiagnosticsScreen(model, actions, phoneInput)
-                "voice-settings", "voice-asr" -> VoiceSettingsScreen(model, actions, initialCategory = if (route == "voice-asr") 0 else 1) { openRoute("about-you") }
+                "voice-settings", "voice-asr", "voice-alerts", "voice-recording", "voice-memory", "voice-summary", "voice-focus", "voice-output" ->
+                    VoiceSettingsScreen(model, actions, initialCategory = CompanionRoutePolicy.voiceCategory(route),
+                        focusRequest = if (voiceFocusTarget == route) voiceFocusRequest else 0,
+                        onCategoryChanged = { voiceSection = it }) { openRoute("about-you") }
                 "voice-profiles" -> VoiceProfilesScreen(model)
                 "device-settings" -> GlassesSettingsScreen(model) { devices = true }
-                "content", "content-tasks" -> CompanionContentScreen(model, contentDrafts, initialPage = if (route == "content-tasks") 1 else 0, locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
+                "content", "content-tasks", "content-schedule", "content-weather" -> CompanionContentScreen(model, contentDrafts, initialPage = CompanionRoutePolicy.contentPage(route), locationPermission = actions.locationPermission, phoneInputActive = phoneInput != null)
                 "teleprompter" -> TeleprompterScreen(model, manuscript)
                 "agent-api" -> AgentServerScreen(model, actions.bluetoothPermission)
                 "navigation" -> NavigationScreen(model, actions, { sources = true }, { selectNavigation(it) }, { devices = true })
@@ -175,8 +194,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 "phone-notifications" -> PhoneNotificationScreen(model, actions)
                 "phone-media" -> PhoneMediaScreen(model, actions)
                 "record-migration" -> RecordMigrationScreen(model)
-                "display-controls" -> GlassesScreen(model, { devices = true }, { tab = it; closeRoutes() },
-                    { openRoute("diagnostics") }, { openRoute(it) })
+                "connection" -> ConnectionManagementScreen(model, { devices = true }, { openRoute("diagnostics") })
+                "display-controls" -> GlassesScreen(model, { tab = it; closeRoutes() }, { openRoute(it) })
                     else -> Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("지원되지 않는 화면입니다.", style = MaterialTheme.typography.titleMedium)
                         ToolButton(onClick = { closeRoutes() }) { Text("기본 화면으로 돌아가기") }
@@ -187,8 +206,12 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
             } else {
                 pages.SaveableStateProvider(tab) {
                     when (tab) {
-                        0 -> HomeScreen(model, { tab = it }, { openRoute(it) }, { devices = true })
-                        1 -> AssistantScreen(model, actions, keyboardVisible, openMemory = { source ->
+                        0 -> HomeScreen(model, { tab = it }, { openRoute(it) }, { devices = true }) {
+                            homeQuestionRequested = true
+                            tab = 1
+                        }
+                        1 -> AssistantScreen(model, actions, keyboardVisible, homeQuestionRequested = homeQuestionRequested,
+                            onHomeQuestionOpened = { homeQuestionRequested = false }, openMemory = { source ->
                             model.memorySourceOpenRequested = source
                             tab = 2
                         }) { openRoute(it) }
@@ -277,15 +300,18 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
 }
 
 @Composable
-private fun GlassesScreen(
+private fun ConnectionManagementScreen(
     model: AppModel,
     connect: () -> Unit,
-    navigate: (Int) -> Unit,
     diagnostics: () -> Unit,
-    configure: (String) -> Unit,
 ) {
-    val state = model.state.glasses
+    val snapshot = model.state
+    val state = snapshot.glasses
     val linked = state.link.phase == LinkPhase.FULL
+    // A disconnected transport can still have an armed reconnect.
+    val released = snapshot.available && state.link.phase == LinkPhase.DISCONNECTED &&
+        !state.disconnecting && !state.link.reconnectWaiting
+    val canRequestRelease = snapshot.available && !state.disconnecting && state.link.phase != LinkPhase.CLOSING
     var handoff by rememberSaveable { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val busy =
@@ -307,21 +333,95 @@ private fun GlassesScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            if (linked || state.link.phase == LinkPhase.BLE_ONLY) "관리"
+                            if (linked || state.link.phase == LinkPhase.BLE_ONLY) "연결 진단"
                             else if (busy) "연결 진행 상황" else "연결"
                         )
                     }
                 }
+                if (linked || state.link.phase == LinkPhase.BLE_ONLY) {
+                    ToolOutlinedButton(onClick = connect, modifier = Modifier.fillMaxWidth()) {
+                        Text("안경 선택 및 연결 상태")
+                    }
+                }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (linked || state.link.phase == LinkPhase.BLE_ONLY || busy) {
+                if (!linked && state.link.phase != LinkPhase.BLE_ONLY) {
+                    ToolOutlinedButton(onClick = diagnostics, modifier = Modifier.fillMaxWidth()) {
+                        Text("연결 문제 해결")
+                    }
+                }
+                if (linked || state.link.phase == LinkPhase.BLE_ONLY || busy || state.link.reconnectWaiting) {
                     ToolOutlinedButton(
                         onClick = { model.attempt { model.service().disconnect() } },
-                        enabled = !state.disconnecting && state.link.phase != LinkPhase.CLOSING,
+                        enabled = canRequestRelease,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (state.disconnecting) "연결 해제 중…" else "연결 해제")
+                        Text(when {
+                            state.disconnecting || state.link.phase == LinkPhase.CLOSING -> "연결 해제 중…"
+                            state.link.reconnectWaiting -> "자동 재연결 중지"
+                            else -> "연결 해제"
+                        })
                     }
                     Note("연결을 해제하면 표시와 음성 수신이 끝나고 자동 재연결이 중지되며 페어링 기록은 유지됩니다. 이후 다른 기기로 연결을 전환할 수 있습니다.")
+                }
+            }
+        }
+        item {
+            ContentCard {
+                Text("공식 앱 / OpenRayneo 전환", style = MaterialTheme.typography.titleMedium)
+                Note("계정 바인딩, 블루투스 페어링, 앱 기록을 삭제하지 마세요. 한 번에 한 앱만 안경에 연결합니다.")
+                ToolOutlinedButton(
+                    onClick = {
+                        handoff = true
+                        // disconnect() also forgets any pending recovery.
+                        if (!released) model.attempt { model.service().disconnect() }
+                    },
+                    enabled = canRequestRelease,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("공식 앱으로 전환 준비") }
+                if (handoff) {
+                    if (released) {
+                        Note("OpenRayneo 연결 및 자동 재연결 종료 상태입니다. 공식 앱의 근처 기기 권한을 허용한 뒤 공식 앱을 직접 열어 연결하세요.")
+                        ToolOutlinedButton(onClick = {
+                            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS))
+                        }) { Text("휴대폰 앱 설정 열기") }
+                    } else Note(when {
+                        !snapshot.available -> "휴대폰 서비스 상태 미확인 · 연결 종료를 확인하세요."
+                        state.link.reconnectWaiting -> "자동 재연결 대기 중 · 재연결 중지 후 전환하세요."
+                        else -> "연결 종료를 확인한 후 공식 앱을 여세요."
+                    })
+                }
+                ToolOutlinedButton(
+                    onClick = {
+                        handoff = false
+                        context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS))
+                    },
+                    enabled = released,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("OpenRayneo로 돌아오기 준비") }
+                Note("돌아올 때는 공식 앱(기존 검증 앱 포함)의 시스템 앱 정보에서 강제 종료하고, 필요하면 근처 기기 권한을 일시적으로 끄세요. 이후 이 앱으로 돌아와 연결 버튼을 누르세요. 공식 앱 내부의 기기 삭제·바인딩 해제는 하지 마세요.")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassesScreen(
+    model: AppModel,
+    navigate: (Int) -> Unit,
+    configure: (String) -> Unit,
+) {
+    val state = model.state.glasses
+    val linked = state.link.phase == LinkPhase.FULL
+    LazyColumn(
+        contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            OpticalPanel {
+                Text(model.deviceName, style = MaterialTheme.typography.headlineSmall)
+                Note(if (linked) "BLE·SPP 연결 · " + model.state.deviceSettings.readback.label else state.link.detail)
+                ToolOutlinedButton(onClick = { configure("connection") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("안경 연결 관리")
                 }
             }
         }
@@ -355,38 +455,6 @@ private fun GlassesScreen(
                             Text("표시 및 음성 수신 일시정지")
                         }
                 }
-            }
-        }
-        item {
-            ContentCard {
-                Text("공식 앱 / OpenRayneo 전환", style = MaterialTheme.typography.titleMedium)
-                Note("계정 바인딩, 블루투스 페어링, 앱 기록을 삭제하지 마세요. 한 번에 한 앱만 안경에 연결합니다.")
-                ToolOutlinedButton(
-                    onClick = {
-                        handoff = true
-                        if (state.link.phase != LinkPhase.DISCONNECTED || state.disconnecting)
-                            model.attempt { model.service().disconnect() }
-                    },
-                    enabled = !state.disconnecting && state.link.phase != LinkPhase.CLOSING,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("공식 앱으로 전환 준비") }
-                if (handoff) {
-                    if (state.link.phase == LinkPhase.DISCONNECTED && !state.disconnecting) {
-                        Note("OpenRayneo 연결이 종료되었습니다. 공식 앱의 근처 기기 권한을 허용한 뒤 공식 앱을 직접 열어 연결하세요.")
-                        ToolOutlinedButton(onClick = {
-                            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS))
-                        }) { Text("휴대폰 앱 설정 열기") }
-                    } else Note("연결 종료를 확인한 후 공식 앱을 여세요.")
-                }
-                ToolOutlinedButton(
-                    onClick = {
-                        handoff = false
-                        context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS))
-                    },
-                    enabled = state.link.phase == LinkPhase.DISCONNECTED && !state.disconnecting,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("OpenRayneo로 돌아오기 준비") }
-                Note("돌아올 때는 공식 앱(기존 검증 앱 포함)의 시스템 앱 정보에서 강제 종료하고, 필요하면 근처 기기 권한을 일시적으로 끄세요. 이후 이 앱으로 돌아와 연결 버튼을 누르세요. 공식 앱 내부의 기기 삭제·바인딩 해제는 하지 마세요.")
             }
         }
         item { SectionLabel("안경 화면") }
@@ -480,6 +548,12 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
     val ready = s.glasses.link.phase in setOf(LinkPhase.FULL, LinkPhase.BLE_ONLY)
     val connecting =
         s.glasses.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
+    val scanning = s.glasses.link.phase == LinkPhase.SCANNING
+    val releasing = s.glasses.disconnecting || s.glasses.link.phase == LinkPhase.CLOSING
+    val canScan = !ready && !connecting && !scanning && !releasing
+    // Scanning can discover selectable devices before it completes. Only the
+    // repeated scan action is blocked; the existing selection flow stays open.
+    val canSelect = s.available && model.bluetoothAllowed && !ready && !connecting && !releasing
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 24.dp),
@@ -494,30 +568,37 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
         Text(s.glasses.link.detail, color = MaterialTheme.colorScheme.primary)
         s.glasses.link.lastFailure?.let { Note("최근 연결 원인: $it") }
         if (s.glasses.link.reconnectWaiting) Note("현재 안경은 미연결 상태입니다. 자동 재연결을 기다리거나 아래에서 다시 스캔하세요.")
-                if (ready || connecting)
-                    ToolOutlinedButton(onClick = { model.attempt { model.service().disconnect() } }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (ready) "안경 연결 해제" else "연결 취소")
+                if (ready || connecting || scanning || releasing || s.glasses.link.reconnectWaiting)
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().disconnect() } },
+                        enabled = s.available && !releasing, modifier = Modifier.fillMaxWidth()) {
+                        Text(when {
+                            releasing -> "연결 해제 중…"
+                            s.glasses.link.reconnectWaiting -> "자동 재연결 중지"
+                            scanning -> "스캔 취소"
+                            ready -> "안경 연결 해제"
+                            else -> "연결 취소"
+                        })
                     }
             }
         }
         item {
         if (!model.bluetoothAllowed) {
-            ToolButton(onClick = actions.scan, modifier = Modifier.fillMaxWidth()) {
+            ToolButton(onClick = actions.scan, enabled = canScan, modifier = Modifier.fillMaxWidth()) {
                 Text("근처 기기 허용 후 스캔")
             }
             TextButton(onClick = actions.appSettings) { Text("앱 권한 설정으로 이동") }
         } else {
             ToolButton(
                 onClick = actions.scan,
-                enabled = !ready && !connecting && s.available,
+                enabled = canScan && s.available,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(Icons.AutoMirrored.Outlined.BluetoothSearching, null)
                 Spacer(Modifier.width(8.dp))
-                Text("안경 스캔")
+                Text(if (scanning) "안경 검색 중…" else "안경 스캔")
             }
         }
-        if (connecting || s.glasses.link.phase == LinkPhase.SCANNING)
+        if (connecting || scanning || releasing)
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         if (!ready && !connecting) {
@@ -525,7 +606,7 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
             items(s.devices, key = { it.bluetooth.address }) { device ->
                 OutlinedCard(
                     onClick = { model.connect(device, false) },
-                    enabled = s.available && model.bluetoothAllowed && !ready && !connecting,
+                    enabled = canSelect,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     ListItem(
@@ -537,7 +618,7 @@ private fun DevicePicker(model: AppModel, actions: UiActions) {
                 }
             }
         }
-        if (s.devices.isEmpty() && model.bluetoothAllowed && !connecting && !ready)
+        if (s.devices.isEmpty() && model.bluetoothAllowed && canScan)
             item { Note("안경이 보이지 않으면 안경을 깨운 뒤 다시 스캔하세요.") }
     }
 }

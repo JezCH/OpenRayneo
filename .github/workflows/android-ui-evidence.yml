@@ -3,10 +3,12 @@ name: Android UI evidence
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'android/**'
       - 'scripts/capture-android-ui.py'
       - '.github/workflows/android-ui-evidence.yml'
+  workflow_dispatch:
 
 # Supersede only older runs of the same PR; never cancel main or a delivery.
 concurrency:
@@ -17,8 +19,104 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      capture: ${{ steps.scope.outputs.capture }}
+      suites: ${{ steps.scope.outputs.suites }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Determine UI evidence from the tested change
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+
+          ALL = ("task-first", "ai-edit", "settings-ux", "daily-tools", "clock-ux",
+                 "caption-ux", "optical-controls", "lyrics-ux")
+          PREFIX = "android/app/src/main/java/com/openrayneo/android/"
+          PIPELINE = {".github/workflows/android-ui-evidence.yml", "scripts/capture-android-ui.py"}
+          SHARED = {"AppModel", "AppSettings", "CompanionApp", "CompanionTheme",
+                    "OpticalComponents", "OpticalFrame", "MainActivity", "CompanionRoutePolicy",
+                    "FeatureStatusPolicy", "ServiceReadiness"}
+          GROUPS = {
+              "task-first": {"AssistantScreen", "ConversationScreen", "CompanionLibraryScreen",
+                             "MemoryQuestionDialog", "RecordSearchPolicy", "OrdinaryContextDialog",
+                             "UserHomeScreens", "HomeFeatureDashboard", "ExistingFeatureAccessScreens",
+                             "KoreanToolsScreens", "AboutYouSection", "TopicSection", "FollowUpSection",
+                             "OfflineNativeRouteSettings"},
+              "ai-edit": {"AssistantScreen", "UserHomeScreens", "AiWorkQueuePolicy", "ModelSelectionScreen"},
+              "settings-ux": {"SetupScreens", "ModelSelectionScreen", "VoiceSettingsScreen",
+                              "SystemStatusScreen", "SystemStatusPolicy", "AppUpdateScreen", "RecordMigrationScreen",
+                              "GlassesSettingsScreen", "GlassesDeviceSettings", "OrdinaryContextDialog"},
+              "daily-tools": {"KoreanToolsScreens", "CompanionContentScreen", "PhoneNotificationScreen",
+                              "VoiceSettingsScreen", "SetupScreens", "PhoneMediaScreen", "TeleprompterLibrary"},
+              "clock-ux": {"KoreanToolsScreens", "LocalClockPolicy"},
+              "caption-ux": {"MediaCaptionScreen", "MediaCaptionState", "NativeDualCaptionPolicy", "KoreanToolsScreens"},
+              "optical-controls": {"GlassesSettingsScreen", "SystemStatusScreen", "SystemStatusPolicy",
+                                   "ExternalHudScreen", "ExistingFeatureAccessScreens", "GlassesPreview"},
+              "lyrics-ux": {"PhoneMediaScreen", "TimedLyrics", "TeleprompterLibrary", "KoreanToolsScreens"},
+          }
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
+
+          def classify(paths):
+              suites = set()
+              for path in paths:
+                  if path in PIPELINE or path.startswith("android/app/src/main/res/") or (
+                      path.startswith("android/") and (path.endswith((".gradle", ".gradle.kts", ".toml", ".properties", "AndroidManifest.xml")))):
+                      return ALL
+                  if path.startswith(PREFIX) and path.endswith(".kt"):
+                      name = path[len(PREFIX):-3]
+                      if name in SHARED:
+                          return ALL
+                      matches = {suite for suite, owners in GROUPS.items() if name in owners}
+                      if matches:
+                          suites.update(matches)
+                      elif name.endswith(("Screen", "Screens", "Dialog", "Panel", "Section", "Theme", "Preview", "Previews")) or name.startswith("Optical"):
+                          return ALL
+              return tuple(s for s in ALL if s in suites)
+
+          suites = ALL
+          reason = "manual or uncertain scope"
+          if os.environ["EVENT"] == "pull_request":
+              try:
+                  actual = git("rev-parse", "HEAD").decode().strip()
+                  parents = git("rev-parse", "HEAD^1", "HEAD^2").decode().split()
+                  if actual != os.environ["GITHUB_SHA"] or len(parents) != 2 or parents[1] != os.environ["PR_HEAD"]:
+                      raise ValueError("PR merge identity mismatch")
+                  changed = git("diff", "--no-renames", "--name-only", "-z", parents[0], "HEAD")
+                  paths = [os.fsdecode(p) for p in changed.split(b"\0") if p]
+                  suites = classify(paths)
+                  reason = "UI change scope" if suites else "no identified UI change; manual evidence available"
+                  if os.environ["PR_DRAFT"] == "true" and not PIPELINE.intersection(paths):
+                      suites = ()
+                      reason = "draft; UI evidence deferred until ready for review"
+              except (subprocess.SubprocessError, ValueError, OSError) as exc:
+                  suites = ALL
+                  reason = "scope not proved: " + type(exc).__name__
+          print("UI evidence:", reason, suites)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("capture=" + str(bool(suites)).lower() + "\n")
+              f.write("suites=" + " ".join(suites) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("UI evidence: " + reason + "\n\n")
+              f.write("Selected suites: " + (", ".join(suites) or "none (not UI acceptance)") + "\n")
+          PY
+
   capture:
-    if: github.head_ref == 'wearable/ui-optical-frame' || github.head_ref == 'wearable/optical-v4-task-first' || github.head_ref == 'wearable/optical-v4-ai-workspace' || github.head_ref == 'wearable/optical-v4-settings-ux' || github.head_ref == 'wearable/optical-v4-integrated-tools' || github.head_ref == 'wearable/optical-v4-clock-ux' || github.head_ref == 'wearable/shared-ai-work-queue-20261203' || github.head_ref == 'wearable/optical-v5-native-20261203' || github.head_ref == 'wearable/integrated-validation-20261203' || github.head_ref == 'wearable/optical-native-density-20261203' || github.head_ref == 'wearable/integrated-validation-20261203-am' || github.head_ref == 'wearable/optical-navigation-detail-20261203' || github.head_ref == 'wearable/optical-voice-capture-20261203' || github.head_ref == 'wearable/optical-notification-detail-20261204' || github.head_ref == 'wearable/optical-functional-density-20261205' || github.head_ref == 'wearable/unified-status-copy-20261205' || github.head_ref == 'wearable/optical-caption-device-20261206' || github.head_ref == 'wearable/compact-optical-frame-20261205' || github.head_ref == 'wearable/optical-schedule-entry-20261206' || github.head_ref == 'wearable/optical-state-detail-20261206' || github.head_ref == 'wearable/optical-frame-status-detail-20261206' || github.head_ref == 'wearable/optical-search-reading-detail-20261206' || github.head_ref == 'wearable/optical-dashboard-caption-detail-20261206' || github.head_ref == 'wearable/optical-home-instrument-detail-20261206' || github.head_ref == 'wearable/optical-control-motion-detail-20261206' || github.head_ref == 'wearable/optical-wake-glyph-detail-20261206' || github.head_ref == 'wearable/edith-optical-aperture-20261207' || github.head_ref == 'wearable/edith-unified-shell-mark-20261207' || github.head_ref == 'wearable/edith-command-instrument-20261207' || github.head_ref == 'wearable/edith-memory-reading-plane-20261207' || github.head_ref == 'wearable/edith-optical-material-depth-20261207' || github.head_ref == 'wearable/edith-memory-period-instrument-20261207' || github.head_ref == 'wearable/edith-field-state-contract-20261207'
+    needs: scope
+    # Uncertain scope runs all existing checks; a failed classifier cannot hide a defect.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.capture == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -119,29 +217,17 @@ jobs:
           export ANDROID_SERIAL=emulator-5554
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           args=()
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-task-first" ]; then args+=(--task-first); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-ai-workspace" ]; then args+=(--task-first --ai-edit); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-settings-ux" ]; then args+=(--task-first --ai-edit --settings-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-integrated-tools" ]; then args+=(--task-first --ai-edit --settings-ux --daily-tools); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-v4-clock-ux" ] || [ "$GITHUB_HEAD_REF" = "wearable/shared-ai-work-queue-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-v5-native-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-native-density-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203-am" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-navigation-detail-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-voice-capture-20261203" ]; then args+=(--task-first --ai-edit --settings-ux --daily-tools --clock-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-native-density-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/integrated-validation-20261203-am" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-navigation-detail-20261203" ] || [ "$GITHUB_HEAD_REF" = "wearable/optical-voice-capture-20261203" ]; then args+=(--caption-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-voice-capture-20261203" ]; then args+=(--optical-controls); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-notification-detail-20261204" ]; then args+=(--task-first --settings-ux --daily-tools); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-functional-density-20261205" ] || [ "$GITHUB_HEAD_REF" = "wearable/compact-optical-frame-20261205" ]; then args+=(--task-first --ai-edit --settings-ux --daily-tools --clock-ux --caption-ux --optical-controls); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-caption-device-20261206" ]; then args+=(--caption-ux --optical-controls); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-schedule-entry-20261206" ]; then args+=(--daily-tools --clock-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-state-detail-20261206" ]; then args+=(--task-first --ai-edit --optical-controls --caption-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-frame-status-detail-20261206" ]; then args+=(--optical-controls); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-search-reading-detail-20261206" ]; then args+=(--task-first --settings-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-dashboard-caption-detail-20261206" ]; then args+=(--caption-ux --daily-tools); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-home-instrument-detail-20261206" ]; then args+=(--task-first --optical-controls); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-control-motion-detail-20261206" ]; then args+=(--task-first --optical-controls --settings-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/edith-optical-aperture-20261207" ] || [ "$GITHUB_HEAD_REF" = "wearable/edith-unified-shell-mark-20261207" ]; then args+=(--task-first --optical-controls --settings-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/edith-command-instrument-20261207" ]; then args+=(--task-first --ai-edit --optical-controls --settings-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/edith-memory-reading-plane-20261207" ]; then args+=(--task-first); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/edith-optical-material-depth-20261207" ]; then args+=(--task-first --ai-edit --optical-controls --settings-ux); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/edith-memory-period-instrument-20261207" ]; then args+=(--task-first); fi
-          if [ "$GITHUB_HEAD_REF" = "wearable/optical-wake-glyph-detail-20261206" ]; then args+=(--daily-tools --settings-ux); fi
+          suites="${{ needs.scope.outputs.suites }}"
+          # Scope failure falls back to the complete existing suite.
+          if [ "${{ needs.scope.result }}" != "success" ]; then
+            suites="task-first ai-edit settings-ux daily-tools clock-ux caption-ux optical-controls lyrics-ux"
+          fi
+          for suite in $suites; do
+            case "$suite" in
+              task-first|ai-edit|settings-ux|daily-tools|clock-ux|caption-ux|optical-controls|lyrics-ux) args+=("--$suite");;
+              *) echo "::error::Unknown UI suite"; exit 1;;
+            esac
+          done
           python3 scripts/capture-android-ui.py --apk android/app/build/outputs/apk/debug/app-debug.apk --out "$RUNNER_TEMP/optical-ui" "${args[@]}"
       - name: Preserve emulator exit and host resource evidence
         if: always()

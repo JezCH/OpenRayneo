@@ -45,18 +45,28 @@ internal object RouteLocationPolicy {
     }
 
     /** Keep a healthy source rather than alternating correlated fixes from two
-     * providers. A switch resets route progress/terminal evidence; timestamps
-     * must still advance across sources. */
+     * providers, unless a substantially more accurate fresh fix is available.
+     * A switch resets route progress/terminal evidence; timestamps still advance.
+     * Accuracy is Android's reported estimate, not measured ground truth. */
     class Stream(private val ttl: Long) {
         enum class Decision { IGNORE, ACCEPT, SWITCH }
         private var source: String? = null
         private var last = -1L
-        fun accept(provider: String, stamp: Long, now: Long): Decision {
-            if (stamp <= last || stamp <= 0 || now < stamp || now - stamp >= ttl) return Decision.IGNORE
+        private var lastAccuracy = MAX_ACCURACY_METERS
+        fun accept(provider: String, stamp: Long, now: Long,
+                   accuracy: Double = MAX_ACCURACY_METERS): Decision {
+            if (stamp <= last || stamp <= 0 || now < stamp || now - stamp >= ttl ||
+                !accuracy.isFinite() || accuracy !in 0.0..MAX_ACCURACY_METERS) return Decision.IGNORE
             val prior = source
-            if (prior != null && prior != provider && now - last < ttl) return Decision.IGNORE
+            if (prior != null && prior != provider && now - last < ttl) {
+                // Conservative hysteresis: at least 5 m AND a twofold improvement.
+                // Do not oscillate on ordinary GNSS accuracy fluctuations.
+                if (lastAccuracy - accuracy < 5.0 || accuracy > lastAccuracy / 2.0)
+                    return Decision.IGNORE
+            }
             source = provider
             last = stamp
+            lastAccuracy = accuracy
             return if (prior != null && prior != provider) Decision.SWITCH else Decision.ACCEPT
         }
         fun invalidate(provider: String, stamp: Long? = null): Boolean {
@@ -147,7 +157,7 @@ internal object OfflineRouteLocation {
                             }
                             return
                         }
-                        when (stream.accept(provider, stamp, now)) {
+                        when (stream.accept(provider, stamp, now, location.accuracy.toDouble())) {
                             RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
                             RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location), false)
                             RouteLocationPolicy.Stream.Decision.SWITCH -> {
@@ -189,7 +199,7 @@ internal object OfflineRouteLocation {
                         val now = SystemClock.elapsedRealtime()
                         if (!closed.get() && precise(context) && enabled(manager, provider) &&
                             rejection(location, now) == null) {
-                            when (stream.accept(provider, location.elapsedRealtimeNanos / 1_000_000L, now)) {
+                            when (stream.accept(provider, location.elapsedRealtimeNanos / 1_000_000L, now, location.accuracy.toDouble())) {
                                 RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
                                 RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location), false)
                                 RouteLocationPolicy.Stream.Decision.SWITCH -> {

@@ -49,7 +49,8 @@ internal class ToolTaskReceipts(
         val expiresAt: Long = 0L,
         /** Fixed wording for [expiresAt], or empty when the row has no end to state. */
         val retention: String = "",
-        val pcTurnBound: Boolean = false
+        val pcTurnBound: Boolean = false,
+        val contentResultRef: String? = null
     ) {
         val needsAttention: Boolean get() = verification == TaskReceiptBook.Verification.UNKNOWN ||
             verification == TaskReceiptBook.Verification.FAILED || delivery == TaskReceiptBook.Delivery.FAILED
@@ -155,7 +156,7 @@ internal class ToolTaskReceipts(
     }
 
     /** The tool answered; null means the completion and its evidence were committed. */
-    fun completed(id: String, result: JSONObject?): String? {
+    fun completed(id: String, result: JSONObject?, contentResultRef: String? = null): String? {
         val current = book.receipt(id) ?: return "unknown-task"
         val verification = if (current.verification == TaskReceiptBook.Verification.NOT_CHECKED)
             verificationOf(result) else null
@@ -165,7 +166,8 @@ internal class ToolTaskReceipts(
             "failed", "interrupted" -> TaskReceiptBook.Execution.FAILED
             else -> TaskReceiptBook.Execution.OUTCOME_UNKNOWN
         } else TaskReceiptBook.Execution.COMPLETED
-        return book.transition(id, execution = execution, verification = verification, delivery = delivery)
+        return book.transition(id, execution = execution, verification = verification, delivery = delivery,
+            contentResultRef = contentResultRef)
     }
 
     /** The tool answered with an error and nothing was attempted on the device. */
@@ -240,12 +242,40 @@ internal class ToolTaskReceipts(
             verification = receipt.verification,
             expiresAt = expiresAt,
             retention = TaskReceiptBook.retentionLine(expiresAt, now),
-            pcTurnBound = receipt.contextId == "model:" + PcDelegation.TASK && receipt.resultRef != null
+            pcTurnBound = receipt.contextId == "model:" + PcDelegation.TASK && receipt.resultRef != null,
+            contentResultRef = receipt.resultRef.takeIf {
+                receipt.execution == TaskReceiptBook.Execution.COMPLETED &&
+                    receipt.verification == TaskReceiptBook.Verification.VERIFIED &&
+                    ContentReceiptIdentity.type(receipt.contextId.substringAfter(':')) != null
+            }
         )
     }
 
     companion object {
         private const val EXECUTOR = "phone-tools"
+
+        private fun integer(value: Any?): Long? = when (value) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> null
+        }
+        fun contentItem(row: JSONObject): ContentReceiptIdentity.Item? {
+            val type = integer(row.opt("eventType"))?.takeIf { it in 0L..1L }?.toInt() ?: return null
+            val id = integer(row.opt("eventID")) ?: return null
+            val created = integer(row.opt("createTime")) ?: return null
+            val title = row.opt("title") as? String ?: return null
+            return ContentReceiptIdentity.Item(type, id, created, title, row.optString("syncState") == "outcome_unknown")
+        }
+
+        fun contentReference(id: String, name: String, before: ContentReceiptIdentity.Target?,
+                             after: ContentReceiptIdentity.Target?, result: JSONObject?): String? {
+            if (result == null || ContentReceiptIdentity.type(name) == null || result.opt("readBack") != true ||
+                result.opt("duplicate") == true) return null
+            val eventId = integer(result.opt("eventID")) ?: return null
+            val rows = result.optJSONArray("items") ?: return null
+            val items = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.let(::contentItem) }
+            return ContentReceiptIdentity.bind(id, name, before, after, true, false, eventId, items)
+        }
 
         /** Key order and quoting only: the same arguments always produce the same text. */
         fun canonical(value: Any?): String = when (value) {

@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -70,25 +71,36 @@ internal fun OpticalOutlinedField(
     trailingIcon: (@Composable () -> Unit)? = null,
     helperText: String? = null,
     errorText: String? = null,
+    placeholder: String? = null,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    enabled: Boolean = true,
 ) {
-    val error = errorText?.takeIf { it.isNotBlank() }
-    val message = error ?: helperText?.takeIf { it.isNotBlank() }
+    val validationError = errorText?.takeIf { it.isNotBlank() }
+    val message = validationError ?: helperText?.takeIf { it.isNotBlank() }
+    val hint: (@Composable () -> Unit)? = if (placeholder != null) {
+        { Text(placeholder) }
+    } else null
     val support: (@Composable () -> Unit)? = if (message != null) {
         { Text(message) }
     } else null
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier,
+        modifier = if (validationError == null) modifier else modifier.semantics { error(validationError) },
         label = { Text(label) },
+        placeholder = hint,
         singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        enabled = enabled,
         shape = OpticalControlShape,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         visualTransformation = visualTransformation,
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
-        isError = error != null,
+        isError = validationError != null,
         supportingText = support,
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -885,7 +897,7 @@ internal fun OpticalAiStatus(phase: OpticalAiPhase, detail: String, modifier: Mo
         OpticalAiPhase.UNAVAILABLE -> "서비스 상태 미확인"
         OpticalAiPhase.APPROVAL -> "사용자 확인 필요"
         OpticalAiPhase.REQUEST -> "AI 요청 처리 중"
-        OpticalAiPhase.SETUP -> "연결 또는 설정 확인"
+        OpticalAiPhase.SETUP -> "연결·설정 확인"
         OpticalAiPhase.RESPONSE -> "답변 있음"
         OpticalAiPhase.READY -> "질문 입력 가능"
     }

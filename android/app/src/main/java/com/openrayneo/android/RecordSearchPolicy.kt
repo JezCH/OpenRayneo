@@ -20,13 +20,13 @@ internal object RecordSearchPolicy {
         }
     }
 
-    fun prepare(query: String) = Search(query)
+    fun prepare(query: String, includeDailyAggregates: Boolean = true) = Search(query, includeDailyAggregates)
     fun matches(record: ConversationRecord, people: Map<String, VoicePerson>, query: String): Boolean =
         prepare(query).matches(record, people)
     fun excerpt(record: ConversationRecord, people: Map<String, VoicePerson>, query: String): String =
         prepare(query).excerpt(record, people)
 
-    internal class Search(private val query: String) {
+    internal class Search(private val query: String, private val includeDailyAggregates: Boolean = true) {
         private val normalized = nfc(query)
         private fun spacing(term: String): Regex? {
             val compact = term.filterNot { it == ' ' || it == '\t' }
@@ -108,8 +108,12 @@ internal object RecordSearchPolicy {
                     if (span != null) return Hit("기억 · " + if (record.summaryStale) "(갱신 필요) " else "", memory.subject + " · " + memory.text, span)
                 }
                 find(record.summary, relaxed)?.let { return Hit(if (record.summaryStale) "이전 요약 · " else "요약 · ", record.summary, it) }
-                for (summary in record.summaries) find(summary.text, relaxed)?.let {
-                    return Hit(if (summary.stale) "이전 요약 · " else "요약 · ", summary.text, it)
+                for (summary in record.summaries) {
+                    // A day-end summary can describe multiple record modes. Keep it out of type-scoped hits.
+                    if (!includeDailyAggregates && summary.kind == "day_end") continue
+                    find(summary.text, relaxed)?.let {
+                        return Hit(if (summary.stale) "이전 요약 · " else "요약 · ", summary.text, it)
+                    }
                 }
                 find(record.title, relaxed)?.let { return Hit("제목 · ", record.title, it) }
             }
