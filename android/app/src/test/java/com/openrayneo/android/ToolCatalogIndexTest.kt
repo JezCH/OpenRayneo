@@ -120,6 +120,13 @@ class ToolCatalogIndexTest {
         assertTrue("weather_search_cities" in plan.admitted)
         assertTrue("weather_get" in plan.admitted)
         assertEquals(listOf("weather_search_cities", "weather_get"), plan.names.filter { it.startsWith("weather_") && it != "weather_current" })
+        // Selecting the second step must also carry the prerequisite: weather_get requires
+        // a city object returned by search, not coordinates guessed by the model.
+        for (question in listOf("도시 날씨", "그 도시 날씨 알려줘", "weather for city")) {
+            val direct = plan(question)
+            assertEquals(question, listOf("weather_search_cities", "weather_get"),
+                direct.names.filter { it.startsWith("weather_") && it != "weather_current" })
+        }
     }
 
     @Test fun anUnplaceableButRecalledUtteranceKeepsTheWholeGroup() {
@@ -197,6 +204,11 @@ class ToolCatalogIndexTest {
         // A two-step tool brings its second step, so one widening completes the request.
         val cities = requireNotNull(ToolCatalogIndex.repair(plan("음 그거 있잖아"), "weather_search_cities"))
         assertEquals(setOf("weather_search_cities", "weather_get"), cities.admitted - ToolSchemaScope.CORE.toSet())
+        // The single repair is sufficient whichever half of the procedure the model requests.
+        val forecast = requireNotNull(ToolCatalogIndex.repair(plan("음 그거 있잖아"), "weather_get"))
+        assertEquals(cities.admitted, forecast.admitted)
+        assertEquals(cities.names, forecast.names)
+        assertNull(ToolCatalogIndex.repair(forecast, "weather_search_cities"))
         // Nothing outside the allowlist, nothing already admitted, nothing invented.
         assertNull(ToolCatalogIndex.repair(todo, "todo_add"))
         assertNull(ToolCatalogIndex.repair(todo, "record_query"))
