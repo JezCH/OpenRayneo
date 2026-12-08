@@ -15,6 +15,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -274,8 +276,11 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             // to search and period selection. The explicit disclosure survives navigation.
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { managementExpanded = !managementExpanded },
-                    modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(if (managementExpanded) "기억 관리 접기" else "기억 관리 펼치기")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget)) {
+                    Text(if (managementExpanded) "기억 관리 접기" else "기억 관리 펼치기",
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                    Icon(if (managementExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null)
                 }
                 if (managementExpanded) {
                     if (state.people.isEmpty()) Note("등록된 인물 없음")
