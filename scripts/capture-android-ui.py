@@ -456,6 +456,13 @@ def check_memory(root, size, scale, out, case):
         root = action(root, "나에 대한 정보", size)
         _, root = seek_label(root, "개인화와 자동 참조", size)
         save_check(out, case + "-memory-personalization", tree()[0])
+        # Reach existing profile controls without changing consent or saving user data.
+        _, root = seek_label(root, "나에 대한 소개", size)
+        _, root = seek_label(root, "관심 주제 및 프로젝트", size)
+        _, root = seek_label(root, "답변 및 지원 방식 선호", size)
+        _, root = seek_label(root, "AI 읽기 권한", size)
+        _, root = seek_label(root, "개인화 정보 저장", size)
+        save_check(out, case + "-memory-personalization-controls", tree()[0])
         adb("shell", "input", "keyevent", "4")
         time.sleep(.7)
         _, root = tree()
