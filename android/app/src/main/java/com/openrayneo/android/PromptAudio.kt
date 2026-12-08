@@ -145,9 +145,19 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                 val decoder = codec ?: run { signalLoss(current, "오디오 디코더 없음 · 음성 누락"); return@postAtTime }
                 // RFC 6716 §2.1.2 permits mono-coded frames inside a stereo input stream.
                 // Do not infer physical channel roles from the packet's TOC stereo bit.
-                drain(decoder, current)
-                val index = decoder.dequeueInputBuffer(5_000)
+                // A single MediaCodec TRY_AGAIN_LATER is backpressure, not
+                // lost audio. Give the same not-yet-submitted packet a bounded
+                // chance to acquire an input buffer without replaying a write.
+                val deadline = SystemClock.elapsedRealtime() + 100L
+                var index = -1
+                do {
+                    if (current != generation || state.error != null) return@postAtTime
+                    drain(decoder, current)
+                    if (current != generation || state.error != null) return@postAtTime
+                    index = decoder.dequeueInputBuffer(5_000)
+                } while (index < 0 && SystemClock.elapsedRealtime() < deadline)
                 if (index < 0) { signalLoss(current, "디코더 입력 지연 · 음성 누락"); return@postAtTime }
+                if (current != generation || state.error != null) return@postAtTime
                 decoder.getInputBuffer(index)!!.apply { clear(); put(copy) }
                 decoder.queueInputBuffer(index, 0, copy.size, timestamp, 0)
                 activityLedger.admit(timestamp, duration, speech)
@@ -166,7 +176,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     }
 
     private fun drain(decoder: MediaCodec, current: Int) {
-        while (current == generation) {
+        while (current == generation && state.error == null) {
             val index = decoder.dequeueOutputBuffer(info, 1_000)
             if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -223,6 +233,9 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         if (current != generation || !state.active || state.error != null) return
         state = state.copy(error = message, dropped = state.dropped + if (dropped) 1 else 0)
         worker.removeCallbacksAndMessages(budget)
+        // Release on the decoder's serial worker, never from the ingress
+        // callback. A later generation owns its own start/release sequence.
+        worker.post { if (current == generation) release() }
         onLoss?.invoke(message)
     }
     @Synchronized private fun publish(current: Int, update: (State) -> State) {

@@ -772,7 +772,8 @@ internal class ConversationController(private val context: Context, private val 
         } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다" else message
         // Native questions require live wake authorization through drainAgent,
         // never the record-stop fallback (which bypasses the endpoint gate).
-        if (!disposed && persisted && !rawWriteFailed && !metadataFailed && state.source != ConversationSource.NATIVE && pendingAgent.isNotEmpty()) {
+        if (!disposed && persisted && !rawWriteFailed && !metadataFailed && !captureIncomplete &&
+            state.source != ConversationSource.NATIVE && pendingAgent.isNotEmpty()) {
             val input = pendingAgent.toList(); val source = state.source
             val payload = modePolicy.input(source, input, repository.people, previous, previousReply).put("recordId", finished?.id).put("recordRevision", finished?.revision)
             val voice = VoiceRequest(input.joinToString(" ") { it.text }, modePolicy.agentPrompt + "\n" + payload, source, input.lastOrNull()?.roundId,
