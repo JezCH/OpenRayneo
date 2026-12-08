@@ -15,6 +15,25 @@ Read the root AGENTS.md first. Use the existing arch-grower focus for the affect
 - For a defect reproduce the earliest failed boundary using an existing test, trace replay, or minimal discriminating experiment; compare a working case if available. Distinguish actual observations from hypotheses. If device evidence is missing, do not manufacture a reproduction; finish independent authorized work and preserve the exact missing evidence.
 - For a shared AI work request verify actual task identity, approved scope, persisted effect/receipt and output delivery, not just generated answer text. Do not merge accounts or histories by assumption.
 
+## Accumulate and integrate PRs without omissions
+
+Use the root policy and `scripts/pr-batch.mjs` (Node 20+, Git, authenticated gh CLI). This is a manual on-demand process, not a new CI workflow or model invocation. Example from a correct clone:
+
+```sh
+node scripts/pr-batch.mjs inventory JezCH/OpenRayneo /tmp/edith-batch.json
+# Review every deferred row and selected source scope; adjust include/defer + reason.
+# Draft/non-main/closed PRs remain visible; reopen a closed candidate only after explicit decision.
+node scripts/pr-batch.mjs stage /tmp/edith-batch.json ../edith-batch-worktree batch/edith-20261208
+node scripts/pr-batch.mjs publish /tmp/edith-batch.json ../edith-batch-worktree
+# Set BATCH_PR to the integration PR number returned by publish.
+node scripts/pr-batch.mjs verify /tmp/edith-batch.json ../edith-batch-worktree "$BATCH_PR"
+# Existing independent review/CI/approval gates must pass before the single merge.
+# Re-run verify immediately before authorized merge; use a merge commit, not squash/rebase.
+node scripts/pr-batch.mjs reconcile /tmp/edith-batch.json "$BATCH_PR"
+```
+
+Save the plan outside the repository; it includes all PR numbers, exact heads, target/status and dispositions. The CLI refuses drift, incomplete/duplicate records, dirty worktrees, and missing ancestry. A conflict leaves a local worktree for explicit resolution, not a partial remote merge. On a changed snapshot re-enumerate and retain previous decisions only if still applicable. The integration PR carries included/deferred exact heads; original PRs are not automatically closed. If a batch is merged with a squash/rebase or a source head changed, reconcile must not treat that source as covered without proof. Review unresolved/covered-open/closed-unmerged rows after merge; only close confirmed duplicates with recorded evidence and recheck their live head. No duplicate batch while one is open. The script does not claim CI, review, release or physical acceptance.
+
 ## Verify and reuse experience
 
 Run the existing relevant checks; where practical compare the same observable condition on the old and new implementation. Before writing, compare live main, the intended PR head and overlapping active changes. If a current candidate already contains the needed behavior, reuse it rather than producing a competing implementation. The Android UI evidence workflow supersedes older runs of the same PR. Preserve a running candidate when no material defect or required integration blocks acceptance; group necessary changes, recheck expected heads before writing, and do not force-push, repeatedly rebase for cosmetic changes, or rerun an unchanged successful check. A genuine defect or required integration takes precedence over preserving a run.

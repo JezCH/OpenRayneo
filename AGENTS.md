@@ -32,6 +32,12 @@
 
 - CI scope follows tested change paths and the exact merge candidate, not historical branch names. Keep draft iteration lightweight; when ready, run relevant existing build and UI evidence checks before independent review. Backend changes that alter user-facing state without an identified UI path require the existing manual Android UI evidence run; skipped evidence is not acceptance. Preserve signing, release, mandatory checks and fail-safe behavior. Avoid pushing intermediate fixes solely to trigger CI; batch related changes and use local targeted checks where available.
 
+## Accumulated PR integration (zero model calls)
+
+- The GitHub all-state PR list, not an agent's memory, is the backlog. Enumerate all pages, including closed-unmerged and non-main PRs; compare counts and exact heads at batch freeze and before promotion. Every PR is either merged to main, selected with its exact head, or explicitly deferred with a reason. Closed is not merged; a superseded PR is only covered when the actual integration proof supports it. Keep new or changed PRs in the next snapshot, never silently drop them.
+- Use `node scripts/pr-batch.mjs` and the existing wearable-outcome skill to prepare a single draft integration PR for a reviewable batch. Accumulate independent source work, preserve source branches and commit ancestry, stop at conflicts or snapshot drift, and verify that all selected heads are in the candidate. A connector-only agent must perform the same paginated inventory, disposition and exact-head/ancestry checks using available GitHub tools; lack of a local clone is not permission to skip them.
+- Do not auto-merge on inventory, build success or review quota failure. Review stable integrated risk scopes and run existing applicable CI; no forced merge, squash/rebase of a batch (which loses source ancestry), source PR auto-closure, extra paid calls, or new scheduled automation. Merge the single approved integration PR using a merge commit, then re-enumerate every PR and prove source heads are in main before any cleanup. Report remaining open/closed-unmerged and changed/new PRs; never imply a deferred PR is done.
+
 ## On-demand workflow
 
 - For external feature absorption, device failure or recurring development corrections, read `.agents/skills/wearable-outcome/SKILL.md` only when relevant. It supplements existing contracts; it does not authorize a new task, provider, cost or release. Prefer a verified procedure over repeating the same investigation.
