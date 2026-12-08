@@ -26,50 +26,22 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Expressive command optic using the same three-blade EDITH geometry as
- * the compact AI state indicator. This is stationary material artwork, not
- * an interactive control or telemetry. The adjacent state text is authoritative.
+/** The sculptural core is distinct from the navigation/brand mark.
+ * Existing real state text and semantic ink remain authoritative.
  */
 @Composable
 private fun OpticalHomeCommandCore(modifier: Modifier = Modifier, tone: OpticalStatusTone? = null) {
     val colors = MaterialTheme.colorScheme
     val ink = if (tone == null) colors.primary else opticalStatusInk(tone)
-    val reflection = lerp(ink, colors.onSurfaceVariant, .38f)
+    val highlight = lerp(ink, colors.onSurface, .42f)
+    val shade = lerp(ink, colors.surfaceContainerHigh, .62f)
     Canvas(modifier) {
-        val u = size.minDimension / 100f
-        if (u <= 0f) return@Canvas
-        val c = center
-        fun p(x: Float, y: Float) = Offset(c.x + (x - 50f) * u, c.y + (y - 50f) * u)
-        // One cut optical housing, a recessed reading plane and a short
-        // upper-left bevel. No reticle, scale marks or fabricated sensor data.
-        val housing = Path().apply {
-            val a = p(22f, 5f); moveTo(a.x, a.y)
-            for ((x, y) in listOf(78f to 5f, 95f to 22f, 95f to 78f,
-                78f to 95f, 22f to 95f, 5f to 78f, 5f to 22f)) {
-                val b = p(x, y); lineTo(b.x, b.y)
-            }
-            close()
-        }
-        drawPath(housing, brush = Brush.linearGradient(
-            listOf(colors.surfaceContainerHigh, colors.surfaceContainerLowest),
-            start = p(12f, 8f), end = p(88f, 92f)))
-        drawPath(housing, colors.outlineVariant, style = Stroke(OpticalMetrics.idleStroke.toPx()))
-        val bevel = Path().apply {
-            val a = p(7f, 24f); moveTo(a.x, a.y)
-            val b = p(24f, 7f); lineTo(b.x, b.y)
-            val d = p(53f, 7f); lineTo(d.x, d.y)
-        }
-        drawPath(bevel, reflection.copy(alpha = .62f), style = Stroke(OpticalMetrics.idleStroke.toPx()))
-        drawEdithPrism(ink, fraction = .84f, highlight = reflection)
+        drawEdithCore(ink, fraction = .96f, shade = shade, highlight = highlight)
     }
 }
 
