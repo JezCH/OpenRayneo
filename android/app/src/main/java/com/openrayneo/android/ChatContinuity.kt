@@ -20,31 +20,101 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
             return Turn(source, clip(question.trim(), 1000).trimEnd(), clip(answer.trim(), 1800).trimEnd())
         }
     }
+    /** One gate per conversation namespace for the lifetime of the process.
+     * A failed SharedPreferences commit may already have changed its memory cache.
+     * A newly opened store must not treat that cache as settled disk state. */
+    internal class PersistenceGate {
+        private var uncertain = false
+        @Synchronized fun <T> read(load: () -> T): T {
+            check(!uncertain) { "대화 저장 결과를 확인할 수 없습니다." }
+            return load()
+        }
+        @Synchronized fun write(save: () -> Unit) {
+            try {
+                save()
+            } catch (failure: Exception) {
+                uncertain = true
+                throw failure
+            }
+            uncertain = false
+        }
+    }
     data class Turn(val source: String, val question: String, val answer: String)
-    data class State(val enabled: Boolean = false, val turns: List<Turn> = emptyList()) {
+    // Dedicated wake archive is local-only, separately opted in and never part of ticket().
+    data class State(val enabled: Boolean = false, val turns: List<Turn> = emptyList(),
+        val wakeArchiveEnabled: Boolean = false, val wakeTurns: List<Turn> = emptyList()) {
         init {
             require(turns.size <= MAX_TURNS && (enabled || turns.isEmpty()))
             require(turns.all { turn(it.source, it.question, it.answer) == it })
+            require(!wakeArchiveEnabled || enabled)
+            require(wakeTurns.size <= MAX_TURNS && (wakeArchiveEnabled || wakeTurns.isEmpty()))
+            require(wakeTurns.all { it.source == "glasses" && turn(it.source, it.question, it.answer) == it })
         }
     }
     data class Ticket(val epoch: Long, val turns: List<Turn>)
+    data class WakeArchiveTicket internal constructor(val epoch: Long)
     private var epoch = 0L
     var error = ""; private set
+    private var readFailed = false
     var state: State = try { load() } catch (_: Exception) {
-        error = "저장된 대화 맥락을 읽지 못했습니다. 자동 공유하지 않습니다."
+        readFailed = true
+        error = "저장된 대화를 읽지 못했습니다. 원본을 보존하며 자동 공유·변경을 중지합니다. 앱을 완전히 종료한 뒤 다시 실행해 확인하세요."
         State()
     }; private set
+    // An unreadable store is not an empty store. Never replace its only copy.
+    // A new service instance can retry the read; a failed write is not a read failure.
+    fun requireReadable() { check(!readFailed) { error } }
+
+    // The settings and conversation stores cannot commit atomically together.
+    // A backend switch must not delete retained rows or leave old context
+    // behind a successfully changed setting. Require an explicitly empty
+    // conversation, then retire outstanding tickets without another disk write.
+    fun prepareBackendChange() {
+        requireReadable()
+        // A failed persistence attempt may have an uncertain on-disk outcome.
+        // Require a successful explicit reset before changing recipients.
+        check(error.isEmpty()) { "대화 저장 상태를 확인할 수 없습니다. 새 대화를 다시 시작한 뒤 연결 방식을 변경하세요." }
+        check(state.turns.isEmpty() && state.wakeTurns.isEmpty()) {
+            "보존된 대화가 있습니다. 필요한 기록을 내보낸 뒤 새 대화를 시작하고 연결 방식을 변경하세요."
+        }
+        epoch++
+    }
+
     // Consent changes are committed before they affect any subsequent request.
     fun configure(enabled: Boolean) {
+        requireReadable()
         if (state.enabled == enabled && error.isEmpty()) return
         replace(State(enabled))
     }
     fun clear() {
-        if (state.turns.isEmpty() && error.isEmpty()) { epoch++; return }
-        replace(State(state.enabled))
+        requireReadable()
+        if (state.turns.isEmpty() && state.wakeTurns.isEmpty() && error.isEmpty()) { epoch++; return }
+        replace(State(state.enabled, wakeArchiveEnabled = state.wakeArchiveEnabled))
     }
+    fun configureWakeArchive(enabled: Boolean) {
+        requireReadable()
+        require(!enabled || state.enabled) { "먼저 대화 이어가기를 켜 주세요." }
+        if (state.wakeArchiveEnabled == enabled && error.isEmpty()) return
+        replace(state.copy(wakeArchiveEnabled = enabled, wakeTurns = emptyList()))
+    }
+    fun wakeArchiveTicket(): WakeArchiveTicket? =
+        if (state.enabled && state.wakeArchiveEnabled) WakeArchiveTicket(epoch) else null
+
+    // No context ticket is ever constructed from these rows. A clear, revoke or
+    // consent change invalidates late callbacks, including OFF→ON.
+    fun rememberWake(ticket: WakeArchiveTicket?, question: String, answer: String): Turn? {
+        if (ticket == null || ticket.epoch != epoch || !state.enabled || !state.wakeArchiveEnabled) return null
+        val item = turn("glasses", question, answer) ?: return null
+        return rememberState(state.copy(wakeTurns = (state.wakeTurns + item).takeLast(MAX_TURNS)), item)
+    }
+
     private fun replace(next: State) {
-        save(next)
+        try {
+            save(next)
+        } catch (failure: Exception) {
+            error = "대화 설정 저장 실패 · 이전 저장 상태를 유지합니다. 다시 시도하세요."
+            throw failure
+        }
         state = next
         epoch++
         error = ""
@@ -65,6 +135,7 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
      * Never fall back to private per-device history, PC receipts, or attached memory. */
     fun latestAnswer(maxChars: Int = 1900): String {
         require(maxChars >= 64)
+        if (readFailed) return clip(error, maxChars)
         if (!state.enabled) return "대화 이어가기를 먼저 켜 주세요."
         val latest = state.turns.lastOrNull() ?: return "저장된 공유 대화 답변이 없습니다."
         val header = (if (latest.source == "glasses") "안경" else "휴대폰") + " 공유 답변 · 저장본\n"
@@ -78,7 +149,11 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     fun remember(ticket: Ticket?, source: String, question: String, answer: String): Turn? {
         if (ticket == null || ticket.epoch != epoch || !state.enabled) return null
         val turn = turn(source, question, answer) ?: return null
-        val next = State(true, (state.turns + turn).takeLast(MAX_TURNS))
+        val next = state.copy(turns = (state.turns + turn).takeLast(MAX_TURNS))
+        return rememberState(next, turn)
+    }
+
+    private fun rememberState(next: State, turn: Turn): Turn? {
         try {
             save(next)
             state = next

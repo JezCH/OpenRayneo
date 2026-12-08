@@ -112,8 +112,10 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val phoneQuestionOnly = mobile && (if (model.aiLegacy) !executeTask else directQuestionOnly)
     val toolCaptureBlocked = !phoneQuestionOnly && s.assistantToolBlock.isNotBlank()
     val localReadKind = if (mobile) NativeStatusQuestion.parseExplicit(draft) else null
+    val localSelfStatus = localReadKind == NativeStatusQuestion.Kind.SELF_STATUS
+    val localReport = localReadKind == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT
     val localPhoneRead = localReadKind == NativeStatusQuestion.Kind.PHONE_BATTERY ||
-        localReadKind == NativeStatusQuestion.Kind.SHARED_ANSWER
+        localReadKind == NativeStatusQuestion.Kind.SHARED_ANSWER || localSelfStatus || localReport
     val localReplay = localReadKind == NativeStatusQuestion.Kind.SHARED_ANSWER
     val providerInputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running && !interactiveBlocked && !toolCaptureBlocked
     // Local reads don't require a configured model, but preserve the existing service and
@@ -225,8 +227,32 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 Note("켜면 이후 성공한 일반 AI 질문과 답변을 최대 30턴까지 휴대폰에 암호화 저장합니다. 앱 재시작 후에도 두 기기가 공유하며, 질문마다 최근 3턴과 관련 과거 1턴(없으면 직전 1턴)을 설정된 AI로 전송할 수 있습니다.")
                 Note("업무 실행·주변 녹음·별도 기억 첨부 질문과 자동 기억 자료를 첨부한 답변은 재전송용 대화 맥락에 저장하지 않습니다. 기존 저장 맥락에는 첨부 여부를 구별할 정보가 없으므로 민감한 내용이 있었다면 직접 초기화하세요.")
                 Note("안경 호출과 화자 구분은 본인 인증이 아닙니다. 민감한 질문은 공유하지 마세요. 새 대화 또는 공유 해제 시 이 저장 맥락을 초기화합니다. 기존 녹음 기록에는 영향이 없습니다.")
+                if (s.chatContinuity.enabled) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("한국어 전용 호출 기록", style = MaterialTheme.typography.titleSmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = s.chatContinuity.wakeArchiveEnabled,
+                            enabled = s.available && !s.chatContinuityBusy,
+                            onCheckedChange = { enabled -> model.attempt { model.service().configureWakeArchive(enabled) } })
+                        Text(if (s.chatContinuity.wakeArchiveEnabled) "보존 켜짐 · ${s.chatContinuity.wakeTurns.size}턴" else "별도 보존 동의")
+                    }
+                    Note("전용 호출의 성공한 질문·답변만 별도로 최대 30턴 암호화 저장합니다. 다음 AI 질문에 자동 첨부하지 않습니다. 끄면 이 보존본을 삭제하며, 새 대화나 공유 해제 시에도 초기화됩니다. 안경 호출은 본인 인증이 아닙니다.")
+                    Note("기존 진단 파일에서 AI 원문 포함을 선택하면 내보낼 수 있습니다.")
+                }
                 if (s.chatContinuityError.isNotBlank()) Text(s.chatContinuityError, color = MaterialTheme.colorScheme.error)
                 }
+                }
+                if (s.chatContinuity.wakeTurns.isNotEmpty()) {
+                    item { Text("전용 호출 보존본 · ${s.chatContinuity.wakeTurns.size}턴", style = MaterialTheme.typography.titleSmall) }
+                    s.chatContinuity.wakeTurns.asReversed().forEach { turn ->
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(turn.question, style = MaterialTheme.typography.bodyMedium)
+                                Text(turn.answer, style = MaterialTheme.typography.bodySmall)
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                    }
                 }
                 if (s.chatContinuity.turns.isNotEmpty()) {
                     item { Text("저장된 맥락 ${s.chatContinuity.turns.size}턴", style = MaterialTheme.typography.titleSmall) }
@@ -254,7 +280,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     if (confirmNewChat) OpticalDecisionDialog(
         onDismissRequest = { confirmNewChat = false },
         title = { Text("새 대화 시작") },
-        text = { Text("현재 저장된 일반 대화 맥락을 초기화합니다. 녹음 기록과 별도 개인화 정보는 유지됩니다.") },
+        text = { Text("저장된 일반 대화 맥락과 한국어 전용 호출 보존본을 초기화합니다. 녹음 기록과 별도 개인화 정보는 유지됩니다.") },
         confirmButton = { OpticalDialogConfirm(destructive = true, onClick = { model.newConversation(AnswerSource.MOBILE_AGENT); confirmNewChat = false }) { Text("새 대화 시작") } },
         dismissButton = { OpticalDialogDismiss(onClick = { confirmNewChat = false }) { Text("취소") } }
     )
@@ -306,7 +332,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 Icon(Icons.Outlined.Stop, "현재 AI 요청 취소")
             }
             if (!keyboardVisible) IconButton(
-                onClick = { if (mobile && s.chatContinuity.turns.isNotEmpty()) confirmNewChat = true else model.newConversation(source) },
+                onClick = { if (mobile && (s.chatContinuity.turns.isNotEmpty() || s.chatContinuity.wakeTurns.isNotEmpty())) confirmNewChat = true else model.newConversation(source) },
                 enabled = s.available && !assistantBusy && (mobile || configured),
                 modifier = Modifier.size(OpticalMetrics.touchTarget),
             ) {
@@ -468,7 +494,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.Send,
-                                if (localReplay) "최근 공유 답변 불러오기" else if (localPhoneRead) "휴대폰 배터리 직접 조회" else "$destinationLabel(으)로 보내기",
+                                if (localReplay) "최근 공유 답변 불러오기" else if (localReport) "개발 리포트 미리보기" else if (localSelfStatus) "EDITH 시스템 상태 직접 조회" else if (localPhoneRead) "휴대폰 배터리 직접 조회" else "$destinationLabel(으)로 보내기",
                             )
                         }
                 }
@@ -494,7 +520,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }
                     if (mobile && !executeTask) {
                         TextButton(onClick = { autoMemory = suggestMemory && draft.isNotBlank(); memoryQuestion = true },
-                            enabled = !assistantBusy && !s.migration.busy && draft.length <= 2000,
+                            enabled = !localSelfStatus && !localReport && !assistantBusy && !s.migration.busy && draft.length <= 2000,
                             contentPadding = PaddingValues(horizontal = 4.dp)) {
                             Text(if (suggestionCount > 0) "관련 기억 ${suggestionCount}개" else "기억 첨부", style = MaterialTheme.typography.labelMedium)
                         }
@@ -519,7 +545,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     OrdinaryContextButton()
                 }
                 if (!keyboardVisible || executeTask) Text(
-                    if (localReplay) "공유 대화 저장본 조회 · AI 재호출 없음" else if (localPhoneRead) "휴대폰 상태 조회 · 외부 전송 없음" else if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "EDITH 대화에서 PC 위임",
+                    if (localReplay) "공유 대화 저장본 조회 · AI 재호출 없음" else if (localReport) "개발 리포트 · 원문 및 저장은 휴대폰에서 확인" else if (localSelfStatus) "EDITH 시스템 상태 조회 · AI 호출 및 기억 전송 없음" else if (localPhoneRead) "휴대폰 상태 조회 · 외부 전송 없음" else if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "EDITH 대화에서 PC 위임",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (mobile && s.chatContinuityError.isNotBlank() && !keyboardVisible) Note(s.chatContinuityError)
             }

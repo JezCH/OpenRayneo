@@ -39,6 +39,7 @@ internal data class CompanionState(
     val chatContinuity: ChatContinuity.State = ChatContinuity.State(),
     val chatContinuityError: String = "",
     val chatContinuityBusy: Boolean = false,
+    val developmentReportRequest: String? = null,
     /** A11: what the last open of the Agent outbox had to set aside or retry. */
     val outboxRecovery: RelayOutboxRecovery = RelayOutboxRecovery(),
     val nativeWakeAvailable: Boolean = false,
@@ -902,6 +903,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 chatContinuity = s.chatContinuity.state,
                 chatContinuityError = s.chatContinuity.error,
                 chatContinuityBusy = s.chatContinuityBusy,
+                developmentReportRequest = s.developmentReportRequest,
                 outboxRecovery = s.agent.harness.recovery,
                 nativeWakeAvailable = s.voiceTransport.nativeActive,
                 nativeWakeObserved = s.voiceTransport.nativeWakeObserved,
@@ -1045,6 +1047,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             require(AiModelSelection.legacy(updated) || AiModelSelection.direct(updated) != null)
         }
         val mobileChanged = old.optString("mobileAgentBackend") != updated.optString("mobileAgentBackend")
+        // Keep the existing archive intact until the user explicitly starts a
+        // new conversation. There must be no in-flight reply or second storage
+        // commit needed after the backend setting has been saved.
+        if (mobileChanged) {
+            check(bridge?.chatContinuityBusy != true) { "현재 AI 질문을 마친 뒤 연결 방식을 변경하세요" }
+            (bridge?.chatContinuity ?: ChatContinuityStore.open(context)).prepareBackendChange()
+        }
         val computerChanged =
             listOf("codexUrl", "codexToken", "codexCwd").any {
                 old.optString(it) != updated.optString(it)
@@ -1072,10 +1081,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             current.remove("amapKey"); current.remove("amapConsent")
         })
         config = committed
-        // Only clear the old conversation after the configuration change is saved.
-        if (mobileChanged) {
-            if (bridge != null) service().clearAgent() else ChatContinuityStore.open(context).clear()
-        }
+        // Persistent context was already confirmed empty, and old tickets
+        // retired before the commit. Reset only transient session state here.
+        if (mobileChanged) bridge?.clearAgent(resetContext = false)
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
         if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
         if (listOf("fastRealtimeHints", ReplyCoachPolicy.KEY, "answerLanguage", "answerMaxChars")
