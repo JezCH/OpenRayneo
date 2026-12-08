@@ -6,6 +6,29 @@ import org.junit.Assert.*
 import org.json.JSONObject
 
 class NativeDualCaptionPolicyTest {
+    @Test fun stockType5TranslationUsesTranslationModeNotTranscriptionMode() {
+        val classic = NativeSubtitleStart("sid", "classic", "ko-KR", "", "ahead")
+        val caption = classic.displayResult("안녕하세요", "ignored", true)
+        assertEquals("sid", caption.getString("sid"))
+        assertEquals(3, caption.getInt("mode"))
+        assertEquals(1, caption.getInt("status"))
+        assertEquals("안녕하세요", caption.getJSONObject("content").getString("source_transcript"))
+        assertFalse(caption.getJSONObject("content").has("target_translation"))
+        for (bilingual in listOf(classic.copy(mode = "bilingual", target = "en-US"),
+                                 NativeSubtitleStart.phone("en-US", "ko-KR"))) {
+            val partial = bilingual.displayResult("Hello", null, false)
+            assertEquals(bilingual.sid, partial.getString("sid"))
+            assertEquals(1, partial.getInt("mode"))
+            assertEquals(0, partial.getInt("status"))
+            assertFalse(partial.getJSONObject("content").has("target_translation"))
+            val final = bilingual.displayResult("Hello", "안녕하세요", true)
+            assertEquals(1, final.getInt("mode"))
+            assertEquals(1, final.getInt("status"))
+            assertEquals("Hello", final.getJSONObject("content").getString("source_transcript"))
+            assertEquals("안녕하세요", final.getJSONObject("content").getString("target_translation"))
+        }
+    }
+
     @Test fun lateTranslationCannotReplaceANewerSpeechHypothesis() {
         fun owns(active: Boolean = true, generation: Int = 7, latest: Long = 12,
                  final: Boolean = true, line: String = "first") =
