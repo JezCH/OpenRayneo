@@ -136,7 +136,8 @@ internal class GlassesDisplay(
 
     fun update(id: Long, content: PageContent) {
         val active = session ?: return
-        if (active.id != id || failed || closingNativePage) return
+        if (active.id != id || failed || closingNativePage ||
+            (nativePaused && active.nativeSubtitle != null && active.receivesGlassesAudio)) return
         validate(active.mode, content)
         liveContentRevision++
         // Preserve a fresh correction if possible, but never build a playback
@@ -217,7 +218,12 @@ internal class GlassesDisplay(
                             writeFence.invalidateContent()
                             writing = false
                             // Do not replay a saved final backlog after the peer resumes.
-                            pending.discardDeferredFinal()
+                            if (active.nativeSubtitle != null && active.receivesGlassesAudio) {
+                                pending.clear()
+                                // Identical words spoken after resume are a fresh
+                                // hypothesis, not a duplicate of the old round.
+                                lastWritten = null
+                            } else pending.discardDeferredFinal()
                             discardEarlyAudio()
                             cancel(settle)
                             settled = false
