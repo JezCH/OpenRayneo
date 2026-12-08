@@ -364,6 +364,69 @@ internal fun DrawScope.drawEdithPrism(ink: Color, fraction: Float = 1f, highligh
     }
 }
 
+/** EDITH core, distinct from the shell/launcher mark. Two unequal polished
+ * optical volumes curve around a continuous open seam. No frame, reticle,
+ * repeated prism, simulated sensor or progress. The compact version retains
+ * the exact silhouettes without fine material detail.
+ */
+internal fun DrawScope.drawEdithCore(
+    ink: Color,
+    fraction: Float = 1f,
+    shade: Color? = null,
+    highlight: Color? = null,
+) {
+    val u = size.minDimension * fraction / 100f
+    if (u <= 0f) return
+    val c = center
+    fun p(x: Float, y: Float) = Offset(c.x + (x - 50f) * u, c.y + (y - 50f) * u)
+    fun Path.move(x: Float, y: Float) {
+        val a = p(x, y); moveTo(a.x, a.y)
+    }
+    fun Path.curve(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {
+        val a = p(x1, y1); val b = p(x2, y2); val d = p(x3, y3)
+        cubicTo(a.x, a.y, b.x, b.y, d.x, d.y)
+    }
+    val upper = Path().apply {
+        move(50f, 5f)
+        curve(24f, 3f, 7f, 20f, 7f, 46f)
+        curve(7f, 65f, 19f, 81f, 35f, 89f)
+        curve(24f, 72f, 25f, 55f, 37f, 41f)
+        curve(49f, 27f, 68f, 22f, 80f, 25f)
+        curve(74f, 12f, 62f, 5f, 50f, 5f)
+        close()
+    }
+    val lower = Path().apply {
+        move(87f, 32f)
+        curve(99f, 49f, 94f, 75f, 76f, 88f)
+        curve(62f, 98f, 42f, 97f, 27f, 90f)
+        curve(48f, 88f, 64f, 77f, 67f, 61f)
+        curve(70f, 46f, 62f, 38f, 51f, 36f)
+        curve(63f, 29f, 77f, 28f, 87f, 32f)
+        close()
+    }
+    if (shade == null || highlight == null) {
+        drawPath(upper, ink)
+        drawPath(lower, ink)
+        return
+    }
+    // A single upper-left light source; each surface has its own curvature.
+    // Opaque semantic colors work on both day and night reading planes.
+    val mid = androidx.compose.ui.graphics.lerp(ink, shade, .28f)
+    drawPath(upper, brush = Brush.linearGradient(
+        listOf(highlight, ink, mid, shade),
+        start = p(17f, 7f), end = p(43f, 89f)))
+    drawPath(lower, brush = Brush.linearGradient(
+        listOf(shade, mid, ink),
+        start = p(83f, 30f), end = p(38f, 98f)))
+    val reflection = Path().apply {
+        move(13f, 43f)
+        curve(14f, 24f, 30f, 12f, 50f, 11f)
+        curve(58f, 11f, 66f, 14f, 71f, 18f)
+    }
+    drawPath(reflection, highlight.copy(alpha = .78f),
+        style = Stroke(OpticalMetrics.idleStroke.toPx(), cap = StrokeCap.Round))
+}
+
 @Composable
 internal fun OpticalActivityHeader(activity: String) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -905,9 +968,9 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
                 }
             }
             OpticalAiPhase.READY, OpticalAiPhase.REQUEST -> {
-                // Same original EDITH prism as the expressive workspace mark.
-                // Only an observed request changes its finite optical scale.
-                drawEdithPrism(color, fraction = .72f - .12f*alignment)
+                // The compact core shares the home silhouette. Preserve the
+                // existing finite scale change only for an observed request.
+                drawEdithCore(color, fraction = .72f - .12f*alignment)
                 if (phase == OpticalAiPhase.REQUEST) {
                     rail(color, 46f to 9f, 54f to 9f)
                     rail(color, 46f to 91f, 54f to 91f)
