@@ -47,8 +47,10 @@ class GeminiLiveSessionTest {
         assertEquals(1, sent.size)
         assertTrue(sent.first().startsWith("{\"setup\""))
         assertTrue(s.canAcceptAudio())
+        assertFalse(s.readyForReplay())
         s.onServerMessage("""{"setupComplete":{}}""")
         assertTrue(s.canAcceptAudio())
+        assertTrue(s.readyForReplay())
         assertEquals(1, sent.size)
     }
 
@@ -95,6 +97,15 @@ class GeminiLiveSessionTest {
         s.onServerMessage("""{"setupComplete":{},"error":{"code":429}}""")
         assertEquals(1, failures.size)
         assertTrue(audioFrames().isEmpty())
+    }
+
+    @Test fun terminalSignalWithSetupNeverReleasesStartupAudio() {
+        val s = session(); s.connecting(); s.onOpen(); s.append(FloatArray(1600))
+        s.onServerMessage("""{"setupComplete":{},"goAway":{"timeLeft":"0s"}}""")
+        assertEquals(1, failures.size)
+        assertEquals(0, completed)
+        assertTrue(audioFrames().isEmpty())
+        assertFalse(s.readyForReplay())
     }
 
     @Test fun oneHundredMillisecondsIsOneFrame() {

@@ -197,6 +197,10 @@ internal class GeminiLiveSession(
         events.filterIsInstance<GeminiLiveProtocol.Event.Failure>().firstOrNull()?.let {
             fail(message(it.kind)); return
         }
+        if ((phase == Phase.CONNECTING || phase == Phase.SETUP_SENT) &&
+            events.any { it is GeminiLiveProtocol.Event.GoAway || it is GeminiLiveProtocol.Event.TurnComplete }) {
+            fail("Gemini 준비 전 세션 종료 · 미전송 음성 폐기"); return
+        }
         for (event in events) {
             if (phase == Phase.CLOSED) break
             when (event) {
@@ -228,6 +232,7 @@ internal class GeminiLiveSession(
 
     /** Accept means local admission, not permission to transmit before setup. */
     @Synchronized fun canAcceptAudio() = phase in setOf(Phase.CONNECTING, Phase.SETUP_SENT, Phase.READY)
+    @Synchronized fun readyForReplay() = phase == Phase.READY
     @Synchronized fun append(samples: FloatArray) {
         if (samples.isEmpty()) return
         when (phase) {
@@ -358,7 +363,8 @@ internal class GeminiLiveAsr(
     private val session = GeminiLiveSession(speech, languageCodes,
         send = { frame ->
             val current = checkNotNull(socket)
-            check(current.queueSize() < 320_000L && current.send(frame)) { "Gemini 전송 대기 한도 초과" }
+            val bytes = frame.toByteArray(Charsets.UTF_8).size.toLong()
+            check(bytes <= 320_000L - current.queueSize() && current.send(frame)) { "Gemini 전송 대기 한도 초과" }
         },
         listener = object : GeminiLiveSession.Listener {
             override fun onInterim(text: String, language: String) { interim?.invoke(text) }
@@ -384,6 +390,7 @@ internal class GeminiLiveAsr(
     // Local admission includes bounded startup buffering. Overflow is a
     // terminal error in append(), not an unreported drop at the caller.
     override fun canAcceptAudio() = session.canAcceptAudio()
+    override fun canAcceptReplayAudio() = session.readyForReplay() && (socket?.queueSize() ?: Long.MAX_VALUE) < 160_000L
 
     override fun append(samples: FloatArray) = session.append(samples)
 

@@ -738,7 +738,7 @@ internal class ConversationController(private val context: Context, private val 
             override fun run() {
                 if (token != generation || epoch != asrEpoch || closing || !state.running) return
                 try {
-                    if (activeASR.values.any { !it.canAcceptAudio() }) { worker.postDelayed(this, 100); return }
+                    if (activeASR.values.any { !it.canAcceptReplayAudio() }) { worker.postDelayed(this, 100); return }
                     val pcm = tail?.nextBlock()
                     if (pcm != null) {
                         val begin = tailSamples; tailSamples += pcm.frames; if (!live) samples = tailSamples; process(pcm, begin)
@@ -799,7 +799,7 @@ internal class ConversationController(private val context: Context, private val 
             worker.post {
                 if (token != generation || !closing) return@post
                 if (!rawWriteFailed && liveBackfill && !deferredProcessing) runCatching {
-                    while (!deferredProcessing && liveBackfill && activeASR.values.all { it.canAcceptAudio() }) {
+                    while (!deferredProcessing && liveBackfill && activeASR.values.all { it.canAcceptReplayAudio() }) {
                         val pcm = tail?.nextBlock() ?: break; val begin = tailSamples; tailSamples += pcm.frames; process(pcm, begin)
                     }
                 }.onFailure { pauseLive(it.message ?: "마무리 후 보충 대기") }

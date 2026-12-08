@@ -84,6 +84,8 @@ class GeminiLiveAsrTest {
         assertEquals("test-key", server.takeRequest().requestUrl!!.queryParameter("key"))
 
         // Audio before setupComplete stays in the explicit round's local buffer.
+        assertTrue(asr.canAcceptAudio())
+        assertTrue(!asr.canAcceptReplayAudio())
         asr.append(FloatArray(1600) { 0.5f })
         Thread.sleep(100)
         assertEquals(1, frames.size)
@@ -91,6 +93,7 @@ class GeminiLiveAsrTest {
         socket!!.send("""{"setupComplete":{}}""")
         waitUntil { frames.size == 2 }
         assertTrue(asr.canAcceptAudio())
+        assertTrue(asr.canAcceptReplayAudio())
         asr.append(FloatArray(1600) { 0.25f })
         waitUntil { frames.size == 3 }
         assertTrue(frames[1].contains("audio/pcm;rate=16000"))
