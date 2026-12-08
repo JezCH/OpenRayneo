@@ -6,8 +6,6 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Response
 import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Request
 import java.net.Proxy
@@ -67,10 +65,7 @@ internal object ApiModelCatalog {
                             check(it.isSuccessful) { "모델 목록 HTTP 오류" }
                             val source = checkNotNull(it.body).source()
                             require(!source.request(MAX_BYTES + 1)) { "모델 목록 응답 크기 초과" }
-                            val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                                .decode(ByteBuffer.wrap(source.readByteArray())).toString()
-                            parse(text)
+                            parse(StrictCommandJson.decodeUtf8(source.readByteArray()))
                         }
                     }
                     close()

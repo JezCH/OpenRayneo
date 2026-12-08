@@ -182,7 +182,7 @@ internal object SelectedModelTransport : LlmPort {
         }
         val source = checkNotNull(response.body).source()
         check(!source.request(MAX_RESPONSE_BYTES + 1)) { "AI 응답 길이 초과" }
-        val body = StrictCommandJson.objectValue(source.readUtf8(), MAX_RESPONSE_BYTES.toInt())
+        val body = StrictCommandJson.objectValue(StrictCommandJson.decodeUtf8(source.readByteArray()), MAX_RESPONSE_BYTES.toInt())
         val usage = body.optJSONObject("usage")?.let { row ->
             FreeModelAdmission.Usage(tokenCount(row.opt("prompt_tokens")), tokenCount(row.opt("completion_tokens")))
         }
@@ -368,9 +368,9 @@ internal object SelectedModelTransport : LlmPort {
         }
         while (!source.exhausted()) {
             check(remaining > 0) { "ChatGPT 구독 응답 길이 초과" }
-            val line = source.readUtf8LineStrict(remaining)
-            remaining -= line.toByteArray(Charsets.UTF_8).size + 1L
-            check(remaining >= 0) { "ChatGPT 구독 응답 길이 초과" }
+            val wire = StrictCommandJson.readWireLine(source, remaining)
+            remaining -= wire.bytes
+            val line = wire.text
             if (line.isEmpty()) finishEvent()?.let { return it }
             else if (line.startsWith("event:")) {
                 eventName = line.substring(6).removePrefix(" ").ifEmpty { null }

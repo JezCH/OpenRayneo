@@ -104,16 +104,16 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
                 }
                 if (type == "application/json") {
                     check(!source.request(MAX_BYTES + 1)) { "MCP 응답 길이 초과" }
-                    return result(StrictCommandJson.objectValue(source.readUtf8(), MAX_BYTES.toInt())) ?: error("MCP 응답 없음")
+                    return result(StrictCommandJson.objectValue(StrictCommandJson.decodeUtf8(source.readByteArray()), MAX_BYTES.toInt())) ?: error("MCP 응답 없음")
                 }
                 check(type == "text/event-stream") { "지원되지 않는 MCP 응답 형식" }
                 var remaining = MAX_BYTES
                 val data = StringBuilder()
                 while (!source.exhausted()) {
                     check(remaining > 0) { "MCP 스트림 길이 초과" }
-                    val line = source.readUtf8LineStrict(remaining)
-                    remaining -= line.toByteArray(Charsets.UTF_8).size + 2L
-                    check(remaining >= 0) { "MCP 스트림 길이 초과" }
+                    val wire = StrictCommandJson.readWireLine(source, remaining)
+                    remaining -= wire.bytes
+                    val line = wire.text
                     if (line.isEmpty()) {
                         if (data.isNotEmpty()) {
                             val message = StrictCommandJson.objectValue(data.toString(), MAX_BYTES.toInt())

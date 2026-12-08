@@ -180,6 +180,24 @@ class SelectedModelTransportTest {
         assertEquals("한글😀", nested.getString("b"))
         assertEquals(5, nested.getJSONArray("a").length())
         assertEquals("a", RemoteMcpClient.objectJson("""{"a":"a"}""").getString("a"))
+        // Strict decoding preserves real Unicode, but never repairs invalid wire bytes.
+        val text = "한글😀\uFFFD"
+        assertEquals(text, StrictCommandJson.decodeUtf8(text.toByteArray(Charsets.UTF_8)))
+        for (bad in listOf(byteArrayOf(0x80.toByte()), byteArrayOf(0xc0.toByte(), 0xaf.toByte()),
+            byteArrayOf(0xe2.toByte(), 0x82.toByte()), byteArrayOf(0xed.toByte(), 0xa0.toByte(), 0x80.toByte()))) {
+            assertTrue(runCatching { StrictCommandJson.decodeUtf8(bad) }.isFailure)
+        }
+        val lines = okio.Buffer().writeUtf8("한글\r\nx\n")
+        val first = StrictCommandJson.readWireLine(lines, 8)
+        assertEquals("한글", first.text)
+        assertEquals(8L, first.bytes)
+        val second = StrictCommandJson.readWireLine(lines, 2)
+        assertEquals("x", second.text)
+        assertEquals(2L, second.bytes)
+        assertTrue(lines.exhausted())
+        assertTrue(runCatching { StrictCommandJson.readWireLine(okio.Buffer().writeUtf8("abc\n"), 3) }.isFailure)
+        assertTrue(runCatching { StrictCommandJson.readWireLine(okio.Buffer().writeUtf8("abc"), 4) }.isFailure)
+        assertTrue(runCatching { StrictCommandJson.readWireLine(okio.Buffer().writeByte(0x80).writeByte(10), 2) }.isFailure)
     }
 
     @Test fun providerSizeRejectionKeepsTheDiagnosticPrefix() {
@@ -308,10 +326,13 @@ class SelectedModelTransportTest {
             """{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]} trailing"""
         )
         malformed.forEach { server.enqueue(MockResponse().setBody(it)) }
+        val badWire = okio.Buffer().writeUtf8("""{"choices":[{"finish_reason":"stop","message":{"content":"""")
+            .writeByte(0x80).writeUtf8(""""}}]}""")
+        server.enqueue(MockResponse().setBody(badWire))
         server.start()
         try {
             val chosen = profile.copy(url = server.url("/v1").toString())
-            repeat(malformed.size) {
+            repeat(malformed.size + 1) {
                 val request = SelectedModelTransport.request(chosen, JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
                 OkHttpClient().newCall(request).execute().use { response ->
                     assertTrue(runCatching { SelectedModelTransport.read(response) }.isFailure)
@@ -378,6 +399,11 @@ class SelectedModelTransportTest {
         assertTrue(runCatching { SelectedModelTransport.readSubscription(mismatched) }.isFailure)
         val named = okio.Buffer().writeUtf8("event: response.output_text.delta\ndata: $partial\n\nevent: response.completed\ndata: $bareCompleted\n\n")
         assertEquals("partial", SelectedModelTransport.readSubscription(named).text)
+        val crlf = okio.Buffer().writeUtf8("data: $terminal\r\n\r\n")
+        assertEquals("최종 답변", SelectedModelTransport.readSubscription(crlf).text)
+        val badWire = okio.Buffer().writeUtf8("""data: {"type":"response.output_text.delta","delta":"""")
+            .writeByte(0x80).writeUtf8("\"}\n\ndata: $bareCompleted\n\n")
+        assertTrue(runCatching { SelectedModelTransport.readSubscription(badWire) }.isFailure)
     }
 
     @Test fun aNullUsageCountIsNotReadAsZeroTokens() {
