@@ -55,10 +55,11 @@ internal class GlassesVoiceTransport(
             navigationExitAllowed = null
         }
     }
-    // Local answer submission is not physical HUD proof. It only limits a
-    // phone-originated transition to a finished, currently owned native turn.
+    // Successful local writes are not physical HUD or playback proof. A
+    // phone-originated transition must not claim a merely queued/failed reply.
     fun hasSubmittedReply(id: String): Boolean = nativeActive && peerVoiceOpen &&
-        wakeId == id && finalSent == id && lastReply == id.replace("-", "").lowercase()
+        wakeId == id && finalSent == id && lastReply == id.replace("-", "").lowercase() &&
+        replyCompletion?.let { it.wake == id && it.allWritten } == true
 
     fun armNavigationExit(id: String, allowed: () -> Boolean): Boolean {
         if (!nativeActive || wakeId != id || !allowed()) return false
@@ -264,6 +265,12 @@ internal class GlassesVoiceTransport(
             send(0x0d, type, body) { success ->
                 if (replyCompletion !== completion || wakeId != expectedWake) return@send
                 val advance = completion.written(type, success)
+                if (!success && completion.failed) {
+                    // Retire unsent native frames immediately. Already-written
+                    // bytes cannot be revoked; navigation exit has its own gate.
+                    nativeWrites.invalidateSession()
+                    diagnostic("native reply: write failed; next turn blocked")
+                }
                 if (answerWrites?.completed(type, success) == true &&
                     nativeActive && navigationExit.current(exitAttempt) &&
                     !navigationExit.sent(expectedWake)) {
@@ -282,7 +289,7 @@ internal class GlassesVoiceTransport(
             .put("query", query).put("domain", "chat").put("intent", "chat").put("offline", false)
             .put("answer", JSONObject().put("text", text).put("isFinal", true))
         sendReply(9, JSONObject().put("rc", 3)); sendReply(32, body); sendReply(12, JSONObject())
-        return true
+        return !completion.failed
     }
     private fun send(protocol: Int, type: Int, body: JSONObject, completed: ((Boolean) -> Unit)? = null) {
         val control = !(protocol == 0x0d && type == 5 && !body.optBoolean("final"))
@@ -357,6 +364,7 @@ internal class NativeReplyCompletion(val wake: String) {
     private var peer = false
     private var consumed = false
     var failed = false; private set
+    val allWritten: Boolean get() = !failed && pending.isEmpty()
     fun written(type: Int, success: Boolean): Boolean {
         if (failed || consumed || !pending.remove(type)) return false
         if (!success) { failed = true; return false }
