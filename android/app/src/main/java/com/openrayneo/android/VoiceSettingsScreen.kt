@@ -32,7 +32,7 @@ import org.json.JSONObject
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1,
                                  focusRequest: Int = 0, onCategoryChanged: (Int) -> Unit = {}, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "nativeSeparateChannels", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
     val vocabularyDraft = drafts[vocabularyKey].orEmpty()
     val vocabularyValidation = remember(vocabularyDraft) {
@@ -244,6 +244,11 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
             Text("한·영 이중 자막 자동 전환 (실험)")
         }
         UiDetails("이중 자막 상세", "다음 안경 자막 시작부터 적용됩니다. 설치된 로컬 음성 모델로만 동작하며, 번역 모델 준비 중에는 원문을 표시합니다. 준비된 로컬 인식 모델이 없으면 기존 자막 모드를 유지합니다. 별도 음성 전송이나 자동 다운로드는 하지 않습니다.")
+        OpticalCheckRow(checked = drafts["nativeSeparateChannels"] == "true",
+            onCheckedChange = { drafts["nativeSeparateChannels"] = it.toString() }) {
+            Text("안경 마이크 채널별 인식 (실험)")
+        }
+        UiDetails("채널별 인식 상세", "다음 순정 자막·번역 세션부터 기기 내장 ASR에서만 적용합니다. 실제 스테레오 음성이 들어오면 두 채널을 각각 인식하고 현재 표시 문장에 채널 번호를 붙입니다. 모노 입력은 기존 단일 인식을 유지합니다. 착용자·상대 화자 신원이나 순정 다화자 레이아웃을 보장하지 않으며, 동시 발화는 최신 문장 위주로 표시됩니다. 인식 부하가 증가할 수 있고 추가 클라우드 인식 연결은 하지 않습니다.")
         }
         if (category == 2) {
         SectionLabel("기본 AI 호출")
