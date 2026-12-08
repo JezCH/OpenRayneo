@@ -116,15 +116,23 @@ internal fun OpticalOutlinedField(
 internal fun OpticalSearchField(value: String, onValueChange: (String) -> Unit, label: String) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    // Preserve the search label and text area at expanded font sizes. The
+    // magnifier is decorative; the clear control and IME action stay available.
+    val compact = LocalConfiguration.current.screenWidthDp <= OpticalMetrics.compactScreenWidthDp ||
+        LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale
+    val searchIcon: (@Composable () -> Unit)? = if (compact) null else {
+        { Icon(Icons.Outlined.Search, null) }
+    }
+    val clearIcon: (@Composable () -> Unit)? = if (value.isEmpty()) null else {
+        { IconButton(onClick = { onValueChange("") }) { Icon(Icons.Outlined.Clear, "검색어 지우기") } }
+    }
     OpticalOutlinedField(
         value, onValueChange, label, modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); keyboard?.hide() }),
-        leadingIcon = { Icon(Icons.Outlined.Search, null) },
-        trailingIcon = { if (value.isNotEmpty()) IconButton(onClick = { onValueChange("") }) {
-            Icon(Icons.Outlined.Clear, "검색어 지우기")
-        } },
+        leadingIcon = searchIcon,
+        trailingIcon = clearIcon,
     )
 }
 
@@ -801,6 +809,15 @@ internal fun OpticalActiveInk(): Color =
 /** Presentation only: no inference about streaming, actual execution success or microphone capture. */
 internal enum class OpticalAiPhase { UNAVAILABLE, APPROVAL, REQUEST, SETUP, RESPONSE, READY }
 
+// Match the shared status vocabulary; an answer is available, not proof
+// that an external operation succeeded. No phase or backend policy changes.
+private fun opticalAiTone(phase: OpticalAiPhase): OpticalStatusTone = when (phase) {
+    OpticalAiPhase.UNAVAILABLE -> OpticalStatusTone.NEUTRAL
+    OpticalAiPhase.APPROVAL, OpticalAiPhase.SETUP -> OpticalStatusTone.ACTION
+    OpticalAiPhase.REQUEST -> OpticalStatusTone.WAITING
+    OpticalAiPhase.RESPONSE, OpticalAiPhase.READY -> OpticalStatusTone.READY
+}
+
 internal fun opticalAiPhase(
     available: Boolean,
     pendingApproval: Boolean,
@@ -828,11 +845,7 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
         animationSpec = tween(180),
         label = "optical-request-alignment",
     )
-    val color = when (phase) {
-        OpticalAiPhase.APPROVAL, OpticalAiPhase.SETUP -> MaterialTheme.colorScheme.tertiary
-        OpticalAiPhase.REQUEST, OpticalAiPhase.RESPONSE -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val color = opticalStatusInk(opticalAiTone(phase))
     val edgeInk = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier.size(32.dp)) {
         val u = size.minDimension / 100f
@@ -903,13 +916,20 @@ internal fun OpticalAiStatus(phase: OpticalAiPhase, detail: String, modifier: Mo
     }
     val titleStyle = MaterialTheme.typography.titleSmall
     val compact = LocalConfiguration.current.screenWidthDp <= OpticalMetrics.compactScreenWidthDp || LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale
-    val markerTop = ((with(LocalDensity.current) { titleStyle.lineHeight.toDp() } - 32.dp) / 2).coerceAtLeast(0.dp)
-    Row(modifier, verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
-        OpticalAiIndicator(phase, Modifier.padding(top = markerTop))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = titleStyle,
-                color = if (phase == OpticalAiPhase.APPROVAL || phase == OpticalAiPhase.SETUP) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface)
-            if (detail.isNotBlank() && detail != label) Note(detail)
+    val statusText: @Composable ColumnScope.() -> Unit = {
+        Text(label, style = titleStyle, color = opticalStatusInk(opticalAiTone(phase)))
+        if (detail.isNotBlank() && detail != label) Note(detail)
+    }
+    if (compact) {
+        // At 320dp / 200% the fixed decorative aperture and the adjacent
+        // action button compete with Korean text. Give the label the whole
+        // available width without reducing type or hiding the real state.
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp), content = statusText)
+    } else {
+        val markerTop = ((with(LocalDensity.current) { titleStyle.lineHeight.toDp() } - 32.dp) / 2).coerceAtLeast(0.dp)
+        Row(modifier, verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OpticalAiIndicator(phase, Modifier.padding(top = markerTop))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp), content = statusText)
         }
     }
 }
