@@ -32,7 +32,7 @@ internal data class AgentServerState(val enabled: Boolean = false, val port: Int
 /** Explicitly enabled, loopback-only API. No model credentials, raw audio or voice vectors are returned. */
 internal class LocalAgentServer(private val main: Handler, private val settings: AppSettings, private val changed: () -> Unit,
     private val status: () -> JSONObject, private val records: () -> JSONArray,
-    private val execute: (String, JSONObject, () -> Boolean, (Result<JSONObject>) -> Unit) -> Unit,
+    private val execute: (String, JSONObject, () -> Boolean, (Result<JSONObject>) -> Unit, ContentMutationPrepared?) -> Unit,
     private val harness: () -> DshRelay,
     private val recordAPI: (String, String, JSONObject) -> JSONObject?,
     private val taskReceipts: ToolTaskReceipts,
@@ -131,6 +131,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     delivery == TaskReceiptBook.Delivery.FAILED -> "전송 안 됨"
                     verification == TaskReceiptBook.Verification.VERIFIED -> when {
                         task.name in setOf("timer_start", "timer_control") -> "휴대폰 타이머 변경 확인"
+                        result?.has("readBack") == true && ContentReceiptIdentity.type(task.name) == 0 -> "현재 일정 요청값 재조회 일치"
                         result?.has("readBack") == true -> "기기 재조회 확인"
                         result?.opt("persisted") == true -> "로컬 저장 확인"
                         else -> "효과 확인"
@@ -177,7 +178,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     TaskReceiptBook.Screen.FAILED -> "PC 서버 실패 또는 중지 보고 · 실제 효과 별도 확인"
                     else -> null
                 } else null
-                Receipt(row.id, row.name, pcStatus ?: if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인" else statusOf(row.screen),
+                Receipt(row.id, row.name, pcStatus ?: if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인"
+                    else if (ContentReceiptIdentity.isScheduleObservation(row.contentResultRef) && row.verification == TaskReceiptBook.Verification.VERIFIED)
+                        "현재 일정 요청값 재조회 일치" else statusOf(row.screen),
                     if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
                     else row.detail, row.createdAt, kind, origin = AgentTaskScope.label(row.name), expiresAt = row.expiresAt,
                     contentResultRef = row.contentResultRef,
@@ -432,7 +435,18 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 main.postDelayed({ expire(task) }, pcObservationMs)
                 changed()
             }, ::finish)
-            else execute(task.name, JSONObject(task.args.toString()), allowed, ::finish)
+            else {
+                val id = task.receiptId
+                val prepare: ContentMutationPrepared? = if (id != null && ContentReceiptIdentity.type(task.name) != null) {
+                    { target, row ->
+                        check(allowed() && originalContentTarget != null && originalContentTarget == target) {
+                            "작업 대상 안경 또는 권한이 변경되었습니다"
+                        }
+                        taskReceipts.prepareContent(id, task.name, target, row)
+                    }
+                } else null
+                execute(task.name, JSONObject(task.args.toString()), allowed, ::finish, prepare)
+            }
         }
         catch (error: Exception) { finish(Result.failure(error)) }
     }
