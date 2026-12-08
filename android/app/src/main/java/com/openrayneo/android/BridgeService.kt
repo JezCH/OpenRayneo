@@ -4266,8 +4266,11 @@ internal class BridgeService : Service() {
         }
         // Exact local checklist commands use the existing native wake permission and device queue.
         // Never forward a recognized command to a model when the wake has expired.
+        val scheduleRead = if (request.source == ConversationSource.NATIVE && !request.backfill)
+            LocalScheduleRead.parse(request.text) else null
         val todoCommand = LocalTodoPolicy.parse(request.text, request.source, request.backfill)
-        if (todoCommand != null) {
+        if (todoCommand != null || scheduleRead != null) {
+            if (scheduleRead != null) request.retainInAgentContext = false
             val wake = request.wakeId
             val contextKey = identity.getString("conversationKey")
             val inheritedPermission = requests.permission()
@@ -4285,13 +4288,22 @@ internal class BridgeService : Service() {
                     runCatching { inheritedPermission() && settings.read().optString("nativeConversationKey") == contextKey }.getOrDefault(false)
             }
             if (allowed()) {
-                input.put("derivedId", java.util.UUID.randomUUID().toString())
-                if (content.state.busy) deliverExternalVoice(request.text, "현재 안경 콘텐츠 작업을 기다리세요.", input)
+                if (scheduleRead == null) input.put("derivedId", java.util.UUID.randomUUID().toString())
+                fun answer(message: String) {
+                    if (!allowed()) return
+                    if (scheduleRead != null) voiceTransport.reply(message, request.text, checkNotNull(wake))
+                    else deliverExternalVoice(request.text, message, input)
+                }
+                if (content.state.busy) answer("현재 안경 콘텐츠 작업을 기다리세요.")
                 else requests.withPermission(allowed) {
-                    content.runWithResult({ content.localTodo(todoCommand, "native-todo:$serviceInstance:$wake") }) { result ->
-                        if (allowed()) deliverExternalVoice(request.text, result.fold(
-                            { it.optString("message", "할 일 결과 확인 필요") },
-                            { "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." }), input)
+                    content.runWithResult({
+                        if (scheduleRead != null) content.localSchedule(scheduleRead)
+                        else content.localTodo(checkNotNull(todoCommand), "native-todo:$serviceInstance:$wake")
+                    }) { result ->
+                        answer(result.fold(
+                            { it.optString("message", "조회 또는 처리 결과 확인 필요") },
+                            { if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
+                              else "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." }))
                     }
                 }
             }
@@ -5528,8 +5540,9 @@ internal class BridgeService : Service() {
             }
             return
         }
+        val scheduleRead = LocalScheduleRead.parse(question)
         val todoCommand = LocalTodoPolicy.parseExplicit(question)
-        if (todoCommand != null) {
+        if (todoCommand != null || scheduleRead != null) {
             val token = ++wakeGeneration
             val epoch = linkEpoch
             val deadline = SystemClock.elapsedRealtime() + 30_000L
@@ -5546,12 +5559,17 @@ internal class BridgeService : Service() {
                 notifyUI()
                 return
             }
-            wakeResult = "할 일 직접 처리 중"; notifyUI()
+            wakeResult = if (scheduleRead != null) "안경 일정 읽는 중" else "할 일 직접 처리 중"
+            notifyUI()
             requests.withPermission(allowed) {
-                content.runWithResult({ content.localTodo(todoCommand, "korean-todo:$serviceInstance:$token") }) { result ->
+                content.runWithResult({
+                    if (scheduleRead != null) content.localSchedule(scheduleRead)
+                    else content.localTodo(checkNotNull(todoCommand), "korean-todo:$serviceInstance:$token")
+                }) { result ->
                     if (allowed()) {
-                        wakeResult = result.fold({ it.optString("message", "할 일 결과 확인 필요") },
-                            { "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." })
+                        wakeResult = result.fold({ it.optString("message", "조회 또는 처리 결과 확인 필요") },
+                            { if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
+                              else "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." })
                         runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
                         notifyUI()
                     }
