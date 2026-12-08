@@ -2832,6 +2832,16 @@ internal class BridgeService : Service() {
                     (state.error != null || state.audio.phase == AudioPhase.FAILED))) {
                     translator.stop(state.error ?: if (state.audio.phase == AudioPhase.FAILED) state.audio.detail else "연결 또는 화면 변경으로 번역·자막 종료"); events.add(GlassesEvent.PauseDisplay)
                 } else if (translator.active && state.intent != DisplayIntent.Translation) translator.stop()
+                // A peer pause keeps the native subtitle SID but retires the
+                // microphone's ASR round before StopAudio/StartAudio effects.
+                // Phone playback and native hint capture retain their own policies.
+                val beforeSubtitle = previous.session
+                val afterSubtitle = state.session
+                if (beforeSubtitle != null && afterSubtitle != null &&
+                    beforeSubtitle.id == afterSubtitle.id && afterSubtitle.nativeSubtitle != null &&
+                    afterSubtitle.receivesGlassesAudio &&
+                    beforeSubtitle.nativePaused != afterSubtitle.nativePaused)
+                    translator.setNativeAudioPaused(afterSubtitle.nativePaused)
                 updateAnswerClearTimer()
                 if (state.displayDescription != previous.displayDescription) onLog(state.displayDescription)
                 transition.effects.forEach { effect ->
