@@ -271,6 +271,13 @@ internal class CompanionContent(private val context: Context, private val reques
         }
         return rows
     }
+    /** Read the complete device list; never substitute cached phone data or a model guess. */
+    fun localSchedule(day: LocalScheduleRead.Day): JSONObject {
+        val rows = events(0).map { row ->
+            LocalScheduleRead.Entry(row.getString("title"), row.getLong("startTime"), row.getLong("endTime"))
+        }
+        return JSONObject().put("readBack", true).put("message", LocalScheduleRead.answer(day, rows))
+    }
     private fun retainedTodoCursor(rows: List<JSONObject>): TodoHudPages.Cursor? =
         state.todoCursor?.takeIf { it.revision == linkRevision &&
             runCatching { TodoHudItem.snapshot(rows) == it.items }.getOrDefault(false) }

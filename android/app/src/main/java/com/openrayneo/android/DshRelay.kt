@@ -35,10 +35,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var memoryAllowed: (() -> Boolean)? = null,
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false,
         /** Whether an answer may be kept at all: memory-attached and no-history questions never are. */
-        var answerRetained: Boolean = true, private val restoredRow: Boolean = false) {
+        var answerRetained: Boolean = true, private val restoredRow: Boolean = false,
+        private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null,
+        val diagnosticTextAllowed: Boolean = true) {
         val evidence = RelayDiagnosticExport.Evidence(restoredRow)
         fun diagnosticMetadata() = evidence.render(RelayDiagnosticExport.source(kind, input != null,
-            input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty()))
+            input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty(), wakeEntry))
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
         val persistedRow: Boolean get() = hintDeadline == 0L && !direct
         val interactiveQuestion: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("korean_wake", "explicit_question")
@@ -169,8 +171,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                automaticContext: (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? = null, toolPermission: (() -> Boolean)? = null,
                memoryAllowed: (() -> Boolean)? = null,
                observeToolResult: ((String, Result<JSONObject>) -> Unit)? = null,
+               diagnosticWakeEntry: RelayDiagnosticExport.WakeEntry? = null,
+               diagnosticTextAllowed: Boolean = true,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
+        // This exclusion is a live-only policy; never admit an excluded row to durable storage.
+        require(diagnosticTextAllowed || (kind == "hint" && hintLifetimeMs > 0L))
         // Ordinary explicit chat may need a longer reasoning window; passive hints still expire in 60s.
         val ordinaryChat = kind == "hint" && input?.optString("purpose") == "explicit_question" && input.optJSONArray("history") != null
         require(automaticContext == null || OrdinaryContextPolicy.eligible(kind, input?.optString("purpose").orEmpty(),
@@ -222,7 +228,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val request = Request(id, text, context, complete, kind, input,
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
             automaticContext = automaticContext, memoryAllowed = memoryAllowed, direct = useDirect,
-            state = if (useDirect) "running" else "queued", answerRetained = answerRetained)
+            state = if (useDirect) "running" else "queued", answerRetained = answerRetained && diagnosticTextAllowed,
+            wakeEntry = diagnosticWakeEntry, diagnosticTextAllowed = diagnosticTextAllowed)
         synchronized(lock) {
             check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
             expireHints()
@@ -670,13 +677,20 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     }
     /** Explicit export only. Never include input/context, IDs, references,
      * automatic/passive hints or no-retention questions. Does not mutate outbox. */
+    fun latestInteractiveFinding(): String = synchronized(lock) {
+        val row = requests.values.lastOrNull { it.interactiveQuestion }
+            ?: return@synchronized "No retained interactive request; past outcome unavailable."
+        "at=${row.createdAt} state=${row.state} direct=${row.direct} delivered=${row.delivered} " +
+            row.diagnosticMetadata() + "\nFinding: " + row.evidence.finding(row.state, row.delivered)
+    }
+
     fun diagnosticRequests(includeText: Boolean): String = synchronized(lock) {
         val rows = requests.values.toList().takeLast(40)
         val selected = if (!includeText) rows else rows.filter { r ->
             val input = r.input
-            RelayDiagnosticExport.exportable(r.kind, input == null, input?.optString("source").orEmpty(),
+            RelayDiagnosticExport.exportable(r.kind, input != null, input?.optString("source").orEmpty(),
                 input?.optBoolean("backfill") == true, input?.optString("purpose").orEmpty(),
-                input?.optJSONArray("history") != null)
+                input?.optJSONArray("history") != null, r.diagnosticTextAllowed)
         }
         buildString {
             appendLine("[AI request evidence] retained=${requests.size} window=${rows.size} exported=${selected.size} " +

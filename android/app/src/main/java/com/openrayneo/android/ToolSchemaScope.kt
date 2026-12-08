@@ -50,7 +50,7 @@ internal object ToolSchemaScope {
         }.toTypedArray()
     )
 
-    /** Complete allowlist: existing selected tools plus the approved local timer operations. */
+    /** Complete allowlist: existing selected tools, approved timer operations and metadata-only status reads. */
     val ALL: Set<String> = ToolCatalogIndex.entries.map { it.name }.toSet()
 
     /** Canonical prompt order: declaration order in the catalog. */
@@ -72,6 +72,7 @@ internal object ToolSchemaScope {
     private val CUES: Map<Group, List<String>> = linkedMapOf(
         Group.DEVICE to listOf(
             "밝기", "밝게", "어둡게", "화면 높", "화면 거리", "안경 상태", "안경 설정",
+            "시스템 상태", "자기진단", "이디스 상태", "자체 상태", "system status", "self diagnostics",
             "기기 상태", "배터리", "홈 화면", "홈화면", "위젯", "대시보드",
             "폰 상태", "폰 전체 상태", "폰 현황", "갤럭시 상태", "phone status",
             "안내 시작", "안내 중지", "추종", "글래스",

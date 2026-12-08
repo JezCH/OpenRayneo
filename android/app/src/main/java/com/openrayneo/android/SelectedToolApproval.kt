@@ -85,6 +85,7 @@ internal object SelectedToolApproval {
 
     fun label(name: String): String = when (name) {
         "native_navigation_start" -> "안경 길 안내 시작"
+        "system_status_read" -> "EDITH 시스템 상태 조회"
         "navigation_status" -> "길 안내 상태 조회"
         "stop_navigation_mirroring" -> "알림 길 안내 중지"
         "location_current" -> "현재 위치 조회"

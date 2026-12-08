@@ -138,6 +138,9 @@ internal object ToolCatalogIndex {
             "위젯순서", "위젯설정", "위젯바꿔", "홈모드변경", "홈화면설정", "dashboardupdate", "reorderwidgets"
         ), subjects = listOf("위젯", "홈화면", "홈모드", "dashboard", "widget"),
             verbs = listOf("바꿔", "변경", "설정", "순서", "옮겨", "reorder", "change"), companions = listOf("dashboard_read")),
+        Entry("system_status_read", ToolSchemaScope.Group.DEVICE, aliases = listOf(
+            "시스템상태", "자기진단", "이디스상태", "네상태", "자체상태", "systemstatus", "selfdiagnostics"
+        )),
         Entry("navigation_status", ToolSchemaScope.Group.DEVICE, aliases = listOf(
             "내비상태", "내비게이션상태", "길안내상태", "경로상태", "navigationstatus", "navstatus"
         )),
