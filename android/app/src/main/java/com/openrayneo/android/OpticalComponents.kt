@@ -537,16 +537,25 @@ internal fun OpticalRecoveryLink(title: String, detail: String, onClick: () -> U
             role = Role.Button, onClick = onClick),
         shape = shape, color = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh),
         contentColor = colors.onSurface,
-        border = if (focused) BorderStroke(2.dp, colors.primary) else null) {
-        Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.width(2.dp).fillMaxHeight().background(colors.error))
-            Column(Modifier.weight(1f).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = colors.error)
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        border = if (focused) BorderStroke(OpticalMetrics.focusStroke, colors.primary) else null) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < OpticalMetrics.pairedLayoutWidth ||
+                LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Retain the error rail and the entire reason; the chevron
+                // is redundant with the semantic button on constrained widths.
+                Box(Modifier.width(OpticalMetrics.focusStroke).fillMaxHeight().background(colors.error))
+                Column(Modifier.weight(1f).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, color = colors.error)
+                    if (detail.isNotBlank() && detail != title)
+                        Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                if (!compact)
+                    Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 4.dp).size(20.dp))
             }
-            Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
-                modifier = Modifier.padding(end = 4.dp).size(20.dp))
         }
     }
 }
@@ -712,16 +721,20 @@ internal fun OpticalArchiveEntry(onClick: () -> Unit, content: @Composable Colum
         shape = OpticalControlShape,
         color = opticalPressFill(pressed, colors.surfaceContainerLowest, colors.surfaceContainerHigh),
         contentColor = colors.onSurface,
-        border = if (focused) BorderStroke(2.dp, colors.primary) else null,
+        border = if (focused) BorderStroke(OpticalMetrics.focusStroke, colors.primary) else null,
         interactionSource = interaction) {
-        Column {
-            Row(Modifier.fillMaxWidth().padding(end = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), content = content)
-                if (!compact)
-                    Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val showChevron = !compact && maxWidth >= OpticalMetrics.pairedLayoutWidth
+            Column {
+                Row(Modifier.fillMaxWidth().padding(end = if (showChevron) 8.dp else 0.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), content = content)
+                    if (showChevron)
+                        Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp))
+                }
+                HorizontalDivider(color = colors.outlineVariant)
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
