@@ -36,11 +36,14 @@ function validatePlan(plan){
   for(const p of plan.rows){
     if(!Number.isSafeInteger(p.number)||ids.has(p.number)||!/^[a-f0-9]{40}$/.test(p.head??""))fail("Invalid or duplicate plan row");
     ids.add(p.number);
-    if(!["include","defer","merged"].includes(p.action)||typeof p.reason!=="string"||!p.reason.trim())fail("Missing explicit disposition for #"+p.number);
+    if(!["include","defer","merged","covered"].includes(p.action)||typeof p.reason!=="string"||!p.reason.trim())fail("Missing explicit disposition for #"+p.number);
     if((p.action==="merged")!==!!(p.mergedAt&&p.base==="main"))fail("Merged disposition does not match GitHub #"+p.number);
     if(p.action==="include"&&(p.state!=="open"||p.draft||p.base!=="main"||p.batch))fail("Only open ready source PRs to main may be included: #"+p.number);
   }
-  return plan.rows.filter(p=>p.action==="include");
+  const chosen=plan.rows.filter(p=>p.action==="include");
+  const selected=new Set(chosen.map(p=>p.number));
+  for(const p of plan.rows.filter(p=>p.action==="covered"))if(!selected.has(p.coveredBy)||p.batch)fail("Covered PR needs an included source parent: #"+p.number);
+  return chosen;
 }
 
 function identity(p){return [p.number,p.state,p.draft,p.mergedAt,p.head,p.headRef,p.base,p.batch]}
@@ -57,7 +60,7 @@ function snapshotDiff(plan,main,live,ignoreBatch=null){
 
 function hasDrift(d){return d.baseChanged||d.added.length>0||d.missing.length>0||d.changed.length>0}
 
-function summary(plan){const out={total:plan.rows.length,merged:0,include:0,defer:0,open:0,closedUnmerged:0};for(const p of plan.rows){out[p.action]++;if(p.state==="open")out.open++;if(p.state==="closed"&&!p.mergedAt)out.closedUnmerged++}return out}
+function summary(plan){const out={total:plan.rows.length,merged:0,include:0,defer:0,covered:0,open:0,closedUnmerged:0};for(const p of plan.rows){out[p.action]++;if(p.state==="open")out.open++;if(p.state==="closed"&&!p.mergedAt)out.closedUnmerged++}return out}
 
 function statusAfter(p,covered){if(p.mergedAt&&p.base==="main")return "MERGED_MAIN";if(covered)return p.state==="open"?"COVERED_OPEN":"COVERED_CLOSED";return p.state==="open"?"OPEN_UNMERGED":"CLOSED_UNMERGED"}
 
@@ -89,6 +92,7 @@ function liveCheck(plan,batchNumber=null){
 function checkRepo(repo,cwd){
   const remote=git(cwd,"remote","get-url","origin").replace(/\.git$/,"");
   if(!["https://github.com/"+repo,"git@github.com:"+repo,"ssh://git@github.com/"+repo].some(s=>s.toLowerCase()===remote.toLowerCase()))fail("origin is not the planned GitHub repository");
+  if(git(cwd,"rev-parse","--is-shallow-repository")!=="false")fail("Full Git history required for reliable ancestry");
 }
 function fetchRef(cwd,ref,expected){
   git(cwd,"fetch","--no-tags","origin",ref);
@@ -103,6 +107,30 @@ function ancestor(cwd,head,tip){
   if(p.status===1)return false;
   fail("Unable to prove ancestry: "+head+" "+(p.stderr??""));
 }
+function ensureObjects(cwd,rows){
+  const missing=rows.filter(p=>{
+    const result=spawnSync("git",["cat-file","-e",p.head+"^{commit}"],{cwd,stdio:"ignore"});
+    if(result.error)throw result.error;
+    return result.status!==0;
+  });
+  for(let i=0;i<missing.length;i+=50){
+    git(cwd,"fetch","--no-tags","origin",...missing.slice(i,i+50).map(p=>"refs/pull/"+p.number+"/head"));
+  }
+  for(const p of missing)git(cwd,"cat-file","-e",p.head+"^{commit}");
+}
+function coverageIssues(plan,contains){
+  const byNumber=new Map(plan.rows.map(p=>[p.number,p])),issues=[];
+  for(const p of plan.rows){
+    if(p.action==="defer"&&contains(p.head,"candidate")&&!contains(p.head,"base"))
+      issues.push({number:p.number,reason:"Deferred head newly enters candidate; explicitly include or classify covered"});
+    if(p.action==="covered"){
+      const parent=byNumber.get(p.coveredBy);
+      if(!parent||!contains(p.head,parent.head)||!contains(p.head,"candidate"))
+        issues.push({number:p.number,reason:"Claimed coverage by #"+p.coveredBy+" not proved"});
+    }
+  }
+  return issues;
+}
 function verifyLocal(plan,worktree,batchNumber=null){
   const s=liveCheck(plan,batchNumber),chosen=validatePlan(plan);
   checkRepo(plan.repo,worktree);
@@ -111,12 +139,15 @@ function verifyLocal(plan,worktree,batchNumber=null){
   if(!/^batch\/[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch))fail("Expected explicit batch/* branch");
   const tip=git(worktree,"rev-parse","HEAD");
   if(!ancestor(worktree,plan.base,tip))fail("Candidate does not contain the pinned main");
+  ensureObjects(worktree,plan.rows.filter(p=>p.action!=="merged"));
   for(const p of chosen)if(!ancestor(worktree,p.head,tip))fail("Candidate lacks exact source head #"+p.number);
+  const issues=coverageIssues(plan,(head,target)=>ancestor(worktree,head,target==="candidate"?tip:target==="base"?plan.base:target));
+  if(issues.length)fail("Unexpected or unproved source coverage: "+JSON.stringify(issues));
   if(batchNumber!==null){
     const b=s.prs.find(p=>p.number===batchNumber);
     if(b.head!==tip||b.headRef!==branch)fail("Published batch head/branch does not match local candidate");
   }
-  return {tip,branch,chosen};
+  return {tip,branch,chosen,snapshot:s};
 }
 function stage(plan,worktree,branch){
   const chosen=validatePlan(plan);
@@ -142,13 +173,14 @@ function stage(plan,worktree,branch){
 function publish(plan,worktree){
   const v=verifyLocal(plan,worktree);
   if(!v.chosen.length)fail("No ready source PR selected");
-  if(stable(plan.repo).prs.some(p=>p.batch&&p.state==="open"))fail("Existing open batch candidate; reconcile it first");
+  if(v.snapshot.prs.some(p=>p.batch&&p.state==="open"))fail("Existing open batch candidate; reconcile it first");
   // No force push. All source PRs stay open until their exact heads are verified in main.
   git(worktree,"push","origin","HEAD:refs/heads/"+v.branch);
   liveCheck(plan);
   const included=v.chosen.map(p=>"- #"+p.number+" "+p.head+" "+p.title).join("\n");
   const deferred=plan.rows.filter(p=>p.action==="defer").map(p=>"- #"+p.number+" "+p.head+" "+p.reason).join("\n");
-  const body="<!-- wearable-pr-batch:v1 -->\nPinned main: "+plan.base+"\nCandidate: "+v.tip+"\n\n## Included exact heads\n"+included+"\n\n## Deferred (remain tracked)\n"+deferred+"\n\nExisting CI, independent review, risk-scope checks and release gates still apply. Merge with a merge commit (not squash/rebase), then reconcile exact source heads. No automatic source PR closure.";
+  const covered=plan.rows.filter(p=>p.action==="covered").map(p=>"- #"+p.number+" "+p.head+" via #"+p.coveredBy+" "+p.reason).join("\n");
+  const body="<!-- wearable-pr-batch:v1 -->\nPinned main: "+plan.base+"\nCandidate: "+v.tip+"\n\n## Included exact heads\n"+included+"\n\n## Covered by included heads\n"+covered+"\n\n## Deferred (remain tracked)\n"+deferred+"\n\nExisting CI, independent review, risk-scope checks and release gates still apply. Merge with a merge commit (not squash/rebase), then reconcile exact source heads. No automatic source PR closure.";
   const url=gh("pr","create","--repo",plan.repo,"--base","main","--head",v.branch,"--draft","--title","Batch integration "+plan.base.slice(0,8),"--body",body);
   console.log(url);
 }
@@ -159,22 +191,21 @@ function reconcile(plan,batchNumber){
   if(!b?.batch||!b.mergedAt||b.base!=="main")fail("Batch PR not confirmed merged to main");
   fetchRef(cwd,"refs/pull/"+b.number+"/head",b.head);
   if(!ancestor(cwd,b.head,s.main))fail("Batch head not in main; possible squash/rebase. Do not close sources.");
-  const included=new Map(validatePlan(plan).map(p=>[p.number,p.head]));
+  validatePlan(plan);
+  const selected=plan.rows.filter(p=>p.action==="include"||p.action==="covered");
+  ensureObjects(cwd,selected);
+  if(!ancestor(cwd,plan.base,b.head)||selected.some(p=>!ancestor(cwd,p.head,b.head)))fail("Merged batch does not prove the pinned plan coverage");
+  const included=new Map(selected.map(p=>[p.number,p.head]));
+  ensureObjects(cwd,s.prs.filter(p=>!(p.mergedAt&&p.base==="main")));
   const records=[];
   for(const p of s.prs){
-    if(p.number===batchNumber)continue;
-    let covered=false;
-    // Check exact heads for selected source PRs, not every historic merged PR.
-    if(included.has(p.number)){
-      fetchRef(cwd,"refs/pull/"+p.number+"/head",p.head);
-      covered=ancestor(cwd,p.head,s.main);
-    }
+    const covered=!(p.mergedAt&&p.base==="main")&&ancestor(cwd,p.head,s.main);
     records.push({number:p.number,head:p.head,status:statusAfter(p,covered),selected:included.has(p.number),headChanged:included.has(p.number)&&included.get(p.number)!==p.head});
   }
   const missing=[...included.keys()].filter(n=>!records.some(p=>p.number===n));
   const unresolved=records.filter(p=>p.selected&&!["MERGED_MAIN","COVERED_OPEN","COVERED_CLOSED"].includes(p.status));
-  const newPRs=records.filter(p=>!plan.rows.some(q=>q.number===p.number)).map(p=>p.number);
-  console.log(JSON.stringify({main:s.main,batch:batchNumber,total:records.length+1,missing,unresolved,newPRs,records},null,2));
+  const newPRs=records.filter(p=>p.number!==batchNumber&&!plan.rows.some(q=>q.number===p.number)).map(p=>p.number);
+  console.log(JSON.stringify({main:s.main,batch:batchNumber,total:records.length,missing,unresolved,newPRs,records},null,2));
   if(missing.length||unresolved.length)process.exitCode=2;
 }
 function main(){
