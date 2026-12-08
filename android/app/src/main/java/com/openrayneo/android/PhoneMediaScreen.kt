@@ -151,7 +151,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                                 songQuery.isNotBlank() && LocalMediaPolicy.validSearchTarget(songQuery) == null -> "검색어 형식을 확인하세요."
                                 else -> null
                             })
-                        Note("선택한 재생 앱에 검색어를 전달합니다. 앱의 스트리밍·계정 정책이 적용됩니다.")
+                        Note("선택한 앱에 검색어를 전달합니다. 예: 가수: 아이유 / 곡: 밤편지. 앱의 스트리밍·계정 정책이 적용됩니다.")
                         ToolOutlinedButton(onClick = { send(LocalMediaPolicy.Action.SEARCH, songQuery) },
                             enabled = !rejectedSearch && LocalMediaPolicy.validSearchTarget(songQuery) != null,
                             modifier = Modifier.fillMaxWidth()) { Text("검색 재생") }

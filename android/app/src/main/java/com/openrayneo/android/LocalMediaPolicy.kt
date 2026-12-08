@@ -34,7 +34,12 @@ internal object LocalMediaPolicy {
     // Do not turn a general question, a quote or a compound command into playback.
     private val searchPrefix = Regex("^(?:휴대폰\\s*)?음악\\s*검색\\s*재생(?:\\s*[:：]\\s*|\\s+)(.+)$")
     private val mixedSpeech = Regex("(?:그리고|그런데|하지만|말고|하지\\s*마|하지\\s*말|라고\\s*(?:말|했|하))")
-    fun validSearchTarget(text: String): String? {
+    data class SearchSpec(val query: String, val artist: String? = null, val title: String? = null)
+    private val labeledSearch = Regex("""^(가수|곡)\s*[:：]\s*(.*)$""")
+    private val artistTitle = Regex("""^가수\s*[:：]\s*(.+?)\s*/\s*곡\s*[:：]\s*(.+)$""")
+    private val nestedLabel = Regex("""(?:^|[\s/])(?:가수|곡)\s*[:：]""")
+
+    private fun cleanSearchText(text: String): String? {
         if (text.length > 100 || text.any { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() ||
                 Character.getType(it) == Character.LINE_SEPARATOR.toInt() || Character.getType(it) == Character.PARAGRAPH_SEPARATOR.toInt() }) return null
         val value = Normalizer.normalize(text.trim(), Normalizer.Form.NFC)
@@ -43,6 +48,25 @@ internal object LocalMediaPolicy {
         return value.takeIf { it.isNotBlank() && it.any(Char::isLetterOrDigit) &&
             it.length <= 100 && it.toByteArray(Charsets.UTF_8).size <= 400 }
     }
+    /** Explicit labels only; never guess whether a possessive or a slash in
+     * an ordinary song title separates an artist from a song. Invalid labeled
+     * requests fail closed rather than becoming an unrelated generic search. */
+    private fun parseCleanSearch(value: String): SearchSpec? {
+        fun field(raw: String): String? = cleanSearchText(raw)?.takeUnless { nestedLabel.containsMatchIn(it) }
+        val label = labeledSearch.matchEntire(value) ?: return SearchSpec(value)
+        val combined = artistTitle.matchEntire(value)
+        if (combined != null) {
+            val artist = field(combined.groupValues[1]) ?: return null
+            val title = field(combined.groupValues[2]) ?: return null
+            return SearchSpec("$artist $title", artist, title)
+        }
+        val target = field(label.groupValues[2]) ?: return null
+        return if (label.groupValues[1] == "가수") SearchSpec(target, artist = target)
+            else SearchSpec(target, title = target)
+    }
+    fun searchSpec(text: String): SearchSpec? = cleanSearchText(text)?.let(::parseCleanSearch)
+    fun validSearchTarget(text: String): String? = cleanSearchText(text)?.takeIf { parseCleanSearch(it) != null }
+
     fun searchTarget(text: String): String? {
         if (text.length > 160 || text.any { it.isISOControl() }) return null
         val value = searchPrefix.matchEntire(Normalizer.normalize(text.trim(), Normalizer.Form.NFC))?.groupValues?.get(1) ?: return null

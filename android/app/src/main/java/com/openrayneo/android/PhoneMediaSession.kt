@@ -11,6 +11,7 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 
 /** A single explicitly selected Android session, shared by phone controls and local wake
  * commands. Never choose another player on failure, broadcast a media key, or retry a write.
@@ -108,8 +109,8 @@ internal object PhoneMediaSession {
                 requestId: String? = null, expected: MediaSession.Token? = selected, searchTarget: String? = null): Result {
         mainThread()
         if (!allowed()) return Result("미디어 요청 만료 · 실행하지 않음")
-        val query = if (action == LocalMediaPolicy.Action.SEARCH)
-            searchTarget?.let(LocalMediaPolicy::validSearchTarget) ?: return Result("곡 또는 가수 검색어를 확인하세요.")
+        val search = if (action == LocalMediaPolicy.Action.SEARCH)
+            searchTarget?.let(LocalMediaPolicy::searchSpec) ?: return Result("곡 또는 가수 검색어를 확인하세요.")
         else null
         if (requestId != null) {
             if (!voiceRequests.add(requestId)) return Result("이미 처리한 음성 요청 · 다시 실행하지 않음")
@@ -143,7 +144,19 @@ internal object PhoneMediaSession {
                 LocalMediaPolicy.Action.PAUSE -> controls.pause()
                 LocalMediaPolicy.Action.NEXT -> controls.skipToNext()
                 LocalMediaPolicy.Action.PREVIOUS -> controls.skipToPrevious()
-                LocalMediaPolicy.Action.SEARCH -> controls.playFromSearch(checkNotNull(query), android.os.Bundle())
+                LocalMediaPolicy.Action.SEARCH -> {
+                    val spec = checkNotNull(search)
+                    val extras = android.os.Bundle().apply {
+                        spec.artist?.let { putString(MediaStore.EXTRA_MEDIA_ARTIST, it) }
+                        spec.title?.let { putString(MediaStore.EXTRA_MEDIA_TITLE, it) }
+                        when {
+                            spec.title != null -> putString(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
+                            spec.artist != null -> putString(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE)
+                            else -> Unit
+                        }
+                    }
+                    controls.playFromSearch(spec.query, extras)
+                }
                 LocalMediaPolicy.Action.READ -> error("read is not a command")
             }
         } catch (error: Exception) { return Result("${action.label} 결과 미확인 · 자동 재전송하지 않음", dispatched = true) }

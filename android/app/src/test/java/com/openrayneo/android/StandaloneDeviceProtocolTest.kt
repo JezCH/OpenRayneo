@@ -5,6 +5,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun mediaSearchPreservesLiteralQueriesAndOnlyStructuresExplicitLabels() {
+        val p = LocalMediaPolicy
+        assertEquals(LocalMediaPolicy.SearchSpec("아이유의 밤편지"), p.searchSpec("아이유의 밤편지"))
+        assertEquals(LocalMediaPolicy.SearchSpec("A / B (Live)"), p.searchSpec("A / B (Live)"))
+        assertEquals(LocalMediaPolicy.SearchSpec("아이유", artist = "아이유"), p.searchSpec("가수: 아이유"))
+        assertEquals(LocalMediaPolicy.SearchSpec("밤편지 (Live)", title = "밤편지 (Live)"), p.searchSpec("곡: 밤편지 (Live)"))
+        val exact = LocalMediaPolicy.SearchSpec("아이유 밤편지", artist = "아이유", title = "밤편지")
+        assertEquals(exact, p.searchSpec("가수: 아이유 / 곡: 밤편지"))
+        assertEquals(exact, p.searchSpec("가수：아이유/곡：밤편지"))
+        assertEquals(exact, p.searchTarget("음악 검색 재생 가수: 아이유 / 곡: 밤편지")?.let(p::searchSpec))
+        assertNull(p.searchSpec("가수: "))
+        assertNull(p.searchSpec("가수: 아이유 / 곡: "))
+        assertNull(p.searchSpec("곡: 밤편지 / 가수: 아이유"))
+        assertNull(p.searchSpec("가수: 아이유 / 곡: 밤편지 / 곡: 다른곡"))
+        assertNull(p.searchTarget("음악 검색 재생 가수: 아이유 / 곡: 밤편지 하지 마"))
+        assertNull(p.parse("음악 검색 재생 가수: 아이유 / 곡: "))
+        assertNull(p.parse("아이유의 밤편지"))
+    }
+
     @Test fun mediaClockNeverRewindsToAnExpiredOrInvalidPlayingSample() {
         fun position(base: Long = 1_000L, duration: Long = 600_000L, playing: Boolean = true,
                      observedAt: Long = 10_000L, now: Long = 12_000L, speed: Float = 1f) =
