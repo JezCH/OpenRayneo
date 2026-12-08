@@ -23,6 +23,7 @@ internal object CompanionTools {
             "title" to field("string", "제목"), "body" to field("string", "본문")))
         put(definition("display_clear", "실시간 힌트의 답변을 지우고 진행 중인 음성 수신은 유지"))
         put(definition("device_read", "안경 상태와 설정을 직접 읽기"))
+        put(definition("get_phone_status", "사용자가 현재 휴대폰 상태를 명시적으로 요청할 때 승인 후 배터리·충전, 선택 미디어 재생 상태, 앱 가사·기록·안경 연결·AI 구성 상태를 조회. 곡명·앱명·위치·식별자·기록 원문은 반환하지 않음. 안경 배터리는 device_read, 물리 HUD와 AI 응답 성공은 미확인. null은 알 수 없음."))
         put(definition("device_brightness", "밝기를 변경하고 재조회. 전송 성공을 기기 변경 완료라고 말하지 말 것", listOf("value"), "value" to field("integer", "밝기 1~17")))
         put(definition("device_display", "화면 높이와 거리를 변경하고 재조회", listOf("height", "distance"),
             "height" to field("integer", "높이 1~6"), "distance" to field("integer", "거리 1~3")))
