@@ -190,7 +190,9 @@ internal object GlassesCoordinator {
                 setIntent(DisplayIntent.Translation)
                 state = state.copy(captionMode = true, mediaCaptionMode = true, translation = TranslationView())
             }
-            is GlassesEvent.TranslationText -> if (state.intent == DisplayIntent.Translation) state = state.copy(translation = event.view)
+            is GlassesEvent.TranslationText -> if (state.intent == DisplayIntent.Translation &&
+                state.session?.let { it.nativePaused && it.nativeSubtitle != null && it.receivesGlassesAudio } != true)
+                state = state.copy(translation = event.view)
             GlassesEvent.ClearDisplay -> if (state.session?.mode == PageMode.PROMPT && state.ownership == DisplayOwnership.APP) {
                 setIntent(DisplayIntent.BlankPrompt)
             }
@@ -244,6 +246,7 @@ internal object GlassesCoordinator {
                         PageSignal.NativePaused -> if ((session.nativeSubtitle != null || session.nativeHint != null) && !session.nativePaused) {
                             cancelRestore()
                             state = state.copy(session = session.copy(nativePaused = true),
+                                translation = if (session.nativeSubtitle != null && session.receivesGlassesAudio) TranslationView() else state.translation,
                                 audio = AudioState(detail = "안경에서 일시정지 · 음성 수신 중지"))
                             effects += GlassesEffect.StopAudio
                         }
