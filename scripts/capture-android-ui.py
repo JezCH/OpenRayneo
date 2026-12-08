@@ -144,6 +144,10 @@ def check_home(root, size, scale, out, case):
                 if visible_exact_action(tree_root, target, size) is not None}
     seen = visible_shortcuts(root)
     initial = sorted(seen)
+    # Both the idle command instrument and the active recovery surface are valid.
+    # Keep the original first-viewport shortcut and editable draft requirements.
+    if "질문하기" in labels(root):
+        assert any(label.startswith("AI · ") for label in labels(root)), "idle command instrument missing actual AI status"
     initial_ok = scale != 1.0 or (set(targets[:4]) <= seen and editable_node(root) is not None)
     trace = [{"initial": initial, "labels": sorted(labels(root))[:60]}]
     try:
@@ -151,8 +155,8 @@ def check_home(root, size, scale, out, case):
             if len(seen) == len(targets):
                 assert initial_ok, f"first four shortcuts not visible: {initial}"
                 if case == "dark-393dp":
-                    _, root = seek_label(root, "EDITH 질문 초안", size, direction=-1)
-                    root = type_field(root, size, "EDITH 질문 초안", "EdithHomeDraft")
+                    _, root = seek_label(root, "질문 초안", size, direction=-1)
+                    root = type_field(root, size, "질문 초안", "EdithHomeDraft")
                     root = action(root, "AI에서 이어서", size, direction=-1)
                     _, root = seek_label(root, "EdithHomeDraft", size)
                     assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
@@ -1077,7 +1081,7 @@ def main():
                 for title in TABS:
                     find_tab(root, title)
                 visible = labels(root)
-                required = {0: ("현재 활동",), 1: ("AI에 연결해야", "AI 연결 대기", "무엇을 도와드릴까요?", "질문 입력 가능", "연결 또는 설정 확인", "연결·설정 확인", "서비스 상태 미확인"),
+                required = {0: ("현재 활동", "질문하기"), 1: ("AI에 연결해야", "AI 연결 대기", "무엇을 도와드릴까요?", "질문 입력 가능", "연결 또는 설정 확인", "연결·설정 확인", "서비스 상태 미확인"),
                             2: ("기억 및 음성 기록", "저장된 기록"), 3: ("전체 도구",),
                             4: ("RayNeo iO", "통신 및 기기 응답", "안경 사용 및 설정")}[index]
                 if not any(any(expected in label for label in visible) for expected in required):
