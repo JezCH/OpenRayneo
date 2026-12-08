@@ -41,6 +41,7 @@ internal object RelayDiagnosticExport {
 
     /** Keep the existing failure taxonomy; never retain the exception message or server body. */
     fun failureCategory(error: Throwable): String {
+        if (error is SubscriptionResponseException) return error.reason.category
         val message = error.message.orEmpty()
         val status = Regex("HTTP ([1-5][0-9]{2})").find(message)?.groupValues?.get(1)
         return when {
