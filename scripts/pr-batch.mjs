@@ -50,7 +50,7 @@ function identity(p){return [p.number,p.state,p.draft,p.mergedAt,p.head,p.headRe
 
 function snapshotDiff(plan,main,live,ignoreBatch=null){
   validatePlan(plan);
-  const before=new Map(plan.rows.map(p=>[p.number,p]));
+  const before=new Map(plan.rows.filter(p=>p.number!==ignoreBatch).map(p=>[p.number,p]));
   const after=new Map(live.filter(p=>p.number!==ignoreBatch).map(p=>[p.number,p]));
   const added=[],missing=[],changed=[];
   for(const [n,p] of after){if(!before.has(n))added.push(n);else if(JSON.stringify(identity(p))!==JSON.stringify(identity(before.get(n))))changed.push(n)}
@@ -118,9 +118,10 @@ function ensureObjects(cwd,rows){
   }
   for(const p of missing)git(cwd,"cat-file","-e",p.head+"^{commit}");
 }
-function coverageIssues(plan,contains){
+function coverageIssues(plan,contains,ignoreBatch=null){
   const byNumber=new Map(plan.rows.map(p=>[p.number,p])),issues=[];
   for(const p of plan.rows){
+    if(p.number===ignoreBatch)continue;
     if(p.action==="defer"&&contains(p.head,"candidate")&&!contains(p.head,"base"))
       issues.push({number:p.number,reason:"Deferred head newly enters candidate; explicitly include or classify covered"});
     if(p.action==="covered"){
@@ -141,7 +142,7 @@ function verifyLocal(plan,worktree,batchNumber=null){
   if(!ancestor(worktree,plan.base,tip))fail("Candidate does not contain the pinned main");
   ensureObjects(worktree,plan.rows.filter(p=>p.action!=="merged"));
   for(const p of chosen)if(!ancestor(worktree,p.head,tip))fail("Candidate lacks exact source head #"+p.number);
-  const issues=coverageIssues(plan,(head,target)=>ancestor(worktree,head,target==="candidate"?tip:target==="base"?plan.base:target));
+  const issues=coverageIssues(plan,(head,target)=>ancestor(worktree,head,target==="candidate"?tip:target==="base"?plan.base:target),batchNumber);
   if(issues.length)fail("Unexpected or unproved source coverage: "+JSON.stringify(issues));
   if(batchNumber!==null){
     const b=s.prs.find(p=>p.number===batchNumber);
