@@ -94,7 +94,54 @@ internal class ConversationController(private val context: Context, private val 
     private var resamplers = List(2) { ConversationAudio() }
     private val engines = mutableMapOf<Int, SpeakerEngine>()
     private val activeASR = mutableMapOf<Int, SpeechRound>()
-    private data class Round(val channel: Int, val baseFrame: Long, var endFrame: Long? = null)
+    private data class Round(val channel: Int, val baseFrame: Long, var endFrame: Long? = null,
+                             val watchdog: LocalAsrProgressWatchdog? = null)
+    // Controller worker only. An automatic recovery never rotates engines or
+    // repeatedly queues new work behind a possibly hung native model owner.
+    private var watchdogRetryUsed = false
+    private var watchdogHold = false
+    private val watchdogHeldRecords = linkedSetOf<String>()
+    private fun holdWatchdogRecord() {
+        record?.id?.let { watchdogHeldRecords.add(it) }
+        while (watchdogHeldRecords.size > 128) watchdogHeldRecords.remove(watchdogHeldRecords.first())
+    }
+    private val asrWatchdog = object : Runnable {
+        override fun run() {
+            if (disposed) return
+            if (state.running && !closing && !deferredProcessing && state.mode != ConversationMode.ENROLL) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                val stalled = activeASR.entries.firstNotNullOfOrNull { (channel, round) ->
+                    val meter = round.timing() ?: return@firstNotNullOfOrNull null
+                    rounds[round]?.watchdog?.check(now, meter)?.let { channel to it }
+                }
+                if (stalled != null) {
+                    val (channel, fault) = stalled
+                    val reason = "채널 $channel: " + if (fault == LocalAsrProgressWatchdog.Fault.INITIALIZATION)
+                        "기기 ASR 초기화 완료 미확인" else "기기 ASR 입력 처리 진행 없음"
+                    // Retire the callbacks before any recovery. Backfill is
+                    // never a continuation of a native wake or a live command.
+                    agentContextGeneration++; pendingAgent.clear(); dispatching = false
+                    if (state.source == ConversationSource.NATIVE) {
+                        rejectedNativeWake = roundId; resetNativeRecognition()
+                    }
+                    if (replaying || state.source == ConversationSource.NATIVE) {
+                        holdWatchdogRecord(); replayFailed = replaying
+                        cancelASR(); deferredProcessing = true
+                        if (transcriptOnly) transcriptInterrupted = true
+                        fail(reason, generation)
+                    } else if (transcriptOnly) {
+                        pauseLive(reason)
+                    } else {
+                        if (watchdogRetryUsed) { watchdogHold = true; holdWatchdogRecord() }
+                        else watchdogRetryUsed = true
+                        pauseLive(reason)
+                        if (watchdogHold) markPending("$reason · 자동 복구 한도 도달 · 원본 저장 유지, 종료 후 직접 보충 가능")
+                    }
+                }
+            }
+            if (!disposed) worker.postDelayed(this, 2_000L)
+        }
+    }
     private val rounds = linkedMapOf<SpeechRound, Round>()
     private val laneStarts = mutableMapOf<Int, Long>()
     private val inputThrough = mutableMapOf<Int, Long>()
@@ -189,8 +236,8 @@ internal class ConversationController(private val context: Context, private val 
                 if (System.currentTimeMillis() - lastSummaryAt > 60_000 && SummaryDispatchPolicy.autoEnabled(settings.read().optString("memoryAutoSummary"))) {
                     record?.takeIf { it.segments.isNotEmpty() && !it.processingPending }?.let { lastSummaryAt = System.currentTimeMillis(); enqueueSummary(it.id, "rolling") }
                 }
-                if (constraint == null && deferredProcessing && !liveBackfill && savingAudio && captureChannels > 0 && queuedSamples.get() == 0 && System.currentTimeMillis() >= nextBackfillAt && SpeechRounds.ready(context,
-                        if (state.source == ConversationSource.NATIVE) config else settings.read())) resumeLive()
+                if (constraint == null && deferredProcessing && !liveBackfill && !watchdogHold && savingAudio && captureChannels > 0 && queuedSamples.get() == 0 && System.currentTimeMillis() >= nextBackfillAt && SpeechRounds.ready(context,
+                        if (state.source == ConversationSource.NATIVE || watchdogRetryUsed) config else settings.read())) resumeLive()
                 drainAgent()
             } else if (!closing && state.modelReady) resumePending()
             scheduleRecordSummaries()
@@ -226,7 +273,7 @@ internal class ConversationController(private val context: Context, private val 
                 }
             }
             publish(state.copy(modelReady = true, records = repository.records, people = repository.people,
-                error = if (recoveryFailures > 0) "녹음 $recoveryFailures 건 복구 보류 · 원본 파일을 유지했습니다" else null)); worker.post(maintenance)
+                error = if (recoveryFailures > 0) "녹음 $recoveryFailures 건 복구 보류 · 원본 파일을 유지했습니다" else null)); worker.post(maintenance); worker.post(asrWatchdog)
         } catch (error: Exception) { publish(state.copy(error = "음성 모델 로드 실패: ${error.message}")) }
         finally { startupReady = true }
     } } }
@@ -259,6 +306,7 @@ internal class ConversationController(private val context: Context, private val 
             enrollmentSeconds = 0f, enrollmentReady = false, enrollmentCanConfirm = false, enrollmentTotalSeconds = 0f, decodedSeconds = 0.0))
         worker.post {
             stopWriterReady = false; rawWriteFailed = false; metadataFailed = false
+            watchdogRetryUsed = false; watchdogHold = false
             config = cfg; samples = 0; captureChannels = 0; roundBaseMS = 0; roundId = wakeId; rejectedNativeWake = null
             selfGate = selfGateFor(source, mode, cfg)
             liveBackfill = false; replaying = false; replayFailed = false; tail?.close(); tail = null; cancelASR()
@@ -367,7 +415,10 @@ internal class ConversationController(private val context: Context, private val 
             val begin = startFrame + first; val selected = if (first == 0) data else data.copyOfRange(first, data.size)
             if (activeASR[channel] == null) startASR(channel, begin)
             if (transcriptOnly) check(activeASR[channel]?.canAcceptAudio() == true) { "기기 내장 ASR이 입력을 받지 못합니다" }
-            activeASR[channel]?.append(selected)
+            activeASR[channel]?.let { round ->
+                round.append(selected)
+                rounds[round]?.watchdog?.admit(selected.size, android.os.SystemClock.elapsedRealtime())
+            }
             inputThrough[channel] = startFrame + data.size
             if (!fixedSelf(channel)) engine(channel).accept(selected)
         }
@@ -378,7 +429,8 @@ internal class ConversationController(private val context: Context, private val 
     }
     private fun startASR(channel: Int, baseFrame: Long) {
         val token = generation; val epoch = asrEpoch; val wake = roundId
-        val info = Round(channel, baseFrame)
+        val info = Round(channel, baseFrame, watchdog = if (SpeechRounds.model(config) != null)
+            LocalAsrProgressWatchdog(android.os.SystemClock.elapsedRealtime()) else null)
         lateinit var round: SpeechRound
         round = SpeechRounds.create(context, config, { text, begin, end, _, words -> worker.post {
             if (token == generation && epoch == asrEpoch && state.running) {
@@ -408,7 +460,11 @@ internal class ConversationController(private val context: Context, private val 
             if (token != generation || epoch != asrEpoch) return@post
             if (activeASR[channel] === round) activeASR.remove(channel)
             if (replaying) { replayFailed = true; deferredProcessing = true; nextBackfillAt = System.currentTimeMillis() + 60_000; stop() }
-            else { pauseLive("채널 $channel: $message"); if (closing && stopWriterReady) completeStop() }
+            else {
+                if (watchdogRetryUsed) { watchdogHold = true; holdWatchdogRecord() }
+                pauseLive("채널 $channel: $message")
+                if (closing && stopWriterReady) completeStop()
+            }
         } }, { worker.post {
             rounds.remove(round)
             if (token == generation && epoch == asrEpoch) {
@@ -664,7 +720,7 @@ internal class ConversationController(private val context: Context, private val 
         val old = record!!; check(!old.transcriptOnly) { "보충할 원본 음성이 없습니다" }
         // Keep the actual native capture's model through live recovery. Historical replay
         // still uses the ordinary saved setting and can never execute a live command.
-        if (!live || state.source != ConversationSource.NATIVE) config = settings.read()
+        if (!live || (state.source != ConversationSource.NATIVE && !watchdogRetryUsed)) config = settings.read()
         cancelASR(); pendingSentences.clear()
         lanes().forEach { laneStarts[it] = old.completedFrames(it).coerceAtMost(old.audioSamples.takeIf { !old.audioPending } ?: samples); inputThrough[it] = laneStarts.getValue(it) }
         tailSamples = recoveryStart(); roundBaseMS = tailSamples / 16
@@ -691,7 +747,12 @@ internal class ConversationController(private val context: Context, private val 
             }
         }; worker.post(pump)
     }
-    private fun resumeLive() { try { beginBackfill(true) } catch (error: Exception) { pauseLive(error.message ?: "복구 초기화 실패") } }
+    private fun resumeLive() {
+        try { beginBackfill(true) } catch (error: Exception) {
+            if (watchdogRetryUsed) { watchdogHold = true; holdWatchdogRecord() }
+            pauseLive(error.message ?: "복구 초기화 실패")
+        }
+    }
     fun resetAgentConversation() {
         agentContextGeneration++
         worker.post { previous = emptyList(); previousReply = ""; pendingAgent.clear(); resetNativeRecognition(); dispatching = false }
@@ -754,7 +815,10 @@ internal class ConversationController(private val context: Context, private val 
         if (!closing || !stopWriterReady) return
         drainTimeout?.let(worker::removeCallbacks); drainTimeout = null
         tail?.close(); tail = null; engines.values.forEach { it.flush() }; drainSentences()
-        if (replaying && replayReadComplete && !replayFailed && !deferredProcessing) record = record?.copy(processingPending = false)
+        if (replaying && replayReadComplete && !replayFailed && !deferredProcessing) {
+            record?.id?.let { watchdogHeldRecords.remove(it) }
+            record = record?.copy(processingPending = false)
+        }
         else if (replaying) { record = record?.copy(processingPending = true); nextBackfillAt = System.currentTimeMillis() + 60_000 }
         if (transcriptOnly) {
             val incomplete = transcriptInterrupted || deferredProcessing || pendingSentences.isNotEmpty()
@@ -1180,7 +1244,8 @@ internal class ConversationController(private val context: Context, private val 
     fun configurationChanged() { worker.post { nextBackfillAt = 0; if (!state.running) resumePending() } }
     private fun resumePending() {
         if (disposed || !state.modelReady || state.running || closing || resourceConstraint() != null || System.currentTimeMillis() < nextBackfillAt || !SpeechRounds.ready(context, settings.read())) return
-        repository.records.filter { !it.transcriptOnly && it.processingPending && !it.audioPending && it.audioSamples > 0 }.minByOrNull { it.createdAt }?.let { retranscribe(it.id) }
+        repository.records.filter { !it.transcriptOnly && it.processingPending && !it.audioPending && it.audioSamples > 0 &&
+            it.id !in watchdogHeldRecords }.minByOrNull { it.createdAt }?.let { retranscribe(it.id) }
     }
     /** Fresh per session or replay: only realtime two-channel records assume channel 1 is the wearer. */
     private fun selfGateFor(source: ConversationSource, mode: ConversationMode, cfg: JSONObject): SelfVoiceGate? =
@@ -1200,6 +1265,7 @@ internal class ConversationController(private val context: Context, private val 
             error = null, activeRecord = old, segments = old.segments, decodedSeconds = 0.0))
         worker.post {
             stopWriterReady = false; rawWriteFailed = false; metadataFailed = false
+            watchdogRetryUsed = false; watchdogHold = false
             selfGate = selfGateFor(old.source, old.mode, cfg)
             config = cfg; samples = old.audioSamples; roundId = null; replaying = true; replayFailed = false; replayReadComplete = false; deferredProcessing = false; savingAudio = false
             pendingSentences.clear(); pendingAgent.clear(); manualSpeakers.clear(); inputThrough.clear(); record = old.copy(processingPending = true)
@@ -1230,7 +1296,7 @@ internal class ConversationController(private val context: Context, private val 
     @Synchronized fun close() {
         if (disposed) return
         disposed = true
-        worker.removeCallbacks(maintenance)
+        worker.removeCallbacks(maintenance); worker.removeCallbacks(asrWatchdog)
         if (state.running && !closing) stop()
         // Running/stopping records own the writer barrier and ASR completion
         // (or the existing bounded drain timeout). Only that terminal path

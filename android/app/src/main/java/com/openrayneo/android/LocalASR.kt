@@ -27,11 +27,14 @@ internal interface SpeechRound : StreamingAsrPort
 /** Content-free local inference measurements; queue excludes the currently executing chunk. */
 internal data class AsrWorkTiming(val queuedSamples: Int, val peakQueuedSamples: Int,
                                   val processedSamples: Long, val workNanos: Long,
-                                  val backgroundWorkNanos: Long = 0L, val previewModel: String? = null) {
+                                  val backgroundWorkNanos: Long = 0L, val previewModel: String? = null,
+                                  val initialized: Boolean = false) {
     val rtfPermille: Long? get() = if (processedSamples > 0) (workNanos.toDouble() * 16_000_000.0 / 1_000_000_000.0 / processedSamples).toLong() else null
 }
 internal class AsrWorkMeter(private val queued: AtomicInteger) {
     private val peak = AtomicInteger()
+    @Volatile private var initialized = false
+    fun prepared() { initialized = true }
     @Volatile private var done = AsrWorkTiming(0, 0, 0L, 0L)
     fun enqueued(samples: Int) {
         val size = queued.addAndGet(samples)
@@ -41,8 +44,38 @@ internal class AsrWorkMeter(private val queued: AtomicInteger) {
         val old = done
         done = AsrWorkTiming(0, 0, old.processedSamples + samples, old.workNanos + (System.nanoTime() - startNanos).coerceAtLeast(0L))
     }
-    fun snapshot(): AsrWorkTiming = done.copy(queuedSamples = queued.get(), peakQueuedSamples = peak.get())
+    fun snapshot(): AsrWorkTiming = done.copy(queuedSamples = queued.get(), peakQueuedSamples = peak.get(), initialized = initialized)
 }
+
+/** Monotonic observation of local worker progress, independent of text/VAD.
+ * Silence can legitimately produce no text. Only outstanding work that fails
+ * to advance, or initialization that has not completed, can time out here.
+ * Does not assert the cause or interrupt a native inference call. */
+internal class LocalAsrProgressWatchdog(private val openedAt: Long,
+    private val initializationMs: Long = 30_000L, private val stallMs: Long = 20_000L) {
+    enum class Fault { INITIALIZATION, PROCESSING }
+    private var ready = false
+    private var submitted = 0L
+    private var processed = 0L
+    private var lastProgress = openedAt
+    fun admit(samples: Int, now: Long) {
+        require(samples >= 0)
+        if (submitted == processed && samples > 0) lastProgress = now
+        submitted += samples
+    }
+    fun check(now: Long, timing: AsrWorkTiming): Fault? {
+        if (!timing.initialized && !ready) {
+            return if (now - openedAt >= initializationMs) Fault.INITIALIZATION else null
+        }
+        if (!ready) { ready = true; lastProgress = now }
+        val done = timing.processedSamples.coerceIn(0L, submitted)
+        if (done > processed) { processed = done; lastProgress = now }
+        if (submitted <= processed) { lastProgress = now; return null }
+        return if (now - lastProgress >= stallMs) Fault.PROCESSING else null
+    }
+}
+
+
 
 /**
  * Chooses the ASR engine from config key "asrEngine": "stream" (Korean streaming zipformer, the
@@ -538,7 +571,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var boundary = FloatArray(0)
     private val mediaBoundary = MediaCaptionBoundary()
 
-    override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
+    override fun start() { executor.execute { if (!ended) attempt { prepare(); workMeter.prepared() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
     override fun append(samples: FloatArray) {
         if (ended || finishing) return
@@ -1124,7 +1157,7 @@ internal class StreamASR(private val context: Context, private val source: Local
     private var speechWindows = 0
     private var allWindows = 0
 
-    override fun start() { executor.execute { if (!ended) attempt { prepare() } } }
+    override fun start() { executor.execute { if (!ended) attempt { prepare(); workMeter.prepared() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
     override fun append(samples: FloatArray) {
         if (ended || finishing) return
