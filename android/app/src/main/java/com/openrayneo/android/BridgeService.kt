@@ -1993,6 +1993,7 @@ internal class BridgeService : Service() {
     private var nextAnswer = 0L
     private val serviceInstance = java.util.UUID.randomUUID().toString()
     private var latestRealtimeRequest = 0L
+    private var latestAlwaysOnRequest = 0L
     private var realtimeStreamId: String? = null
     private var realtimePreviewRequest = 0L
     private var realtimePreviewRevision = -1L
@@ -4676,12 +4677,16 @@ internal class BridgeService : Service() {
             if (!passiveInputGate.accept("ALWAYS_ON", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime())) {
                 request.retainInAgentContext = false; return true
             }
-            input.put("voiceContext", payload).put("focusGeneration", focusPolicy.generation).put("hintSequence", ++nextAnswer)
+            val sequence = ++nextAnswer
+            input.put("voiceContext", payload).put("focusGeneration", focusPolicy.generation).put("hintSequence", sequence)
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
             agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(conversations.modePolicy.proactiveHintPrompt + limit, settings.read().optString("answerLanguage")),
                 kind = "hint", input = input, hintLifetimeMs = lifetime) { result ->
                 result.onSuccess { answer -> deliverExternalVoice(request.text, answer, input) }
             }
+            // A claimed legacy hint may still complete after a newer admitted hint.
+            // Both relay delivery paths post to main, so retire its output only after submit succeeds.
+            latestAlwaysOnRequest = sequence
             return true
         }
         // Only a current, explicit native wake may enter natural-language tool routing.
@@ -5010,6 +5015,7 @@ internal class BridgeService : Service() {
                 input.optString("serviceInstance") != serviceInstance || input.optString("contextKey") != nativeIdentity().getString("conversationKey") ||
                 input.optBoolean("backfill") || voiceTransport.nativeActive || voiceTransport.source != ConversationSource.ALWAYS_ON ||
                 state.intent != DisplayIntent.Idle || state.ownership != DisplayOwnership.APP) return
+            if (input.optLong("hintSequence") != latestAlwaysOnRequest) return
             if (!proactiveHintGate.accept(id, input.optLong("hintSequence"), answer, SystemClock.elapsedRealtime(), input.optLong("hintDeadline"))) return
         }
         if (id.isNotBlank()) {
