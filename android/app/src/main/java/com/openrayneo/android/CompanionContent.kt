@@ -271,6 +271,13 @@ internal class CompanionContent(private val context: Context, private val reques
         }
         return rows
     }
+    /** Read the complete device list; never substitute cached phone data or a model guess. */
+    fun localSchedule(day: LocalScheduleRead.Day): JSONObject {
+        val rows = events(0).map { row ->
+            LocalScheduleRead.Entry(row.getString("title"), row.getLong("startTime"), row.getLong("endTime"))
+        }
+        return JSONObject().put("readBack", true).put("message", LocalScheduleRead.answer(day, rows))
+    }
     /** Both voice entry points use the same device list and mutation ledger as the phone UI. */
     fun localTodo(command: LocalTodoPolicy.Command, requestId: String): JSONObject {
         if (command.kind == LocalTodoPolicy.Kind.READ) {
