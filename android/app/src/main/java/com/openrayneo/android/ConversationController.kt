@@ -105,6 +105,27 @@ internal class ConversationController(private val context: Context, private val 
         record?.id?.let { watchdogHeldRecords.add(it) }
         while (watchdogHeldRecords.size > 128) watchdogHeldRecords.remove(watchdogHeldRecords.first())
     }
+    private fun localAsrFault(reason: String) {
+        // Retire live command context before cancelling the ASR callbacks.
+        agentContextGeneration++; pendingAgent.clear(); dispatching = false
+        if (state.source == ConversationSource.NATIVE) {
+            rejectedNativeWake = roundId; resetNativeRecognition()
+        }
+        if (replaying || state.source == ConversationSource.NATIVE) {
+            holdWatchdogRecord(); replayFailed = replaying
+            cancelASR(); deferredProcessing = true
+            if (transcriptOnly) transcriptInterrupted = true
+            fail(reason, generation)
+        } else if (transcriptOnly) {
+            pauseLive(reason)
+        } else {
+            if (watchdogRetryUsed) { watchdogHold = true; holdWatchdogRecord() }
+            else watchdogRetryUsed = true
+            pauseLive(reason)
+            if (watchdogHold) markPending("$reason · 자동 복구 한도 도달 · 원본 저장 유지, 종료 후 직접 보충 가능")
+        }
+        if (closing && stopWriterReady) completeStop()
+    }
     private val asrWatchdog = object : Runnable {
         override fun run() {
             if (disposed) return
@@ -118,25 +139,7 @@ internal class ConversationController(private val context: Context, private val 
                     val (channel, fault) = stalled
                     val reason = "채널 $channel: " + if (fault == LocalAsrProgressWatchdog.Fault.INITIALIZATION)
                         "기기 ASR 초기화 완료 미확인" else "기기 ASR 입력 처리 진행 없음"
-                    // Retire the callbacks before any recovery. Backfill is
-                    // never a continuation of a native wake or a live command.
-                    agentContextGeneration++; pendingAgent.clear(); dispatching = false
-                    if (state.source == ConversationSource.NATIVE) {
-                        rejectedNativeWake = roundId; resetNativeRecognition()
-                    }
-                    if (replaying || state.source == ConversationSource.NATIVE) {
-                        holdWatchdogRecord(); replayFailed = replaying
-                        cancelASR(); deferredProcessing = true
-                        if (transcriptOnly) transcriptInterrupted = true
-                        fail(reason, generation)
-                    } else if (transcriptOnly) {
-                        pauseLive(reason)
-                    } else {
-                        if (watchdogRetryUsed) { watchdogHold = true; holdWatchdogRecord() }
-                        else watchdogRetryUsed = true
-                        pauseLive(reason)
-                        if (watchdogHold) markPending("$reason · 자동 복구 한도 도달 · 원본 저장 유지, 종료 후 직접 보충 가능")
-                    }
+                    localAsrFault(reason)
                 }
             }
             if (!disposed) worker.postDelayed(this, 2_000L)
@@ -413,11 +416,17 @@ internal class ConversationController(private val context: Context, private val 
             val first = ((laneStarts[channel] ?: (roundBaseMS * 16)) - startFrame).coerceIn(0, data.size.toLong()).toInt()
             if (first == data.size) return@forEachIndexed
             val begin = startFrame + first; val selected = if (first == 0) data else data.copyOfRange(first, data.size)
-            if (activeASR[channel] == null) startASR(channel, begin)
-            if (transcriptOnly) check(activeASR[channel]?.canAcceptAudio() == true) { "기기 내장 ASR이 입력을 받지 못합니다" }
-            activeASR[channel]?.let { round ->
-                round.append(selected)
-                rounds[round]?.watchdog?.admit(selected.size, android.os.SystemClock.elapsedRealtime())
+            try {
+                if (activeASR[channel] == null) startASR(channel, begin)
+                if (transcriptOnly) check(activeASR[channel]?.canAcceptAudio() == true) { "기기 내장 ASR이 입력을 받지 못합니다" }
+                activeASR[channel]?.let { round ->
+                    round.append(selected)
+                    rounds[round]?.watchdog?.admit(selected.size, android.os.SystemClock.elapsedRealtime())
+                }
+            } catch (error: Exception) {
+                if (SpeechRounds.model(config) == null) throw error
+                localAsrFault("채널 $channel: ${error.message ?: "기기 ASR 입력 실패"}")
+                return
             }
             inputThrough[channel] = startFrame + data.size
             if (!fixedSelf(channel)) engine(channel).accept(selected)
@@ -459,12 +468,9 @@ internal class ConversationController(private val context: Context, private val 
             rounds.remove(round)
             if (token != generation || epoch != asrEpoch) return@post
             if (activeASR[channel] === round) activeASR.remove(channel)
-            if (replaying) { replayFailed = true; deferredProcessing = true; nextBackfillAt = System.currentTimeMillis() + 60_000; stop() }
-            else {
-                if (watchdogRetryUsed) { watchdogHold = true; holdWatchdogRecord() }
-                pauseLive("채널 $channel: $message")
-                if (closing && stopWriterReady) completeStop()
-            }
+            if (info.watchdog != null) localAsrFault("채널 $channel: $message")
+            else if (replaying) { replayFailed = true; deferredProcessing = true; nextBackfillAt = System.currentTimeMillis() + 60_000; stop() }
+            else { pauseLive("채널 $channel: $message"); if (closing && stopWriterReady) completeStop() }
         } }, { worker.post {
             rounds.remove(round)
             if (token == generation && epoch == asrEpoch) {
@@ -734,7 +740,10 @@ internal class ConversationController(private val context: Context, private val 
                 try {
                     if (activeASR.values.any { !it.canAcceptAudio() }) { worker.postDelayed(this, 100); return }
                     val pcm = tail?.nextBlock()
-                    if (pcm != null) { val begin = tailSamples; tailSamples += pcm.frames; if (!live) samples = tailSamples; process(pcm, begin) }
+                    if (pcm != null) {
+                        val begin = tailSamples; tailSamples += pcm.frames; if (!live) samples = tailSamples; process(pcm, begin)
+                        if (token != generation || epoch != asrEpoch || closing || !state.running) return
+                    }
                     else if (!live && tail?.finished == true) { replayReadComplete = true; stop(); return }
                     if (live) {
                         val pending = samples - tailSamples > 16000
@@ -790,7 +799,9 @@ internal class ConversationController(private val context: Context, private val 
             worker.post {
                 if (token != generation || !closing) return@post
                 if (!rawWriteFailed && liveBackfill && !deferredProcessing) runCatching {
-                    while (activeASR.values.all { it.canAcceptAudio() }) { val pcm = tail?.nextBlock() ?: break; val begin = tailSamples; tailSamples += pcm.frames; process(pcm, begin) }
+                    while (!deferredProcessing && liveBackfill && activeASR.values.all { it.canAcceptAudio() }) {
+                        val pcm = tail?.nextBlock() ?: break; val begin = tailSamples; tailSamples += pcm.frames; process(pcm, begin)
+                    }
                 }.onFailure { pauseLive(it.message ?: "마무리 후 보충 대기") }
                 val pending = if (liveBackfill) deferredProcessing || tailSamples < count else deferredProcessing || record?.processingPending == true
                 record = record?.copy(audioSamples = if (rawWriteFailed) 0L else AudioRetentionPolicy.storedFrames(transcriptOnly, count),
