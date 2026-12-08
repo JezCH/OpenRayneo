@@ -224,17 +224,21 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     val wide = maxWidth >= OpticalMetrics.pairedLayoutWidth &&
                         LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
                     if (idleCommand) {
-                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val ai = selectedAiStatus(model)
-                            val tone = statusTone(ai.phase)
-                            if (wide) OpticalHomeCommandCore(Modifier.fillMaxWidth().height(88.dp), tone)
-                            Text("무엇을 도와드릴까요?", style = MaterialTheme.typography.titleLarge,
-                                modifier = Modifier.semantics { heading() })
-                            // The command instrument describes the selected AI's observed
-                            // readiness, not a fabricated listening or thinking state.
-                            Text("AI · " + ai.label, style = MaterialTheme.typography.labelMedium,
-                                color = opticalStatusInk(tone))
+                        val ai = selectedAiStatus(model)
+                        val tone = statusTone(ai.phase)
+                        // Keep the optical instrument, but make it share the heading
+                        // row so the actual question and task controls remain above the fold.
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("질문하기", style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.semantics { heading() })
+                                // This is the selected AI's observed readiness, not
+                                // fabricated listening or thinking telemetry.
+                                Text("AI · " + ai.label, style = MaterialTheme.typography.labelMedium,
+                                    color = opticalStatusInk(tone))
+                            }
+                            if (wide) OpticalHomeCommandCore(Modifier.size(64.dp), tone)
                         }
                     } else {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -256,7 +260,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 if (!idleCommand) ToolButton(onClick = runPrimary, enabled = primaryEnabled,
                     modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
                 OpticalOutlinedField(model.phoneDraft, { model.phoneDraft = it },
-                    "EDITH 질문 초안", modifier = Modifier.fillMaxWidth(), maxLines = 2,
+                    "질문 초안", modifier = Modifier.fillMaxWidth(), maxLines = 2,
                     trailingIcon = {
                         IconButton(onClick = { focus.clearFocus(); keyboard?.hide(); openQuestion() }) {
                             Icon(Icons.Outlined.ArrowForward, "AI에서 이어서")
