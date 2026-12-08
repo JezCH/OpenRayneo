@@ -6005,14 +6005,25 @@ internal class BridgeService : Service() {
         get() = currentPhoneNavigationChoice()?.takeIf {
             agent.ownsLocalAnswer(phoneNavigationContext?.phoneTurn)
         }?.token.orEmpty()
-    // The token is acknowledged only by the AI conversation's candidate surface.
+    val phoneNavigationCandidateTurn: Int?
+        get() = phoneNavigationContext?.phoneTurn?.takeIf {
+            agent.ownsLocalAnswer(it) && phoneNavigationCandidateToken.isNotBlank()
+        }
+    private fun ownsPhoneNavigationCandidate(turn: Int, token: String): Boolean =
+        LocalAnswerOwnership.candidate(turn, phoneNavigationCandidateTurn, token, phoneNavigationCandidateToken)
+    // Both the displayed answer and provider choice must still be current.
     // Rendering is not a selection; a subsequent explicit yes/button is required.
-    fun markPhoneNavigationCandidatePresented(token: String) {
-        if (token.isNotBlank() && token == phoneNavigationCandidateToken)
+    fun markPhoneNavigationCandidatePresented(turn: Int, token: String) {
+        if (ownsPhoneNavigationCandidate(turn, token))
             phoneNavigationContext?.presentedCandidateToken = token
     }
-    fun cancelPhoneNavigationChoice(token: String) {
-        if (token.isNotBlank() && token == phoneNavigationCandidateToken) cancelKakaoChoice()
+    fun choosePhoneNavigationCandidate(turn: Int, token: String, id: String): String {
+        check(ownsPhoneNavigationCandidate(turn, token)) { "이 답변의 목적지 선택이 만료되었습니다. 현재 후보를 확인하세요." }
+        phoneNavigationContext?.presentedCandidateToken = null
+        return chooseKakaoCandidate(token, id)
+    }
+    fun cancelPhoneNavigationChoice(turn: Int, token: String) {
+        if (ownsPhoneNavigationCandidate(turn, token)) cancelKakaoChoice()
     }
     private fun refreshPhoneNavigationContext() {
         val context = phoneNavigationContext ?: return
@@ -6238,6 +6249,7 @@ internal class BridgeService : Service() {
         matchingNativeChoice(context.request)?.let { choice ->
             val single = choice.places.singleOrNull()
             if (confirm && SystemClock.elapsedRealtime() < context.deadline &&
+                agent.ownsLocalAnswer(context.phoneTurn) &&
                 single != null && context.presentedCandidateToken == choice.token) {
                 context.presentedCandidateToken = null
                 return chooseKakaoCandidate(choice.token, single.id)

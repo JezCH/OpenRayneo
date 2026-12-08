@@ -735,17 +735,18 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     if (!currentInShared) ConversationTurn(question, answer)
                     else Text("최근 휴대폰 답변 사용", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (mobile && s.phoneNavigationCandidateToken.isNotBlank() &&
+                    val candidateTurn = s.phoneNavigationCandidateTurn
+                    if (mobile && candidateTurn != null && s.phoneNavigationCandidateToken.isNotBlank() &&
                         s.phoneNavigationCandidateToken == s.kakaoCandidateToken && s.kakaoCandidates.isNotEmpty()) {
                         val token = s.phoneNavigationCandidateToken
-                        LaunchedEffect(token) { model.service().markPhoneNavigationCandidatePresented(token) }
+                        LaunchedEffect(candidateTurn, token) { model.service().markPhoneNavigationCandidatePresented(candidateTurn, token) }
                         Column(Modifier.fillMaxWidth().padding(top = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(if (s.kakaoCandidates.size == 1) "이 목적지로 도보 안내할까요?" else "어느 목적지로 안내할까요?",
                                 style = MaterialTheme.typography.titleSmall)
                             s.kakaoCandidates.forEachIndexed { index, candidate ->
                                 ToolOutlinedButton(onClick = { model.attempt {
-                                    model.service().chooseKakaoCandidate(token, candidate.id)
+                                    model.service().choosePhoneNavigationCandidate(candidateTurn, token, candidate.id)
                                 } }, modifier = Modifier.fillMaxWidth()) {
                                     Column {
                                         Text("${index + 1}. ${candidate.name}")
@@ -753,7 +754,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                                     }
                                 }
                             }
-                            TextButton(onClick = { model.attempt { model.service().cancelPhoneNavigationChoice(token) } }) {
+                            TextButton(onClick = { model.attempt { model.service().cancelPhoneNavigationChoice(candidateTurn, token) } }) {
                                 Text("목적지 선택 취소")
                             }
                         }

@@ -21,4 +21,6 @@ internal data class NavigationToolReceipt(val destination: String, val status: S
 internal object LocalAnswerOwnership {
     fun matches(owner: Int?, current: Int, localResult: Boolean): Boolean =
         owner != null && owner == current && localResult
+    fun candidate(turn: Int, currentTurn: Int?, token: String, currentToken: String): Boolean =
+        currentTurn == turn && token.isNotBlank() && token == currentToken
 }
