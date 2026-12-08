@@ -6,6 +6,40 @@ import org.junit.Assert.*
 import org.json.JSONObject
 
 class NativeDualCaptionPolicyTest {
+    @Test fun peerPauseRetiresOnlyGlassesMicrophoneHypothesesWithoutChangingSid() {
+        val request = NativeSubtitleStart("same-sid", "bilingual", "ko-KR", "en-US", "ahead")
+        val old = TranslationView("이전 발화", "old speech", true)
+        val page = PageContent("translation", old.source, old.target, old.final)
+        val state = GlassesState(intent = DisplayIntent.Translation, link = LinkState(LinkPhase.FULL),
+            session = PageSession(1, PageMode.PROMPT, PagePhase.READY, page, page, nativeSubtitle = request),
+            translation = old)
+        val paused = GlassesCoordinator.reduce(state, GlassesEvent.SessionSignal(1, PageSignal.NativePaused))
+        assertTrue(paused.state.session!!.nativePaused)
+        assertEquals("same-sid", paused.state.session!!.nativeSubtitle!!.sid)
+        assertEquals(TranslationView(), paused.state.translation)
+        assertTrue(paused.effects.contains(GlassesEffect.StopAudio))
+        val late = GlassesCoordinator.reduce(paused.state, GlassesEvent.TranslationText(old))
+        assertEquals(TranslationView(), late.state.translation)
+        assertTrue(late.effects.none { it is GlassesEffect.UpdatePage })
+        val resumed = GlassesCoordinator.reduce(late.state, GlassesEvent.SessionSignal(1, PageSignal.NativeResumed(2)))
+        assertFalse(resumed.state.session!!.nativePaused)
+        assertEquals("same-sid", resumed.state.session!!.nativeSubtitle!!.sid)
+        assertTrue(resumed.effects.contains(GlassesEffect.StartAudio(1, 2)))
+        assertTrue(resumed.effects.none { it is GlassesEffect.StartPage || it is GlassesEffect.ClosePage })
+        val fresh = GlassesCoordinator.reduce(resumed.state, GlassesEvent.TranslationText(old))
+        assertEquals(old, fresh.state.translation)
+        assertTrue(fresh.effects.any { it is GlassesEffect.UpdatePage })
+
+        val playback = state.copy(mediaCaptionMode = true, session = state.session!!.copy(receivesGlassesAudio = false))
+        val playbackPaused = GlassesCoordinator.reduce(playback, GlassesEvent.SessionSignal(1, PageSignal.NativePaused))
+        assertEquals(old, playbackPaused.state.translation)
+        val playbackText = TranslationView("Hello", "안녕하세요", true)
+        assertEquals(playbackText, GlassesCoordinator.reduce(playbackPaused.state,
+            GlassesEvent.TranslationText(playbackText)).state.translation)
+        val playbackResumed = GlassesCoordinator.reduce(playbackPaused.state, GlassesEvent.SessionSignal(1, PageSignal.NativeResumed(2)))
+        assertTrue(playbackResumed.effects.none { it is GlassesEffect.StartAudio })
+    }
+
     @Test fun stockType5TranslationUsesTranslationModeNotTranscriptionMode() {
         val classic = NativeSubtitleStart("sid", "classic", "ko-KR", "", "ahead")
         val caption = classic.displayResult("안녕하세요", "ignored", true)
