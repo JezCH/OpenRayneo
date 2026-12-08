@@ -332,8 +332,10 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         private set
     var readerHudTransfer by mutableStateOf(ExternalHudTransfer())
         private set
-    var readerHudDocument by mutableStateOf<String?>(null)
-        private set
+    private var readerHudDocument by mutableStateOf<String?>(null)
+    private var readerHudBody by mutableStateOf<String?>(null)
+    fun readerHudMatches(id: String?, body: String, page: Int) =
+        readerHudDocument == id && readerHudBody == body && readerHudTransfer.page == page
     val reviewedHudBusy: Boolean get() = externalHudTransfer.busy || todoHudTransfer.busy || readerHudTransfer.busy
 
     fun sendReaderHudPage(id: String, expectedText: String, page: Int) = attempt {
@@ -348,6 +350,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         val body = checkNotNull(pages.getOrNull(page))
         current.checkExternalHudReady()
         readerHudDocument = id
+        readerHudBody = expectedText
         readerHudTransfer = ExternalHudTransfer(page, ExternalHudTransfer.Phase.WRITING)
         try {
             current.sendExternalHudText(body) { result ->

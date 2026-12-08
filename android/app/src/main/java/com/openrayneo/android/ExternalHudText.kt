@@ -51,7 +51,11 @@ internal object ExternalHudText {
     const val READER_VERSION = 1
     const val READER_MAX_BYTES = 100_000
     fun readerPages(input: String): List<String> {
-        require(input.toByteArray(Charsets.UTF_8).size <= READER_MAX_BYTES) { "읽기 원고는 UTF-8 100,000바이트 이하만 지원합니다." }
+        require(input.indices.none { i ->
+            input[i].isHighSurrogate() && (i == input.lastIndex || !input[i + 1].isLowSurrogate()) ||
+                input[i].isLowSurrogate() && (i == 0 || !input[i - 1].isHighSurrogate())
+        }) { "잘못된 유니코드 문자가 있습니다." }
+        require(input.length <= READER_MAX_BYTES && input.toByteArray(Charsets.UTF_8).size <= READER_MAX_BYTES) { "읽기 원고는 UTF-8 100,000바이트 이하만 지원합니다." }
         val result = mutableListOf<String>()
         var start = 0
         var end = 0

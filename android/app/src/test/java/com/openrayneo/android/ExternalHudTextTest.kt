@@ -128,4 +128,14 @@ class ExternalHudTextTest {
     }
     @Test(expected = IllegalArgumentException::class)
     fun oversizedInputRejected() { ExternalHudText.pages("가".repeat(4001)) }
+
+    @org.junit.Test fun readerPagesSupportLongManuscriptsWithoutDiscardingCharacters() {
+        val body = "가".repeat(9001) + "끝"
+        val pages = ExternalHudText.readerPages(body)
+        org.junit.Assert.assertEquals(body, pages.joinToString(""))
+        org.junit.Assert.assertTrue(pages.all(ExternalHudText::validPage))
+        org.junit.Assert.assertEquals(ExternalHudText.pages("한 문장입니다."), ExternalHudText.readerPages("한 문장입니다."))
+        org.junit.Assert.assertTrue(runCatching { ExternalHudText.readerPages("가".repeat(33334)) }.isFailure)
+        org.junit.Assert.assertTrue(runCatching { ExternalHudText.readerPages("\uD800") }.isFailure)
+    }
 }

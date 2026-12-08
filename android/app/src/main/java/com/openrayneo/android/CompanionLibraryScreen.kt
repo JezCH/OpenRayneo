@@ -402,11 +402,11 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
                 })
                 val problem = if (!linked) "안경을 연결하세요." else runCatching {
                     model.service().checkExternalHudReady()
-                }.exceptionOrNull()?.message
+                }.fold({ null }, { it.message ?: "안경 전송 조건을 확인하세요." })
                 if (problem != null) Note(problem)
                 ToolButton(onClick = { model.sendReaderHudPage(checkNotNull(selected), text, page) },
                     enabled = canMove && problem == null, modifier = Modifier.fillMaxWidth()) { Text("이 페이지 안경에 표시") }
-                if (model.readerHudDocument == selected && model.readerHudTransfer.page == page &&
+                if (model.readerHudMatches(selected, text, page) &&
                     model.readerHudTransfer.phase != ExternalHudTransfer.Phase.IDLE) Note(model.readerHudTransfer.label)
                 Note("페이지 이동 시 원고별 휴대폰 위치를 저장합니다. 실제 안경 읽기 위치와는 별개이며 자동 전송하지 않습니다.")
             }
