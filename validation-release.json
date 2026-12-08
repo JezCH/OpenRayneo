@@ -1,71 +1,71 @@
 {
-  "tag_name": "validation-v2609",
+  "tag_name": "validation-v2660",
   "draft": false,
   "prerelease": true,
-  "body": "## What's Changed\n* EDITH: integrate verified home, settings and memory workspaces by @JezCH in https://github.com/JezCH/OpenRayneo/pull/506\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v2598...validation-v2609",
+  "body": "## What's Changed\n* EDITH: clear stale work-attention alerts without losing receipts by @JezCH in https://github.com/JezCH/OpenRayneo/pull/519\n* EDITH: re-cut a summary for the free model that actually writes it by @JezCH in https://github.com/JezCH/OpenRayneo/pull/520\n* EDITH: distinguish ChatGPT subscription terminal failures and recovery actions by @JezCH in https://github.com/JezCH/OpenRayneo/pull/518\n* EDITH: reread uncertain content mutations against their prepared request values by @JezCH in https://github.com/JezCH/OpenRayneo/pull/513\n* EDITH: A2UI navigation, dialogue choices, input forms and comparison surfaces by @JezCH in https://github.com/JezCH/OpenRayneo/pull/521\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v2609...validation-v2660",
   "assets": [
     {
-      "name": "delta-2479-to-2609.orp",
+      "name": "delta-2589-to-2660.orp",
       "state": "uploaded",
-      "size": 11450402,
-      "digest": "sha256:592b573dcc07244d491705e826e168f207d7e01780edcecba9d647fbf23286ea",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2609/delta-2479-to-2609.orp"
+      "size": 11565086,
+      "digest": "sha256:8eb78e5b7931e3309ad2932020b2b9b07a221eaefccb670c9bc14d98368b60b3",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2660/delta-2589-to-2660.orp"
     },
     {
-      "name": "delta-2589-to-2609.orp",
+      "name": "delta-2598-to-2660.orp",
       "state": "uploaded",
-      "size": 11450402,
-      "digest": "sha256:bd4f9aeb863c1c00b643043b2907362060a8e77462d12b5b48a251ebac79ed5a",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2609/delta-2589-to-2609.orp"
+      "size": 11565086,
+      "digest": "sha256:965e872d5da5ed877e787460a43fc49516a7250e31ffee5cae39948d30a1e798",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2660/delta-2598-to-2660.orp"
     },
     {
-      "name": "delta-2598-to-2609.orp",
+      "name": "delta-2609-to-2660.orp",
       "state": "uploaded",
-      "size": 11450402,
-      "digest": "sha256:67c896696fc4074eaaa313cdbfeca0a611c2e47a0ae1c524d10d08d83fb8f3b5",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2609/delta-2598-to-2609.orp"
+      "size": 11565086,
+      "digest": "sha256:b77a1b9170c338ee7d7d2ea98869a0018eceee5b69f6fc1ed567a82717dbc1d9",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2660/delta-2609-to-2660.orp"
     },
     {
       "name": "mozilla-native-8eada038-r2.sources.tar.gz",
       "state": "uploaded",
       "size": 22653302,
       "digest": "sha256:befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2609/mozilla-native-8eada038-r2.sources.tar.gz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2660/mozilla-native-8eada038-r2.sources.tar.gz"
     },
     {
       "name": "openrayneo-badging.txt",
       "state": "uploaded",
       "size": 7470,
-      "digest": "sha256:afda7e4467d324a7e379f6e3f6bb11793684c9540a7a715795a16a3d9e6b13b9",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2609/openrayneo-badging.txt"
+      "digest": "sha256:cd14456fe13c47c8e1d0d83e1538148c0bcbb5b799d47f700f80366c38960ded",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2660/openrayneo-badging.txt"
     },
     {
       "name": "openrayneo-certs.txt",
       "state": "uploaded",
       "size": 961,
       "digest": "sha256:502d49893d48652ce89b20428533ad5def8c99036be5624f65cef70b8562178d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2609/openrayneo-certs.txt"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2660/openrayneo-certs.txt"
     },
     {
       "name": "openrayneo-dsh-0.1.12.tgz",
       "state": "uploaded",
       "size": 19625,
       "digest": "sha256:a30b3983af0c16db2efa55f392fa983393464e4b8f97271cf5ef779d08effcec",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2609/openrayneo-dsh-0.1.12.tgz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2660/openrayneo-dsh-0.1.12.tgz"
     },
     {
       "name": "OpenRayneo-validation.apk",
       "state": "uploaded",
-      "size": 1342887004,
-      "digest": "sha256:d4b0f110df8e61f413cf47ab87f9ea83b2f8189129635085a78daf51d7a943de",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2609/OpenRayneo-validation.apk"
+      "size": 1343001688,
+      "digest": "sha256:37a12bd4b8b6ed89db6d3f89225faa5825b4ac6068dabf3cef3fb83721969316",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2660/OpenRayneo-validation.apk"
     },
     {
       "name": "update-manifest.json",
       "state": "uploaded",
       "size": 1643,
-      "digest": "sha256:b14a29ddc17eecde9987f1fab9f36d2a9c9242944af4a2506b7160c9565e9452",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2609/update-manifest.json"
+      "digest": "sha256:0218523423c74344cf79f6933816185fb433ed3850dec6e80b01fdf8c42d2276",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v2660/update-manifest.json"
     }
   ]
 }
