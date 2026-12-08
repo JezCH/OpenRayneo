@@ -36,6 +36,7 @@ internal class GlassesVoiceTransport(
     private var lifeTask: String? = null
     private var lastReply: String? = null
     private var advancedReply: String? = null
+    private var replyCompletion: NativeReplyCompletion? = null
     /** Wake whose final transcript was already sent; later partials would arrive out of order. */
     private var finalSent: String? = null
     private val navigationExit = NativeNavigationExitGate()
@@ -111,6 +112,7 @@ internal class GlassesVoiceTransport(
         val previous = source; source = null; lifeTask = null
         lifeWrites.captureChanged()
         if (previous == ConversationSource.NATIVE) {
+            replyCompletion = null
             nativeWrites.invalidateSession()
             // A real type8 already ended the peer page. Do not enqueue a
             // capture-stop command after that terminal event.
@@ -133,9 +135,9 @@ internal class GlassesVoiceTransport(
         if (source == ConversationSource.NATIVE) return
         nativeWrites.invalidateSession()
         resetNavigationExit()
-        nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null
+        nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null; replyCompletion = null
     }
-    fun disconnected() { lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null }
+    fun disconnected() { lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null; replyCompletion = null }
     fun receive(frame: ProtocolCodec.Frame) {
         if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
@@ -160,7 +162,7 @@ internal class GlassesVoiceTransport(
                 nativeWakeObserved = true
                 peerVoiceOpen = true
                 nativeActive = true; nativeCode = code; wakeId = UUID.randomUUID().toString()
-                lastReply = null; advancedReply = null; finalSent = null
+                lastReply = null; advancedReply = null; finalSent = null; replyCompletion = null
                 wake()
             }
             3 -> if (source == ConversationSource.NATIVE && !navigationExit.owns(wakeId) &&
@@ -168,28 +170,17 @@ internal class GlassesVoiceTransport(
                 message.audio?.let(audio)
             8 -> {
                 if (navigationExit.owns(wakeId)) diagnostic("navigation handoff: peer exit observed")
+                replyCompletion = null
                 nativeWrites.invalidateSession(); resetNavigationExit(); nativeActive = false
                 peerVoiceOpen = false
                 if (source == ConversationSource.NATIVE) endRound(true)
             }
             11 -> {
-                if (navigationExit.sent(wakeId)) return // await real type 8 even if route was canceled
-                if (navigationExit.owns(wakeId) && nativeActive && navigationExitAllowed?.invoke() == true) {
-                    val sid = body.optString("sid")
-                    if (lastReply == wakeId?.replace("-", "")?.lowercase() &&
-                        (sid.isBlank() || sid == lastReply)) wakeId?.let(::exitForNavigation)
-                    return
-                }
-                if (navigationExit.owns(wakeId)) resetNavigationExit()
-                if (NativeAnswerTurnPolicy.advance(nativeActive, lastReply, advancedReply, body.optString("sid"))) {
-                    nativeWrites.invalidateSession()
-                    advancedReply = lastReply
-                    peerVoiceOpen = true
-                    wakeId = UUID.randomUUID().toString()
-                    finalSent = null
-                    diagnostic("native next turn: peer display complete")
-                    wake()
-                }
+                val completion = replyCompletion ?: return
+                if (!nativeActive || !peerVoiceOpen || wakeId != completion.wake) return
+                val sid = body.optString("sid")
+                if (completion.peerCompleted(sid)) completeReply(completion)
+                else diagnostic("native next turn: completion not yet admitted")
             }
             161 -> if (source == ConversationSource.ALWAYS_ON && lifeTask == null) {
                 lifeWrites.roundChanged()
@@ -219,6 +210,25 @@ internal class GlassesVoiceTransport(
             }
         }
     }
+    private fun completeReply(completion: NativeReplyCompletion) {
+        if (replyCompletion !== completion || !nativeActive || !peerVoiceOpen ||
+            wakeId != completion.wake || navigationExit.sent(wakeId)) return
+        if (navigationExit.owns(wakeId) && navigationExitAllowed?.invoke() == true) {
+            exitForNavigation(completion.wake)
+            return
+        }
+        if (navigationExit.owns(wakeId)) resetNavigationExit()
+        if (!NativeAnswerTurnPolicy.advance(nativeActive, lastReply, advancedReply, completion.sid)) return
+        replyCompletion = null
+        nativeWrites.invalidateSession()
+        advancedReply = lastReply
+        peerVoiceOpen = true
+        wakeId = UUID.randomUUID().toString()
+        finalSent = null
+        diagnostic("native next turn: peer completion and local answer writes observed")
+        wake()
+    }
+
     fun asr(text: String, expectedWake: String) {
         if (text.isBlank() || !nativeActive || wakeId != expectedWake || navigationExit.owns(expectedWake) || finalSent == expectedWake) return
         if (!NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply)) return
@@ -244,14 +254,23 @@ internal class GlassesVoiceTransport(
         // route fallback covers optional answer delivery that never completes.
         val exitAttempt = if (navigationHandoff != null) navigationExit.ticket(expectedWake) else null
         val answerWrites = if (exitAttempt != null) NativeNavigationAnswerWrites() else null
+        val completion = NativeReplyCompletion(expectedWake)
+        replyCompletion = completion
+        lastReply = completion.sid
         fun sendReply(type: Int, body: JSONObject) {
+            // A synchronous transport failure must not enqueue the tail of a
+            // reply after its own session was retired.
+            if (replyCompletion !== completion || completion.failed) return
             send(0x0d, type, body) { success ->
+                if (replyCompletion !== completion || wakeId != expectedWake) return@send
+                val advance = completion.written(type, success)
                 if (answerWrites?.completed(type, success) == true &&
-                    nativeActive && wakeId == expectedWake && navigationExit.current(exitAttempt) &&
+                    nativeActive && navigationExit.current(exitAttempt) &&
                     !navigationExit.sent(expectedWake)) {
                     diagnostic("navigation handoff: answer writes completed; exit fallback armed")
                     main.postDelayed({ if (navigationExit.current(exitAttempt)) exitForNavigation(expectedWake) }, 4_000L)
                 }
+                if (advance) completeReply(completion)
             }
         }
         // A queued live hypothesis must not follow a final answer.
@@ -262,7 +281,6 @@ internal class GlassesVoiceTransport(
             .put("sid", expectedWake.replace("-", "").lowercase()).put("round", -1).put("timestamp", System.currentTimeMillis() / 1000)
             .put("query", query).put("domain", "chat").put("intent", "chat").put("offline", false)
             .put("answer", JSONObject().put("text", text).put("isFinal", true))
-        lastReply = expectedWake.replace("-", "").lowercase()
         sendReply(9, JSONObject().put("rc", 3)); sendReply(32, body); sendReply(12, JSONObject())
         return true
     }
@@ -327,5 +345,34 @@ internal class NativeNavigationAnswerWrites {
         if (failed || !pending.remove(type)) return false
         if (!success) { failed = true; return false }
         return pending.isEmpty()
+    }
+}
+
+/** One local reply's ordered write evidence plus a real peer completion.
+ * SID-less legacy completion is accepted only after all local writes. An
+ * exact SID can be latched earlier, but cannot advance a failed reply. */
+internal class NativeReplyCompletion(val wake: String) {
+    val sid = wake.replace("-", "").lowercase()
+    private val pending = mutableSetOf(2, 9, 32, 12)
+    private var peer = false
+    private var consumed = false
+    var failed = false; private set
+    fun written(type: Int, success: Boolean): Boolean {
+        if (failed || consumed || !pending.remove(type)) return false
+        if (!success) { failed = true; return false }
+        return settle()
+    }
+    fun peerCompleted(receivedSid: String): Boolean {
+        if (failed || consumed || (receivedSid.isNotBlank() && receivedSid != sid)) return false
+        if (receivedSid.isBlank() && pending.isNotEmpty()) return false
+        peer = true
+        return settle()
+    }
+    private fun settle(): Boolean {
+        if (!failed && !consumed && peer && pending.isEmpty()) {
+            consumed = true
+            return true
+        }
+        return false
     }
 }
