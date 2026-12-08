@@ -47,7 +47,9 @@ internal data class NativeSubtitleStart(
     val sid: String, val mode: String, val source: String, val target: String, val direction: String,
     val phoneOriginated: Boolean = false,
     // Phone-only choice; never included in the stock wire settings.
-    val localDualEngine: String? = null
+    val localDualEngine: String? = null,
+    // Experimental phone-only admission. Never advertise unknown firmware capability.
+    val segmentedTranscription: Boolean = false
 ) {
     val captions get() = mode == "classic"
     val languageHint get() = language(source)
@@ -207,5 +209,62 @@ internal object NativeSpeechLanguage {
             "ja", "ja-JP" -> "ja-JP"
             else -> "auto"
         }
+    }
+}
+
+/** Stock Strix 1.0.7.15: settings.mode=multi_transcript -> layout 1,
+ * mode 3; title -> layout 0, mode 3. A successful local socket write
+ * orders the settings request before segments, not proof of peer apply.
+ * Logical lane slots follow stock host label 1 / guest label 0; actual
+ * acoustic identity is not established by these numbers. */
+internal class NativeTranscriptionPresentation {
+    private var revision = 0
+    private var sentMode: Boolean? = null
+    private var nextWireId = 0
+    private data class Entry(val wireId: Int, var final: Boolean = false)
+    private val entries = linkedMapOf<NativeCaptionSegment, Entry>()
+
+    fun needsSync(segmented: Boolean): Boolean =
+        sentMode?.let { it != segmented } ?: (segmented || revision != 0)
+
+    fun syncRequest(sid: String, segmented: Boolean): JSONObject {
+        check(revision < Int.MAX_VALUE)
+        revision++
+        sentMode = null
+        entries.clear()
+        return JSONObject().put("sid", sid).put("settings", JSONObject()
+            .put("mode", if (segmented) "multi_transcript" else "title")
+            .put("mode_revision", revision))
+    }
+
+    fun syncWritten(segmented: Boolean) { sentMode = segmented }
+
+    fun pause() {
+        if (revision != 0) { sentMode = null; entries.clear() }
+    }
+
+    fun segmentResult(sid: String, content: PageContent): JSONObject? {
+        check(sentMode == true)
+        val segment = requireNotNull(content.captionSegment)
+        require(segment.channel in 1..2)
+        require(content.text.toByteArray(Charsets.UTF_8).size <= 8192)
+        val entry = entries.getOrPut(segment) {
+            check(nextWireId < Int.MAX_VALUE)
+            Entry(++nextWireId)
+        }
+        if (entry.final) return null
+        // Wire IDs are allocated in actual admission order, not ASR callback
+        // order: the peer rejects a never-seen ID below its high watermark.
+        while (entries.size > 128) entries.remove(entries.keys.first())
+        return JSONObject().put("sid", sid).put("mode", 3)
+            .put("display_mode", 1).put("mode_revision", revision)
+            .put("status", if (content.final) 1 else 0)
+            .put("content", JSONObject().put("segment_id", entry.wireId)
+                .put("label", if (segment.channel == 1) 1 else 0)
+                .put("source_transcript", content.text).put("target_translation", ""))
+    }
+
+    fun segmentWritten(content: PageContent) {
+        if (content.final) entries[content.captionSegment]?.final = true
     }
 }

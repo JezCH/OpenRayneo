@@ -77,6 +77,7 @@ internal class GlassesDisplay(
     private var navigationFrameSent = false
     private var sequence = 0x4000
     private val pending = PendingDisplayContent()
+    private var nativePresentation = NativeTranscriptionPresentation()
     // SPP sees only this volatile revision, not the main-thread pending queue.
     @Volatile private var liveContentRevision = 0L
     private var lastWritten: PageContent? = null
@@ -223,6 +224,7 @@ internal class GlassesDisplay(
                                 // Identical words spoken after resume are a fresh
                                 // hypothesis, not a duplicate of the old round.
                                 lastWritten = null
+                                nativePresentation.pause()
                             } else pending.discardDeferredFinal()
                             discardEarlyAudio()
                             cancel(settle)
@@ -337,8 +339,32 @@ internal class GlassesDisplay(
         }
         writing = true
         val ownerGeneration = generation
+        val experimental = active.nativeSubtitle?.segmentedTranscription == true && active.receivesGlassesAudio
+        val segmented = experimental && content.captionSegment != null
+        if (experimental && nativePresentation.needsSync(segmented)) {
+            val sync = nativePresentation.syncRequest(id, segmented)
+            send(0x13, 10, sync) { result ->
+                if (generation != ownerGeneration || sid != id || nativePaused || closingNativePage) return@send
+                if (result.isFailure) {
+                    writing = false
+                    fail("다화자 표시 모드 전송 실패 · 자막 다시 시작 필요")
+                    return@send
+                }
+                nativePresentation.syncWritten(segmented)
+                diagnostic("caption-presentation settings written; peer apply unconfirmed segmented=$segmented")
+                writeContent(active, id, content, segmented, ownerGeneration)
+            }
+            return
+        }
+        writeContent(active, id, content, segmented, ownerGeneration)
+    }
+
+    private fun writeContent(active: PageSession, id: String, content: PageContent, segmented: Boolean, ownerGeneration: Int) {
         val text = (if (active.mode == PageMode.NAVIGATION && navigationFrameSent) "\u3000" else "") + content.text
-        val payload = if (active.mode == PageMode.NAVIGATION) NavigationFrame.result(id, text)
+        val payload = if (segmented) nativePresentation.segmentResult(id, content) ?: run {
+                writing = false; flush(); return
+            }
+            else if (active.mode == PageMode.NAVIGATION) NavigationFrame.result(id, text)
             else if (active.nativeSubtitle != null) {
                 // Legacy Type 5 cannot carry the stock Type 12 segment fields.
                 // Preserve the channel indication without contaminating raw ASR/MT text.
@@ -350,7 +376,7 @@ internal class GlassesDisplay(
         val revision = liveContentRevision
         val replaceable = active.nativeSubtitle != null && !active.receivesGlassesAudio && !content.final
         val superseded = AtomicBoolean(false)
-        send(protocol(active), 5, payload, beforeWrite = {
+        send(protocol(active), if (segmented) 12 else 5, payload, beforeWrite = {
             // A partial may have been admitted to the serial transport queue but not written.
             // Only replace it before socket I/O begins; preserve finals and actual failures.
             val stale = replaceable && revision != liveContentRevision
@@ -364,6 +390,7 @@ internal class GlassesDisplay(
                 return@send
             }
             if (result.isSuccess) {
+                if (segmented) nativePresentation.segmentWritten(content)
                 lastWritten = content
                 if (active.mode == PageMode.NAVIGATION) navigationFrameSent = true
                 signal(active.id, PageSignal.Written(content))
@@ -424,6 +451,7 @@ internal class GlassesDisplay(
         cancel(timeout); cancel(settle)
         session = null; sid = null; audioAccepted = false; accepted = false; settled = false; writing = false; failed = false
         navigationFrameSent = false; pending.clear(); lastWritten = null
+        nativePresentation = NativeTranscriptionPresentation()
         nativePaused = false; closingNativePage = false
         discardEarlyAudio()
         recentAudioSequences.clear(); audioReported = false; unmatchedAudioReported = false
@@ -437,8 +465,8 @@ internal class GlassesDisplay(
         // Never expose content, session identity or binary payload. Successful
         // write is not physical display confirmation. Avoid logging each partial.
         val meta = "0x${protocol.toString(16)} type=$type"
-        if (type != 5) diagnostic("tx $meta")
-        val current = writeFence.ticket(content = type == 5)
+        if (type != 5 && type != 12) diagnostic("tx $meta")
+        val current = writeFence.ticket(content = type == 5 || (protocol == 0x13 && type in setOf(10, 12)))
         // The SPP worker evaluates this ticket immediately before its socket write.
         // A late result from an invalidated page must not change the current page.
         try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, json.toString()), { current() && beforeWrite() }) { result ->
