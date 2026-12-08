@@ -6,6 +6,20 @@ import org.junit.Assert.*
 import org.json.JSONObject
 
 class NativeDualCaptionPolicyTest {
+    @Test fun lateTranslationCannotReplaceANewerSpeechHypothesis() {
+        fun owns(active: Boolean = true, generation: Int = 7, latest: Long = 12,
+                 final: Boolean = true, line: String = "first") =
+            conversationFinalOwnsDisplay(active, generation, 7, latest, 12, final, line, "first")
+        assertTrue(owns())
+        assertFalse(owns(final = false, line = "next speech"))
+        // Even identical interim text belongs to a new display hypothesis.
+        assertFalse(owns(final = false))
+        assertFalse(owns(latest = 13))
+        assertFalse(owns(generation = 8))
+        assertFalse(owns(active = false))
+        assertFalse(owns(line = "other"))
+    }
+
     @Test fun decoderQueueBoundsActualDurationAndSeparatesGenerations() {
         val old = DecoderQueueBudget()
         repeat(40) { assertTrue(old.reserve(120_000L)) }
