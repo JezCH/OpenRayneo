@@ -1994,6 +1994,55 @@ internal class BridgeService : Service() {
     private var realtimeCoachRevision = -1L
     private var replyCoachContext: ReplyCoachPolicy.ContextNote? = null
     private var replyCoachContextSequence = 0L
+    private data class CoachOffer(val scope: ReplyCoachPolicy.ContextScope, val id: Long,
+                                  val options: List<ReplyCoachPolicy.Option>, val issuedAt: Long,
+                                  val expiresAt: Long, val deadline: Long, val selected: String? = null)
+    private data class CoachChoiceEvidence(val scope: ReplyCoachPolicy.ContextScope,
+                                           val selected: String? = null, val observed: String? = null)
+    private var coachOffer: CoachOffer? = null
+    private var coachChoiceEvidence: CoachChoiceEvidence? = null
+    private fun currentCoachOffer(): CoachOffer? = coachOffer?.takeIf {
+        it.scope == replyCoachScope() && it.id == latestRealtimeRequest &&
+            realtimeCoachRevision == state.revision && SystemClock.elapsedRealtime() < it.deadline &&
+            focusPolicy.allows(FocusPolicy.Output.PASSIVE_HINT) && conversationOwnsDisplay &&
+            state.intent == DisplayIntent.PromptStandby && state.ownership == DisplayOwnership.APP &&
+            !voiceTransport.nativeActive && !translator.active && !agent.running && !codex.running
+    }
+    fun replyCoachChoiceView(): ReplyCoachPolicy.ChoiceView? {
+        val scope = replyCoachScope() ?: return null
+        val card = currentCoachOffer()
+        val evidence = coachChoiceEvidence?.takeIf { it.scope == scope }
+        if (card == null && evidence == null) return null
+        return ReplyCoachPolicy.ChoiceView(scope.recordId, card?.id, card?.options.orEmpty(),
+            card?.selected ?: evidence?.selected, evidence?.observed)
+    }
+    fun selectReplyCoachOption(recordId: String, cardId: Long, key: String) {
+        val card = checkNotNull(currentCoachOffer()) { "응답 초안이 만료되거나 변경되었습니다." }
+        check(foreground && card.scope.recordId == recordId && card.id == cardId && card.selected == null) {
+            "현재 표시된 응답 초안만 한 번 선택할 수 있습니다."
+        }
+        val option = checkNotNull(card.options.singleOrNull { it.key == key })
+        coachOffer = card.copy(selected = option.key)
+        coachChoiceEvidence = CoachChoiceEvidence(card.scope, selected = option.key + ": " + option.text)
+        notifyUI()
+    }
+    private fun observeCoachPhrase(segment: SpeechSegment, source: ConversationSource) {
+        val card = currentCoachOffer() ?: return
+        val row = conversations.state.activeRecord ?: return
+        if (source != ConversationSource.REALTIME || row.id != card.scope.recordId ||
+            !ReplyCoachPolicy.observationEligible(row.channelPolicy == SpeakerChannelPolicy.DUAL_SELF,
+                segment.processingMode == "live", segment.sourceChannel, segment.mixed,
+                segment.timeBasis == "received" && row.audioAnchors.isNotEmpty(), segment.timelineAt,
+                segment.timelineEndAt, card.issuedAt, card.expiresAt, SystemClock.elapsedRealtime(), card.deadline)) return
+        // The transcript callback follows a committed batch. Never rewrite the original
+        // or use a similarity score to assign a speaker. Known overlapping channels are excluded.
+        if (row.segments.none { it.id == segment.id && it == segment } ||
+            row.segments.any { it.id != segment.id && (it.sourceChannel != 1 || it.mixed) &&
+                it.beginMS < segment.endMS && segment.beginMS < it.endMS }) return
+        val option = ReplyCoachPolicy.exactOption(card.options, segment.text) ?: return
+        val prior = coachChoiceEvidence?.takeIf { it.scope == card.scope }
+        coachChoiceEvidence = CoachChoiceEvidence(card.scope, prior?.selected, option.key + ": " + option.text)
+    }
     private fun replyCoachScope(): ReplyCoachPolicy.ContextScope? {
         val active = conversations.state
         val cfg = settings.read()
@@ -2018,6 +2067,7 @@ internal class BridgeService : Service() {
     }
     fun clearReplyCoachContext() {
         replyCoachContext = null
+        coachChoiceEvidence = null
         cancelRealtimeStream()
     }
     private val proactiveHintGate = ProactiveHintPolicy.DisplayGate()
@@ -2364,6 +2414,8 @@ internal class BridgeService : Service() {
                     realtimeStreamId == null && realtimePreviewRequest == 0L) {
                     // The new transcript owns this content; an old suggestion's
                     // expiration must not clear it later.
+                    observeCoachPhrase(segment, source)
+                    coachOffer = null
                     realtimeCoachRevision = -1L
                     dispatch(GlassesEvent.StandbyText(TranslationView(LiveTranslator.clip(segment.text, 80), "듣는 중 · 답이 필요하면 여기에 표시됩니다")))
                 }
@@ -4731,6 +4783,7 @@ internal class BridgeService : Service() {
         val ownsPreview = (preview && realtimePreviewRevision == state.revision) ||
             (coach && realtimeCoachRevision == state.revision)
         realtimeStreamId = null; realtimePreviewRequest = 0L; realtimePreviewRevision = -1L; realtimeCoachRevision = -1L
+        coachOffer = null
         if (id != null || preview || coach) latestRealtimeRequest = ++nextAnswer
         if (id != null) agent.harness.cancelRequest(id)
         if (ownsPreview && !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
@@ -4763,6 +4816,15 @@ internal class BridgeService : Service() {
                 realtimeCoachRevision = state.revision
                 val expiry = minOf(ReplyCoachPolicy.CARD_MAX_AGE_MS,
                     ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline")))
+                val scope = replyCoachScope()
+                val options = ReplyCoachPolicy.options(displayText)
+                if (scope != null && options.isNotEmpty() && expiry > 0L) {
+                    val issuedAt = System.currentTimeMillis()
+                    coachChoiceEvidence = null
+                    coachOffer = CoachOffer(scope, sequence, options, issuedAt, issuedAt + expiry,
+                        SystemClock.elapsedRealtime() + expiry)
+                    notifyUI()
+                }
                 main.postDelayed({
                     if (sequence == latestRealtimeRequest && realtimeCoachRevision >= 0L) cancelRealtimeStream()
                 }, expiry)
