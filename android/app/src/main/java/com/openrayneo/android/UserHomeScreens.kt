@@ -40,8 +40,8 @@ import androidx.compose.ui.unit.sp
  * It is deliberately not the global EDITH brand mark.
  */
 @Composable
-private fun OpticalHomeCommandCore(modifier: Modifier = Modifier) {
-    val ink = MaterialTheme.colorScheme.primary
+private fun OpticalHomeCommandCore(modifier: Modifier = Modifier, tone: OpticalStatusTone? = null) {
+    val ink = if (tone == null) MaterialTheme.colorScheme.primary else opticalStatusInk(tone)
     val rail = MaterialTheme.colorScheme.outline
     val face = MaterialTheme.colorScheme.surfaceContainerHigh
     Canvas(modifier) {
@@ -226,11 +226,15 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     if (idleCommand) {
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (wide) OpticalHomeCommandCore(Modifier.fillMaxWidth().height(88.dp))
+                            val ai = selectedAiStatus(model)
+                            val tone = statusTone(ai.phase)
+                            if (wide) OpticalHomeCommandCore(Modifier.fillMaxWidth().height(88.dp), tone)
                             Text("무엇을 도와드릴까요?", style = MaterialTheme.typography.titleLarge,
                                 modifier = Modifier.semantics { heading() })
-                            Text(activity, style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            // The command instrument describes the selected AI's observed
+                            // readiness, not a fabricated listening or thinking state.
+                            Text("AI · " + ai.label, style = MaterialTheme.typography.labelMedium,
+                                color = opticalStatusInk(tone))
                         }
                     } else {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
