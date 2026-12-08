@@ -33,15 +33,21 @@ internal object AiModelSelection {
     private data class SavedProfile(val profile: Profile, val models: List<String>)
     private fun entries(config: JSONObject): List<SavedProfile> {
         val a = runCatching { JSONArray(config.optString(PROFILES, "[]")) }.getOrElse { JSONArray() }
-        return (0 until minOf(a.length(), 32)).mapNotNull { i ->
+        if (a.length() > 32) return emptyList()
+        // Ambiguous identities are not valid recipients, even when only one
+        // of the duplicate rows can otherwise be parsed.
+        val counts = (0 until a.length()).mapNotNull { (a.opt(it) as? JSONObject)?.opt("id") as? String }
+            .groupingBy { it }.eachCount()
+        return (0 until a.length()).mapNotNull { i ->
             runCatching {
                 val row = a.getJSONObject(i)
                 val id = row.getString("id")
+                require(counts[id] == 1)
                 require(id == GPT || id == CHATGPT_PLAN || id.matches(Regex("custom-[a-f0-9-]{36}")))
                 val label = when (id) { GPT -> "GPT"; CHATGPT_PLAN -> "ChatGPT 구독"; else -> row.getString("label").trim().take(60) }
                 val url = if (id == GPT || id == CHATGPT_PLAN) GPT_URL else row.getString("url").trim()
-                val model = row.getString("model").trim().take(256)
-                require(label.isNotBlank() && url.length <= 2048)
+                val model = row.opt("model") as? String ?: error("Invalid model ID")
+                require(label.isNotBlank() && url.length <= 2048 && validModelId(model))
                 val profile = Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"))
                 val alternatives = row.optJSONArray("models")
                 val models = if (id == CHATGPT_PLAN) listOf(model) else (listOf(model) +
@@ -50,7 +56,7 @@ internal object AiModelSelection {
                     .distinct().take(MAX_SAVED_MODELS)
                 SavedProfile(profile, models)
             }.getOrNull()
-        }.distinctBy { it.profile.id }
+        }
     }
     fun profiles(config: JSONObject): List<Profile> = entries(config).map { it.profile }
     /** Saved candidates are metadata, not extra inference profiles or authority to fail over. */
@@ -87,10 +93,15 @@ internal object AiModelSelection {
     }
 
     fun withProfile(config: JSONObject, profile: Profile, modelIds: List<String>? = null): String {
-        require(profile.configured && ((profile.id == GPT || profile.id == CHATGPT_PLAN) && profile.url == GPT_URL ||
+        require(profile.configured && validModelId(profile.model) && ((profile.id == GPT || profile.id == CHATGPT_PLAN) && profile.url == GPT_URL ||
             profile.id.matches(Regex("custom-[a-f0-9-]{36}"))))
-        val existing = entries(config)
-        val previous = existing.firstOrNull { it.profile.id == profile.id }
+        // Update only the explicitly selected row. Rebuilding from parsed
+        // profiles would drop unrecognized rows and their future schema fields.
+        val rows = JSONArray(config.optString(PROFILES, "[]"))
+        require(rows.length() <= 32) { "공급자 목록을 확인하세요." }
+        val matches = (0 until rows.length()).filter { (rows.opt(it) as? JSONObject)?.opt("id") == profile.id }
+        require(matches.size <= 1) { "중복 공급자 ID를 확인하세요." }
+        val previous = entries(config).firstOrNull { it.profile.id == profile.id }
         val sameConnection = previous?.profile?.let { it.url == profile.url && it.key == profile.key } == true
         val candidates = if (profile.id == CHATGPT_PLAN) listOf(profile.model) else {
             val supplied = modelIds ?: if (sameConnection) previous!!.models.filter(::validModelId) else emptyList()
@@ -99,10 +110,12 @@ internal object AiModelSelection {
                 require(it.size <= MAX_SAVED_MODELS) { "공급자당 모델은 최대 ${MAX_SAVED_MODELS}개입니다." }
             }
         }
-        val all = existing.filterNot { it.profile.id == profile.id } + SavedProfile(profile, candidates)
-        require(all.size <= 32)
-        return JSONArray(all.map { entry -> entry.profile.json().apply {
-            if (entry.profile.id != CHATGPT_PLAN) put("models", JSONArray(entry.models))
-        } }).toString()
+        val replacement = profile.json().apply {
+            if (profile.id != CHATGPT_PLAN) put("models", JSONArray(candidates))
+        }
+        val index = matches.singleOrNull()
+        require(index != null || rows.length() < 32) { "공급자는 최대 32개입니다." }
+        if (index == null) rows.put(replacement) else rows.put(index, replacement)
+        return rows.toString()
     }
 }

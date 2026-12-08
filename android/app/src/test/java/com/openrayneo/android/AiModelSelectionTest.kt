@@ -72,6 +72,39 @@ class AiModelSelectionTest {
         assertTrue(runCatching { AiModelSelection.withProfile(cfg, custom, (1..32).map { "id-$it" }) }.isFailure)
     }
 
+    @Test fun editingOneProviderPreservesUnrelatedRawRowsAndRejectsAmbiguousRecipients() {
+        val cfg = JSONObject().put(AiModelSelection.KEY, gpt.id)
+        val future = JSONObject().put("id", "future-provider").put("version", 9).put("future", JSONObject().put("flag", true))
+        val rawCustom = custom.json().put("futureSetting", JSONObject().put("enabled", true))
+        val original = org.json.JSONArray().put(rawCustom).put(future).put(gpt.json())
+        cfg.put(AiModelSelection.PROFILES, original.toString())
+        val changed = gpt.copy(model = "gpt-new")
+        val updated = org.json.JSONArray(AiModelSelection.withProfile(cfg, changed))
+        assertEquals(3, updated.length())
+        assertEquals(rawCustom.toString(), updated.getJSONObject(0).toString())
+        assertEquals(future.toString(), updated.getJSONObject(1).toString())
+        assertEquals(changed.model, updated.getJSONObject(2).getString("model"))
+        assertEquals(original.toString(), cfg.getString(AiModelSelection.PROFILES))
+        cfg.put(AiModelSelection.PROFILES, updated.toString())
+        assertEquals(changed, AiModelSelection.direct(cfg))
+        cfg.put(AiModelSelection.PROFILES, updated.put(JSONObject().put("id", gpt.id)).toString())
+        assertNull(AiModelSelection.direct(cfg))
+        assertEquals(custom, AiModelSelection.profiles(cfg).single())
+        assertTrue(runCatching { AiModelSelection.withProfile(cfg, gpt) }.isFailure)
+        cfg.put(AiModelSelection.PROFILES, "{invalid")
+        assertTrue(runCatching { AiModelSelection.withProfile(cfg, gpt) }.isFailure)
+        val oversized = org.json.JSONArray()
+        repeat(33) { oversized.put(JSONObject().put("id", "unknown-$it")) }
+        cfg.put(AiModelSelection.PROFILES, oversized.toString())
+        assertTrue(AiModelSelection.profiles(cfg).isEmpty())
+        assertTrue(runCatching { AiModelSelection.withProfile(cfg, gpt) }.isFailure)
+        for (bad in listOf(" bad", "model id", "a".repeat(257), "bad\u202Eid")) {
+            cfg.put(AiModelSelection.PROFILES, org.json.JSONArray().put(gpt.copy(model = bad).json()).toString())
+            assertNull(AiModelSelection.direct(cfg))
+            assertTrue(runCatching { AiModelSelection.withProfile(JSONObject(), gpt.copy(model = bad)) }.isFailure)
+        }
+    }
+
     @Test fun removingAnApiProfileNeverActivatesAnotherProviderOrLegacy() {
         val cfg = JSONObject().put(AiModelSelection.KEY, gpt.id)
         cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, gpt, listOf("gpt-second")))
