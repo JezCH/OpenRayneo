@@ -129,6 +129,26 @@ class ToolCatalogIndexTest {
         }
     }
 
+    @Test fun annotationProcedureAdmitsItsReadPrerequisiteWithoutAdmittingWritesForReadOnlyRequests() {
+        for (question in listOf("녹음에 메모 남겨줘", "기록에 태그 달아줘", "annotate recording")) {
+            val selected = plan(question)
+            assertTrue(question, "memory_reference" in selected.admitted)
+            assertTrue(question, "record_annotate" in selected.admitted)
+            assertFalse(question, "record_query" in selected.admitted)
+            assertTrue(question, selected.names.indexOf("memory_reference") < selected.names.indexOf("record_annotate"))
+        }
+        val unknown = plan("음 그거 있잖아")
+        val repaired = requireNotNull(ToolCatalogIndex.repair(unknown, "record_annotate"))
+        assertEquals(setOf("memory_reference", "record_annotate"), repaired.admitted - unknown.admitted)
+        assertFalse("record_annotate" in plan("지난번 대화 기억나?").admitted)
+        assertFalse("record_annotate" in requireNotNull(ToolCatalogIndex.repair(unknown, "memory_reference")).admitted)
+        val description = requireNotNull(ToolSchemaScope.schema("record_annotate")).getString("description")
+        assertTrue(description.contains("recordRevision"))
+        assertTrue(description.contains("persisted=true"))
+        assertTrue(SelectedToolApproval.requiresReview("memory_reference", true, false))
+        assertTrue(SelectedToolApproval.requiresReview("record_annotate", true, false))
+    }
+
     @Test fun anUnplaceableButRecalledUtteranceKeepsTheWholeGroup() {
         // "회의" recalls the organizer group, but no tool's own wording matches. Silence must not
         // be read as a decision, so the group keeps the previous contract.

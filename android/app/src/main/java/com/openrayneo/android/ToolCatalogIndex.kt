@@ -214,7 +214,10 @@ internal object ToolCatalogIndex {
             verbs = listOf("멈", "중지", "재생", "스크롤", "pause", "stop", "resume")),
         Entry("record_annotate", ToolSchemaScope.Group.DISPLAY, aliases = listOf(
             "녹음메모", "기록메모", "메모남", "태그달", "기록에", "annotate", "addnote", "tagrecord"
-        ), subjects = listOf("녹음", "기록", "recording"), verbs = listOf("메모", "태그", "남겨", "note", "tag", "annotate"))
+        ), subjects = listOf("녹음", "기록", "recording"), verbs = listOf("메모", "태그", "남겨", "note", "tag", "annotate"),
+            // A selected model needs a real record ID and source revision before proposing a write.
+            // Only the write admits its prerequisite; a memory lookup alone never admits the write.
+            companions = listOf("memory_reference"))
     )
 
     private val byName: Map<String, Entry> = entries.associateBy { it.name }

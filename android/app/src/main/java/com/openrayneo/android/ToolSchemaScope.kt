@@ -162,6 +162,12 @@ internal object ToolSchemaScope {
             out[name] = JSONObject(function.toString()).apply {
                 val properties = getJSONObject("parameters").getJSONObject("properties")
                 properties.remove("request_id")
+                // Selective procedure guidance travels only with the existing annotation schema.
+                // The selected-model route has bounded memory_reference, not full record_query.
+                if (name == "record_annotate") put("description",
+                    "사용자가 명시적으로 요청한 기록 메모·태그·분석만 저장. 먼저 memory_reference로 현재 대상 원문과 recordId/recordRevision을 확인. " +
+                        "대상이 없거나 여러 기록이 모호하면 한 번 확인하고 저장하지 않음. 조회 결과 recordId와 recordRevision을 sourceRevision으로 사용하고 추측 금지. " +
+                        "기존 승인 후 실행하고 persisted=true인 실제 결과에서만 저장 완료를 보고. 미실행·거부·실패·불명확은 그대로 알림.")
                 // Only the selected-model route supports this explicit, reviewed search mode.
                 if (name == "memory_reference") properties.put("matchMode", JSONObject()
                     .put("type", "string").put("enum", JSONArray(listOf("exact", "related")))
