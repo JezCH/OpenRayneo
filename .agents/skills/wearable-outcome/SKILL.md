@@ -17,6 +17,8 @@ Read the root AGENTS.md first. Use the existing arch-grower focus for the affect
 
 ## Accumulate and integrate PRs without omissions
 
+Before staging, CI scope decisions, review, or promotion, read [the existing integration and verification policy](references/integration.md). The root gates always apply; unrelated development does not need this reference.
+
 Use the root policy and `scripts/pr-batch.mjs` (Node 20+, Git, authenticated gh CLI). This is a manual on-demand process, not a new CI workflow or model invocation. Example from a correct clone:
 
 ```sh
