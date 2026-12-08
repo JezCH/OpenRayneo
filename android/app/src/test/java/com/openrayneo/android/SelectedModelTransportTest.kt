@@ -190,7 +190,8 @@ class SelectedModelTransportTest {
             "x-ratelimit-remaining-tokens" to "118",
             "x-ratelimit-limit-requests" to "30",
             "x-ratelimit-reset-requests" to "12.5s",
-            "x-ratelimit-reset-tokens" to "1m30.5s"))
+            "x-ratelimit-reset-tokens" to "1m30.5s",
+            "x-ratelimit-limit-tokens" to "6000"))
         server.start()
         try {
             OkHttpClient().newCall(okhttp3.Request.Builder().url(server.url("/v1")).build())
@@ -203,6 +204,8 @@ class SelectedModelTransportTest {
                     assertEquals(30, headers.limitRequests)
                     assertEquals(13L, headers.resetRequestsSeconds)
                     assertEquals(91L, headers.resetTokensSeconds)
+                    // The token bucket's own size: 6,000 TPM, not the sheet's guessed number.
+                    assertEquals(6_000, headers.limitTokens)
                 }
         } finally {
             server.shutdown()
@@ -239,6 +242,98 @@ class SelectedModelTransportTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test fun usageRequiresBothExactNonnegativeCountersWithoutOverflow() {
+        val server = MockWebServer()
+        val rows = listOf(
+            """{"prompt_tokens":"oops","completion_tokens":3}""",
+            """{"prompt_tokens":11}""",
+            """{"prompt_tokens":-1,"completion_tokens":3}""",
+            """{"prompt_tokens":1.5,"completion_tokens":3}""",
+            """{"prompt_tokens":2147483648,"completion_tokens":3}""",
+            """{"prompt_tokens":2147483647,"completion_tokens":3}"""
+        )
+        rows.forEach { usage -> server.enqueue(MockResponse().setBody(
+            """{"model":"m","choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"usage":$usage}""")) }
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString())
+            repeat(rows.size) {
+                val request = SelectedModelTransport.request(chosen, JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
+                OkHttpClient().newCall(request).execute().use { response ->
+                    val answer = SelectedModelTransport.read(response)
+                    assertEquals("ok", answer.text)
+                    assertNull("invalid or incomplete usage must keep the reservation", answer.usage?.total)
+                }
+            }
+            assertEquals(14, FreeModelAdmission.Usage(11, 3).total)
+            assertEquals(3, FreeModelAdmission.Usage(0, 3).total)
+            assertNull(FreeModelAdmission.Usage(null, 3).total)
+            assertNull(FreeModelAdmission.Usage(Int.MAX_VALUE, 3).total)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun malformedModelEnvelopesCannotBecomeAnswersOrToolProposals() {
+        val server = MockWebServer()
+        val malformed = listOf(
+            """{"choices":[{"finish_reason":"stop","message":{"content":{"tool":"device_read","arguments":{}}}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"content":"ok","tool_calls":[{}]}}]}""",
+            """{"choices":[{"finish_reason":"length","finish_reason":"stop","message":{"content":"partial"}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]} trailing"""
+        )
+        malformed.forEach { server.enqueue(MockResponse().setBody(it)) }
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString())
+            repeat(malformed.size) {
+                val request = SelectedModelTransport.request(chosen, JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
+                OkHttpClient().newCall(request).execute().use { response ->
+                    assertTrue(runCatching { SelectedModelTransport.read(response) }.isFailure)
+                }
+            }
+        } finally { server.shutdown() }
+    }
+
+    @Test fun subscriptionTerminalOutputOverridesDeltasAndRejectsUnfinishedOrMalformedContent() {
+        val partial = """{"type":"response.output_text.delta","delta":"partial"}"""
+        fun stream(vararg events: String) = okio.Buffer().writeUtf8(events.joinToString("") { "data: $it\n\n" })
+        fun done(output: String) = """{"type":"response.completed","response":{"status":"completed","output":$output}}"""
+        val terminal = done("""[{"type":"reasoning"},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"최종 답변"}]}]""")
+        assertEquals("최종 답변", SelectedModelTransport.readSubscription(stream(partial, terminal)).text)
+        val bad = listOf(
+            done("[]"),
+            done("null"),
+            done("""[{"type":"message","content":[{"type":"refusal","refusal":"no"}]}]"""),
+            done("""[{"type":"message","status":"incomplete","content":[{"type":"output_text","text":"unfinished"}]}]"""),
+            done("""[{"type":"message","content":[{"type":"output_text","text":{"tool":"device_read","arguments":{}}}]}]"""),
+            done("""[{"type":"function_call","name":"device_read"}]"""),
+            """{"type":"response.completed","response":{"status":"incomplete","status":"completed"}}""",
+            """{"type":"response.cancelled"}"""
+        )
+        for (end in bad) assertTrue(end, runCatching { SelectedModelTransport.readSubscription(stream(partial, end)) }.isFailure)
+        val terminalFailures = listOf(
+            """{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}""" to "subscription-output-limit",
+            """{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}""" to "subscription-content-filter",
+            """{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_messages"}}}""" to "subscription-message-limit",
+            """{"type":"response.failed","response":{"error":{"code":"server_error","message":"private-example"}}}""" to "subscription-server-error",
+            """{"type":"error","error":{"code":"subscription_sharing_usage_limit_exceeded"}}""" to "subscription-limit",
+            """{"type":"response.cancelled"}""" to "subscription-cancelled",
+            """{"type":"response.completed","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}""" to "subscription-output-limit",
+            """{"type":"response.failed","response":{"error":{"code":"unknown-example","message":"private-example"}}}""" to "subscription-failed"
+        )
+        for ((event, category) in terminalFailures) {
+            val error = checkNotNull(runCatching { SelectedModelTransport.readSubscription(stream(partial, event)) }.exceptionOrNull())
+            assertEquals(category, RelayDiagnosticExport.failureCategory(error))
+            assertTrue(!error.message.orEmpty().contains("private-example"))
+            assertTrue(!error.message.orEmpty().contains("unknown-example"))
+        }
+        val earlyEnd = checkNotNull(runCatching { SelectedModelTransport.readSubscription(stream(partial)) }.exceptionOrNull())
+        assertEquals("subscription-stream-ended", RelayDiagnosticExport.failureCategory(earlyEnd))
+        assertTrue(runCatching { SelectedModelTransport.readSubscription(stream("""{"type":"response.output_text.delta","delta":42}""", terminal)) }.isFailure)
+        // Preserve the compatible terminal-without-output route, not a plain EOF.
+        assertEquals("partial", SelectedModelTransport.readSubscription(stream(partial,
+            """{"type":"response.completed","response":{"status":"completed"}}""")).text)
     }
 
     @Test fun aNullUsageCountIsNotReadAsZeroTokens() {

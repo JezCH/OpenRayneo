@@ -110,7 +110,7 @@ internal class TaskReceiptBook(
             if (receiptBroken) return Admission.Rejected("receipt-store",
                 "작업 영수증을 읽을 수 없어 실행하지 않습니다 · 자동으로 지우지 않음")
             receipts[taskId]?.let { existing ->
-                return if (existing.executor == executor && existing.fingerprint == fingerprint)
+                return if (existing.contextId == contextId && existing.executor == executor && existing.fingerprint == fingerprint)
                     Admission.Existing(existing)
                 else Admission.Rejected("conflict",
                     "같은 작업 ID에 다른 요청이 기록되어 있습니다 · 실행하지 않습니다")
@@ -150,7 +150,8 @@ internal class TaskReceiptBook(
      * failed through [resolveOutcomeUnknown], never through a retry.
      */
     fun transition(taskId: String, execution: Execution? = null,
-                   verification: Verification? = null, delivery: Delivery? = null): String? {
+                   verification: Verification? = null, delivery: Delivery? = null,
+                   contentResultRef: String? = null): String? {
         val now = clock()
         synchronized(lock) {
             if (receiptBroken) return "receipt-store"
@@ -173,6 +174,14 @@ internal class TaskReceiptBook(
             if (delivery != null && delivery != current.delivery) {
                 if (!deliveryAllowed(current.delivery, delivery)) return "delivery-order"
                 next = next.copy(delivery = delivery)
+            }
+            if (contentResultRef != null) {
+                // Only the verified completion transaction of an admitted content mutation can bind this.
+                if (!validFingerprint(contentResultRef) || current.execution != Execution.RUNNING ||
+                    next.execution != Execution.COMPLETED || next.verification != Verification.VERIFIED ||
+                    ContentReceiptIdentity.type(current.contextId.substringAfter(':')) == null ||
+                    current.resultRef != null && current.resultRef != contentResultRef) return "result-reference"
+                next = next.copy(resultRef = contentResultRef)
             }
             if (next == current) return null
             next = next.copy(updatedAt = now)
@@ -209,6 +218,15 @@ internal class TaskReceiptBook(
         }
     }
 
+    /** Prepare a content reference only while the exact admitted operation is running. */
+    fun bindContentIntent(taskId: String, name: String, reference: String): Boolean = synchronized(lock) {
+        if (!ContentReceiptIdentity.isIntent(reference) || ContentReceiptIdentity.type(name) == null) return@synchronized false
+        val current = receipts[taskId] ?: return@synchronized false
+        if (current.execution != Execution.RUNNING || current.executor != "phone-tools" ||
+            current.contextId !in setOf("model:" + name, "agent:" + name)) return@synchronized false
+        bindResultRef(taskId, reference)
+    }
+
     /** Bind an already admitted remote execution to its opaque result reference once. */
     fun bindResultRef(taskId: String, reference: String): Boolean {
         if (!validFingerprint(reference)) return false
@@ -231,6 +249,8 @@ internal class TaskReceiptBook(
             if (receiptBroken) return false
             val current = receipts[taskId] ?: return false
             if (current.execution != Execution.OUTCOME_UNKNOWN) return false
+            // Re-query may settle only the bound execution, never substitute another result.
+            if (current.resultRef != null && resultRef != null && current.resultRef != resultRef) return false
             val next = current.copy(
                 execution = if (completed) Execution.COMPLETED else Execution.FAILED,
                 resultRef = resultRef ?: current.resultRef, updatedAt = now, finishedAt = now)

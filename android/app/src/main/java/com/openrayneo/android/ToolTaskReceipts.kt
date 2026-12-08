@@ -49,7 +49,8 @@ internal class ToolTaskReceipts(
         val expiresAt: Long = 0L,
         /** Fixed wording for [expiresAt], or empty when the row has no end to state. */
         val retention: String = "",
-        val pcTurnBound: Boolean = false
+        val pcTurnBound: Boolean = false,
+        val contentResultRef: String? = null
     ) {
         val needsAttention: Boolean get() = verification == TaskReceiptBook.Verification.UNKNOWN ||
             verification == TaskReceiptBook.Verification.FAILED || delivery == TaskReceiptBook.Delivery.FAILED
@@ -154,8 +155,15 @@ internal class ToolTaskReceipts(
         return current.taskId.takeIf { book.resolveOutcomeUnknown(it, status == "completed", reference) }
     }
 
+    // Invoked only by the local executor immediately before a new mutation, not by model arguments.
+    fun prepareContent(id: String, name: String, target: ContentReceiptIdentity.Target, row: JSONObject) {
+        val item = contentItem(row) ?: return
+        val reference = ContentReceiptIdentity.prepare(id, name, target, item) ?: return
+        check(book.bindContentIntent(id, name, reference)) { "작업의 대상 참조를 저장하지 못했습니다. 변경을 전송하지 않습니다." }
+    }
+
     /** The tool answered; null means the completion and its evidence were committed. */
-    fun completed(id: String, result: JSONObject?): String? {
+    fun completed(id: String, result: JSONObject?, contentResultRef: String? = null): String? {
         val current = book.receipt(id) ?: return "unknown-task"
         val verification = if (current.verification == TaskReceiptBook.Verification.NOT_CHECKED)
             verificationOf(result) else null
@@ -165,7 +173,8 @@ internal class ToolTaskReceipts(
             "failed", "interrupted" -> TaskReceiptBook.Execution.FAILED
             else -> TaskReceiptBook.Execution.OUTCOME_UNKNOWN
         } else TaskReceiptBook.Execution.COMPLETED
-        return book.transition(id, execution = execution, verification = verification, delivery = delivery)
+        return book.transition(id, execution = execution, verification = verification, delivery = delivery,
+            contentResultRef = contentResultRef.takeUnless { ContentReceiptIdentity.isIntent(current.resultRef) })
     }
 
     /** The tool answered with an error and nothing was attempted on the device. */
@@ -240,12 +249,54 @@ internal class ToolTaskReceipts(
             verification = receipt.verification,
             expiresAt = expiresAt,
             retention = TaskReceiptBook.retentionLine(expiresAt, now),
-            pcTurnBound = receipt.contextId == "model:" + PcDelegation.TASK && receipt.resultRef != null
+            pcTurnBound = receipt.contextId == "model:" + PcDelegation.TASK && receipt.resultRef != null,
+            contentResultRef = receipt.resultRef.takeIf {
+                ContentReceiptIdentity.type(receipt.contextId.substringAfter(':')) != null &&
+                    ((ContentReceiptIdentity.isIntent(receipt.resultRef) &&
+                        receipt.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)) ||
+                        (receipt.execution == TaskReceiptBook.Execution.COMPLETED &&
+                            receipt.verification == TaskReceiptBook.Verification.VERIFIED))
+            }
         )
     }
 
     companion object {
         private const val EXECUTOR = "phone-tools"
+
+        private fun integer(value: Any?): Long? = when (value) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> null
+        }
+        fun contentItem(row: JSONObject): ContentReceiptIdentity.Item? {
+            val type = integer(row.opt("eventType"))?.takeIf { it in 0L..1L }?.toInt() ?: return null
+            val id = integer(row.opt("eventID")) ?: return null
+            // Full schedule replies in the examined stock firmware omit createTime.
+            // Missing is not zero identity; only a schedule locator may use this sentinel.
+            val created = if (type == 0 && !row.has("createTime")) 0L
+                else integer(row.opt("createTime"))?.takeIf { it > 0 } ?: return null
+            val title = row.opt("title") as? String ?: return null
+            val state = if (type == 1) {
+                val status = integer(row.opt("status"))?.takeIf { it in 0L..1L }
+                val important = row.opt("isImportant") as? Boolean
+                if (status == null || important == null) null else JSONArray().put(title).put(status).put(important).toString()
+            } else {
+                val start = integer(row.opt("startTime"))
+                val end = integer(row.opt("endTime"))
+                if (start == null || end == null || end <= start) null else JSONArray().put(title).put(start).put(end).toString()
+            }
+            return ContentReceiptIdentity.Item(type, id, created, title, row.optString("syncState") == "outcome_unknown", state)
+        }
+
+        fun contentReference(id: String, name: String, before: ContentReceiptIdentity.Target?,
+                             after: ContentReceiptIdentity.Target?, result: JSONObject?): String? {
+            if (result == null || ContentReceiptIdentity.type(name) == null || result.opt("readBack") != true ||
+                result.opt("duplicate") == true) return null
+            val eventId = integer(result.opt("eventID")) ?: return null
+            val rows = result.optJSONArray("items") ?: return null
+            val items = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.let(::contentItem) }
+            return ContentReceiptIdentity.bind(id, name, before, after, true, false, eventId, items)
+        }
 
         /** Key order and quoting only: the same arguments always produce the same text. */
         fun canonical(value: Any?): String = when (value) {

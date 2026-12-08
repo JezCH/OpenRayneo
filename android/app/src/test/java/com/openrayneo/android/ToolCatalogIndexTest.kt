@@ -82,6 +82,7 @@ class ToolCatalogIndexTest {
             Triple("안경 밝기 올려줘", listOf("device_brightness"), listOf("device_display", "dashboard_update", "native_navigation_start")),
             Triple("화면 높여줘", listOf("device_display"), listOf("device_brightness", "dashboard_update")),            Triple("위젯 순서 바꿔줘", listOf("dashboard_update", "dashboard_read"), listOf("device_brightness")),
             Triple("내비 시작해줘", listOf("native_navigation_start"), listOf("stop_navigation_mirroring", "navigation_status")),
+            Triple("시스템 상태 알려줘", listOf("system_status_read"), listOf("native_navigation_start", "device_brightness")),
             Triple("내비 상태 알려줘", listOf("navigation_status"), listOf("native_navigation_start")),
             Triple("추종 중지해", listOf("stop_navigation_mirroring"), listOf("native_navigation_start")),
             Triple("대본 띄워줘", listOf("teleprompter_start", "teleprompter_control"), listOf("show_notification", "display_clear")),
@@ -135,7 +136,7 @@ class ToolCatalogIndexTest {
         assertEquals(ToolSchemaScope.CORE, plan("음 그거 있잖아").names)
         assertEquals(ToolSchemaScope.CORE, plan("").names)
         assertEquals(ToolSchemaScope.CORE, plan("그거 삭제해").names)
-        assertEquals("core 5/28", plan("그거 삭제해").signature)
+        assertEquals("core 5/29", plan("그거 삭제해").signature)
         // A phrase that names no registered alias still sees the capability index.
         val indirect = plan("너무 눈부셔")
         assertEquals(ToolSchemaScope.CORE, indirect.names)

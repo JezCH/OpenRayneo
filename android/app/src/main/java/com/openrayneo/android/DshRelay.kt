@@ -35,7 +35,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var memoryAllowed: (() -> Boolean)? = null,
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false,
         /** Whether an answer may be kept at all: memory-attached and no-history questions never are. */
-        var answerRetained: Boolean = true) {
+        var answerRetained: Boolean = true, private val restoredRow: Boolean = false,
+        private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null,
+        val diagnosticTextAllowed: Boolean = true) {
+        val evidence = RelayDiagnosticExport.Evidence(restoredRow)
+        fun diagnosticMetadata() = evidence.render(RelayDiagnosticExport.source(kind, input != null,
+            input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty(), wakeEntry))
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
         val persistedRow: Boolean get() = hintDeadline == 0L && !direct
         val interactiveQuestion: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("korean_wake", "explicit_question")
@@ -70,7 +75,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val text = row.getString("text")
             val request = Request(row.getString("id"), text, row.getString("context"), { result ->
                 result.onSuccess { restored(text, it, input ?: JSONObject()) }
-            }, row.optString("kind", "task"), input, row.optString("state", "queued"), row.optString("sessionId"), row.optLong("claimedAt"), row.optString("answer").takeUnless { it == "null" }, row.optBoolean("delivered"), row.optLong("createdAt", row.optLong("claimedAt")))
+            }, row.optString("kind", "task"), input, row.optString("state", "queued"), row.optString("sessionId"), row.optLong("claimedAt"), row.optString("answer").takeUnless { it == "null" }, row.optBoolean("delivered"), row.optLong("createdAt", row.optLong("claimedAt")), restoredRow = true)
             if (input?.optBoolean("backfill") == true && request.state in setOf("queued", "running")) {
                 request.state = "cancelled"; historicalCancelled = true
             }
@@ -166,8 +171,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                automaticContext: (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? = null, toolPermission: (() -> Boolean)? = null,
                memoryAllowed: (() -> Boolean)? = null,
                observeToolResult: ((String, Result<JSONObject>) -> Unit)? = null,
+               diagnosticWakeEntry: RelayDiagnosticExport.WakeEntry? = null,
+               diagnosticTextAllowed: Boolean = true,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
+        // This exclusion is a live-only policy; never admit an excluded row to durable storage.
+        require(diagnosticTextAllowed || (kind == "hint" && hintLifetimeMs > 0L))
         // Ordinary explicit chat may need a longer reasoning window; passive hints still expire in 60s.
         val ordinaryChat = kind == "hint" && input?.optString("purpose") == "explicit_question" && input.optJSONArray("history") != null
         require(automaticContext == null || OrdinaryContextPolicy.eligible(kind, input?.optString("purpose").orEmpty(),
@@ -206,7 +215,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val request = Request(id, text, context, complete, kind, input,
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
             automaticContext = automaticContext, memoryAllowed = memoryAllowed, direct = useDirect,
-            state = if (useDirect) "running" else "queued", answerRetained = answerRetained)
+            state = if (useDirect) "running" else "queued", answerRetained = answerRetained && diagnosticTextAllowed,
+            wakeEntry = diagnosticWakeEntry, diagnosticTextAllowed = diagnosticTextAllowed)
         synchronized(lock) {
             check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
             expireHints()
@@ -255,7 +265,20 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                     // The server strips it before approval, execution and receipt fingerprinting.
                     val origin = SelectedTurnWork.Origin(id,
                         if (request.fromVoice) SelectedTurnWork.Channel.GLASSES else SelectedTurnWork.Channel.PHONE)
+                    val step = synchronized(lock) {
+                        if (!current() || requests[id] !== request) null
+                        else request.evidence.startTool(name, name in ToolSchemaScope.ALL ||
+                            name in setOf(PcDelegation.TASK, RemoteMcpTurn.OFFER, RemoteMcpTurn.CALL))
+                    }
                     selectedTool(name, origin.attach(args), { allowed() && owner() }) { result ->
+                        synchronized(lock) {
+                            if (current() && requests[id] === request) {
+                                val flags = RelayDiagnosticExport.FLAG_NAMES.mapNotNull { key ->
+                                    (result.getOrNull()?.opt(key) as? Boolean)?.let { key to it }
+                                }.toMap()
+                                request.evidence.toolReturned(step, result.isSuccess, flags)
+                            }
+                        }
                         // The selected tool server completes on the main thread. Report the
                         // actual settled tool value before a later model synthesis can race it.
                         if (observeToolResult != null && result.isSuccess) {
@@ -289,6 +312,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         else {
                             val completed = result.getOrNull()
                             request.state = if (result.isSuccess) "completed" else "failed"
+                            result.exceptionOrNull()?.let(request.evidence::failed)
                             // Link the answer to the row exactly where the external-Agent branch
                             // keeps it. A direct row is never persisted, so this stays in memory
                             // and the ephemeral/no-outbox policy is unchanged.
@@ -316,20 +340,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         result.exceptionOrNull()?.let { error ->
                             // Fixed categories only: never copy a server body, URL,
                             // credentials, or conversation content into diagnostics.
-                            val message = error.message.orEmpty()
-                            val status = Regex("HTTP ([1-5][0-9]{2})").find(message)?.groupValues?.get(1)
-                            val category = when {
-                                status != null -> "http-$status"
-                                error is java.net.SocketTimeoutException -> "timeout"
-                                error is java.io.IOException -> "transport"
-                                message.contains("구독 사용량 한도") -> "subscription-limit"
-                                message.contains("구독 추론") -> "subscription-unavailable"
-                                message.contains("만료") || message.contains("취소") -> "expired-or-cancelled"
-                                message.contains("도보 목적지") -> "navigation-validation"
-                                message.contains("도구") -> "tool-contract-or-execution"
-                                message.contains("미완료") || message.contains("빈 AI") -> "incomplete-response"
-                                else -> "other"
-                            }
+                            val category = RelayDiagnosticExport.failureCategory(error)
                             runCatching { diagnostic("createdAt=${request.createdAt} direct-failure=$category class=${error.javaClass.simpleName}") }
                         }
                         complete(result.map { it.text })
@@ -651,19 +662,32 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     }
     /** Explicit export only. Never include input/context, IDs, references,
      * automatic/passive hints or no-retention questions. Does not mutate outbox. */
+    fun latestInteractiveFinding(): String = synchronized(lock) {
+        val row = requests.values.lastOrNull { it.interactiveQuestion }
+            ?: return@synchronized "No retained interactive request; past outcome unavailable."
+        "at=${row.createdAt} state=${row.state} direct=${row.direct} delivered=${row.delivered} " +
+            row.diagnosticMetadata() + "\nFinding: " + row.evidence.finding(row.state, row.delivered)
+    }
+
     fun diagnosticRequests(includeText: Boolean): String = synchronized(lock) {
         val rows = requests.values.toList().takeLast(40)
-        if (!includeText) rows.joinToString("\n") { r ->
-            RelayDiagnosticExport.stage(r.createdAt, r.kind, r.state, r.direct, r.delivered)
-        } else rows.filter { r ->
+        val selected = if (!includeText) rows else rows.filter { r ->
             val input = r.input
-            RelayDiagnosticExport.exportable(r.kind, input == null, input?.optString("source").orEmpty(),
+            RelayDiagnosticExport.exportable(r.kind, input != null, input?.optString("source").orEmpty(),
                 input?.optBoolean("backfill") == true, input?.optString("purpose").orEmpty(),
-                input?.optJSONArray("history") != null)
-        }.joinToString("\n\n") { r ->
-            RelayDiagnosticExport.turn(r.createdAt, r.kind, r.state, r.direct, r.delivered,
-                r.text, r.answer, r.answerRetained)
+                input?.optJSONArray("history") != null, r.diagnosticTextAllowed)
         }
+        buildString {
+            appendLine("[AI request evidence] retained=${requests.size} window=${rows.size} exported=${selected.size} " +
+                "outsideWindow=${requests.size - rows.size}; older pruned requests unavailable; " +
+                "tool callbacks and delivered do not prove device execution or physical HUD; live tool trace is not persisted")
+            selected.forEach { r ->
+                val metadata = r.diagnosticMetadata()
+                if (includeText) appendLine(RelayDiagnosticExport.turn(r.createdAt, r.kind, r.state, r.direct, r.delivered,
+                    r.text, r.answer, r.answerRetained, metadata))
+                else appendLine(RelayDiagnosticExport.stage(r.createdAt, r.kind, r.state, r.direct, r.delivered, metadata))
+            }
+        }.trimEnd()
     }
     // The relay already owns the actual request IDs and terminal states; no second busy registry.
     private fun activeInteractiveQuestionLocked(): Request? {

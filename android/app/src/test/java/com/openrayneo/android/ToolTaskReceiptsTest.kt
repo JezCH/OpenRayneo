@@ -51,6 +51,182 @@ class ToolTaskReceiptsTest {
         assertEquals("completed", row.state)
     }
 
+    @Test fun contentReferenceUsesExactDeviceAndCreationAndSurvivesRestart() {
+        val store = MemoryStore()
+        val first = runner(store)
+        admitted(first)
+        assertNull(first.started(requestId))
+        val target = ContentReceiptIdentity.Target("device-a", 1)
+        val row = JSONObject().put("eventType", 1).put("eventID", 80000L)
+            .put("createTime", now).put("title", "치과 예약")
+        val result = JSONObject().put("eventID", 80000L).put("readBack", true)
+            .put("items", org.json.JSONArray().put(row))
+        val ref = checkNotNull(ToolTaskReceipts.contentReference(requestId, "todo_add", target, target, result))
+        assertNull(ToolTaskReceipts.contentReference(requestId, "todo_add", target, target.copy(linkRevision = 2), result))
+        assertNull(ToolTaskReceipts.contentReference(requestId, "todo_add", target, target,
+            JSONObject(result.toString()).put("duplicate", true)))
+        assertNull(ToolTaskReceipts.contentReference(requestId, "todo_add", target, target,
+            JSONObject(result.toString()).put("readBack", false)))
+        assertNull(ToolTaskReceipts.contentReference(requestId, "todo_delete", target, target, result))
+        assertNull(first.completed(requestId, result, ref))
+        val restarted = runner(store)
+        assertEquals(ref, restarted.row(requestId)!!.contentResultRef)
+        assertFalse(checkNotNull(store.payload).contains("치과 예약"))
+        assertFalse(checkNotNull(store.payload).contains("device-a"))
+        val item = checkNotNull(ToolTaskReceipts.contentItem(row))
+        assertEquals(item, ContentReceiptIdentity.find(requestId, "todo_add", target.copy(linkRevision = 2), ref, listOf(item)))
+        assertNull(ContentReceiptIdentity.find(requestId, "todo_add", target.copy(device = "device-b"), ref, listOf(item)))
+        assertNull(ContentReceiptIdentity.find(requestId, "todo_add", target, ref, listOf(item.copy(createdAt = now + 1))))
+        assertEquals("terminal", restarted.started(requestId))
+    }
+
+    @Test fun recordedContentWriteRequiresExactFreshIdentityAndValues() {
+        val todo = JSONObject().put("eventType", 1).put("eventID", 80000L)
+            .put("createTime", now).put("title", "치과 예약").put("status", 0).put("isImportant", true)
+        val schedule = JSONObject().put("eventType", 0).put("eventID", 42L)
+            .put("createTime", now).put("title", "회의").put("startTime", 100L).put("endTime", 200L)
+        for (row in listOf(todo, schedule)) {
+            val expected = checkNotNull(ToolTaskReceipts.contentItem(row))
+            fun confirms(actual: JSONObject?) = ContentReceiptIdentity.confirmsWrite(expected, actual?.let(ToolTaskReceipts::contentItem))
+            assertTrue(confirms(JSONObject(row.toString())))
+            assertFalse(confirms(JSONObject(row.toString()).put("createTime", now + 1)))
+            assertFalse(confirms(JSONObject(row.toString()).apply { remove("createTime") }))
+            assertFalse(confirms(JSONObject(row.toString()).put("eventID", 999L)))
+            assertFalse(confirms(JSONObject(row.toString()).put("title", "다른 항목")))
+            assertFalse(confirms(JSONObject(row.toString()).put("syncState", "outcome_unknown")))
+            assertFalse(confirms(null))
+        }
+        val expectedTodo = ToolTaskReceipts.contentItem(todo)
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expectedTodo, ToolTaskReceipts.contentItem(JSONObject(todo.toString()).put("status", 1))))
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expectedTodo, ToolTaskReceipts.contentItem(JSONObject(todo.toString()).put("isImportant", "true"))))
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expectedTodo, ToolTaskReceipts.contentItem(JSONObject(todo.toString()).apply { remove("isImportant") })))
+        val expectedSchedule = ToolTaskReceipts.contentItem(schedule)
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expectedSchedule, ToolTaskReceipts.contentItem(JSONObject(schedule.toString()).put("endTime", 201L))))
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expectedSchedule, ToolTaskReceipts.contentItem(JSONObject(schedule.toString()).put("startTime", "100"))))
+    }
+
+    @Test fun glassesTodoReportsCannotOverwriteNewerOrUnresolvedItems() {
+        val old = TodoStatusObservation.Stamp(42, now, now / 1000 + 2, null, false)
+        val report = TodoStatusObservation.Report(42, now + 4000, 1, null)
+        assertTrue(TodoStatusObservation.accepts(old, report))
+        assertTrue(TodoStatusObservation.accepts(old, report.copy(modified = now / 1000 + 4)))
+        assertFalse(TodoStatusObservation.accepts(old, report.copy(modified = now + 2999 - 1000)))
+        assertFalse(TodoStatusObservation.accepts(old, report.copy(modified = now + 2001)))
+        assertFalse(TodoStatusObservation.accepts(old, report.copy(id = 43)))
+        assertFalse(TodoStatusObservation.accepts(old, report.copy(status = 2)))
+        assertFalse(TodoStatusObservation.accepts(old, report.copy(modified = 0)))
+        assertFalse(TodoStatusObservation.accepts(old.copy(unresolved = true), report))
+        assertFalse(TodoStatusObservation.accepts(old.copy(created = now + 5000), report))
+        assertFalse(TodoStatusObservation.accepts(old.copy(offlineModified = now + 5000), report))
+        assertTrue(TodoStatusObservation.retainStatus(old.copy(modified = now / 1000 + 4), old))
+        assertFalse(TodoStatusObservation.retainStatus(old.copy(created = now + 1000, modified = now / 1000 + 4), old))
+        assertFalse(TodoStatusObservation.retainStatus(old, old))
+    }
+
+    @Test fun stockScheduleReadbackOmitsCreationButCanCompareRequestedValues() {
+        val target = ContentReceiptIdentity.Target("device-a", 1)
+        val row = JSONObject().put("eventType", 0).put("eventID", 42L)
+            .put("createTime", now).put("title", "회의").put("startTime", 100L).put("endTime", 200L)
+        val expected = checkNotNull(ToolTaskReceipts.contentItem(row))
+        val full = JSONObject(row.toString()).apply { remove("createTime") }
+        val actual = checkNotNull(ToolTaskReceipts.contentItem(full))
+        assertTrue(ContentReceiptIdentity.confirmsScheduleValues(expected, actual))
+        assertFalse(ContentReceiptIdentity.confirmsWrite(expected, actual))
+        assertFalse(ContentReceiptIdentity.confirmsScheduleValues(expected,
+            ToolTaskReceipts.contentItem(JSONObject(full.toString()).put("endTime", 201L))))
+        assertFalse(ContentReceiptIdentity.confirmsScheduleValues(expected,
+            ToolTaskReceipts.contentItem(JSONObject(full.toString()).put("createTime", now + 1))))
+        assertNull(ToolTaskReceipts.contentItem(JSONObject(full.toString()).put("createTime", "invalid")))
+        val ref = checkNotNull(ContentReceiptIdentity.prepare(requestId, "schedule_add", target, expected))
+        assertTrue(ContentReceiptIdentity.isScheduleObservation(ref))
+        assertEquals(actual, ContentReceiptIdentity.find(requestId, "schedule_add", target, ref, listOf(actual)))
+        assertEquals(true, ContentReceiptIdentity.requestedStateMatches(ref, actual))
+        assertNull(ContentReceiptIdentity.find(requestId, "schedule_add", target.copy(device = "device-b"), ref, listOf(actual)))
+        assertNull(ContentReceiptIdentity.find(requestId, "todo_add", target, ref, listOf(actual)))
+        assertNull(ContentReceiptIdentity.find(requestId, "schedule_add", target, ref, listOf(actual, actual)))
+        val changed = checkNotNull(ToolTaskReceipts.contentItem(JSONObject(full.toString()).put("title", "변경")))
+        assertEquals(changed, ContentReceiptIdentity.find(requestId, "schedule_add", target, ref, listOf(changed)))
+        assertEquals(false, ContentReceiptIdentity.requestedStateMatches(ref, changed))
+        // The older exact identity scheme remains strict: no silent weaker fallback.
+        val legacy = checkNotNull(ContentReceiptIdentity.bind(requestId, "schedule_add", target, target,
+            true, false, expected.id, listOf(expected)))
+        assertNull(ContentReceiptIdentity.find(requestId, "schedule_add", target, legacy, listOf(actual)))
+    }
+
+    @Test fun preparedContentIntentSurvivesInterruptedExecutionWithoutReplayingIt() {
+        val store = MemoryStore()
+        val first = runner(store)
+        admitted(first)
+        assertNull(first.started(requestId))
+        val target = ContentReceiptIdentity.Target("device-a", 1)
+        val row = JSONObject().put("eventType", 1).put("eventID", 80000L)
+            .put("createTime", now).put("title", "치과 예약").put("status", 0).put("isImportant", true)
+        first.prepareContent(requestId, "todo_add", target, row)
+        // A prepared write is not a verified result while it is running.
+        assertNull(first.row(requestId)!!.contentResultRef)
+        val restarted = runner(store)
+        assertEquals(1, restarted.reconcileAfterRestart())
+        val unknown = restarted.row(requestId)!!
+        assertEquals(TaskReceiptBook.Screen.OUTCOME_UNKNOWN, unknown.screen)
+        val ref = checkNotNull(unknown.contentResultRef)
+        assertTrue(ContentReceiptIdentity.isIntent(ref))
+        val item = checkNotNull(ToolTaskReceipts.contentItem(row))
+        assertEquals(item, ContentReceiptIdentity.find(requestId, "todo_add", target.copy(linkRevision = 2), ref, listOf(item)))
+        assertEquals(true, ContentReceiptIdentity.requestedStateMatches(ref, item))
+        val edited = checkNotNull(ToolTaskReceipts.contentItem(JSONObject(row.toString()).put("isImportant", false)))
+        assertEquals(false, ContentReceiptIdentity.requestedStateMatches(ref, edited))
+        assertNull(ContentReceiptIdentity.find(requestId, "todo_add", target.copy(device = "device-b"), ref, listOf(item)))
+        assertTrue(admitted(restarted) is ToolTaskReceipts.Admission.Existing)
+        assertEquals("order", restarted.started(requestId))
+        assertFalse(checkNotNull(store.payload).contains("치과 예약"))
+        assertFalse(checkNotNull(store.payload).contains("device-a"))
+    }
+
+    @Test fun preparedContentIntentCannotReplaceAnotherOperationOrLoseTheSavedReference() {
+        val store = MemoryStore()
+        val first = runner(store)
+        admitted(first)
+        assertNull(first.started(requestId))
+        val target = ContentReceiptIdentity.Target("device-a", 1)
+        val row = JSONObject().put("eventType", 1).put("eventID", 80000L)
+            .put("createTime", now).put("title", "치과 예약").put("status", 0).put("isImportant", true)
+        store.failWrite = true
+        assertTrue(runCatching { first.prepareContent(requestId, "todo_add", target, row) }.isFailure)
+        store.failWrite = false
+        assertTrue(runCatching { first.prepareContent(requestId, "todo_update", target, row) }.isFailure)
+        first.prepareContent(requestId, "todo_add", target, row)
+        assertTrue(runCatching {
+            first.prepareContent(requestId, "todo_add", target, JSONObject(row.toString()).put("title", "changed"))
+        }.isFailure)
+        val result = JSONObject().put("eventID", 80000L).put("readBack", true)
+            .put("items", org.json.JSONArray().put(row))
+        val legacy = checkNotNull(ToolTaskReceipts.contentReference(requestId, "todo_add", target, target, result))
+        assertNull(first.completed(requestId, result, legacy))
+        val saved = runner(store).row(requestId)!!
+        assertTrue(ContentReceiptIdentity.isIntent(saved.contentResultRef))
+        assertEquals(TaskReceiptBook.Screen.CONFIRMED_EFFECT, saved.screen)
+    }
+
+    @Test fun contentReferenceAndCompletionAreCommittedAtomically() {
+        val store = MemoryStore()
+        val first = runner(store)
+        admitted(first)
+        assertNull(first.started(requestId))
+        val target = ContentReceiptIdentity.Target("device-a", 1)
+        val item = ContentReceiptIdentity.Item(1, 80000L, now, "title", false)
+        val ref = checkNotNull(ContentReceiptIdentity.bind(requestId, "todo_add", target, target, true, false, item.id, listOf(item)))
+        assertEquals("result-reference", first.completed(requestId, JSONObject().put("readBack", false), ref))
+        assertNull(first.row(requestId)!!.contentResultRef)
+        store.failWrite = true
+        assertEquals("receipt-store", first.completed(requestId, JSONObject().put("readBack", true), ref))
+        assertNull(first.row(requestId)!!.contentResultRef)
+        store.failWrite = false
+        val restarted = runner(store)
+        assertEquals(1, restarted.reconcileAfterRestart())
+        assertEquals(TaskReceiptBook.Screen.OUTCOME_UNKNOWN, restarted.row(requestId)!!.screen)
+        assertNull(restarted.row(requestId)!!.contentResultRef)
+    }
+
     @Test fun aChangedArgumentOnTheSameIdIsRefusedAndKeepsTheRecord() {
         val receipts = runner()
         admitted(receipts)

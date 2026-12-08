@@ -10,6 +10,31 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Closed failure categories; provider messages and arbitrary codes never enter diagnostics. */
+internal enum class SubscriptionResponseFailure(val category: String, val userMessage: String) {
+    LIMIT("subscription-limit", "ChatGPT 구독 사용량 한도 도달 · 추가 결제하지 않습니다"),
+    UNAVAILABLE("subscription-unavailable", "현재 계정의 구독 추론을 사용할 수 없습니다"),
+    OUTPUT_LIMIT("subscription-output-limit", "ChatGPT 답변이 출력 한도에서 종료되었습니다 · 질문을 나누거나 참고 자료를 줄여 다시 요청하세요"),
+    MESSAGE_LIMIT("subscription-message-limit", "ChatGPT 메시지 한도에 도달했습니다 · 새 대화에서 다시 요청하세요"),
+    FILTER("subscription-content-filter", "ChatGPT 응답이 콘텐츠 정책에 따라 종료되었습니다"),
+    STEERED("subscription-steered", "ChatGPT 응답이 다른 요청으로 전환되어 종료되었습니다"),
+    SERVER("subscription-server-error", "ChatGPT 서버에서 응답 생성에 실패했습니다 · 잠시 후 다시 요청하세요"),
+    UNSUPPORTED("subscription-unsupported", "선택한 ChatGPT 구독 연결에서 이 요청 기능을 지원하지 않습니다"),
+    CANCELLED("subscription-cancelled", "ChatGPT 응답이 취소되었습니다"),
+    INCOMPLETE("subscription-incomplete", "ChatGPT 응답이 완료되지 않았습니다 · 구체적인 이유 미확인"),
+    FAILED("subscription-failed", "ChatGPT 서버에서 요청에 실패했습니다 · 선택한 모델과 연결을 확인하세요"),
+    EVENT_ERROR("subscription-event-error", "ChatGPT 응답 스트림에서 오류가 보고되었습니다"),
+    INVALID_TERMINAL("subscription-invalid-terminal", "ChatGPT 최종 응답의 완료 상태가 올바르지 않습니다"),
+    MESSAGE_INCOMPLETE("subscription-message-incomplete", "ChatGPT 최종 메시지가 완료되지 않았습니다"),
+    EMPTY("subscription-empty", "ChatGPT가 완료 응답을 반환했지만 답변 내용이 없습니다"),
+    STREAM_ENDED("subscription-stream-ended", "ChatGPT 구독 스트림이 완료되기 전에 종료되었습니다 · 연결을 확인하세요");
+
+    fun abort(): Nothing = throw SubscriptionResponseException(this)
+}
+
+internal class SubscriptionResponseException(val reason: SubscriptionResponseFailure) :
+    IllegalStateException(reason.userMessage)
+
 /** Single transport contract for all app-owned remote text inference.
  * The immutable profile belongs to the caller's selected model. No fallback. */
 internal object SelectedModelTransport : LlmPort {
@@ -157,14 +182,9 @@ internal object SelectedModelTransport : LlmPort {
         }
         val source = checkNotNull(response.body).source()
         check(!source.request(MAX_RESPONSE_BYTES + 1)) { "AI 응답 길이 초과" }
-        val body = JSONObject(source.readUtf8())
+        val body = StrictCommandJson.objectValue(source.readUtf8(), MAX_RESPONSE_BYTES.toInt())
         val usage = body.optJSONObject("usage")?.let { row ->
-            FreeModelAdmission.Usage(
-                // `has` is true for a JSON null too, and optInt would read that as 0 tokens — a
-                // spend of nothing, which hands the reserved budget back to the next request.
-                if (!row.isNull("prompt_tokens")) row.optInt("prompt_tokens") else null,
-                if (!row.isNull("completion_tokens")) row.optInt("completion_tokens") else null
-            )
+            FreeModelAdmission.Usage(tokenCount(row.opt("prompt_tokens")), tokenCount(row.opt("completion_tokens")))
         }
         admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), usage)
         // A successful reply is where a provider says its bucket is spent before refusing: the
@@ -177,16 +197,31 @@ internal object SelectedModelTransport : LlmPort {
             // the reservation it was charged against stayed honest either way.
             if (finish == "length") "답변이 상한에서 잘렸습니다 · 문맥을 줄여 다시 시도하세요" else "AI 답변 미완료"
         }
-        return LlmPort.Answer(choice.getJSONObject("message").getString("content").trim().ifBlank { error("빈 AI 답변") },
-            body.optString("model").takeIf { it.isNotBlank() }, usage)
+        val message = choice.getJSONObject("message")
+        check(!message.has("tool_calls") || message.isNull("tool_calls") ||
+            message.optJSONArray("tool_calls")?.length() == 0) { "지원되지 않는 모델 도구 응답" }
+        val answer = (message.opt("content") as? String)?.trim()?.takeIf { it.isNotBlank() }
+            ?: error("빈 AI 답변 또는 응답 형식 오류")
+        return LlmPort.Answer(answer, reportedModel(body), usage)
     }
+
+    // Android JSONObject.optInt/getString coerce values differently from the
+    // JVM decoder. Neither an invalid counter nor a partial counter is proof
+    // that the provider spent less than the reserved budget.
+    private fun tokenCount(value: Any?): Int? {
+        val n = (value as? Number)?.toDouble() ?: return null
+        return n.takeIf { it.isFinite() && it >= 0 && it <= Int.MAX_VALUE && it % 1.0 == 0.0 }?.toInt()
+    }
+    private fun reportedModel(body: JSONObject): String? =
+        (body.opt("model") as? String)?.trim()?.takeIf { it.isNotBlank() }
+
 
     /**
      * Reads the numbers a provider publishes beside its answer, or nulls when it publishes none.
      *
      * `Retry-After` is resolved to a wait here, because its units are the provider's choice:
      * seconds, a decimal number of seconds, or an HTTP date. The `x-ratelimit-*` fields are the
-     * counters Groq, OpenRouter and Cloudflare send on every reply; only these five are read, in
+     * counters Groq, OpenRouter and Cloudflare send on every reply; only these seven are read, in
      * fixed spellings, so no other header ever reaches the free-budget policy. Counters are read
      * as integers and a value that does not parse is treated as absent rather than as zero.
      */
@@ -200,7 +235,8 @@ internal object SelectedModelTransport : LlmPort {
             resetRequestsSeconds = ProviderFailureSignals.parseDurationSeconds(
                 response.header("x-ratelimit-reset-requests")),
             resetTokensSeconds = ProviderFailureSignals.parseDurationSeconds(
-                response.header("x-ratelimit-reset-tokens")))
+                response.header("x-ratelimit-reset-tokens")),
+            limitTokens = response.header("x-ratelimit-limit-tokens")?.trim()?.toIntOrNull())
 
     private fun failureMessage(status: Int, reason: String?): String =
         "선택 모델 응답 실패 (HTTP $status)" + when (reason) {
@@ -234,38 +270,55 @@ internal object SelectedModelTransport : LlmPort {
         val delta = StringBuilder()
         fun finishEvent(): LlmPort.Answer? {
             if (data.isEmpty()) return null
-            val event = JSONObject(data.toString())
+            val event = StrictCommandJson.objectValue(data.toString(), MAX_RESPONSE_BYTES.toInt())
             data.setLength(0)
-            return when (event.optString("type")) {
+            val type = event.opt("type") as? String ?: error("ChatGPT 구독 이벤트 형식 오류")
+            return when (type) {
                 "response.output_text.delta" -> {
-                    delta.append(event.getString("delta")); check(delta.length <= MAX_RESPONSE_BYTES); null
+                    val text = event.opt("delta") as? String ?: error("ChatGPT 구독 응답 형식 오류")
+                    delta.append(text); check(delta.length <= MAX_RESPONSE_BYTES); null
                 }
-                "response.failed", "response.incomplete", "error" -> {
-                    val code = event.optJSONObject("response")?.optJSONObject("error")?.optString("code")
-                        ?: event.optString("code")
-                    error(when (code) {
-                        "subscription_sharing_usage_limit_exceeded" -> "ChatGPT 구독 사용량 한도 도달 · 추가 결제하지 않습니다"
-                        "subscription_sharing_usage_unavailable" -> "현재 계정의 구독 추론을 사용할 수 없습니다"
-                        else -> "ChatGPT 구독 응답 미완료"
-                    })
-                }
+                "response.failed", "response.incomplete", "response.cancelled", "error" ->
+                    subscriptionFailure(type, event).abort()
                 "response.completed" -> {
                     val response = event.getJSONObject("response")
-                    check(response.optString("status") == "completed") { "ChatGPT 구독 응답 미완료" }
-                    val output = response.optJSONArray("output") ?: JSONArray()
-                    val texts = mutableListOf<String>()
-                    for (i in 0 until output.length()) {
-                        val item = output.optJSONObject(i) ?: continue
-                        if (item.optString("type") != "message") continue
-                        val parts = item.optJSONArray("content") ?: continue
-                        for (j in 0 until parts.length()) {
-                            val part = parts.optJSONObject(j) ?: continue
-                            if (part.optString("type") == "output_text") texts.add(part.optString("text"))
+                    if (response.optString("status") != "completed") {
+                        val status = response.optString("status")
+                        when (status) {
+                            "failed", "incomplete", "cancelled" -> subscriptionFailure("response.$status", event).abort()
+                            else -> SubscriptionResponseFailure.INVALID_TERMINAL.abort()
                         }
                     }
-                    val answer = (if (texts.isNotEmpty()) texts.joinToString("\n") else delta.toString()).trim()
-                    check(answer.isNotBlank()) { "빈 ChatGPT 구독 응답" }
-                    LlmPort.Answer(answer, response.optString("model").takeIf { it.isNotBlank() })
+                    val texts = mutableListOf<String>()
+                    // When the terminal event supplies output, it is authoritative.
+                    // A stale partial delta cannot turn an explicitly empty, refused
+                    // or malformed terminal result into a successful answer.
+                    val answer = if (response.has("output")) {
+                        val output = response.optJSONArray("output") ?: error("ChatGPT 구독 최종 응답 형식 오류")
+                        for (i in 0 until output.length()) {
+                            val item = output.optJSONObject(i) ?: error("ChatGPT 구독 최종 응답 형식 오류")
+                            val itemType = item.opt("type") as? String ?: error("ChatGPT 구독 최종 응답 형식 오류")
+                            check(itemType in setOf("message", "reasoning")) { "지원되지 않는 ChatGPT 구독 출력" }
+                            if (itemType != "message") continue
+                            if (item.has("status") && item.opt("status") != "completed")
+                                SubscriptionResponseFailure.MESSAGE_INCOMPLETE.abort()
+                            check(!item.has("role") || item.opt("role") == "assistant") { "ChatGPT 구독 응답 역할 오류" }
+                            val parts = item.optJSONArray("content") ?: error("ChatGPT 구독 최종 응답 형식 오류")
+                            for (j in 0 until parts.length()) {
+                                val part = parts.optJSONObject(j) ?: error("ChatGPT 구독 최종 응답 형식 오류")
+                                when (part.opt("type")) {
+                                    "output_text" -> texts.add(part.opt("text") as? String
+                                        ?: error("ChatGPT 구독 최종 응답 형식 오류"))
+                                    "refusal" -> error("ChatGPT 구독 요청 거부 · 최종 답변 없음")
+                                    else -> error("지원되지 않는 ChatGPT 구독 응답 형식")
+                                }
+                            }
+                        }
+                        texts.joinToString("\n")
+                    } else delta.toString()
+                    val clean = answer.trim()
+                    if (clean.isBlank()) SubscriptionResponseFailure.EMPTY.abort()
+                    LlmPort.Answer(clean, reportedModel(response))
                 }
                 else -> null
             }
@@ -281,6 +334,33 @@ internal object SelectedModelTransport : LlmPort {
                 data.append(line.substring(5).removePrefix(" "))
             }
         }
-        error("ChatGPT 구독 스트림이 완료되기 전에 종료됨")
+        SubscriptionResponseFailure.STREAM_ENDED.abort()
+    }
+
+    /** Retain only documented codes, not the provider's free-text error or response payload. */
+    private fun subscriptionFailure(type: String, event: JSONObject): SubscriptionResponseFailure {
+        val response = event.optJSONObject("response")
+        val code = sequenceOf(response?.optJSONObject("error")?.opt("code"),
+            event.optJSONObject("error")?.opt("code"), event.opt("code"))
+            .filterIsInstance<String>().firstOrNull { it.isNotBlank() }
+        when (code) {
+            "subscription_sharing_usage_limit_exceeded", "rate_limit_exceeded" -> return SubscriptionResponseFailure.LIMIT
+            "subscription_sharing_usage_unavailable" -> return SubscriptionResponseFailure.UNAVAILABLE
+            "subscription_sharing_unsupported_capability" -> return SubscriptionResponseFailure.UNSUPPORTED
+            "server_error" -> return SubscriptionResponseFailure.SERVER
+            "content_filter" -> return SubscriptionResponseFailure.FILTER
+        }
+        return when (type) {
+            "response.incomplete" -> when (response?.optJSONObject("incomplete_details")?.opt("reason")) {
+                "max_output_tokens" -> SubscriptionResponseFailure.OUTPUT_LIMIT
+                "max_messages" -> SubscriptionResponseFailure.MESSAGE_LIMIT
+                "content_filter" -> SubscriptionResponseFailure.FILTER
+                "steered" -> SubscriptionResponseFailure.STEERED
+                else -> SubscriptionResponseFailure.INCOMPLETE
+            }
+            "response.cancelled" -> SubscriptionResponseFailure.CANCELLED
+            "response.failed" -> SubscriptionResponseFailure.FAILED
+            else -> SubscriptionResponseFailure.EVENT_ERROR
+        }
     }
 }

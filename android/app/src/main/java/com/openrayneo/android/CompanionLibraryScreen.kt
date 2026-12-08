@@ -7,6 +7,9 @@ import android.content.ClipboardManager
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,8 +19,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardOptions
 
 @Composable
@@ -172,6 +183,21 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
     var workspace by rememberSaveable { mutableStateOf(if (dirty) "edit" else if (saved != null) "play" else "library") }
     var fullPreview by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val titleField = remember { BringIntoViewRequester() }
+    val bodyField = remember { BringIntoViewRequester() }
+    val bodyFocus = remember { FocusRequester() }
+    var focusedField by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val compact = LocalConfiguration.current.screenWidthDp <= OpticalMetrics.compactScreenWidthDp ||
+        density.fontScale > OpticalMetrics.expandedFontScale
+    val imeBottom = WindowInsets.ime.getBottom(density)
+    fun finishEditingInput() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        focusedField = 0
+    }
     fun openDocument(id: String?, name: String, body: String) {
         draft.reset(id, name, body, TeleprompterLibrary.playbackPreferences(state.documents.firstOrNull { it.optString("did") == id }))
         fullPreview = false
@@ -184,13 +210,14 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         else openDocument(id, name, body)
     }
     replacement?.let { next ->
-        AlertDialog(onDismissRequest = { replacement = null },
+        OpticalDecisionDialog(onDismissRequest = { replacement = null },
             title = { Text("저장하지 않은 원고가 있습니다") },
             text = { Text("현재 편집 내용을 버리고 다른 원고를 열까요? 저장된 원고는 삭제하지 않습니다.") },
-            confirmButton = { TextButton(onClick = {
+            confirmButton = { OpticalDialogConfirm(destructive = true, onClick = {
+                finishEditingInput()
                 openDocument(next.first, next.second, next.third); replacement = null
             }) { Text("편집 내용 버리기") } },
-            dismissButton = { TextButton(onClick = { replacement = null }) { Text("계속 편집") } })
+            dismissButton = { OpticalDialogDismiss(onClick = { replacement = null }) { Text("계속 편집") } })
     }
     val scriptReady = title.isNotBlank() && text.isNotBlank()
     // Only the view selection is saveable. After process death the in-memory draft is gone.
@@ -198,6 +225,13 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         if (workspace == "play" && !scriptReady) workspace = "library"
     }
     LaunchedEffect(workspace) { scroll.scrollTo(0) }
+    // Follow the actual focused editor when IME changes its visible viewport.
+    LaunchedEffect(workspace, focusedField, imeBottom) {
+        if (workspace == "edit" && focusedField != 0 && imeBottom > 0) {
+            withFrameNanos {}
+            if (focusedField == 1) titleField.bringIntoView() else bodyField.bringIntoView()
+        }
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
       Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -230,9 +264,9 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(workspace == "library", { workspace = "library" }, label = { Text("원고함") }, modifier = Modifier.heightIn(min = 48.dp))
-            FilterChip(workspace == "edit", { workspace = "edit" }, label = { Text("편집") }, modifier = Modifier.heightIn(min = 48.dp))
-            FilterChip(workspace == "play", { workspace = "play" }, label = { Text("재생 준비") }, enabled = scriptReady, modifier = Modifier.heightIn(min = 48.dp))
+            FilterChip(workspace == "library", { finishEditingInput(); workspace = "library" }, label = { Text("원고함") }, modifier = Modifier.heightIn(min = 48.dp))
+            FilterChip(workspace == "edit", { if (workspace != "edit") { finishEditingInput(); workspace = "edit" } }, label = { Text("편집") }, modifier = Modifier.heightIn(min = 48.dp))
+            FilterChip(workspace == "play", { finishEditingInput(); workspace = "play" }, label = { Text("재생 준비") }, enabled = scriptReady, modifier = Modifier.heightIn(min = 48.dp))
         }
         if (workspace == "library") {
         SectionLabel("저장된 원고")
@@ -242,7 +276,7 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             ToolOutlinedButton(onClick = { workspace = "edit" }, modifier = Modifier.fillMaxWidth()) { Text("편집 중인 원고로 이동") }
         }
         ToolOutlinedButton(onClick = { choose() }, modifier = Modifier.fillMaxWidth()) { Text("새 원고 작성") }
-        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), label = { Text("제목·본문 검색") }, singleLine = true)
+        OpticalSearchField(search, { search = it }, "제목·본문 검색")
         Note("${documents.size}개 원고 · 휴대폰에 저장")
         UiDetails("원고 고정 안내", "고정한 원고는 원고함 위에 표시합니다. 최근 원고는 수정 시각순입니다. 고정 상태는 휴대폰에 저장하고 해당 원고 재생 전송 시 안경에 전달합니다.")
         if (documents.isEmpty()) Note(if (search.isBlank()) "저장된 원고가 없습니다. 새 원고를 작성하세요." else "일치하는 원고가 없습니다.")
@@ -267,11 +301,27 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
         if (workspace == "edit") {
         SectionLabel(if (saved == null) "새 원고 작성" else "선택한 원고 편집")
         Note(if (dirty) "저장하지 않은 편집 내용 · 앱 종료 전 저장하세요." else if (saved != null) "저장된 원고와 일치합니다." else "원고는 휴대폰에 저장됩니다.")
-        OutlinedTextField(title, { draft.title = it }, Modifier.fillMaxWidth(), label = { Text("원고 제목") }, singleLine = true)
-        OutlinedTextField(text, { draft.text = it }, Modifier.fillMaxWidth(), label = { Text("본문") }, minLines = 6, maxLines = 16)
-        ToolButton(onClick = { model.attempt { draft.saved(model.service().teleprompter.save(title.trim(), text, draft.documentId(), draft.playback)); model.notice = "원고가 휴대폰에 저장됨" } },
-            enabled = scriptReady && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("원고 저장") }
-        ToolOutlinedButton(onClick = { workspace = "play" }, enabled = scriptReady, modifier = Modifier.fillMaxWidth()) { Text("재생 방식 선택") }
+        OpticalOutlinedField(title, { draft.title = it }, "원고 제목",
+            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(titleField)
+                .onFocusChanged { if (it.isFocused) focusedField = 1 else if (focusedField == 1) focusedField = 0 },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { bodyFocus.requestFocus() }))
+        OutlinedTextField(text, { draft.text = it }, Modifier.fillMaxWidth().focusRequester(bodyFocus)
+            .bringIntoViewRequester(bodyField)
+            .onFocusChanged { if (it.isFocused) focusedField = 2 else if (focusedField == 2) focusedField = 0 },
+            label = { Text("본문") }, minLines = if (compact) 2 else 6, maxLines = if (compact) 5 else 16,
+            shape = OpticalControlShape,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+            ))
+        ToolButton(onClick = { finishEditingInput(); model.attempt { draft.saved(model.service().teleprompter.save(title.trim(), text, draft.documentId(), draft.playback)); model.notice = "원고가 휴대폰에 저장됨" } },
+            enabled = scriptReady && model.state.available && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("원고 저장") }
+        if (!model.state.available) Note("휴대폰 서비스 연결 후 저장할 수 있습니다. 입력 내용은 유지됩니다.")
+        ToolOutlinedButton(onClick = { finishEditingInput(); workspace = "play" }, enabled = scriptReady, modifier = Modifier.fillMaxWidth()) { Text("재생 방식 선택") }
         }
         if (workspace == "play") {
         SectionLabel("재생할 원고")
