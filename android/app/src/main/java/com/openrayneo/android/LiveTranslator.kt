@@ -179,6 +179,8 @@ internal class LiveTranslator(
     @Volatile private var generation = 0
     val activityGeneration get() = generation
     @Volatile private var roundEpoch = 0
+    @Volatile private var nativeAudioPaused = false
+    @Volatile private var nativePauseEpoch = 0L
     private var asr: SpeechRound? = null
     private var resampler = ConversationAudio()
     // Main-thread display state.
@@ -361,6 +363,7 @@ internal class LiveTranslator(
         diagnosticSessionStart = android.os.SystemClock.elapsedRealtime()
         diagnosticFirstPartialMs = -1L; diagnosticFirstFinalMs = -1L; diagnosticFirstTranslationMs = -1L
         synchronized(this) {
+            nativeAudioPaused = false
             mediaSessionId = mediaId
             captionOnly = captions
             offlineMode = local && !captions
@@ -403,6 +406,7 @@ internal class LiveTranslator(
         synchronized(this) {
             wasActive = active
             active = false
+            nativeAudioPaused = false
             mediaSessionId = null
             mediaCallbackDispatch = null
             generation++; roundEpoch++
@@ -426,9 +430,40 @@ internal class LiveTranslator(
         if (wasActive || reason != null) { status = reason ?: if (captionOnly) "실시간 자막 꺼짐" else OFF; changed() }
     }
 
+    /** Same owned native subtitle SID, new audio round after a peer pause.
+     * BridgeService calls this on main only for glasses-microphone subtitles.
+     * Keep the configured model and page lease; discard old hypotheses, not the SID. */
+    fun setNativeAudioPaused(paused: Boolean) {
+        synchronized(this) {
+            if (!active || mediaSessionId != null || nativeAudioPaused == paused) return
+            nativeAudioPaused = paused
+            if (paused) {
+                nativePauseEpoch++
+                roundEpoch++
+                latestFinal++
+                asr?.cancel()
+                asr = null
+            }
+        }
+        if (paused) {
+            restartTask?.let(main::removeCallbacks); restartTask = null
+            translation.cancel()
+            offline.cancel()
+            nativePendingFinal = null
+            sourceFinal = false; sourceLine = ""; targetLine = ""
+            resetAutoDraft()
+            status = listening()
+            changed()
+        } else {
+            failures = 0
+            status = listening()
+            openASR()
+        }
+    }
+
     /** Called on the audio worker with 48 kHz PCM from the glasses prompt page. */
     @Synchronized fun accept(left: ShortArray, right: ShortArray) {
-        if (!active || mediaSessionId != null) return
+        if (!active || nativeAudioPaused || mediaSessionId != null) return
         // Bidirectional: either speaker may be on either microphone, so feed one mixed stream.
         val mixed = if (right.size == left.size) ShortArray(left.size) { ((left[it].toInt() + right[it].toInt()) / 2).toShort() } else left
         val samples = resampler.convert(mixed)
@@ -462,12 +497,12 @@ internal class LiveTranslator(
     fun close() { stop(); mediaTranslation.close(); offline.close(); translations.shutdownNow(); translation.cancel() }
 
     private fun openASR() {
-        if (!active) return
+        if (!active || nativeAudioPaused) return
         val token = generation
         val epoch = ++roundEpoch
         try {
             val round = synchronized(this) {
-                if (!active || token != generation) return
+                if (!active || nativeAudioPaused || token != generation) return
                 resampler = ConversationAudio()
                 val mediaDispatch = if (mediaSessionId != null)
                     MediaCaptionCallbackDispatch({ action -> main.post { action() } }) else null
@@ -550,6 +585,7 @@ internal class LiveTranslator(
     }
 
     private fun listening() = when {
+        nativeAudioPaused -> "안경에서 일시정지 · 음성 인식 중지"
         wakeActive -> "한국어 호출 대기"
         autoKoreanSession != null -> if (mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR) "내장 번역 오류 · 한국어 원문 인식 유지" else "언어 자동 감지 · 한국어 자막"
         mediaTranslate && mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR -> "내장 번역 오류 · 원문 표시"
@@ -791,18 +827,19 @@ internal class LiveTranslator(
         }
         val context = history.toList()
         val snapshot = config
+        val pauseEpoch = nativePauseEpoch
         // A newer final supersedes the sentence still being translated: cancel it instead of
         // letting the glasses fall behind (blueprint §6.4 rule 2).
         translation.cancel()
         translations.execute {
             // Skip sentences already superseded by a newer final: only the latest translation is ever shown.
-            if (token != generation || sequence != latestFinal) return@execute
+            if (token != generation || nativeAudioPaused || pauseEpoch != nativePauseEpoch || sequence != latestFinal) return@execute
             val profile = runCatching { checkNotNull(AiModelSelection.endpoint(snapshot)) { "선택 모델 연결 필요" } }
             val result = profile.mapCatching { chosen ->
                 translation.translate(TranslationPort.Request(chosen, text, from, to, context))
             }
             main.post {
-                if (token != generation || !active) return@post
+                if (token != generation || !active || nativeAudioPaused || pauseEpoch != nativePauseEpoch) return@post
                 result.fold({ translated ->
                     history.addLast(text to translated); while (history.size > 3) history.removeFirst()
                     if (ownsConversationFinal(token, sequence, text)) { targetLine = clip(translated, TARGET_LIMIT); status = listening(); render(); changed() }
