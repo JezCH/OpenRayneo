@@ -330,7 +330,38 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private var externalHudTransferSequence = 0L
     var todoHudTransfer by mutableStateOf(ExternalHudTransfer())
         private set
-    val reviewedHudBusy: Boolean get() = externalHudTransfer.busy || todoHudTransfer.busy
+    var readerHudTransfer by mutableStateOf(ExternalHudTransfer())
+        private set
+    var readerHudDocument by mutableStateOf<String?>(null)
+        private set
+    val reviewedHudBusy: Boolean get() = externalHudTransfer.busy || todoHudTransfer.busy || readerHudTransfer.busy
+
+    fun sendReaderHudPage(id: String, expectedText: String, page: Int) = attempt {
+        check(!reviewedHudBusy) { "현재 HUD 전송 결과를 먼저 기다리세요." }
+        val current = service()
+        val device = checkNotNull(current.authenticatedNavigationDevice) { "안경 연결을 확인하세요." }
+        val library = current.teleprompter
+        val document = checkNotNull(library.state.documents.firstOrNull { it.optString("did") == id })
+        check(document.getString("text") == expectedText) { "원고가 변경되었습니다. 다시 선택하세요." }
+        val pages = ExternalHudText.readerPages(expectedText)
+        check(TeleprompterLibrary.readerPage(document, pages.size) == page) { "현재 읽기 페이지를 다시 확인하세요." }
+        val body = checkNotNull(pages.getOrNull(page))
+        current.checkExternalHudReady()
+        readerHudDocument = id
+        readerHudTransfer = ExternalHudTransfer(page, ExternalHudTransfer.Phase.WRITING)
+        try {
+            current.sendExternalHudText(body) { result ->
+                val same = runCatching {
+                    service() === current && current.authenticatedNavigationDevice == device &&
+                        library.state.documents.any { it.optString("did") == id && it.optString("text") == expectedText }
+                }.getOrDefault(false)
+                readerHudTransfer = readerHudTransfer.complete(result.isSuccess && same)
+            }
+        } catch (failure: Exception) {
+            readerHudTransfer = readerHudTransfer.complete(false)
+            throw failure
+        }
+    }
 
     var todoHudDisplay by mutableStateOf(TodoHudPages.Display(
         mode = runCatching { TodoHudPages.Mode.valueOf(preferences.getString("todoHudMode", "PAGED").orEmpty()) }

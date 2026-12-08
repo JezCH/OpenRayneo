@@ -186,6 +186,11 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         }
     }, { notice, offset, total -> state = state.copy(followStatus = notice, followOffset = offset, followTotal = total); changed() })
     companion object {
+        fun readerPage(document: JSONObject?, pageCount: Int): Int {
+            val marker = document?.optJSONObject("readerPosition") ?: return 0
+            val page = marker.opt("page") as? Int ?: return 0
+            return if (marker.opt("version") == ExternalHudText.READER_VERSION && page in 0 until pageCount) page else 0
+        }
         fun playbackPreferences(document: JSONObject?): TeleprompterPlaybackPreferences {
             val stored = document?.optJSONObject("playback")
             return TeleprompterPlaybackPreferences.fromStored(stored?.opt("speed"), stored?.opt("smartFollow"))
@@ -204,10 +209,22 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         val document = (existing?.let { JSONObject(it.toString()) } ?: JSONObject().put("pinned", false))
             .put("did", id).put("title", title).put("text", text).put("updated", System.currentTimeMillis())
         // A different manuscript body invalidates all previous byte positions.
-        if (existing?.optString("text") != text) document.remove("smartFollowPosition")
+        if (existing?.optString("text") != text) {
+            document.remove("smartFollowPosition")
+            document.remove("readerPosition")
+        }
         if (playback != null) document.put("playback", JSONObject().put("speed", playback.speed).put("smartFollow", playback.smartFollow))
         saveDocument(document)
         return id
+    }
+    /** Explicit phone reader selection, not device-reported reading progress. */
+    fun saveReaderPage(id: String, expectedText: String, page: Int) {
+        check(!state.busy && state.active == null) { "현재 프롬프터를 먼저 종료하세요." }
+        val document = checkNotNull(state.documents.firstOrNull { it.optString("did") == id }) { "원고가 없습니다." }
+        check(document.getString("text") == expectedText) { "원고가 변경되었습니다. 다시 선택하세요." }
+        require(page in ExternalHudText.readerPages(expectedText).indices) { "읽기 페이지를 확인하세요." }
+        saveDocument(JSONObject(document.toString()).put("readerPosition",
+            JSONObject().put("version", ExternalHudText.READER_VERSION).put("page", page)))
     }
     /** Same local metadata mutation as the macOS library. No standalone device sync is implied. */
     fun togglePin(id: String) {

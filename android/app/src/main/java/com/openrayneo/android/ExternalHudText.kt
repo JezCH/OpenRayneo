@@ -46,6 +46,28 @@ internal object ExternalHudText {
         }
         return result
     }
+    // Saved manuscripts use the same HUD page policy in bounded, grapheme-safe chunks.
+    // Version 1 bookmarks are page indices for this exact pagination policy.
+    const val READER_VERSION = 1
+    const val READER_MAX_BYTES = 100_000
+    fun readerPages(input: String): List<String> {
+        require(input.toByteArray(Charsets.UTF_8).size <= READER_MAX_BYTES) { "읽기 원고는 UTF-8 100,000바이트 이하만 지원합니다." }
+        val result = mutableListOf<String>()
+        var start = 0
+        var end = 0
+        for (match in graphemes.findAll(input)) {
+            val next = match.range.last + 1
+            require(next - match.range.first <= MAX_INPUT) { "지원하지 않는 긴 문자 조합입니다." }
+            if (next - start > MAX_INPUT) {
+                result.addAll(pages(input.substring(start, end)))
+                start = end
+            }
+            end = next
+        }
+        if (end > start) result.addAll(pages(input.substring(start, end)))
+        return result
+    }
+
     fun validPage(text: String): Boolean = text.isNotBlank() && text.length <= PAGE_LENGTH && text.none { it.isISOControl() }
 }
 

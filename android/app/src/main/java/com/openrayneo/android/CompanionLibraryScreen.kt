@@ -308,6 +308,8 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             FilterChip(workspace == "library", { finishEditingInput(); workspace = "library" }, label = { Text("원고함") }, modifier = Modifier.heightIn(min = 48.dp))
             FilterChip(workspace == "edit", { if (workspace != "edit") { finishEditingInput(); workspace = "edit" } }, label = { Text("편집") }, modifier = Modifier.heightIn(min = 48.dp))
             FilterChip(workspace == "play", { finishEditingInput(); workspace = "play" }, label = { Text("재생 준비") }, enabled = scriptReady, modifier = Modifier.heightIn(min = 48.dp))
+            FilterChip(workspace == "read", { finishEditingInput(); workspace = "read" }, label = { Text("직접 읽기") },
+                enabled = saved != null && !dirty, modifier = Modifier.heightIn(min = 48.dp))
         }
         if (workspace == "library") {
         SectionLabel("저장된 원고")
@@ -372,6 +374,42 @@ internal fun TeleprompterScreen(model: AppModel, draft: TeleprompterDraft) {
             enabled = scriptReady && model.state.available && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("원고 저장") }
         if (!model.state.available) Note("휴대폰 서비스 연결 후 저장할 수 있습니다. 입력 내용은 유지됩니다.")
         ToolOutlinedButton(onClick = { finishEditingInput(); workspace = "play" }, enabled = scriptReady, modifier = Modifier.fillMaxWidth()) { Text("재생 방식 선택") }
+        }
+        if (workspace == "read") {
+            val result = remember(selected, text) { runCatching { ExternalHudText.readerPages(text) } }
+            val pages = result.getOrDefault(emptyList())
+            val page = TeleprompterLibrary.readerPage(saved, pages.size)
+            SectionLabel("직접 읽기")
+            if (saved == null || dirty) {
+                Note("저장된 원고를 선택하세요.")
+            } else if (pages.isEmpty()) {
+                Note(result.exceptionOrNull()?.message ?: "표시할 수 있는 내용이 없습니다.")
+            } else {
+                OpticalHeroPanel {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Note("${page + 1} / ${pages.size} 페이지 · 휴대폰 읽기 위치")
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text(pages[page], style = opticalReadingStyle())
+                }
+                val canMove = model.state.available && !state.busy && state.active == null && !model.reviewedHudBusy
+                fun move(to: Int) {
+                    model.attempt { model.service().teleprompter.saveReaderPage(checkNotNull(selected), text, to) }
+                }
+                OpticalQuickPair(first = { modifier ->
+                    ToolOutlinedButton(onClick = { move(page - 1) }, enabled = canMove && page > 0, modifier = modifier) { Text("이전 페이지") }
+                }, second = { modifier ->
+                    ToolOutlinedButton(onClick = { move(page + 1) }, enabled = canMove && page < pages.lastIndex, modifier = modifier) { Text("다음 페이지") }
+                })
+                val problem = if (!linked) "안경을 연결하세요." else runCatching {
+                    model.service().checkExternalHudReady()
+                }.exceptionOrNull()?.message
+                if (problem != null) Note(problem)
+                ToolButton(onClick = { model.sendReaderHudPage(checkNotNull(selected), text, page) },
+                    enabled = canMove && problem == null, modifier = Modifier.fillMaxWidth()) { Text("이 페이지 안경에 표시") }
+                if (model.readerHudDocument == selected && model.readerHudTransfer.page == page &&
+                    model.readerHudTransfer.phase != ExternalHudTransfer.Phase.IDLE) Note(model.readerHudTransfer.label)
+                Note("페이지 이동 시 원고별 휴대폰 위치를 저장합니다. 실제 안경 읽기 위치와는 별개이며 자동 전송하지 않습니다.")
+            }
         }
         if (workspace == "play") {
         SectionLabel("재생할 원고")
