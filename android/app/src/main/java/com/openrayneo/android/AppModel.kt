@@ -1146,12 +1146,15 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         config = committed
         // Only clear the old conversation after the configuration change is saved.
         if (mobileChanged) {
-            if (bridge != null) service().clearAgent() else ChatContinuityStore.open(context).clear()
+            if (bridge != null) {
+                service().clearReplyCoachContext()
+                service().clearAgent()
+            } else ChatContinuityStore.open(context).clear()
         }
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
         if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
         if (listOf("fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "answerLanguage", "answerMaxChars")
-                .any { old.optString(it) != updated.optString(it) }) bridge?.cancelRealtimeStream()
+                .any { old.optString(it) != updated.optString(it) }) bridge?.clearReplyCoachContext()
         if (listOf("audioRetention", "asrEngine").any { old.optString(it) != updated.optString(it) }) bridge?.cancelAlwaysOnRecovery()
         if (mobileChanged) phoneHistory = emptyList()
         if (computerChanged) {

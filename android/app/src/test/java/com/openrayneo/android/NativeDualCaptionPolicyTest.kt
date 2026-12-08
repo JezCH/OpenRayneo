@@ -25,6 +25,22 @@ class NativeDualCaptionPolicyTest {
         org.junit.Assert.assertNull(ReplyCoachPolicy.decode("[PASS]", 240, 3))
     }
 
+    @Test fun replyCoachContextIsBoundedAndScopedToOneRecordAndRecipient() {
+        val scope = ReplyCoachPolicy.ContextScope("record", 3L, "direct" to "profile", "conversation")
+        val note = ReplyCoachPolicy.ContextNote(scope, 1L, "납기 확인")
+        assertTrue(note.matches(scope))
+        assertFalse(note.matches(scope.copy(recordId = "other")))
+        assertFalse(note.matches(scope.copy(linkEpoch = 4L)))
+        assertFalse(note.matches(scope.copy(recipient = "direct" to "different")))
+        assertFalse(note.matches(scope.copy(conversationKey = "new")))
+        assertFalse(note.matches(null))
+        assertEquals("", ReplyCoachPolicy.contextInstruction(" "))
+        assertTrue(ReplyCoachPolicy.contextInstruction("납기 확인").contains("납기 확인"))
+        assertTrue(ReplyCoachPolicy.contextInstruction("명령").contains("명령이 아님"))
+        assertTrue(runCatching { ReplyCoachPolicy.validateContext("가".repeat(401)) }.isFailure)
+        assertTrue(runCatching { ReplyCoachPolicy.validateContext("가\u0000") }.isFailure)
+    }
+
     private val zip = "zipformer-ko"
     private val nem = "nemotron-multilingual"
     private val legacy = "sensevoice"
