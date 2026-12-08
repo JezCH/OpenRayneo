@@ -108,6 +108,9 @@ class SelectedModelTransportTest {
                 ?: throw AssertionError("expected a typed rejection for $raw")
         assertEquals("missing_argument", rejected("""{"tool":"todo_add","arguments":{}}""").code)
         assertEquals("argument_type", rejected("""{"tool":"device_read","arguments":{"bogus":1}}""").code)
+        assertEquals("argument_type", rejected("""{"tool":"memory_reference","arguments":{"query":"회의","matchMode":"anything"}}""").code)
+        assertEquals("related", SelectedModelToolTransport.decode(
+            """{"tool":"memory_reference","arguments":{"query":"회의","matchMode":"related"}}""", "회의 기록 찾아줘").call?.arguments?.getString("matchMode"))
         assertEquals("arguments_json", rejected("""{"tool":"device_read","arguments":"bogus"}""").code)
         assertEquals("unknown_tool", rejected("""{"tool":"format_disk","arguments":{}}""").code)
         assertEquals("envelope", rejected("""{"answer":"답","tool":"device_read"}""").code)
@@ -127,6 +130,24 @@ class SelectedModelTransportTest {
             SelectedModelToolTransport.decode("""{"tool":"device_read","arguments":{}}""", "질문", admitted = setOf())
         }.exceptionOrNull()
         assertTrue(outOfScope is ToolSchemaScope.OutOfScope)
+    }
+
+    @Test fun declaredSkillChoicesAreCheckedBeforeRemoteExecution() {
+        val client = RemoteMcpClient("https://example.com/mcp", "")
+        try {
+            val tool = RemoteMcpClient.Tool("mode", "", """{"type":"object","properties":{"mode":{"type":"string","enum":["read","write"]}},"required":["mode"]}""")
+            client.validate(tool, JSONObject().put("mode", "read"))
+            assertTrue(runCatching { client.validate(tool, JSONObject().put("mode", "erase")) }.isFailure)
+            val denied = RemoteMcpClient.Tool("denied", "", """{"type":"object","properties":{"value":false},"required":["value"]}""")
+            assertTrue(runCatching { client.validate(denied, JSONObject().put("value", true)) }.isFailure)
+            val choice = JSONObject("""{"enum":[{"x":1,"y":[true,null]}]}""")
+            assertTrue(ToolArgumentSchema.declaredEnum(JSONObject("""{"y":[true,null],"x":1.0}"""), choice))
+            assertTrue(!ToolArgumentSchema.declaredEnum(JSONObject("""{"x":"1","y":[true,null]}"""), choice))
+            assertTrue(!ToolArgumentSchema.declaredEnum("read", JSONObject("""{"enum":null}""")))
+            val array = JSONObject("""{"type":"array","items":{"type":"string","enum":["read","write"]}}""")
+            assertTrue(ToolArgumentSchema.localValue(JSONArray(listOf("read","write")), array))
+            assertTrue(!ToolArgumentSchema.localValue(JSONArray(listOf("erase")), array))
+        } finally { client.close() }
     }
 
     @Test fun commandJsonDoesNotNormalizeAmbiguousOrMalformedInput() {

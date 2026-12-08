@@ -175,8 +175,12 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
         require(args.toString().length <= 8192) { "인자 길이 초과" }
         require((0 until required.length()).all { args.has(required.getString(it)) }) { "필수 인자가 누락되었습니다." }
         require(args.keys().asSequence().all { properties?.has(it) == true }) { "도구 규격에 없는 인자가 있습니다." }
+        require(ToolArgumentSchema.declaredEnum(args, schema)) { "허용된 도구 인자 조합이 아닙니다." }
         for (key in args.keys().asSequence()) {
-            val field = properties?.optJSONObject(key) ?: continue
+            val definition = properties?.opt(key)
+            // Boolean schemas are valid JSON Schema; false cannot admit a value.
+            if (definition == true) continue
+            val field = definition as? JSONObject ?: error("지원하지 않는 MCP 인자 규격")
             val value = args.opt(key)
             val valid = when (field.optString("type")) {
                 "string" -> value is String
@@ -189,7 +193,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
                 "null" -> value == JSONObject.NULL
                 else -> true // Complex schema constraints are the remote server's responsibility.
             }
-            require(valid) { "인자 형식이 도구 규격과 다릅니다." }
+            require(valid && ToolArgumentSchema.declaredEnum(value, field)) { "인자 형식 또는 허용 값이 도구 규격과 다릅니다." }
         }
     }
     fun call(tool: Tool, arguments: JSONObject): JSONObject {
