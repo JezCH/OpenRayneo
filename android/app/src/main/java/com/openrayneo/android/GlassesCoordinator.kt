@@ -356,9 +356,10 @@ internal object GlassesCoordinator {
             DisplayIntent.Translation -> if (native != null) {
                 // Caption UI has a title in source and recognized text in target.
                 // The stock subtitle page needs only actual transcript/translation.
-                if (native.captions) PageMode.PROMPT to PageContent("caption", state.translation.target, final = state.translation.final)
+                if (native.captions) PageMode.PROMPT to PageContent("caption", state.translation.target,
+                    final = state.translation.final, captionSegment = state.translation.captionSegment)
                 else PageMode.PROMPT to PageContent("translation", state.translation.source,
-                    state.translation.target.takeUnless { it == "…" }, state.translation.final)
+                    state.translation.target.takeUnless { it == "…" }, state.translation.final, state.translation.captionSegment)
             } else if (state.mediaCaptionMode)
                 PageMode.PROMPT to PageContent("media-caption", state.translation.source.ifBlank { "미디어 원문 자막" },
                     state.translation.target.ifBlank { "휴대폰 재생음을 기다립니다" })

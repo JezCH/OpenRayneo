@@ -339,7 +339,12 @@ internal class GlassesDisplay(
         val ownerGeneration = generation
         val text = (if (active.mode == PageMode.NAVIGATION && navigationFrameSent) "\u3000" else "") + content.text
         val payload = if (active.mode == PageMode.NAVIGATION) NavigationFrame.result(id, text)
-            else if (active.nativeSubtitle != null) active.nativeSubtitle.displayResult(text, content.answer, content.final)
+            else if (active.nativeSubtitle != null) {
+                // Legacy Type 5 cannot carry the stock Type 12 segment fields.
+                // Preserve the channel indication without contaminating raw ASR/MT text.
+                val label = content.captionSegment?.let { "채널 ${it.channel} · " }.orEmpty()
+                active.nativeSubtitle.displayResult(label + text, content.answer, content.final)
+            }
             else JSONObject().put("sid", id).put("mode", 4).put("status", 1).put("content", JSONObject()
                 .put("source_transcript", text).put("target_translation", content.answer.orEmpty()).put("keyword_info", JSONObject.NULL).put("label", 0))
         val revision = liveContentRevision
