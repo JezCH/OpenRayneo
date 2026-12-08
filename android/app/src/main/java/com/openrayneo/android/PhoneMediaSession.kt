@@ -68,13 +68,9 @@ internal object PhoneMediaSession {
         val metadata = controller.metadata
         val playback = controller.playbackState
         val duration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0L } ?: -1L
-        val base = playback?.position ?: -1L
-        val age = SystemClock.elapsedRealtime() - (playback?.lastPositionUpdateTime ?: 0L)
-        val speed = playback?.playbackSpeed ?: 0f
-        val extrapolated = if (base >= 0L && playback?.state == PlaybackState.STATE_PLAYING &&
-            playback.lastPositionUpdateTime > 0L && age in 0..300_000L && speed.isFinite() && speed in 0f..8f)
-            (base.toDouble() + age * speed.toDouble()).coerceAtMost(Long.MAX_VALUE.toDouble()).toLong() else base
-        val position = if (duration > 0L && extrapolated >= 0L) extrapolated.coerceAtMost(duration) else extrapolated
+        val position = LocalMediaPolicy.playbackPosition(playback?.position ?: -1L, duration,
+            playback?.state == PlaybackState.STATE_PLAYING, playback?.lastPositionUpdateTime ?: 0L,
+            SystemClock.elapsedRealtime(), playback?.playbackSpeed ?: 0f)
         val pkg = controller.packageName
         val app = runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
         return Track(controller.sessionToken, pkg, safe(app), safe(metadata?.getString(MediaMetadata.METADATA_KEY_TITLE))

@@ -5,6 +5,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun mediaClockNeverRewindsToAnExpiredOrInvalidPlayingSample() {
+        fun position(base: Long = 1_000L, duration: Long = 600_000L, playing: Boolean = true,
+                     observedAt: Long = 10_000L, now: Long = 12_000L, speed: Float = 1f) =
+            LocalMediaPolicy.playbackPosition(base, duration, playing, observedAt, now, speed)
+        assertEquals(3_000L, position())
+        assertEquals(5_000L, position(speed = 2f))
+        assertEquals(1_000L, position(playing = false, now = 310_001L))
+        assertEquals(1_000L, position(speed = 0f))
+        assertEquals(2_500L, position(duration = 2_500L))
+        assertEquals(301_000L, position(now = 310_000L))
+        assertEquals(-1L, position(now = 310_001L))
+        assertEquals(-1L, position(observedAt = 0L))
+        assertEquals(-1L, position(now = 9_999L))
+        assertEquals(-1L, position(speed = Float.NaN))
+        assertEquals(-1L, position(speed = Float.POSITIVE_INFINITY))
+        assertEquals(-1L, position(speed = -1f))
+        assertEquals(-1L, position(base = -1L))
+        // A fresh seek is authoritative even when it moves backward.
+        assertEquals(100L, position(base = 100L, observedAt = 12_000L))
+    }
+
     @Test fun multilingualLyricsKeepPrimaryTimeAndExactUtf8Offsets() {
         val raw = "[00:01.00] 첫 번째\n[00:02.00] 두 번째\n[00:03.00] 세 번째"
         val translation = "[00:01.00] first\n[00:02.20] second\n[00:08.00] unmatched"

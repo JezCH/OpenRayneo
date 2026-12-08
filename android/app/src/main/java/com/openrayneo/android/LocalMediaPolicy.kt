@@ -6,6 +6,23 @@ import java.text.Normalizer
 /** Explicit current media command, not an inferred action from ordinary conversation. */
 internal object LocalMediaPolicy {
     enum class Action(val label: String) { READ("재생 정보"), PLAY("재생"), PAUSE("일시 정지"), NEXT("다음 곡"), PREVIOUS("이전 곡"), SEARCH("검색 재생") }
+    /** A playing clock must have a current monotonic timestamp and credible
+     * speed. Falling back to the old raw position after extrapolation expires
+     * rewinds the lyric display. Unknown is distinct from the start of a song.
+     * Paused/buffering clocks use only the reported position, never an invented speed. */
+    fun playbackPosition(base: Long, duration: Long, playing: Boolean, observedAt: Long,
+                         now: Long, speed: Float): Long {
+        if (base < 0L) return -1L
+        val position = if (playing) {
+            if (observedAt <= 0L || observedAt > now || !speed.isFinite() || speed !in 0f..8f)
+                return -1L
+            val age = now - observedAt
+            if (age > 300_000L) return -1L
+            (base.toDouble() + age * speed.toDouble()).coerceAtMost(Long.MAX_VALUE.toDouble()).toLong()
+        } else base
+        return if (duration > 0L) position.coerceAtMost(duration) else position
+    }
+
     private val subject = Regex("^(?:휴대폰(?:의)?)?(?:음악|미디어)(?:을|를|의)?")
     private val queries = setOf("현재곡", "현재곡알려줘", "현재곡알려주세요", "지금곡알려줘", "재생정보", "재생정보알려줘", "재생상태확인", "재생상태알려줘", "지금뭐듣고있어", "지금무슨곡이야")
     private val actions = mapOf(
