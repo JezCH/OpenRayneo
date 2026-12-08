@@ -6,6 +6,38 @@ import org.junit.Assert.*
 import org.json.JSONObject
 
 class NativeDualCaptionPolicyTest {
+    @Test fun nativeCaptionInputKeepsIndependentPcmAndFilterHistories() {
+        val input = NativeCaptionInput()
+        val firstReference = ConversationAudio()
+        val secondReference = ConversationAudio()
+        val left = ShortArray(481) { (12000 + it % 13).toShort() }
+        val right = ShortArray(481) { (-12000 - it % 13).toShort() }
+        val first = input.convert(left, right)
+        assertEquals(2, input.channelCount)
+        assertEquals(2, first.size)
+        assertArrayEquals(firstReference.convert(left), first[0], 0f)
+        assertArrayEquals(secondReference.convert(right), first[1], 0f)
+        assertTrue(first[0].any { it > 0.2f })
+        assertTrue(first[1].any { it < -0.2f })
+        val tailLeft = ShortArray(479) { if (it < 64) 6000.toShort() else 0.toShort() }
+        val tailRight = ShortArray(479) { if (it < 64) 0.toShort() else 9000.toShort() }
+        val next = input.convert(tailLeft, tailRight)
+        assertArrayEquals(firstReference.convert(tailLeft), next[0], 0f)
+        assertArrayEquals(secondReference.convert(tailRight), next[1], 0f)
+        assertEquals(320, first[0].size + next[0].size)
+        assertTrue(runCatching { input.convert(left, shortArrayOf(1)) }.isFailure)
+        assertTrue(runCatching { input.convert(left, shortArrayOf()) }.isFailure)
+        input.reset()
+        assertEquals(0, input.channelCount)
+        val mono = input.convert(left, shortArrayOf())
+        assertEquals(1, input.channelCount)
+        assertEquals(1, mono.size)
+        assertArrayEquals(ConversationAudio().convert(left), mono[0], 0f)
+        assertTrue(runCatching { input.convert(left, right) }.isFailure)
+        input.reset()
+        assertEquals(2, input.convert(left, right).size)
+    }
+
     @Test fun peerPauseRetiresOnlyGlassesMicrophoneHypothesesWithoutChangingSid() {
         val request = NativeSubtitleStart("same-sid", "bilingual", "ko-KR", "en-US", "ahead")
         val old = TranslationView("이전 발화", "old speech", true)
