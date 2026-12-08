@@ -5,6 +5,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExternalHudTextTest {
+    @Test fun singingTracksOnlyNearbyPrimaryLinesAtUtf8CueBoundaries() {
+        val raw = "[00:01]오늘도 함께 걸어갑니다\n[00:05]푸른 하늘을 바라봅니다\n[00:09]오늘도 함께 걸어갑니다\n[00:13]새로운 길을 열어갑니다"
+        val translated = "[00:01]Translation first line\n[00:05]Translation second line"
+        val timeline = TimedLyrics.bundle(raw, TimedLyrics.Mode.TRANSLATED, translated).timeline
+        val rows = timeline.singingCues
+        assertEquals(4, rows.size)
+        val t = TimedLyrics.SingingTracker(timeline, rows[0].byteOffset)
+        assertNull(t.matchFinal("Translation first line"))
+        assertNull(t.matchFinal("새로운 길을 열어갑니다"))
+        assertNull(t.matchFinal("오늘도 함께"))
+        assertEquals(rows[1].byteOffset, t.matchFinal("오늘도 함께 걸어갑니다")?.byteOffset)
+        assertNull(t.matchFinal("오늘도 함께 걸어갑니다"))
+        assertEquals(rows[2].byteOffset, t.matchFinal("푸른 하늘을 바라봅니다")?.byteOffset)
+        t.seek(rows[2].byteOffset)
+        assertEquals(rows[3].byteOffset, t.matchFinal("오늘도 함께 걸어갑니다")?.byteOffset)
+        val duplicate = TimedLyrics.parse("[00:01]오늘도 함께 걸어갑니다\n[00:05]오늘도 함께 걸어갑니다\n[00:09]새로운 길을 열어갑니다")
+        assertNull(TimedLyrics.SingingTracker(duplicate, duplicate.singingCues.first().byteOffset).matchFinal("오늘도 함께 걸어갑니다"))
+        assertTrue(rows.all { cue -> timeline.text.toByteArray(Charsets.UTF_8).copyOfRange(cue.byteOffset,
+            timeline.text.toByteArray(Charsets.UTF_8).size).toString(Charsets.UTF_8).startsWith(cue.text) })
+    }
+
     @Test fun longTextKeepsEveryPage() {
         val raw = "한".repeat(251)
         val pages = ExternalHudText.pages(raw)

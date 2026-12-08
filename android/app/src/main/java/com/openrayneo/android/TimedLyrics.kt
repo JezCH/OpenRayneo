@@ -4,7 +4,65 @@ package com.openrayneo.android
 /** Local, user-provided LRC only. Time groups map to byte offsets in exactly
  * the same UTF-8 text transferred by the existing teleprompter library. */
 internal class TimedLyrics private constructor(val text: String, val cues: List<Cue>) {
-    data class Cue(val millis: Long, val byteOffset: Int, val text: String)
+    data class Cue(val millis: Long, val byteOffset: Int, val text: String, val primaryText: String = text)
+    /** User-selected starting cue. Do not match translated/pronunciation companions,
+     * partial hypotheses, or a far-away repeat. Never infer a singer's identity. */
+    val singingCues: List<Cue> get() = cues.filter { it.primaryText != "·" && it.primaryText.isNotBlank() }
+    class SingingTracker(timeline: TimedLyrics, startOffset: Int) {
+        private val rows = timeline.singingCues
+        private val normalized = rows.map { normalize(it.primaryText) }
+        private var cursor = 0
+        private var previous = ""
+        init { require(rows.isNotEmpty()); seek(startOffset) }
+        fun seek(offset: Int) {
+            cursor = rows.indexOfLast { it.byteOffset <= offset }.coerceAtLeast(0)
+            previous = ""
+        }
+        fun matchFinal(raw: String): TeleprompterSpeechMatcher.Match? {
+            if (raw.length !in 1..240 || raw.any { it.isISOControl() || it.isSurrogate() ||
+                Character.getType(it) == Character.FORMAT.toInt() }) return null
+            val query = normalize(raw)
+            if (query.length !in 6..80 || query == previous) return null
+            previous = query
+            // Inspect the previous, current and next cue. A duplicate/ambiguous
+            // adjacent refrain cannot advance; far-away choruses are not candidates.
+            val candidates = (maxOf(0, cursor - 1)..minOf(rows.lastIndex, cursor + 1)).mapNotNull { index ->
+                val line = normalized[index]
+                if (line.length !in 6..80 || rows[index].primaryText.contains('\n')) return@mapNotNull null
+                val score = score(query, line)
+                if (score >= 0.9) index to score else null
+            }.sortedByDescending { it.second }
+            val best = candidates.firstOrNull() ?: return null
+            if (best.first < cursor || (candidates.size > 1 && best.second - candidates[1].second < 0.12)) return null
+            val next = best.first + 1
+            if (next > rows.lastIndex) return null
+            cursor = next
+            return TeleprompterSpeechMatcher.Match(rows[next].byteOffset, best.second)
+        }
+        companion object {
+            private fun normalize(text: String): String = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC)
+                .lowercase(java.util.Locale.ROOT).filter { it.isLetterOrDigit() }
+            private fun score(a: String, b: String): Double {
+                if (a == b) return 1.0
+                // Short/fractional phrases never get fuzzy admission. Whole-line
+                // edit similarity plus ordered bigram continuity for long lines.
+                if (minOf(a.length, b.length) < 12 || kotlin.math.abs(a.length - b.length) > 1) return 0.0
+                var prev = IntArray(b.length + 1) { it }
+                for (i in a.indices) {
+                    val row = IntArray(b.length + 1); row[0] = i + 1
+                    for (j in b.indices) row[j + 1] = minOf(row[j] + 1, prev[j + 1] + 1,
+                        prev[j] + if (a[i] == b[j]) 0 else 1)
+                    prev = row
+                }
+                val edits = 1.0 - prev.last().toDouble() / maxOf(a.length, b.length)
+                val pairs = (0 until a.lastIndex).map { a.substring(it, it + 2) }.toMutableList()
+                var matched = 0
+                for (j in 0 until b.lastIndex) if (pairs.remove(b.substring(j, j + 2))) matched++
+                val continuity = 2.0 * matched / (a.length + b.length - 2)
+                return 0.7 * edits + 0.3 * continuity
+            }
+        }
+    }
     enum class Mode(val label: String, val translation: Boolean, val pronunciation: Boolean) {
         ORIGINAL("원문", false, false), TRANSLATED("원문·번역", true, false),
         PRONOUNCED("원문·발음", false, true), ALL("원문·발음·번역", true, true)
@@ -71,7 +129,7 @@ internal class TimedLyrics private constructor(val text: String, val cues: List<
                 val block = listOfNotNull(cue.text, pr?.first?.get(cue.millis), tr?.first?.get(cue.millis))
                     .distinct().joinToString("\n")
                 if (text.isNotEmpty()) { text.append('\n'); bytes++ }
-                cues.add(Cue(cue.millis, bytes, block))
+                cues.add(Cue(cue.millis, bytes, block, cue.primaryText))
                 text.append(block)
                 bytes += block.toByteArray(Charsets.UTF_8).size
                 require(bytes <= 65_536) { "합친 가사 원고는 UTF-8 64KB 이하여야 합니다." }

@@ -17,7 +17,8 @@ internal class TeleprompterFollow(private val context: Context,
     private val status: (String, Int, Int) -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private class Session(val id: String, val matcher: TeleprompterSpeechMatcher, val lines: IntArray,
-                          val config: JSONObject, val allowed: () -> Boolean) {
+                          val config: JSONObject, val allowed: () -> Boolean,
+                          val singing: TimedLyrics.SingingTracker? = null) {
         @Volatile var round: SpeechRound? = null
         var resampler = ConversationAudio()
         @Volatile var epoch = 0L
@@ -64,10 +65,12 @@ internal class TeleprompterFollow(private val context: Context,
             return result
         }
     }
-    fun start(id: String, text: String, config: JSONObject, initialOffset: Int = 0, allowed: () -> Boolean) {
+    fun start(id: String, text: String, config: JSONObject, initialOffset: Int = 0,
+              singing: TimedLyrics? = null, allowed: () -> Boolean) {
         validate(context, config, text)
         stop()
-        val s = Session(id, TeleprompterSpeechMatcher(text), lines(text), JSONObject(config.toString()), allowed)
+        val s = Session(id, TeleprompterSpeechMatcher(text), lines(text), JSONObject(config.toString()), allowed,
+            singing?.let { TimedLyrics.SingingTracker(it, initialOffset) })
         s.offset = initialOffset.coerceIn(0, s.matcher.totalBytes)
         s.matcher.seek(s.offset)
         active = s
@@ -78,12 +81,14 @@ internal class TeleprompterFollow(private val context: Context,
     fun pause(offset: Int? = null) {
         val s = active ?: return
         suspend("따라 읽기 일시정지")
-        if (offset != null) { s.offset = offset.coerceIn(0, s.matcher.totalBytes); s.matcher.seek(s.offset) }
+        // A peer's smart-scroll offset can fall inside a lyric block. Preserve
+        // the last phone-sent cue in singing mode rather than guessing a new anchor.
+        if (offset != null && s.singing == null) { s.offset = offset.coerceIn(0, s.matcher.totalBytes); s.matcher.seek(s.offset) }
         status("따라 읽기 일시정지", s.offset, s.matcher.totalBytes)
     }
     fun suspend(reason: String) {
         val s = active ?: return
-        s.paused = true; s.epoch++; s.pending = null; s.sending = false; s.scheduled = false; s.matcher.seek(s.offset)
+        s.paused = true; s.epoch++; s.pending = null; s.sending = false; s.scheduled = false; s.matcher.seek(s.offset); s.singing?.seek(s.offset)
         val old = s.round; s.round = null; old?.cancel(); audio.stop()
         status(reason, s.offset, s.matcher.totalBytes)
     }
@@ -99,7 +104,7 @@ internal class TeleprompterFollow(private val context: Context,
                 { main.post { if (current(s, epoch)) suspend("따라 읽기 ASR 종료") } },
                 { text -> onSpeech(s, epoch, text, false) })
             s.round = round; round.start(); audio.start(1); s.started = SystemClock.elapsedRealtime()
-            status("따라 읽기: 안경 음성 대기", s.offset, s.matcher.totalBytes)
+            status(if (s.singing != null) "가사 따라가기: 안경 음성 대기" else "따라 읽기: 안경 음성 대기", s.offset, s.matcher.totalBytes)
             tick(s, epoch)
         } catch (error: Exception) { suspend("따라 읽기 시작 실패: ${error.message}") }
     }
@@ -119,7 +124,10 @@ internal class TeleprompterFollow(private val context: Context,
     private fun onSpeech(s: Session, epoch: Long, text: String, final: Boolean) {
         main.post {
             if (!current(s, epoch) || !s.allowed()) return@post
-            val match = s.matcher.match(text, final) ?: return@post
+            // Keep singing anchored to the last completed transfer; do not
+            // advance again while the previous cue is still pending.
+            if (s.singing != null && (!final || s.sending || s.pending != null)) return@post
+            val match = (if (s.singing != null) s.singing.matchFinal(text) else s.matcher.match(text, final)) ?: return@post
             if (match.byteOffset <= s.offset) return@post
             s.pending = match.byteOffset
             pump(s, epoch)
@@ -134,11 +142,11 @@ internal class TeleprompterFollow(private val context: Context,
             return
         }
         val offset = checkNotNull(s.pending); s.pending = null; s.sending = true; s.lastSend = SystemClock.elapsedRealtime()
-        send(s.id, TeleprompterSpeechMatcher.pageStart(s.lines, offset), offset, { current(s, epoch) && s.allowed() }) { result ->
+        send(s.id, if (s.singing != null) offset else TeleprompterSpeechMatcher.pageStart(s.lines, offset), offset, { current(s, epoch) && s.allowed() }) { result ->
             if (!current(s, epoch)) return@send
             s.sending = false
             if (result.isFailure) suspend("따라 읽기 위치 전송 실패: ${result.exceptionOrNull()?.message}")
-            else { s.offset = offset; status("따라 읽기 위치 전송됨 (표시 미확인)", offset, s.matcher.totalBytes); pump(s, epoch) }
+            else { s.offset = offset; status(if (s.singing != null) "가사 위치 전송됨 (표시 미확인)" else "따라 읽기 위치 전송됨 (표시 미확인)", offset, s.matcher.totalBytes); pump(s, epoch) }
         }
     }
     fun stop() {
