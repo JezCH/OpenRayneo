@@ -1110,6 +1110,7 @@ private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt, openDestination:
 @Composable
 private fun ContentReceiptCheck(model: AppModel, receipt: LocalAgentServer.Receipt) {
     val reference = receipt.contentResultRef ?: return
+    val scheduleObservation = ContentReceiptIdentity.isScheduleObservation(reference)
     val service = if (model.state.available) runCatching { model.service() }.getOrNull() else null
     val target = service?.content?.receiptTarget()
     var checking by remember(receipt.id, reference, service, target) { mutableStateOf(false) }
@@ -1123,16 +1124,24 @@ private fun ContentReceiptCheck(model: AppModel, receipt: LocalAgentServer.Recei
                 checking = false
                 observation = if (runCatching { model.service() === owner && owner.content.receiptTarget() == target }.getOrDefault(false)) {
                     result.fold({
-                        if (it.opt("matched") == true) "재조회 시 일치: " + it.optString("title")
-                        else "현재 목록에서 해당 항목 미확인 · 삭제 여부나 과거 작업 실패를 확정할 수 없음"
+                        if (it.opt("matched") == true) {
+                            val label = when (it.opt("requestedStateMatches")) {
+                                true -> if (scheduleObservation) "동일 일정 ID · 현재 요청값 일치" else "현재 요청값 일치"
+                                false -> if (scheduleObservation) "동일 일정 ID · 현재 값 다름" else "동일 항목 · 현재 값 다름"
+                                else -> if (scheduleObservation) "동일 일정 ID · 요청값 비교 불가" else "동일 항목 · 요청값 비교 불가"
+                            }
+                            (if (ContentReceiptIdentity.isIntent(reference)) label else "재조회 시 일치") + ": " + it.optString("title")
+                        } else "현재 목록에서 해당 항목 미확인 · 삭제 여부나 과거 작업 실패를 확정할 수 없음"
                     }, { "항목 재조회 실패 · 연결 상태 확인" })
                 } else null
             }
         }.onFailure { checking = false; observation = "항목 재조회 불가 · 연결 및 진행 작업 확인" }
     }, enabled = target != null && !model.state.content.busy && !checking, modifier = Modifier.fillMaxWidth()) {
-        Text(if (checking) "항목 확인 중…" else "해당 항목 다시 확인")
+        Text(if (checking) "항목 확인 중…" else if (scheduleObservation) "현재 일정 요청값 확인" else "해당 항목 다시 확인")
     }
     observation?.let { Note(it) }
+    if (scheduleObservation) Note("현재 일정 ID·요청값 비교 · 생성 신원 및 과거 전송 성공 미확인 · 재실행하지 않습니다.")
+    else if (ContentReceiptIdentity.isIntent(reference)) Note("현재 목록과 요청값 비교 · 과거 전송 성공을 확정하거나 재실행하지 않습니다.")
     if (target == null) Note("안경 연결 후 확인할 수 있습니다.")
 }
 
