@@ -16,6 +16,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import android.media.session.PlaybackState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 
@@ -31,6 +35,19 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
     var lrc by remember { mutableStateOf("") }
     var lyricMode by remember { mutableStateOf(TimedLyrics.Mode.ORIGINAL) }
     var singingMode by remember { mutableStateOf(false) }
+    val lyricsScope = rememberCoroutineScope()
+    var lookupTitle by remember { mutableStateOf("") }
+    var lookupArtist by remember { mutableStateOf("") }
+    var lookupTrack by remember { mutableStateOf<PhoneMediaSession.Track?>(null) }
+    var lookupBusy by remember { mutableStateOf(false) }
+    var lookupNotice by remember { mutableStateOf("") }
+    var lookupCandidates by remember { mutableStateOf<List<LyricsLookup.Candidate>>(emptyList()) }
+    var lookupChoice by remember { mutableStateOf<LyricsLookup.Candidate?>(null) }
+    var importedTrack by remember { mutableStateOf<PhoneMediaSession.Track?>(null) }
+    fun sameTrack(a: PhoneMediaSession.Track?, b: PhoneMediaSession.Track?): Boolean =
+        a != null && b != null && a.token == b.token && a.mediaId == b.mediaId &&
+            a.title == b.title && a.artist == b.artist && a.duration == b.duration
+    fun clearLookup() { lookupCandidates = emptyList(); lookupChoice = null; lookupNotice = "" }
     var translatedLrc by remember { mutableStateOf("") }
     var pronunciationLrc by remember { mutableStateOf("") }
     var rejectedTranslation by remember { mutableStateOf(false) }
@@ -199,6 +216,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                         !singingMode && item != null && (item.title.isBlank() || (item.mediaId.isBlank() && item.artist.isBlank())) -> "곡 식별 정보 부족 · 재생 정보 확인 필요"
                         !singingMode && item != null && (item.playback !in setOf(PlaybackState.STATE_PLAYING, PlaybackState.STATE_PAUSED, PlaybackState.STATE_BUFFERING) ||
                             item.position < 0L || (item.duration >= 0L && item.position >= item.duration)) -> "재생 시간 확인 필요"
+                        !singingMode && importedTrack != null && !sameTrack(importedTrack, item) -> "검색 원고의 재생곡 변경 · 새 곡 검색 또는 원고 직접 확인 필요"
                         lyricsError != null -> "가사 원고 수정 필요"
                         lrc.isBlank() -> "가사 원고 입력 필요"
                         lyricsBundle == null -> "가사 시간표 확인 필요"
@@ -216,11 +234,81 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                     if (item != null) Text(item.label(), style = MaterialTheme.typography.titleMedium)
                     Text("사용 권한이 있는 가사를 현재 곡과 확인하세요. 원고는 휴대폰·안경 프롬프터에 저장됩니다.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SectionLabel("온라인 가사 찾기")
+                    Note("LRCLIB에 아래 곡명·가수만 전달합니다. 음성·기록·재생 앱 식별자는 보내지 않습니다. 검색 후 사용 권한과 실제 버전을 확인해 원고에 적용하세요.")
+                    ToolOutlinedButton(onClick = {
+                        val live = PhoneMediaSession.snapshot(context).current
+                        snapshot = PhoneMediaSession.snapshot(context)
+                        if (live != null) {
+                            lookupTitle = live.title; lookupArtist = live.artist; lookupTrack = live; clearLookup()
+                        } else lookupNotice = "제어할 재생 세션을 먼저 선택하세요."
+                    }, enabled = !lookupBusy, modifier = Modifier.fillMaxWidth()) { Text("현재 곡 정보 가져오기") }
+                    OpticalOutlinedField(value = lookupTitle, onValueChange = {
+                        if (!lookupBusy && it.length <= 180) { lookupTitle = it; lookupTrack = null; clearLookup() }
+                    }, label = "곡명", modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OpticalOutlinedField(value = lookupArtist, onValueChange = {
+                        if (!lookupBusy && it.length <= 180) { lookupArtist = it; lookupTrack = null; clearLookup() }
+                    }, label = "가수", modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    ToolOutlinedButton(onClick = {
+                        if (!lookupBusy) model.attempt {
+                            val requestedTrack = lookupTrack
+                            if (requestedTrack != null) check(sameTrack(requestedTrack, PhoneMediaSession.snapshot(context).current)) {
+                                "재생곡이 변경되었습니다. 현재 곡 정보를 다시 가져오세요."
+                            }
+                            val q = LyricsLookup.query(lookupTitle, lookupArtist, requestedTrack?.duration)
+                            clearLookup(); lookupBusy = true
+                            lyricsScope.launch {
+                                try {
+                                    val found = withContext(Dispatchers.IO) { LyricsLookup.search(q) }
+                                    if (requestedTrack != null && !sameTrack(requestedTrack, PhoneMediaSession.snapshot(context).current)) {
+                                        lookupNotice = "검색 중 곡이 변경되었습니다. 다시 검색하세요."
+                                    } else {
+                                        lookupCandidates = found
+                                        lookupNotice = if (found.isEmpty()) "사용 가능한 시간표 가사 없음 · 직접 입력하세요."
+                                            else "후보 ${found.size}개 · 버전과 재생 길이를 확인하세요."
+                                    }
+                                } catch (cancel: CancellationException) { throw cancel }
+                                catch (error: Exception) { lookupNotice = error.message?.take(140) ?: "가사 검색 실패" }
+                                finally { lookupBusy = false }
+                            }
+                        }
+                    }, enabled = !lookupBusy && lookupTitle.isNotBlank() && lookupArtist.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()) { Text(if (lookupBusy) "가사 검색 중…" else "LRCLIB 가사 검색") }
+                    if (lookupNotice.isNotBlank()) Note(lookupNotice)
+                    lookupCandidates.forEach { candidate ->
+                        OpticalCheckRow(checked = lookupChoice?.id == candidate.id, onCheckedChange = {
+                            lookupChoice = if (lookupChoice?.id == candidate.id) null else candidate
+                        }) {
+                            Column {
+                                Text(candidate.title + " · " + candidate.artist)
+                                Note(listOfNotNull(candidate.album.takeIf { it.isNotBlank() },
+                                    candidate.durationMs?.let(::mediaClock),
+                                    if (candidate.exactMetadata) "제목·가수 일치" else "제목·가수 다름 · 버전 확인").joinToString(" · "))
+                            }
+                        }
+                    }
+                    lookupChoice?.let { candidate ->
+                        Note("선택 후보의 시간표 원문을 적용하면 기존 원문·번역·발음 초안을 교체합니다. 적용만으로 저장하거나 안경 표시를 시작하지 않습니다.")
+                        ToolOutlinedButton(onClick = {
+                            model.attempt {
+                                val live = PhoneMediaSession.snapshot(context).current
+                                val bound = lookupTrack
+                                if (bound != null) check(sameTrack(bound, live)) { "재생곡 변경 · 다시 검색하세요." }
+                                check(lookupCandidates.any { it === candidate } && lookupChoice === candidate)
+                                lrc = candidate.lrc; rejectedPaste = false
+                                translatedLrc = ""; pronunciationLrc = ""; lyricMode = TimedLyrics.Mode.ORIGINAL
+                                rejectedTranslation = false; rejectedPronunciation = false
+                                importedTrack = bound
+                                clearLookup()
+                                lyricsNotice = "LRCLIB 원문 적용 · 저장 및 표시 전 확인"
+                            }
+                        }, enabled = !lookupBusy, modifier = Modifier.fillMaxWidth()) { Text("선택 가사로 원고 교체") }
+                    }
                     OpticalOutlinedField(
                         value = lrc,
                         onValueChange = {
                             if (it.length > 65_536 || it.toByteArray(Charsets.UTF_8).size > 65_536) rejectedPaste = true
-                            else { lrc = it; rejectedPaste = false }
+                            else { lrc = it; rejectedPaste = false; importedTrack = null }
                             lyricsNotice = ""
                         },
                         label = "LRC 가사 원고",
@@ -278,7 +366,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                             TextButton(onClick = { singingStart-- }, enabled = singingStart > 0) { Text("이전 줄") }
                             TextButton(onClick = { singingStart++ }, enabled = singingStart < singingCues.lastIndex) { Text("다음 줄") }
                         }
-                        Note("안경 음성을 기기 내장 ASR로만 처리합니다. 확정 전사가 현재 또는 바로 다음 가사와 충분히 일치할 때 다음 줄을 표시합니다. 짧은 가사·반복·인식 실패는 진행하지 않을 수 있습니다. 실제 가창자 판정이나 온라인 검색은 하지 않습니다.")
+                        Note("안경 음성을 기기 내장 ASR로만 처리합니다. 확정 전사가 현재 또는 바로 다음 가사와 충분히 일치할 때 다음 줄을 표시합니다. 짧은 가사·반복·인식 실패는 진행하지 않을 수 있습니다. 가창 음성으로 실제 가창자 판정이나 자동 온라인 검색은 하지 않습니다.")
                     }
                     ToolButton(onClick = {
                         model.attempt {
@@ -287,13 +375,18 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                                 lyricsNotice = result.fold({ "가사 원고 시작 응답 · 실제 렌즈 미확인" }, { it.message ?: "가사 시작 실패" })
                             }
                             if (singingMode) model.service().startSingingLyrics(timeline, singingCues[singingStart].byteOffset, done)
-                            else model.service().startTimedLyrics(checkNotNull(item), timeline, done)
+                            else {
+                                val live = PhoneMediaSession.snapshot(context).current
+                                check(sameTrack(item, live)) { "재생곡이 변경되었습니다. 새로고침 후 다시 확인하세요." }
+                                if (importedTrack != null) check(sameTrack(importedTrack, live)) { "가사 검색 대상 곡이 변경되었습니다." }
+                                model.service().startTimedLyrics(checkNotNull(live), timeline, done)
+                            }
                         }
                     }, enabled = canStart,
                         modifier = Modifier.fillMaxWidth()) { Text(if (singingMode) "저장·음성 따라 가사 시작" else "저장·안경 동기화") }
                 }
                 if (lyricsNotice.isNotBlank()) Note(lyricsNotice)
-                UiDetails("동기화 범위", "사용 권한이 있는 LRC를 붙여넣고 현재 곡과 맞는지 확인하세요. 원고는 기존 휴대폰·안경 프롬프터 자료에 저장됩니다. 재생 시간 모드는 선택 세션의 동일 곡에만 연결합니다. 음성 따라 가사 모드는 사용자가 지정한 원고와 시작 줄을 기준으로 기기 내장 ASR를 사용하며 미디어 세션이 필요 없습니다. 연결 종료·전송 실패 시 자동 재시작하지 않습니다. 원문·번역·발음 LRC를 직접 제공하면 같은 시간표(최대 450ms의 서로 유일한 최근접 포함)에 맞춰 표시합니다. 온라인 가사 검색·자동 번역·자동 음역은 제공하지 않습니다. 실제 렌즈 표시는 별도 확인해야 합니다.")
+                UiDetails("동기화 범위", "사용 권한이 있는 LRC를 붙여넣고 현재 곡과 맞는지 확인하세요. 원고는 기존 휴대폰·안경 프롬프터 자료에 저장됩니다. 재생 시간 모드는 선택 세션의 동일 곡에만 연결합니다. 음성 따라 가사 모드는 사용자가 지정한 원고와 시작 줄을 기준으로 기기 내장 ASR를 사용하며 미디어 세션이 필요 없습니다. 연결 종료·전송 실패 시 자동 재시작하지 않습니다. 원문·번역·발음 LRC를 직접 제공하면 같은 시간표(최대 450ms의 서로 유일한 최근접 포함)에 맞춰 표시합니다. 온라인 가사는 명시 요청으로 LRCLIB에서 검색하고 직접 선택해 적용합니다. 자동 번역·자동 음역은 제공하지 않습니다. 실제 렌즈 표시는 별도 확인해야 합니다.")
             }
             UiDetails("음성 제어 및 개인정보", "선택한 현재 세션만 휴대폰·안경의 명시 요청으로 제어합니다. 앱이나 세션이 종료되면 다시 선택해야 합니다. 예: 음악 현재 곡 알려줘, 음악 다음 곡, 음악 일시 정지, 음악 다시 재생해 줘. 선택 앱이 검색 재생을 지원하면 '음악 검색 재생 아이유 밤편지'처럼 요청할 수 있습니다. 검색어는 선택 앱으로 전달되며 실제 일치 곡·재생 여부는 다시 확인하세요. 모델에 재생 정보를 자동 전송하지 않습니다. 음성 응답은 기존 기록 정책에 따라 남을 수 있습니다. 미디어 앱이 공개하지 않은 곡 정보나 기능은 확인할 수 없습니다.")
     }

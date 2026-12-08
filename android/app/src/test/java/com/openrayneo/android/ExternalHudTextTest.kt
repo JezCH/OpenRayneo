@@ -5,6 +5,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExternalHudTextTest {
+    @Test fun lyricsLookupRanksFullMetadataAndFiltersInvalidInstrumentalAndDuplicateRows() {
+        val q = LyricsLookup.query("가사 시험", "가수 & 이름", 180_000L)
+        val endpoint = LyricsLookup.endpoint(q)
+        assertTrue(endpoint.startsWith("https://lrclib.net/api/search?track_name="))
+        assertTrue(endpoint.contains("%26"))
+        assertFalse(endpoint.contains("180000"))
+        fun row(id: Int, title: String, duration: Int, raw: String = "[00:01]테스트 가사 문장") =
+            org.json.JSONObject().put("id", id).put("trackName", title).put("artistName", q.artist)
+                .put("albumName", "시험 앨범").put("duration", duration).put("instrumental", false)
+                .put("syncedLyrics", raw)
+        val rows = org.json.JSONArray().put(row(1, "가사 시험 (Live)", 180))
+            .put(row(2, q.title, 195)).put(row(3, q.title, 181))
+            .put(row(3, q.title, 181)).put(row(4, q.title, 180).put("instrumental", true))
+            .put(row(5, q.title, 180, "시간표 없음"))
+            .put(row(6, q.title, 180, "[00:01]😀"))
+        val found = LyricsLookup.parse(rows.toString(), q)
+        assertEquals(listOf(3L, 2L, 1L), found.map { it.id })
+        assertTrue(found.first().exactMetadata)
+        assertFalse(found.last().exactMetadata)
+        assertTrue(runCatching { LyricsLookup.query("곡\n제목", "가수") }.isFailure)
+        assertTrue(runCatching { LyricsLookup.query("곡", "") }.isFailure)
+    }
+
     @Test fun singingTracksOnlyNearbyPrimaryLinesAtUtf8CueBoundaries() {
         val raw = "[00:01]오늘도 함께 걸어갑니다\n[00:05]푸른 하늘을 바라봅니다\n[00:09]오늘도 함께 걸어갑니다\n[00:13]새로운 길을 열어갑니다"
         val translated = "[00:01]Translation first line\n[00:05]Translation second line"
