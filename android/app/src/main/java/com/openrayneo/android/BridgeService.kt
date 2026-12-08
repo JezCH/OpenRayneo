@@ -6290,12 +6290,14 @@ internal class BridgeService : Service() {
         val recordingStatus = when {
             recording.stopping -> "마무리 중"
             recording.reprocessing -> "보충 전사 중"
+            recording.running && recording.source == ConversationSource.NATIVE -> "안경 음성 호출 중"
             recording.running -> "기록 중"
             else -> "기록 중 아님"
         }
         return NativeStatusQuestion.PhoneStatus(System.currentTimeMillis(), battery, media?.authorized,
             media?.status ?: "미디어 조회 미확인", track?.status,
-            track?.let { "${it.app} · ${it.label()}" }, lyrics, link.phase.name, recordingStatus, aiConfigured())
+            track?.let { "${it.app} · ${it.label()}" }, lyrics,
+            if (state.disconnecting) LinkPhase.CLOSING.name else link.phase.name, recordingStatus, aiConfigured())
     }
 
     private fun latestSelectedWorkStatus(): String =

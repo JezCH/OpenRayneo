@@ -73,6 +73,7 @@ internal object ToolSchemaScope {
         Group.DEVICE to listOf(
             "밝기", "밝게", "어둡게", "화면 높", "화면 거리", "안경 상태", "안경 설정",
             "기기 상태", "배터리", "홈 화면", "홈화면", "위젯", "대시보드",
+            "폰 상태", "폰 전체 상태", "폰 현황", "갤럭시 상태", "phone status",
             "안내 시작", "안내 중지", "추종", "글래스",
             "brightness", "battery", "widget", "dashboard", "navigation", "navigate", "glasses"
         ) + NavigationIntentPolicy.recallCues(),
