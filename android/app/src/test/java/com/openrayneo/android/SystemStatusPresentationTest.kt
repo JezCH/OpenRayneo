@@ -6,6 +6,164 @@ import org.junit.Test
 import com.openrayneo.android.SystemStatusPolicy.Phase
 
 class SystemStatusPresentationTest {
+    @Test fun uncertainPersistenceSurvivesReopeningTheStoreUntilSuccessfulWrite() {
+        val gate = ChatContinuity.PersistenceGate()
+        var cached = ChatContinuity.State(true)
+        var disk = cached
+        var fail = true
+        fun open() = ChatContinuity({ gate.read { cached } }, { next ->
+            gate.write {
+                cached = next
+                check(!fail) { "commit failed after cache update" }
+                disk = next
+            }
+        })
+        val first = open()
+        org.junit.Assert.assertTrue(runCatching { first.configure(false) }.isFailure)
+        assertEquals(ChatContinuity.State(), cached)
+        assertEquals(ChatContinuity.State(true), disk)
+        val reopened = open()
+        org.junit.Assert.assertTrue(runCatching { reopened.prepareBackendChange() }.isFailure)
+        org.junit.Assert.assertTrue(runCatching { reopened.clear() }.isFailure)
+        fail = false
+        first.configure(false)
+        assertEquals(ChatContinuity.State(), disk)
+        val settled = open()
+        settled.prepareBackendChange()
+        assertEquals(disk, settled.state)
+    }
+
+    @Test fun backendChangeRequiresReadableEmptyConversationWithoutWriting() {
+        val ordinary = checkNotNull(ChatContinuity.turn("phone", "질문", "답변"))
+        val wake = checkNotNull(ChatContinuity.turn("glasses", "호출", "응답"))
+        for (stored in listOf(
+            ChatContinuity.State(true, listOf(ordinary)),
+            ChatContinuity.State(true, wakeArchiveEnabled = true, wakeTurns = listOf(wake)),
+            ChatContinuity.State(true, listOf(ordinary), true, listOf(wake))
+        )) {
+            var writes = 0
+            val chat = ChatContinuity({ stored }, { writes++ })
+            org.junit.Assert.assertTrue(runCatching { chat.prepareBackendChange() }.isFailure)
+            assertEquals(stored, chat.state)
+            assertEquals(0, writes)
+        }
+        var failedWrites = 0
+        val unreadable = ChatContinuity({ error("read unavailable") }, { failedWrites++ })
+        org.junit.Assert.assertTrue(runCatching { unreadable.prepareBackendChange() }.isFailure)
+        assertEquals(0, failedWrites)
+        val empty = ChatContinuity.State(true, wakeArchiveEnabled = true)
+        var writeAvailable = false
+        val chat = ChatContinuity({ empty }, { failedWrites++; check(writeAvailable) { "write unavailable" } })
+        val old = chat.ticket("질문")
+        val oldWake = chat.wakeArchiveTicket()
+        chat.prepareBackendChange()
+        assertEquals(empty, chat.state)
+        assertEquals(null, chat.remember(old, "phone", "늦은 질문", "늦은 답변"))
+        assertEquals(null, chat.rememberWake(oldWake, "늦은 호출", "늦은 응답"))
+        assertEquals(0, failedWrites)
+        // A failed append leaves disk settlement uncertain. Require a
+        // successful explicit reset, even if the in-memory list is empty.
+        assertEquals(null, chat.remember(chat.ticket("질문"), "phone", "질문", "답변"))
+        assertEquals(1, failedWrites)
+        org.junit.Assert.assertTrue(runCatching { chat.prepareBackendChange() }.isFailure)
+        assertEquals(1, failedWrites)
+        writeAvailable = true
+        chat.clear()
+        assertEquals(2, failedWrites)
+        chat.prepareBackendChange()
+        assertEquals(empty, chat.state)
+        assertEquals(2, failedWrites)
+        writeAvailable = false
+        org.junit.Assert.assertTrue(runCatching { chat.configure(false) }.isFailure)
+        assertEquals(empty, chat.state)
+        org.junit.Assert.assertTrue(runCatching { chat.prepareBackendChange() }.isFailure)
+        assertEquals(3, failedWrites)
+        writeAvailable = true
+        chat.configure(false)
+        chat.prepareBackendChange()
+        assertEquals(ChatContinuity.State(), chat.state)
+        assertEquals(4, failedWrites)
+    }
+
+    @Test fun unreadableSharedArchiveCannotBeOverwrittenByConsentOrReset() {
+        var writes = 0
+        val chat = ChatContinuity({ throw IllegalStateException("unreadable") }, { writes++ })
+        assertEquals(null, chat.ticket("질문"))
+        assertEquals(null, chat.wakeArchiveTicket())
+        org.junit.Assert.assertTrue(chat.latestAnswer().contains("원본을 보존"))
+        for (operation in listOf<() -> Unit>({ chat.configure(true) }, { chat.configure(false) },
+            { chat.clear() }, { chat.configureWakeArchive(true) }, { chat.configureWakeArchive(false) })) {
+            org.junit.Assert.assertTrue(runCatching(operation).isFailure)
+        }
+        assertEquals(0, writes)
+        assertEquals(ChatContinuity.State(), chat.state)
+    }
+
+    @Test fun dedicatedWakeArchiveIsSeparateConsentedAndNeverReusableContext() {
+        var saved = ChatContinuity.State()
+        val chat = ChatContinuity({ saved }, { saved = it })
+        chat.configure(true)
+        assertEquals(null, chat.wakeArchiveTicket())
+        chat.configureWakeArchive(true)
+        val ticket = chat.wakeArchiveTicket()
+        chat.rememberWake(ticket, "비공개 전용 질문", "전용 답변")
+        chat.remember(chat.ticket("일반"), "phone", "일반 질문", "일반 답변")
+        assertEquals(1, saved.wakeTurns.size)
+        assertEquals(1, saved.turns.size)
+        assertEquals(listOf("일반 질문"), chat.ticket("비공개 전용 질문")?.turns?.map { it.question })
+        assertEquals(saved, ChatContinuity({ saved }, { saved = it }).state)
+        chat.configureWakeArchive(false)
+        assertEquals(emptyList<ChatContinuity.Turn>(), saved.wakeTurns)
+        assertEquals(1, saved.turns.size)
+        chat.configureWakeArchive(true)
+        assertEquals(null, chat.rememberWake(ticket, "늦은 질문", "늦은 답변"))
+    }
+
+    @Test fun dedicatedWakeArchiveClearsAndBoundsWithoutChangingOrdinaryTurns() {
+        var saved = ChatContinuity.State()
+        val chat = ChatContinuity({ saved }, { saved = it })
+        chat.configure(true)
+        chat.configureWakeArchive(true)
+        val ticket = chat.wakeArchiveTicket()
+        assertEquals(null, chat.rememberWake(ticket, "질문", "[PASS]"))
+        repeat(34) { chat.rememberWake(ticket, "질문 $it", "답변 $it") }
+        assertEquals(30, saved.wakeTurns.size)
+        assertEquals("질문 4", saved.wakeTurns.first().question)
+        assertEquals(emptyList<ChatContinuity.Turn>(), chat.ticket("질문")?.turns)
+        chat.clear()
+        assertEquals(true, saved.wakeArchiveEnabled)
+        assertEquals(emptyList<ChatContinuity.Turn>(), saved.wakeTurns)
+        assertEquals(null, chat.rememberWake(ticket, "이전 질문", "답"))
+        chat.rememberWake(chat.wakeArchiveTicket(), "새 질문", "답")
+        chat.configure(false)
+        assertEquals(ChatContinuity.State(), saved)
+    }
+
+    @Test fun reportPreviewRequestsAreExplicitAndNeverBackfillOrPassive() {
+        for (q in listOf("개발용 리포트 만들어 줘", "이디스, 지금 발생한 문제를 조사하고 개발용 리포트를 만들어 줘",
+            "대화 포함 개발 리포트 만들어줘")) {
+            assertEquals(NativeStatusQuestion.Kind.DEVELOPMENT_REPORT, NativeStatusQuestion.parseExplicit(q))
+            for (source in ConversationSource.entries) for (backfill in listOf(false, true)) {
+                assertEquals(if (source == ConversationSource.NATIVE && !backfill) NativeStatusQuestion.Kind.DEVELOPMENT_REPORT else null,
+                    NativeStatusQuestion.parse(q, source, backfill))
+            }
+        }
+        for (q in listOf("개발용 리포트 만드는 기능을 개발해줘", "모든 대화를 자동 전송해줘", "진단 이력 삭제해줘"))
+            org.junit.Assert.assertNotEquals(NativeStatusQuestion.Kind.DEVELOPMENT_REPORT, NativeStatusQuestion.parseExplicit(q))
+    }
+
+    @Test fun selfStatusOnlyRoutesExplicitNativeRequests() {
+        for (q in listOf("현재 네 상태를 파악해 봐", "시스템 상태 알려줘", "자기진단해줘")) {
+            assertEquals(NativeStatusQuestion.Kind.SELF_STATUS, NativeStatusQuestion.parseExplicit(q))
+            for (source in ConversationSource.entries) for (backfill in listOf(false, true)) {
+                assertEquals(if (source == ConversationSource.NATIVE && !backfill) NativeStatusQuestion.Kind.SELF_STATUS else null,
+                    NativeStatusQuestion.parse(q, source, backfill))
+            }
+        }
+        for (q in listOf("시스템 상태를 삭제해줘", "자기진단 기능을 개발해줘", "내 상태 알려줘"))
+            org.junit.Assert.assertNotEquals(NativeStatusQuestion.Kind.SELF_STATUS, NativeStatusQuestion.parseExplicit(q))
+    }
+
     @Test fun explicitPhoneBatteryQuestionsAreNotGlassesOrAmbientCommands() {
         val phoneQuestions = listOf("휴대폰 배터리 얼마야?", "핸드폰 충전 중이야?", "내 갤럭시 배터리 잔량 알려주세요", "폰 베터리 몇 % 남았어")
         for (speech in phoneQuestions) {

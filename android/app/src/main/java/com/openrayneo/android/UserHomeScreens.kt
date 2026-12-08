@@ -235,8 +235,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                                     modifier = Modifier.semantics { heading() })
                                 // This is the selected AI's observed readiness, not
                                 // fabricated listening or thinking telemetry.
-                                Text("AI · " + ai.label, style = MaterialTheme.typography.labelMedium,
-                                    color = opticalStatusInk(tone))
+                                OpticalStateLine("AI · " + ai.label, tone)
                             }
                             if (wide) OpticalHomeCommandCore(Modifier.size(64.dp), tone)
                         }
@@ -244,14 +243,13 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("EDITH", style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 2.sp),
-                                    color = MaterialTheme.colorScheme.primary)
+                                // Keep the active controls ahead of redundant brand artwork.
                                 Text("현재 활동", style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(activity, style = MaterialTheme.typography.headlineSmall,
                                     modifier = Modifier.semantics { heading() })
                             }
-                            if (wide) OpticalHomeCommandCore(Modifier.size(76.dp))
+                            if (wide) OpticalHomeCommandCore(Modifier.size(48.dp), OpticalStatusTone.NEUTRAL)
                         }
                     }
                 }

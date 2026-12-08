@@ -34,8 +34,8 @@ import java.util.concurrent.TimeUnit
  *    verbatim from the record ([SummaryConservation]) so a compressed sentence cannot change what
  *    the record says.
  *
- * A record that fits one request behaves as before: one part, one call, the same answer contract,
- * no appended block.
+ * A record that fits one request still uses one call and the same answer contract. The same
+ * deterministic evidence block is appended locally so short records cannot lose constraints either.
  */
 internal class ConversationSummarizer(
     /** Largest input one request may carry for this model; null keeps a single request. */
@@ -128,7 +128,7 @@ internal class ConversationSummarizer(
                 }
                 if (answer != null) {
                     val parsed = decode(answer.text, only, people)
-                    return record.copy(memories = parsed.memories, summary = parsed.summary, summaryStale = false)
+                    return singleSummary(record, people, parsed)
                 }
             }
         }
@@ -181,8 +181,14 @@ internal class ConversationSummarizer(
         }
         synchronized(progress) { progress.remove(record.id) }
         if (parts.size == 1 && parts[0].segments.size == record.segments.size)
-            return record.copy(memories = parts[0].memories, summary = parts[0].summary, summaryStale = false)
+            return singleSummary(record, people, parts[0])
         return merge(record, people, parts)
+    }
+
+    private fun singleSummary(record: ConversationRecord, people: List<VoicePerson>, part: Part): ConversationRecord {
+        val labels = record.segments.associate { segment -> segment.id to label(record, people, segment) }
+        return record.copy(memories = part.memories,
+            summary = SummaryConservation.appendTo(part.summary, record.segments) { labels[it] }, summaryStale = false)
     }
 
     private fun remember(recordId: String, fingerprint: String, parts: List<Part>) {
