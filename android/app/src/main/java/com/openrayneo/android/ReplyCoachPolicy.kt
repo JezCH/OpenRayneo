@@ -15,6 +15,31 @@ internal object ReplyCoachPolicy {
     }
     fun scene(value: String): Scene = Scene.entries.firstOrNull { it.id == value } ?: Scene.AUTO
     fun optionCount(value: String): Int = if (value == "3") 3 else 2
+    /** Explicit preference commands only. They never enable the feature,
+     * change a recipient, or start a recording. */
+    data class PreferenceCommand(val key: String, val value: String, val label: String)
+    private val sceneCommand = Regex("""^응답제안(일반|업무|일상|관계|모임|교류)모드(?:로)?(?:바꿔줘|변경해줘|설정해줘)?$""")
+    private val countCommand = Regex("""^응답제안(?:후보|초안)?(2|두|이|3|세|삼)개(?:로)?(?:바꿔줘|변경해줘|설정해줘)?$""")
+    fun preferenceCommand(raw: String): PreferenceCommand? {
+        if (raw.length !in 1..80 || raw.any { it.isISOControl() || it.isSurrogate() ||
+                Character.getType(it) == Character.FORMAT.toInt() || it in '\u2028'..'\u2029' }) return null
+        val text = java.text.Normalizer.normalize(raw.trim(), java.text.Normalizer.Form.NFC)
+            .filterNot(Char::isWhitespace).trimEnd('.', '。', '!', '！')
+        val scene = when (sceneCommand.matchEntire(text)?.groupValues?.get(1)) {
+            "일반" -> Scene.AUTO
+            "업무" -> Scene.WORK
+            "일상", "관계" -> Scene.PERSONAL
+            "모임", "교류" -> Scene.SOCIAL
+            else -> null
+        }
+        if (scene != null) return PreferenceCommand(SCENE_KEY, scene.id, scene.label + " 모드")
+        val count = when (countCommand.matchEntire(text)?.groupValues?.get(1)) {
+            "2", "두", "이" -> 2
+            "3", "세", "삼" -> 3
+            else -> return null
+        }
+        return PreferenceCommand(COUNT_KEY, count.toString(), "응답 후보 $count 개")
+    }
     const val CARD_MAX_AGE_MS = 15_000L
     const val CONTEXT_MAX_CHARS = 400
     /** Session-only user-supplied context, not an inferred speaker identity or a command. */

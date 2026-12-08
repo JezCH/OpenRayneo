@@ -2075,6 +2075,33 @@ internal class BridgeService : Service() {
         coachChoiceEvidence = null
         cancelRealtimeStream()
     }
+    var replyCoachPreferenceRevision = 0L
+        private set
+
+    // All voice entry points share this local, atomic preference change.
+    // The feature's explicit opt-in is checked again inside the transaction.
+    private fun applyReplyCoachPreference(command: ReplyCoachPolicy.PreferenceCommand): String {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        return runCatching {
+            var enabled = false
+            var changed = false
+            settings.editStored { current ->
+                enabled = current.optBoolean(ReplyCoachPolicy.KEY)
+                if (enabled && current.optString(command.key) != command.value) {
+                    current.put(command.key, command.value)
+                    changed = true
+                }
+            }
+            if (!enabled) "응답 제안은 꺼져 있습니다. 휴대폰 설정에서 먼저 활성화하세요."
+            else {
+                if (changed) {
+                    replyCoachPreferenceRevision++
+                    clearReplyCoachContext()
+                }
+                command.label + if (changed) " 설정 저장됨" else " · 이미 설정됨"
+            }
+        }.getOrElse { "응답 제안 설정을 확인하지 못했습니다. 휴대폰에서 확인하세요." }
+    }
     private val proactiveHintGate = ProactiveHintPolicy.DisplayGate()
     private val passiveInputGate = ProactiveHintPolicy.InputGate()
     private val memoryReferenceWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -4149,6 +4176,18 @@ internal class BridgeService : Service() {
             correction = takeNativeRouteCorrection()
             nativeSubmittedWake = wake
             voiceTransport.asr(request.text, checkNotNull(wake))
+            val preference = ReplyCoachPolicy.preferenceCommand(request.text)
+            if (preference != null) {
+                request.retainInAgentContext = false
+                val unmixed = request.hintContext?.optJSONArray("segments")?.let { rows ->
+                    rows.length() > 0 && (0 until rows.length()).all { rows.optJSONObject(it)?.optBoolean("mixed") == false }
+                } == true
+                val answer = if (unmixed && requests.permission()()) applyReplyCoachPreference(preference)
+                    else "겹친 발화 또는 만료된 명령입니다. 다시 요청하세요."
+                voiceTransport.reply(answer, request.text, checkNotNull(wake))
+                notifyUI()
+                return true
+            }
         }
         if (request.source != ConversationSource.NATIVE &&
             (ambientWakeBusy() || request.segmentIds.any { it in ambientWakeSegments })) {
@@ -5537,6 +5576,15 @@ internal class BridgeService : Service() {
             show(text)
             notifyUI()
         }
+        val preference = ReplyCoachPolicy.preferenceCommand(question)
+        if (preference != null) {
+            val active = conversations.state.activeRecord
+            if (source == ConversationSource.REALTIME && active?.channelPolicy == SpeakerChannelPolicy.DUAL_SELF &&
+                segment.sourceChannel == 1 && !segment.mixed && ambientWakeCurrent(source, recordId) && requests.permission()())
+                answer(applyReplyCoachPreference(preference))
+            else answer("안경 기본 호출 또는 전용 한국어 호출로 요청하세요.")
+            return true
+        }
         val normalized = KoreanLanguage.normalize(question).filterNot(Char::isWhitespace).trimEnd('?','!','.')
         val local = when (normalized) {
             "지금몇시야", "현재시간알려줘", "시간알려줘", "몇시야", "지금몇시예요", "지금몇시인가요" ->
@@ -5699,6 +5747,15 @@ internal class BridgeService : Service() {
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting || state.intent != DisplayIntent.Idle ||
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
         clearNativeRouteCorrection()
+        val preference = ReplyCoachPolicy.preferenceCommand(question)
+        if (preference != null) {
+            if (!foreground || state.ownership != DisplayOwnership.APP || prompterReserved || migration.state.busy ||
+                !requests.permission()()) return
+            wakeResult = applyReplyCoachPreference(preference)
+            runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
+            notifyUI()
+            return
+        }
         val workRead = NativeStatusQuestion.parseExplicit(question)
         if (workRead == NativeStatusQuestion.Kind.SHARED_ANSWER) {
             val submitted = runCatching { sendCompanionNotification("공유 대화 답변", chatContinuity.latestAnswer(100), FocusPolicy.Output.DIRECT_ANSWER) }.getOrDefault(false)

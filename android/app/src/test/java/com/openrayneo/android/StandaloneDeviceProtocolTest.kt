@@ -5,6 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun replyCoachVoicePreferenceIsExplicitAndCannotEnableCapture() {
+        val p = ReplyCoachPolicy
+        val work = p.preferenceCommand("응답 제안 업무 모드로 바꿔줘")!!
+        assertEquals(p.SCENE_KEY, work.key)
+        assertEquals("work", work.value)
+        assertEquals("auto", p.preferenceCommand("응답 제안 일반 모드")?.value)
+        assertEquals("personal", p.preferenceCommand("응답 제안 관계 모드로 설정해줘")?.value)
+        assertEquals("social", p.preferenceCommand("응답 제안 모임 모드!")?.value)
+        assertEquals(p.COUNT_KEY, p.preferenceCommand("응답 제안 후보 세 개로 바꿔줘")?.key)
+        assertEquals("3", p.preferenceCommand("응답 제안 후보 세 개로 바꿔줘")?.value)
+        assertEquals("2", p.preferenceCommand("응답 제안 초안 2개")?.value)
+        for (bad in listOf("응답 제안 켜줘", "업무 모드", "응답 제안 업무 모드?", "응답 제안 업무 모드 하지 마",
+            "응답 제안 업무 모드라고 말했어", "응답 제안 4개", "응답 제안 업무 모드 그리고 녹음", "응답 제안\n업무 모드"))
+            assertNull(bad, p.preferenceCommand(bad))
+    }
+
     @Test fun mediaSearchPreservesLiteralQueriesAndOnlyStructuresExplicitLabels() {
         val p = LocalMediaPolicy
         assertEquals(LocalMediaPolicy.SearchSpec("아이유의 밤편지"), p.searchSpec("아이유의 밤편지"))

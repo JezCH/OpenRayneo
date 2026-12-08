@@ -444,6 +444,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     val teleprompterDraft = TeleprompterDraft()
     val contentEditorDrafts = ContentEditorDrafts()
     private val formBaseline = mutableMapOf<String, String>()
+    private var seenReplyCoachPreferenceRevision = -1L
     val recommendedPending get() = FeatureDefaults.recommendedChanges { config.optString(it) }.isNotEmpty()
     val recommendedEditable get() = state.available && state.recordingConflictRoute == null
     fun applyRecommendedSettings() = attempt {
@@ -873,6 +874,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 bridge = (binder as BridgeService.LocalBinder).service
+                seenReplyCoachPreferenceRevision = -1L
                 bridge!!.observers.add(observer)
                 bridge!!.setHostVisible(hostVisible)
                 refresh()
@@ -949,6 +951,20 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private fun refresh() {
         subscriptionInfo = ChatGptSubscription.status()
         val s = bridge ?: return
+        if (seenReplyCoachPreferenceRevision != s.replyCoachPreferenceRevision) {
+            // Refresh only voice-controlled keys, preserving unrelated drafts
+            // and any deliberately unsaved edit to the same setting.
+            val saved = settings.read()
+            val updated = JSONObject(config.toString())
+            for (key in listOf(ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY)) {
+                val value = saved.optString(key)
+                updated.put(key, value)
+                if (formDrafts[key] == formBaseline[key]) formDrafts[key] = value
+                formBaseline[key] = value
+            }
+            config = updated
+            seenReplyCoachPreferenceRevision = s.replyCoachPreferenceRevision
+        }
         replyCoachChoice = s.replyCoachChoiceView()
         state =
             CompanionState(
