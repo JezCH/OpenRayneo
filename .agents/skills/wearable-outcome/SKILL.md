@@ -17,6 +17,8 @@ Read the root AGENTS.md first. Use the existing arch-grower focus for the affect
 
 ## Accumulate and integrate PRs without omissions
 
+Before staging, CI scope decisions, review, or promotion, read [the existing integration and verification policy](references/integration.md). The root gates always apply; unrelated development does not need this reference.
+
 Use the root policy and `scripts/pr-batch.mjs` (Node 20+, Git, authenticated gh CLI). This is a manual on-demand process, not a new CI workflow or model invocation. Example from a correct clone:
 
 ```sh
@@ -33,6 +35,11 @@ node scripts/pr-batch.mjs reconcile /tmp/edith-batch.json "$BATCH_PR"
 ```
 
 Save the plan outside the repository; it includes all PR numbers, exact heads, target/status and dispositions. The CLI refuses drift, incomplete/duplicate records, dirty worktrees, and missing ancestry. A conflict leaves a local worktree for explicit resolution, not a partial remote merge. On a changed snapshot re-enumerate and retain previous decisions only if still applicable. The integration PR carries included/deferred exact heads; original PRs are not automatically closed. If a batch is merged with a squash/rebase or a source head changed, reconcile must not treat that source as covered without proof. Review unresolved/covered-open/closed-unmerged rows after merge; only close confirmed duplicates with recorded evidence and recheck their live head. No duplicate batch while one is open. The script does not claim CI, review, release or physical acceptance.
+
+## Context and handoff
+
+- Load only the relevant live decision, code/contract, device evidence and skill. Use the actual tool schema and returned validation errors rather than repeating tool examples in global instructions. Reuse already verified evidence while its inputs and scope match. Keep long logs in the existing ignored `analysis/` location or link the existing CI artifact; inspect only the relevant error or assertion, and do not expose private data.
+- At a real phase or ownership change, update the existing task/PR or Notion current-work record with the user outcome and acceptance, exact repository/base/head and affected paths, verified decisions, checks and remaining blocker/next action. Do not create a new handoff file for every turn. A fresh session can resume from those references; use a separate context for independent work without duplicating ownership. Preserve exact paths and approved boundaries if summarization is unavoidable. Do not treat a handoff as evidence of completion.
 
 ## Verify and reuse experience
 
