@@ -83,16 +83,18 @@ class GeminiLiveAsrTest {
             JSONObject(frames.first()).getJSONObject("setup").getString("model"))
         assertEquals("test-key", server.takeRequest().requestUrl!!.queryParameter("key"))
 
-        // Audio before setupComplete is dropped instead of cancelling the session.
+        // Audio before setupComplete stays in the explicit round's local buffer.
         asr.append(FloatArray(1600) { 0.5f })
         Thread.sleep(100)
         assertEquals(1, frames.size)
 
         socket!!.send("""{"setupComplete":{}}""")
-        waitUntil { asr.canAcceptAudio() }
-        asr.append(FloatArray(1600) { 0.5f })
         waitUntil { frames.size == 2 }
+        assertTrue(asr.canAcceptAudio())
+        asr.append(FloatArray(1600) { 0.25f })
+        waitUntil { frames.size == 3 }
         assertTrue(frames[1].contains("audio/pcm;rate=16000"))
+        assertTrue(frames[2].contains("audio/pcm;rate=16000"))
 
         socket!!.send("""{"serverContent":{"interimInputTranscription":{"text":"안녕"}}}""")
         socket!!.send("""{"serverContent":{"inputTranscription":{"text":"안녕하세요","languageCode":"ko-KR"}}}""")
