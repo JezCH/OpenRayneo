@@ -89,6 +89,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val question = if (mobile) s.phoneQuestion else s.computerQuestion
     val answer = if (mobile) s.phoneAnswer else s.computerAnswer
     val status = if (mobile) s.phoneStatus else s.computerStatus
+    // Keep local form drafts across LazyColumn recycling, not across changed turns.
+    var dialogueFormValues by remember(mobile, question, answer) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var dialogueDismissed by remember(mobile, question, answer) { mutableStateOf(false) }
     // The existing consented context is the shared dialogue, not a second store.
     // The phone session still holds full answers, local commands and work results.
     val sharedAvailable = mobile && s.chatContinuity.enabled && s.chatContinuity.turns.isNotEmpty()
@@ -486,7 +489,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             }
                         }, enabled = providerInputReady && EdithConversationChoices.request(draft) != null,
                             contentPadding = PaddingValues(horizontal = 4.dp)) {
-                            Text("선택형 답변 요청", style = MaterialTheme.typography.labelMedium)
+                            Text("대화형 답변 요청", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     if (mobile && !executeTask) {
@@ -770,45 +773,65 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         if (status.isNotBlank()) Note(status)
                         if (mobile && !model.aiLegacy && !assistantBusy &&
                             !s.phoneNavigationPending && s.agentReviews.isEmpty()) {
-                            val choices = remember(question, answer) {
-                                EdithConversationChoices.parse(question, answer)
+                            val dialogue = remember(question, answer) {
+                                EdithConversationChoices.parseSurface(question, answer)
                             }
-                            if (choices.isNotEmpty()) {
+                            if (dialogue != null && !dialogueDismissed) {
                                 val surfaceId = remember(question, answer) {
                                     "dialogue_" + java.util.UUID.randomUUID().toString()
                                 }
-                                var dismissed by remember(surfaceId) { mutableStateOf(false) }
-                                if (!dismissed) {
+                                fun currentTurn(): Boolean {
+                                    val current = model.state
+                                    return current.phoneQuestion == question && current.phoneAnswer == answer &&
+                                        !current.phoneRunning && current.assistantQuestion == null &&
+                                        !current.phoneNavigationPending && current.agentReviews.isEmpty() &&
+                                        !model.aiLegacy
+                                }
+                                fun prepareDraft(text: String) {
+                                    if (currentTurn() && !dialogueDismissed) {
+                                        if (model.phoneDraft.isBlank()) {
+                                            model.phoneDraft = text
+                                            directQuestionOnly = true
+                                            followLatest = true
+                                            model.notice = "질문 초안에 넣었습니다. 수신 모델과 내용을 확인 후 보내세요."
+                                            dialogueFormValues = emptyMap()
+                                            dialogueDismissed = true
+                                        } else model.notice = "작성 중인 질문을 먼저 보내거나 비워 주세요."
+                                    }
+                                }
+                                if (dialogue.kind == EdithDialogueKind.FORM) {
+                                    EdithAgentFormSurface(surfaceId, dialogue.items, dialogueFormValues,
+                                        onEdit = { field, value ->
+                                            if (currentTurn() && !dialogueDismissed) {
+                                                dialogueFormValues = dialogueFormValues + (field to value)
+                                            }
+                                        },
+                                        onCancel = {
+                                            if (currentTurn()) {
+                                                dialogueFormValues = emptyMap()
+                                                dialogueDismissed = true
+                                            }
+                                        },
+                                        onSubmit = { values ->
+                                            EdithConversationChoices.formFollowUp(question, dialogue.items, values)
+                                                ?.let(::prepareDraft)
+                                        })
+                                } else {
                                     EdithAgentChoiceSurface(EdithChoiceSurface(
                                         surfaceId = surfaceId,
-                                        title = "선택하여 다음 질문 작성",
-                                        options = choices.mapIndexed { index, label ->
-                                            EdithChoiceOption(index, label, "")
+                                        title = if (dialogue.kind == EdithDialogueKind.COMPARE)
+                                            "비교 항목 · 자세히 알아보기" else "선택하여 다음 질문 작성",
+                                        options = dialogue.items.mapIndexed { index, item ->
+                                            EdithChoiceOption(index, item.label, item.detail)
                                         },
-                                        cancelLabel = "선택지 접기",
+                                        cancelLabel = "접기",
                                         kind = EdithChoiceKind.DIALOGUE,
                                     )) { event ->
-                                        val current = model.state
-                                        // Model-generated labels are display data, not authorized commands.
-                                        if (event.surfaceId == surfaceId &&
-                                            current.phoneQuestion == question && current.phoneAnswer == answer &&
-                                            !current.phoneRunning && current.assistantQuestion == null &&
-                                            !current.phoneNavigationPending && current.agentReviews.isEmpty() &&
-                                            !model.aiLegacy) {
+                                        if (event.surfaceId == surfaceId && currentTurn() && !dialogueDismissed) {
                                             when (event.action) {
-                                                EdithChoiceAction.CANCEL -> dismissed = true
-                                                EdithChoiceAction.SELECT -> {
-                                                    val selected = choices.getOrNull(event.optionId ?: -1)
-                                                    if (selected != null && model.phoneDraft.isBlank()) {
-                                                        model.phoneDraft = EdithConversationChoices.followUp(question, selected)
-                                                        directQuestionOnly = true
-                                                        followLatest = true
-                                                        model.notice = "선택 내용을 질문 초안에 넣었습니다. 확인 후 보내세요."
-                                                        dismissed = true
-                                                    } else if (selected != null) {
-                                                        model.notice = "작성 중인 질문을 먼저 보내거나 비워 주세요."
-                                                    }
-                                                }
+                                                EdithChoiceAction.CANCEL -> dialogueDismissed = true
+                                                EdithChoiceAction.SELECT -> dialogue.items.getOrNull(event.optionId ?: -1)
+                                                    ?.let { prepareDraft(EdithConversationChoices.followUp(question, it.label)) }
                                             }
                                         }
                                     }
@@ -1355,38 +1378,71 @@ private enum class EdithChoiceKind(val selectEvent: String, val cancelEvent: Str
 
 // The model returns readable text, not executable UI or tool JSON.
 // Opt-in is part of the original question; malformed output remains text.
+private enum class EdithDialogueKind { CHOICES, FORM, COMPARE }
+
+private data class EdithDialogueItem(val label: String, val detail: String = "")
+
+private data class EdithDialogueSurface(val kind: EdithDialogueKind, val items: List<EdithDialogueItem>)
+
 private object EdithConversationChoices {
-    private const val MARKER = "선택지:"
-    private const val FORMAT = "\n\n[선택형 답변 요청] 필요한 경우에만 답변 마지막에 선택지: 라는 줄을 쓰고, 그 아래 1. 항목 형식으로 서로 다른 선택지 2~5개를 한 줄씩 작성해. 각 항목은 100자 이내. 코드나 명령 실행 없이 읽을 수 있는 일반 텍스트로 답해."
+    private const val LEGACY_FORMAT = "\n\n[선택형 답변 요청] 필요한 경우에만 답변 마지막에 선택지: 라는 줄을 쓰고, 그 아래 1. 항목 형식으로 서로 다른 선택지 2~5개를 한 줄씩 작성해. 각 항목은 100자 이내. 코드나 명령 실행 없이 읽을 수 있는 일반 텍스트로 답해."
+    private const val FORMAT = "\n\n[대화형 답변 요청] 필요한 경우에만 일반 답변 마지막에 다음 중 한 가지를 추가해. 선택지: 아래에 2~5개 선택 항목, 입력 항목: 아래에 필요한 비밀정보가 아닌 입력 항목 1~5개, 비교 항목: 아래에 2~5개 대안(이름 | 핵심 차이). 각 줄은 1. 항목부터 연속 번호, 이름 100자, 핵심 차이 240자 이내. 코드나 명령 대신 읽을 수 있는 일반 텍스트로 답해."
     private val item = Regex("^([1-5])\\. (.+)$")
+    private val markers = mapOf("선택지:" to EdithDialogueKind.CHOICES, "입력 항목:" to EdithDialogueKind.FORM,
+        "비교 항목:" to EdithDialogueKind.COMPARE)
 
     fun request(question: String): String? {
         val clean = question.trim()
-        return if (clean.isBlank() || clean.length > 2000 || FORMAT in clean) null else clean + FORMAT
+        return if (clean.isBlank() || clean.length > 2000 || FORMAT in clean || LEGACY_FORMAT in clean) null else clean + FORMAT
     }
 
-    fun parse(question: String, answer: String): List<String> {
-        if (!question.endsWith(FORMAT) || answer.length > 16000) return emptyList()
+    private fun safeLabel(value: String, limit: Int) = value.isNotBlank() && value.length <= limit &&
+        value.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() || it == '\u0060' }
+
+    fun parseSurface(question: String, answer: String): EdithDialogueSurface? {
+        val legacy = question.endsWith(LEGACY_FORMAT)
+        if ((!legacy && !question.endsWith(FORMAT)) || answer.length > 16000) return null
         val lines = answer.trimEnd().lines()
-        val start = lines.indexOfLast { it.trim() == MARKER }
-        if (start < 0) return emptyList()
+        val start = lines.indexOfLast { it.trim() in markers }
+        if (start < 0) return null
+        val kind = markers.getValue(lines[start].trim())
+        if (legacy && kind != EdithDialogueKind.CHOICES) return null
         val tail = lines.drop(start + 1).filter { it.isNotBlank() }
-        if (tail.size !in 2..5) return emptyList()
-        val result = ArrayList<String>(tail.size)
+        if (tail.size !in (if (kind == EdithDialogueKind.FORM) 1 else 2)..5) return null
+        val result = ArrayList<EdithDialogueItem>(tail.size)
         tail.forEachIndexed { index, line ->
-            val match = item.matchEntire(line.trim()) ?: return emptyList()
-            if (match.groupValues[1].toInt() != index + 1) return emptyList()
-            val label = match.groupValues[2].trim()
-            if (label.isBlank() || label.length > 100 || label.any { it.isISOControl() } ||
-                label.contains('`') || label in result) return emptyList()
-            result.add(label)
+            val match = item.matchEntire(line.trim()) ?: return null
+            if (match.groupValues[1].toInt() != index + 1) return null
+            val raw = match.groupValues[2].trim()
+            val parts = raw.split('|')
+            if (kind == EdithDialogueKind.COMPARE && parts.size != 2) return null
+            if (kind != EdithDialogueKind.COMPARE && parts.size != 1) return null
+            val label = parts[0].trim()
+            val detail = if (kind == EdithDialogueKind.COMPARE) parts[1].trim() else ""
+            if (!safeLabel(label, 100) || result.any { it.label == label } ||
+                (kind == EdithDialogueKind.COMPARE && !safeLabel(detail, 240))) return null
+            result.add(EdithDialogueItem(label, detail))
         }
-        return result
+        return EdithDialogueSurface(kind, result)
     }
+
+    private fun original(question: String) = question.removeSuffix(FORMAT).removeSuffix(LEGACY_FORMAT).trim()
 
     fun followUp(question: String, label: String): String =
-        "앞선 질문: " + question.removeSuffix(FORMAT).trim() +
-            "\n선택한 항목: " + label + "\n이 선택에 관해 설명을 이어가 줘."
+        "앞선 질문: " + original(question) + "\n선택한 항목: " + label + "\n이 선택에 관해 설명을 이어가 줘."
+
+    fun formFollowUp(question: String, fields: List<EdithDialogueItem>, values: Map<String, String>): String? {
+        val expected = fields.indices.map { "field_$it" }.toSet()
+        if (fields.size !in 1..5 || values.keys != expected ||
+            values.values.any { it.length > 500 || it.isBlank() }) return null
+        return buildString {
+            append("앞선 질문: ").append(original(question)).append("\n입력한 참고 정보:")
+            fields.forEachIndexed { index, field ->
+                append("\n").append(field.label).append(": ").append(values.getValue("field_$index"))
+            }
+            append("\n이 정보를 참고하여 답변을 이어가 줘.")
+        }
+    }
 }
 
 private data class EdithChoiceOption<T : Any>(
@@ -1443,7 +1499,7 @@ private data class EdithA2uiSnapshot(
             val next = components.toMutableMap()
             for (i in 0 until updates.length()) {
                 val node = updates.getJSONObject(i)
-                require(node.getString("component") in setOf("Column", "Text", "Button"))
+                require(node.getString("component") in setOf("Column", "Text", "Button", "TextField"))
                 next[node.getString("id")] = node
             }
             return copy(components = next.toMap())
@@ -1462,7 +1518,8 @@ private data class EdithA2uiSnapshot(
         if (node.optString("component") != "Button") return null
         val event = node.optJSONObject("action")?.optJSONObject("event") ?: return null
         val name = event.optString("name")
-        if (EdithChoiceKind.entries.none { name == it.selectEvent || name == it.cancelEvent }) return null
+        if (name !in setOf("submit_dialogue_form", "dismiss_dialogue_form") &&
+            EdithChoiceKind.entries.none { name == it.selectEvent || name == it.cancelEvent }) return null
         val context = JSONObject()
         val bindings = event.optJSONObject("context") ?: JSONObject()
         val keys = bindings.keys()
@@ -1573,6 +1630,8 @@ private fun EdithA2uiNode(
     componentId: String,
     onAction: (JSONObject) -> Unit,
     depth: Int = 0,
+    onEdit: ((String, String) -> Unit)? = null,
+    submitEnabled: Boolean = true,
 ) {
     if (depth > 5) return
     val node = snapshot.components[componentId] ?: return
@@ -1585,7 +1644,7 @@ private fun EdithA2uiNode(
             ) {
                 for (i in 0 until children.length()) {
                     val id = children.getString(i)
-                    key(id) { EdithA2uiNode(snapshot, id, onAction, depth + 1) }
+                    key(id) { EdithA2uiNode(snapshot, id, onAction, depth + 1, onEdit, submitEnabled) }
                 }
             }
         }
@@ -1601,14 +1660,23 @@ private fun EdithA2uiNode(
                 }
             }
         }
+        "TextField" -> {
+            val binding = node.optJSONObject("value")?.optString("@path") ?: return
+            val field = binding.removePrefix("/")
+            if (onEdit == null || !binding.startsWith("/") || field !in snapshot.data) return
+            val label = snapshot.resolve(node.opt("label")) ?: return
+            OpticalOutlinedField(snapshot.data.getValue(field), { value ->
+                if (value.length <= 500) onEdit(field, value)
+            }, label = label, modifier = Modifier.fillMaxWidth(), maxLines = 4)
+        }
         "Button" -> {
             val child = node.optString("child")
             val click: () -> Unit = { snapshot.action(componentId)?.let(onAction); Unit }
             if (componentId == "cancel") {
-                TextButton(onClick = click) { EdithA2uiNode(snapshot, child, onAction, depth + 1) }
+                TextButton(onClick = click) { EdithA2uiNode(snapshot, child, onAction, depth + 1, onEdit, submitEnabled) }
             } else {
-                ToolOutlinedButton(onClick = click, modifier = Modifier.fillMaxWidth()) {
-                    EdithA2uiNode(snapshot, child, onAction, depth + 1)
+                ToolOutlinedButton(onClick = click, enabled = componentId != "submit" || submitEnabled, modifier = Modifier.fillMaxWidth()) {
+                    EdithA2uiNode(snapshot, child, onAction, depth + 1, onEdit, submitEnabled)
                 }
             }
         }
@@ -1655,5 +1723,86 @@ private fun <T : Any> EdithAgentChoiceSurface(
                 }
             }
         })
+    }
+}
+
+
+// Trusted local projection of the model's bounded field labels, not model UI JSON.
+// TextField edits are renderer-owned; only explicit draft creation resolves them.
+private fun edithFormSnapshot(surfaceId: String, fields: List<EdithDialogueItem>): EdithA2uiSnapshot {
+    val nodes = JSONArray()
+    val children = JSONArray().put("heading").put("privacy")
+    fun node(id: String, kind: String) = JSONObject().put("id", id).put("component", kind)
+    nodes.put(node("heading", "Text").put("text", "추가 정보 입력").put("variant", "h3"))
+    nodes.put(node("privacy", "Text").put("text", "보낼 정보만 입력하세요. 비밀번호·인증번호 등 비밀정보는 입력하지 마세요.").put("variant", "caption"))
+    val context = JSONObject()
+    fields.forEachIndexed { index, field ->
+        val id = "field_$index"
+        children.put(id)
+        nodes.put(node(id, "TextField").put("label", field.label)
+            .put("value", edithA2uiBinding(id)).put("variant", "shortText"))
+        context.put(id, edithA2uiBinding(id))
+    }
+    fun button(id: String, label: String, event: String, bindings: JSONObject) {
+        children.put(id)
+        nodes.put(node(id + "_label", "Text").put("text", label))
+        nodes.put(node(id, "Button").put("child", id + "_label").put("action",
+            JSONObject().put("event", JSONObject().put("name", event).put("context", bindings))))
+    }
+    button("submit", "질문 초안 작성", "submit_dialogue_form", context)
+    button("cancel", "입력 취소", "dismiss_dialogue_form", JSONObject())
+    nodes.put(node("root", "Column").put("children", children))
+    var snapshot = EdithA2uiSnapshot.create(edithA2uiMessage("createSurface", JSONObject()
+        .put("surfaceId", surfaceId).put("catalogId", EDITH_A2UI_CATALOG)))
+        .update(edithA2uiMessage("updateComponents", JSONObject()
+            .put("surfaceId", surfaceId).put("components", nodes)))
+    fields.indices.forEach { index ->
+        snapshot = snapshot.update(edithA2uiMessage("updateDataModel", JSONObject()
+            .put("surfaceId", surfaceId).put("path", "/field_$index").put("value", "")))
+    }
+    return snapshot
+}
+
+@Composable
+private fun EdithAgentFormSurface(
+    surfaceId: String,
+    fields: List<EdithDialogueItem>,
+    values: Map<String, String>,
+    onEdit: (String, String) -> Unit,
+    onCancel: () -> Unit,
+    onSubmit: (Map<String, String>) -> Unit,
+) {
+    val base = remember(surfaceId, fields) { edithFormSnapshot(surfaceId, fields) }
+    val rendered = remember(base, values) {
+        values.entries.fold(base) { snapshot, (field, value) ->
+            if (field !in base.data || snapshot.data[field] == value) snapshot else
+                snapshot.update(edithA2uiMessage("updateDataModel", JSONObject()
+                    .put("surfaceId", surfaceId).put("path", "/$field").put("value", value)))
+        }
+    }
+    val latestRendered by rememberUpdatedState(rendered)
+    val latestEdit by rememberUpdatedState(onEdit)
+    val latestCancel by rememberUpdatedState(onCancel)
+    val latestSubmit by rememberUpdatedState(onSubmit)
+    key(surfaceId) {
+        EdithA2uiNode(rendered, "root", { envelope ->
+            val current = latestRendered
+            if (current.surfaceId == rendered.surfaceId && current.data == rendered.data) {
+                val action = envelope.getJSONObject("action")
+                if (action.optString("surfaceId") == current.surfaceId) {
+                    val component = action.optString("sourceComponentId")
+                    when (action.optString("name")) {
+                        "dismiss_dialogue_form" -> if (component == "cancel") latestCancel()
+                        "submit_dialogue_form" -> if (component == "submit" && current.data.values.all { it.isNotBlank() }) {
+                            val context = action.getJSONObject("context")
+                            val bound = current.data.keys.associateWith { context.getString(it) }
+                            if (bound == current.data) latestSubmit(bound)
+                        }
+                    }
+                }
+            }
+        }, onEdit = { field, value ->
+            if (latestRendered.surfaceId == rendered.surfaceId && field in latestRendered.data) latestEdit(field, value)
+        }, submitEnabled = rendered.data.values.all { it.isNotBlank() })
     }
 }
