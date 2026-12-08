@@ -37,6 +37,10 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
     var review by remember(device, owner, revision, display.mode, display.rows, display.focusRows) { mutableStateOf<TodoHudItem?>(null) }
     var lastSent by remember(device, owner, revision, display.mode, display.rows, display.focusRows) { mutableStateOf<Pair<TodoHudPages.Cursor, TodoHudPages.Page>?>(null) }
     var exportReview by remember(device, owner, revision) { mutableStateOf<TodoHudPages.Manuscript?>(null) }
+    var followChanges by remember(device, owner, revision) { mutableStateOf(false) }
+    var refreshGeneration by remember(device, owner, revision) { mutableStateOf(0L) }
+    val panelActive = remember(device, owner, revision) { mutableStateOf(true) }
+    DisposableEffect(panelActive) { onDispose { panelActive.value = false } }
     var fileSnapshot by remember { mutableStateOf<TodoHudPages.Manuscript?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var exportNotice by remember { mutableStateOf("") }
@@ -72,6 +76,59 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
     val frame = pages.getOrNull()?.getOrNull(page)
     val canAct = editable && !phoneInputActive && !model.reviewedHudBusy && device != null && owner != null && revision != null
     val hudReady = canAct && runCatching { model.service().checkExternalHudReady() }.isSuccess
+    val transfer = model.todoHudTransfer
+    val autoAllowed by rememberUpdatedState(!phoneInputActive && review == null && exportReview == null && !exporting)
+
+    // A phone write only arms this screen-local opt-in. Never claim a physical HUD
+    // receipt, push a stale list, or retry a failed/uncertain mutation or transfer.
+    LaunchedEffect(followChanges, lastSent, currentPending, unknown, model.state.content.busy,
+        transfer.phase, hudReady, autoAllowed) {
+        val previous = lastSent?.first ?: return@LaunchedEffect
+        if (!followChanges || model.state.content.busy || transfer.busy) return@LaunchedEffect
+        if (unknown == 0 && currentPending == previous.items) return@LaunchedEffect
+        lastSent = null
+        if (transfer.phase != ExternalHudTransfer.Phase.WRITTEN || unknown > 0 ||
+            currentPending == null || !hudReady || !autoAllowed) {
+            message = "자동 표시 중단 · 목록과 화면 상태를 다시 확인하세요."
+            return@LaunchedEffect
+        }
+        val expected = device ?: return@LaunchedEffect
+        val content = owner ?: return@LaunchedEffect
+        val expectedRevision = revision ?: return@LaunchedEffect
+        val token = ++refreshGeneration
+        model.attempt {
+            val service = model.service()
+            check(service.authenticatedNavigationDevice == expected && service.content === content &&
+                content.todoReviewRevision == expectedRevision && !content.state.busy)
+            service.checkExternalHudReady()
+            content.runWithResult({ content.readTodoPage(display, LocalTodoPolicy.PageAction.RESET, voice = false) }) { result ->
+                if (!panelActive.value || !followChanges || token != refreshGeneration) return@runWithResult
+                if (result.isFailure || !autoAllowed) {
+                    message = result.exceptionOrNull()?.message ?: "자동 표시 중단 · 목록을 다시 읽으세요."
+                    return@runWithResult
+                }
+                model.attempt {
+                    check(model.service() === service && service.authenticatedNavigationDevice == expected &&
+                        service.content === content && content.todoReviewRevision == expectedRevision &&
+                        !content.state.busy && !model.reviewedHudBusy && model.todoHudDisplay == display &&
+                        content.state.todos.none { it.optString("syncState") == "outcome_unknown" }) {
+                        "자동 표시 조건이 변경되었습니다. 목록을 다시 읽으세요."
+                    }
+                    val next = checkNotNull(content.state.todoCursor)
+                    check(next.revision == expectedRevision && next.index == 0 &&
+                        next.display == display.copy(pushOnPage = false) &&
+                        next.items == TodoHudItem.snapshot(content.state.todos))
+                    val frame = TodoHudPages.build(next.items, display).first()
+                    service.checkExternalHudReady()
+                    lastSent = next to frame
+                    model.sendTodoHudPage(0, frame.text, expected, content, expectedRevision, next.items, display)
+                    message = if (model.todoHudTransfer.phase in setOf(ExternalHudTransfer.Phase.WRITING, ExternalHudTransfer.Phase.WRITTEN))
+                        "변경 목록 재조회 · 첫 페이지 전송 요청" else "자동 표시 실패 · 다시 표시하세요."
+                }
+            }
+        }
+    }
+
     fun sendPage(target: Int) {
         val expected = device ?: return
         val reviewed = snapshot ?: return
@@ -127,7 +184,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             }
         }
     }
-    fun checkedManuscript(): TodoHudPages.Manuscript {
+    fun checkedManuscript(includeCompleted: Boolean = false): TodoHudPages.Manuscript {
         val expected = checkNotNull(device)
         val service = model.service()
         check(canAct && fresh && service.authenticatedNavigationDevice == expected &&
@@ -135,21 +192,30 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             !service.content.state.busy && TodoHudItem.snapshot(service.content.state.todos) == snapshot) {
             "할 일 또는 연결 상태가 변경되었습니다. 다시 읽으세요."
         }
+        val rows = service.content.state.todos
         return TodoHudPages.manuscript(checkNotNull(snapshot),
-            service.content.state.todos.count { it.optString("syncState") == "outcome_unknown" })
+            rows.count { it.optString("syncState") == "outcome_unknown" },
+            if (includeCompleted) TodoHudItem.completedHistory(rows) else null)
     }
     exportReview?.let { script ->
-        val valid = canAct && fresh && !exporting && runCatching { checkedManuscript() == script }.getOrDefault(false)
+        val valid = canAct && fresh && !exporting &&
+            runCatching { checkedManuscript(script.includesCompleted) == script }.getOrDefault(false)
         OpticalDecisionDialog(onDismissRequest = { exportReview = null },
             title = { Text("할 일 목록 내보내기") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Note("기기에서 읽은 미완료 목록의 사본입니다. 완료 항목 및 변경 결과 미확인 항목은 포함하지 않습니다. 원본 할 일은 변경하지 않습니다.")
+                    FilterChip(selected = script.includesCompleted,
+                        onClick = { model.attempt { exportReview = checkedManuscript(!script.includesCompleted) } },
+                        enabled = canAct && fresh && !exporting,
+                        label = { Text("휴대폰 완료 기록 포함") }, modifier = Modifier.heightIn(min = 48.dp))
+                    Note(if (script.includesCompleted)
+                        "완료 기록은 휴대폰 보관 이력이며 현재 안경 목록과 같다는 의미가 아닙니다. 변경 결과 미확인 항목은 제외합니다."
+                    else "기기에서 읽은 미완료 목록만 내보냅니다. 변경 결과 미확인 항목은 제외합니다.")
                     Text(script.text, style = opticalReadingStyle())
                     if (!valid) OpticalStateLine("목록 변경 · 다시 읽으세요.", OpticalStatusTone.ACTION)
                     ToolOutlinedButton(onClick = {
                         model.attempt {
-                            check(checkedManuscript() == script && !exporting)
+                            check(checkedManuscript(script.includesCompleted) == script && !exporting)
                             fileSnapshot = script
                             exporting = true
                             exportNotice = ""
@@ -162,7 +228,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             }, confirmButton = { OpticalDialogConfirm(enabled = valid && !model.state.teleprompter.busy &&
                 model.state.teleprompter.active == null, onClick = {
                 model.attempt {
-                    check(checkedManuscript() == script)
+                    check(checkedManuscript(script.includesCompleted) == script)
                     val library = model.service().teleprompter
                     check(!library.state.busy && library.state.active == null) { "프롬프터 재생 또는 전송을 먼저 종료하세요." }
                     library.save(script.title, script.text)
@@ -194,13 +260,15 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
                         check(!content.state.busy && content.state.todoCursor == cursor && TodoHudItem.snapshot(content.state.todos) == snapshot) {
                             "할 일 목록이 변경되었습니다. 다시 읽으세요."
                         }
-                        lastSent = null
+                        if (!followChanges) lastSent = null
                         message = ""
                         val args = JSONObject().put("event_id", item.id).put("completed", true)
                             .put("request_id", UUID.randomUUID().toString())
                         content.runWithResult({ content.todo("update", args, reviewed = item) }) { result ->
+                            if (result.getOrNull()?.optBoolean("readBack") != true) lastSent = null
                             message = result.fold({
-                                if (it.optBoolean("readBack")) "완료 변경이 기기 재조회로 확인되었습니다. 목록을 다시 읽으세요."
+                                if (it.optBoolean("readBack")) "완료 변경이 기기 재조회로 확인되었습니다." +
+                                    (if (followChanges && lastSent != null) " 변경 목록 자동 표시 대기." else " 목록을 다시 읽으세요.")
                                 else "완료 요청 결과 미확인 · 목록을 다시 읽어 확인하세요. 자동 재전송하지 않습니다."
                             }, { it.message ?: "완료 결과 확인 실패 · 다시 읽으세요." })
                         }
@@ -219,6 +287,16 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
         }
         ToolOutlinedButton(onClick = { read() }, enabled = canAct, modifier = Modifier.fillMaxWidth()) {
             Text(if (snapshot == null) "기기 할 일 읽기" else "목록 다시 읽기")
+        }
+        if (device != null) {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("목록 변경 시 자동 표시", modifier = Modifier.weight(1f))
+                Switch(checked = followChanges, onCheckedChange = {
+                    refreshGeneration++
+                    followChanges = it
+                }, enabled = followChanges || canAct)
+            }
+            if (followChanges) Note("이 화면에서 직접 표시한 목록만 갱신 · 화면을 닫으면 해제됩니다.")
         }
         if (exportNotice.isNotBlank()) Text(exportNotice, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -259,7 +337,6 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
                 Switch(checked = display.pushOnPage,
                     onCheckedChange = { changeDisplay(display.copy(pushOnPage = it)) }, enabled = canAct)
             }
-            val transfer = model.todoHudTransfer
             val currentTransfer = lastSent == (cursor to frame) && transfer.page == page &&
                 transfer.phase != ExternalHudTransfer.Phase.IDLE
             OpticalHeroPanel {

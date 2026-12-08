@@ -6,16 +6,23 @@ import org.json.JSONObject
 /** A reviewed item is identified by the device event, not by its display number or fuzzy title. */
 internal data class TodoHudItem(val id: Long, val title: String, val modified: Long, val created: Long, val important: Boolean) {
     companion object {
-        fun pending(row: JSONObject): TodoHudItem? {
-            if (row.optInt("status", -1) != 0 || row.optString("syncState") == "outcome_unknown") return null
+        fun pending(row: JSONObject): TodoHudItem? = reviewed(row, 0)
+
+        private fun reviewed(row: JSONObject, status: Int): TodoHudItem? {
+            if (row.optInt("status", -1) != status || row.optString("syncState") == "outcome_unknown") return null
             return TodoHudItem(row.getLong("eventID"), row.getString("title"),
                 row.optLong("lastModifiedTime"), row.optLong("createTime"), row.optBoolean("isImportant"))
         }
 
-        fun snapshot(rows: List<JSONObject>): List<TodoHudItem> {
+        fun snapshot(rows: List<JSONObject>): List<TodoHudItem> = snapshot(rows, 0)
+
+        /** A retained completed row is phone history, not a fresh device confirmation. */
+        fun completedHistory(rows: List<JSONObject>): List<TodoHudItem> = snapshot(rows, 1)
+
+        private fun snapshot(rows: List<JSONObject>, status: Int): List<TodoHudItem> {
             require(rows.all { it.optInt("status", -1) in 0..1 }) { "할 일 상태를 확인할 수 없습니다." }
             require(rows.map { it.getLong("eventID") }.distinct().size == rows.size) { "중복 할 일 ID를 확인하세요." }
-            return rows.mapNotNull(::pending)
+            return rows.mapNotNull { reviewed(it, status) }
         }
     }
 }
@@ -53,13 +60,17 @@ internal object TodoHudPages {
         return VoicePage(Cursor(revision, items.toList(), format, index), pages[index], pages.size,
             !same && action != LocalTodoPolicy.PageAction.RESET)
     }
-    data class Manuscript(val title: String, val text: String, val count: Int, val unknown: Int)
+    data class Manuscript(val title: String, val text: String, val count: Int, val unknown: Int,
+                          val includesCompleted: Boolean = false)
 
-    /** Export only the reviewed, device-returned pending rows. Cached completed
-     * entries and uncertain mutations are not silently represented as device truth. */
-    fun manuscript(items: List<TodoHudItem>, unknown: Int): Manuscript {
-        require(unknown >= 0 && items.map { it.id }.distinct().size == items.size)
-        val title = "기기 미완료 할 일 · ${items.size}개"
+    /** Pending rows are reviewed against the device read. Optional completed history
+     * is explicitly labelled as retained phone data, never a fresh wire readback. */
+    fun manuscript(items: List<TodoHudItem>, unknown: Int, completed: List<TodoHudItem>? = null): Manuscript {
+        val all = items + completed.orEmpty()
+        require(unknown >= 0 && all.map { it.id }.distinct().size == all.size)
+        val pendingTitle = "기기 미완료 할 일 · ${items.size}개"
+        val title = if (completed == null) pendingTitle
+            else "할 일 목록 · 미완료 ${items.size}개 · 휴대폰 완료 기록 ${completed.size}개"
         val body = StringBuilder()
         var bytes = 0
         fun append(value: String) {
@@ -72,17 +83,24 @@ internal object TodoHudPages {
         }
         append(title + "\n\n")
         if (unknown > 0) append("변경 결과 미확인 ${unknown}개 제외 · 휴대폰 목록 확인 필요\n\n")
+        if (completed != null) append(pendingTitle + "\n\n")
         if (items.isEmpty()) append("확인된 미완료 항목 없음\n")
-        items.forEachIndexed { index, item ->
+        fun appendItem(index: Int, item: TodoHudItem, mark: String) {
             val text = item.title.replace("\r\n", "\n").replace('\r', '\n')
             require(text.length <= TeleprompterTextImport.MAX_TEXT_BYTES &&
                 text.none { it.isISOControl() && it != '\n' && it != '\t' } &&
                 text == text.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)) {
                 "할 일 제목에 원고로 옮길 수 없는 문자가 있습니다."
             }
-            append("${index + 1}. [ ] " + text.ifBlank { "(제목 없음)" }.replace("\n", "\n    ") + "\n\n")
+            append("${index + 1}. [$mark] " + text.ifBlank { "(제목 없음)" }.replace("\n", "\n    ") + "\n\n")
         }
-        return Manuscript(title, body.toString(), items.size, unknown)
+        items.forEachIndexed { index, item -> appendItem(index, item, " ") }
+        completed?.let { history ->
+            append("\n휴대폰 보관 완료 기록 · 현재 기기와 일치 여부 미확인\n\n")
+            if (history.isEmpty()) append("휴대폰 보관 완료 기록 없음\n")
+            history.forEachIndexed { index, item -> appendItem(index, item, "x") }
+        }
+        return Manuscript(title, body.toString(), all.size, unknown, completed != null)
     }
 
     /** Focus presents up to three items, paged mode caps the number of rows, and full mode
