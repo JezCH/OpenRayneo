@@ -26,6 +26,44 @@ class StandaloneDeviceProtocolTest {
         assertEquals(100L, position(base = 100L, observedAt = 12_000L))
     }
 
+    @Test fun singingCanJoinTwoExactCurrentCueFinalsWithoutSearchingOtherSongs() {
+        val timeline = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 멀리 있는 별을 바라봐")
+        val start = timeline.singingCues[0].byteOffset
+        val next = timeline.singingCues[1].byteOffset
+        fun tracker() = TimedLyrics.SingingTracker(timeline, start)
+        val split = tracker()
+        assertNull(split.matchFinal("푸른 하늘", 100L))
+        assertEquals(next, split.matchFinal("위로 날아가", 1_200L)?.byteOffset)
+        assertEquals(timeline.singingCues[2].byteOffset, split.matchFinal("새로운 아침을 기다려", 2_000L)?.byteOffset)
+        val stale = tracker()
+        assertNull(stale.matchFinal("푸른 하늘", 100L))
+        assertNull(stale.matchFinal("위로 날아가", 4_101L))
+        val unrelated = tracker()
+        assertNull(unrelated.matchFinal("푸른 하늘", 100L))
+        assertNull(unrelated.matchFinal("일상 대화", 200L))
+        assertNull(unrelated.matchFinal("위로 날아가", 300L))
+        val seek = tracker()
+        assertNull(seek.matchFinal("푸른 하늘", 100L))
+        seek.seek(start)
+        assertNull(seek.matchFinal("위로 날아가", 200L))
+        val duplicate = tracker()
+        assertNull(duplicate.matchFinal("푸른 하늘", 100L))
+        assertNull(duplicate.matchFinal("푸른 하늘", 200L))
+        assertNull(duplicate.matchFinal("위로 날아가", 300L))
+        val reversed = tracker()
+        assertNull(reversed.matchFinal("푸른 하늘", 200L))
+        assertNull(reversed.matchFinal("위로 날아가", 100L))
+        val repeated = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 푸른 하늘 위로 날아가\n[00:03] 새로운 아침을 기다려")
+        val ambiguous = TimedLyrics.SingingTracker(repeated, repeated.singingCues[0].byteOffset)
+        assertNull(ambiguous.matchFinal("푸른 하늘", 100L))
+        assertNull(ambiguous.matchFinal("위로 날아가", 200L))
+        val bundle = TimedLyrics.bundle("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려",
+            TimedLyrics.Mode.TRANSLATED, "[00:01] blue sky and fly away\n[00:02] wait for morning").timeline
+        val translated = TimedLyrics.SingingTracker(bundle, bundle.singingCues[0].byteOffset)
+        assertNull(translated.matchFinal("blue sky", 100L))
+        assertNull(translated.matchFinal("and fly away", 200L))
+    }
+
     @Test fun multilingualLyricsKeepPrimaryTimeAndExactUtf8Offsets() {
         val raw = "[00:01.00] 첫 번째\n[00:02.00] 두 번째\n[00:03.00] 세 번째"
         val translation = "[00:01.00] first\n[00:02.20] second\n[00:08.00] unmatched"

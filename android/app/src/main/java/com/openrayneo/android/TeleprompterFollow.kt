@@ -153,12 +153,13 @@ internal class TeleprompterFollow(private val context: Context,
         }
     }
     private fun onSpeech(s: Session, epoch: Long, text: String, final: Boolean) {
+        val receivedAt = SystemClock.elapsedRealtime()
         main.post {
             if (!current(s, epoch) || !s.allowed()) return@post
             // Keep singing anchored to the last completed transfer; do not
             // advance again while the previous cue is still pending.
             if (s.singing != null && (!final || s.sending || s.pending != null)) return@post
-            val match = (if (s.singing != null) s.singing.matchFinal(text) else s.matcher.match(text, final)) ?: return@post
+            val match = (if (s.singing != null) s.singing.matchFinal(text, receivedAt) else s.matcher.match(text, final)) ?: return@post
             if (match.byteOffset <= s.offset) return@post
             s.pending = match.byteOffset
             pump(s, epoch)

@@ -13,30 +13,63 @@ internal class TimedLyrics private constructor(val text: String, val cues: List<
         private val normalized = rows.map { normalize(it.primaryText) }
         private var cursor = 0
         private var previous = ""
+        private data class Fragment(val cursor: Int, val text: String, val atMillis: Long)
+        private var fragment: Fragment? = null
         init { require(rows.isNotEmpty()); seek(startOffset) }
         fun seek(offset: Int) {
             cursor = rows.indexOfLast { it.byteOffset <= offset }.coerceAtLeast(0)
             previous = ""
+            fragment = null
         }
         fun adjacentOffset(offset: Int, delta: Int): Int? {
             require(delta in setOf(-1, 1))
             val index = rows.indexOfFirst { it.byteOffset == offset }
             return if (index < 0) null else rows.getOrNull(index + delta)?.byteOffset
         }
-        fun matchFinal(raw: String): TeleprompterSpeechMatcher.Match? {
-            if (raw.length !in 1..240 || raw.any { it.isISOControl() || it.isSurrogate() ||
+        // The local ASR may finalize a sung line as two short utterances. Keep
+        // only one strict prefix of the current cue, for at most four seconds.
+        // Never use a fragment to search another song or skip a cue.
+        fun matchFinal(raw: String, atMillis: Long): TeleprompterSpeechMatcher.Match? {
+            val pending = fragment
+            fragment = null
+            if (atMillis < 0L || raw.length !in 1..240 || raw.any { it.isISOControl() || it.isSurrogate() ||
                 Character.getType(it) == Character.FORMAT.toInt() }) return null
             val query = normalize(raw)
-            if (query.length !in 6..80 || query == previous) return null
+            if (query.length !in 3..80 || query == previous) return null
             previous = query
-            // Inspect the previous, current and next cue. A duplicate/ambiguous
-            // adjacent refrain cannot advance; far-away choruses are not candidates.
-            val candidates = (maxOf(0, cursor - 1)..minOf(rows.lastIndex, cursor + 1)).mapNotNull { index ->
+
+            // Preserve ordinary complete-line matching, including its ambiguity
+            // and backward-refrain veto, before considering exact fragments.
+            val direct = candidates(query)
+            if (direct.isNotEmpty()) return advance(direct)
+            val current = normalized[cursor]
+            if (current.length !in 6..80 || rows[cursor].primaryText.contains('\n')) return null
+            if (pending != null && pending.cursor == cursor && atMillis >= pending.atMillis &&
+                atMillis - pending.atMillis <= 4_000L && pending.text + query == current) {
+                val combined = candidates(current)
+                if (combined.firstOrNull()?.first == cursor) return advance(combined)
+                return null
+            }
+            // No accumulation across unrelated finals, partial hypotheses,
+            // repeats, a manual seek or a new ASR session.
+            if (query.length <= current.length - 3 && current.startsWith(query))
+                fragment = Fragment(cursor, query, atMillis)
+            return null
+        }
+
+        private fun candidates(query: String): List<Pair<Int, Double>> {
+            if (query.length !in 6..80) return emptyList()
+            // Inspect the previous, current and next cue. Far-away choruses
+            // cannot advance and ambiguous adjacent refrains remain a veto.
+            return (maxOf(0, cursor - 1)..minOf(rows.lastIndex, cursor + 1)).mapNotNull { index ->
                 val line = normalized[index]
                 if (line.length !in 6..80 || rows[index].primaryText.contains('\n')) return@mapNotNull null
                 val score = score(query, line)
                 if (score >= 0.9) index to score else null
             }.sortedByDescending { it.second }
+        }
+
+        private fun advance(candidates: List<Pair<Int, Double>>): TeleprompterSpeechMatcher.Match? {
             val best = candidates.firstOrNull() ?: return null
             if (best.first < cursor || (candidates.size > 1 && best.second - candidates[1].second < 0.12)) return null
             val next = best.first + 1
