@@ -920,16 +920,18 @@ internal fun OpticalAiStatus(phase: OpticalAiPhase, detail: String, modifier: Mo
         Text(label, style = titleStyle, color = opticalStatusInk(opticalAiTone(phase)))
         if (detail.isNotBlank() && detail != label) Note(detail)
     }
-    if (compact) {
-        // At 320dp / 200% the fixed decorative aperture and the adjacent
-        // action button compete with Korean text. Give the label the whole
-        // available width without reducing type or hiding the real state.
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp), content = statusText)
-    } else {
-        val markerTop = ((with(LocalDensity.current) { titleStyle.lineHeight.toDp() } - 32.dp) / 2).coerceAtLeast(0.dp)
-        Row(modifier, verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OpticalAiIndicator(phase, Modifier.padding(top = markerTop))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp), content = statusText)
+    // The status lives inside a weighted header beside real actions (new
+    // conversation, cancel). Screen width alone cannot describe that slot:
+    // even a wide phone can leave a narrow reading column while a request runs.
+    BoxWithConstraints(modifier) {
+        if (compact || maxWidth < OpticalMetrics.pairedLayoutWidth) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp), content = statusText)
+        } else {
+            val markerTop = ((with(LocalDensity.current) { titleStyle.lineHeight.toDp() } - 32.dp) / 2).coerceAtLeast(0.dp)
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OpticalAiIndicator(phase, Modifier.padding(top = markerTop))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp), content = statusText)
+            }
         }
     }
 }
