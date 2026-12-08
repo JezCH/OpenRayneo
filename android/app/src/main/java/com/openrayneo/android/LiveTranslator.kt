@@ -661,6 +661,11 @@ internal class LiveTranslator(
         }
     }
 
+    /** A completed translation belongs to its exact final utterance, not merely its ASR session.
+     * An accepted partial starts a new display hypothesis even before latestFinal advances. */
+    private fun ownsConversationFinal(token: Int, sequence: Long, text: String): Boolean =
+        conversationFinalOwnsDisplay(active, generation, token, latestFinal, sequence, sourceFinal, sourceLine, text)
+
     private fun finished(token: Int, text: String, detectedLanguage: String? = null) {
         if (token != generation || !active) return
         if (mediaSessionId != null && text.isNotBlank()) { markMediaFinal(); mediaFinalCount++; changed() }
@@ -752,9 +757,9 @@ internal class LiveTranslator(
             if (!accepted) showFixedResult(null)
             return
         }
-        sourceFinal = true
-        if (captionOnly) { sourceLine = text; render(); return }
+        if (captionOnly) { sourceFinal = true; sourceLine = text; render(); return }
         if (text.isBlank()) return
+        sourceFinal = true
         val sequence = ++latestFinal
         val from = if (isKorean(text)) "Korean" else "English"
         val to = if (from == "Korean") "English" else "Korean"
@@ -767,7 +772,7 @@ internal class LiveTranslator(
         val localId = conversationTranslationId
         if (localId != null) {
             val accepted = mediaTranslation.submitBilingual(localId, isKorean(text), text) { result ->
-                if (token != generation || !active || conversationTranslationId != localId || sequence != latestFinal) return@submitBilingual
+                if (conversationTranslationId != localId || !ownsConversationFinal(token, sequence, text)) return@submitBilingual
                 sourceLine = text
                 targetLine = result.getOrNull()?.takeIf { it.isNotBlank() }?.let { clip(it, TARGET_LIMIT) } ?: "(내장 통역 실패)"
                 status = listening(); render(); changed()
@@ -777,7 +782,7 @@ internal class LiveTranslator(
         }
         if (offlineMode) {
             offline.translate(text, to) { result ->
-                if (token != generation || !active || sequence != latestFinal) return@translate
+                if (!ownsConversationFinal(token, sequence, text)) return@translate
                 sourceLine = text
                 result.fold({ translated -> targetLine = clip(translated, TARGET_LIMIT); render() },
                     { targetLine = "(로컬 번역 실패)"; render(); status = "로컬 번역 실패 · 모델 서버 확인"; changed() })
@@ -800,10 +805,10 @@ internal class LiveTranslator(
                 if (token != generation || !active) return@post
                 result.fold({ translated ->
                     history.addLast(text to translated); while (history.size > 3) history.removeFirst()
-                    if (sequence == latestFinal) { sourceFinal = true; sourceLine = text; targetLine = clip(translated, TARGET_LIMIT); status = listening(); render(); changed() }
+                    if (ownsConversationFinal(token, sequence, text)) { targetLine = clip(translated, TARGET_LIMIT); status = listening(); render(); changed() }
                 }, { error ->
-                    if (sequence == latestFinal) {
-                        sourceLine = text; targetLine = "(번역 실패)"; render()
+                    if (ownsConversationFinal(token, sequence, text)) {
+                        targetLine = "(번역 실패)"; render()
                         status = "번역 실패: ${error.message ?: error.javaClass.simpleName}"
                         changed()
                     }
@@ -814,17 +819,16 @@ internal class LiveTranslator(
 
     /** Keep one final while loading. Do not replace a newer live hypothesis with an old translation. */
     private fun submitNativeDual(token: Int, sequence: Long, text: String) {
-        if (token != generation || !active || !nativeDual || sequence != latestFinal) return
+        if (!nativeDual || !ownsConversationFinal(token, sequence, text)) return
         val id = conversationTranslationId
         if (id == null) {
             nativePendingFinal = if (nativePreparing) sequence to text else null
             return
         }
         nativePendingFinal = null
-        if (!sourceFinal || sourceLine != text) return
         val accepted = mediaTranslation.submitBilingual(id, isKorean(text), text) { result ->
-            if (token != generation || !active || !nativeDual || conversationTranslationId != id ||
-                sequence != latestFinal || !sourceFinal || sourceLine != text) return@submitBilingual
+            if (!nativeDual || conversationTranslationId != id ||
+                !ownsConversationFinal(token, sequence, text)) return@submitBilingual
             targetLine = result.getOrNull()?.takeIf { it.isNotBlank() }?.let { clip(it, TARGET_LIMIT) }.orEmpty()
             if (targetLine.isNotBlank() && diagnosticFirstTranslationMs < 0) diagnosticFirstTranslationMs = diagnosticElapsed()
             status = if (targetLine.isBlank()) "내장 한영 번역 실패 · 원문 표시" else listening()
@@ -851,3 +855,9 @@ internal class LiveTranslator(
         }
     }
 }
+
+/** Pure display-ownership contract shared by online, offline and native bilingual finals. */
+internal fun conversationFinalOwnsDisplay(active: Boolean, generation: Int, token: Int,
+                                          latestFinal: Long, sequence: Long, sourceFinal: Boolean,
+                                          sourceLine: String, text: String): Boolean =
+    active && generation == token && latestFinal == sequence && sourceFinal && sourceLine == text
