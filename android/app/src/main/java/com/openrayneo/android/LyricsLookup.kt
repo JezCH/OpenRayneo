@@ -37,6 +37,12 @@ internal object LyricsLookup {
         fun encode(s: String) = URLEncoder.encode(s, "UTF-8")
         return "https://lrclib.net/api/search?track_name=" + encode(verified.title) + "&artist_name=" + encode(verified.artist)
     }
+    fun matchesMetadata(candidate: Candidate, q: Query): Boolean =
+        key(candidate.title) == key(q.title) && key(candidate.artist) == key(q.artist)
+    fun durationDifference(candidate: Candidate, expectedMs: Long?): Long? =
+        expectedMs?.takeIf { it in 1..86_400_000L }?.let { expected ->
+            candidate.durationMs?.let { abs(expected - it) }
+        }
     fun parse(body: String, q: Query): List<Candidate> {
         require(body.length <= MAX_RESPONSE && body.toByteArray(Charsets.UTF_8).size <= MAX_RESPONSE) { "가사 검색 응답 크기 초과" }
         val rows = JSONArray(body)
@@ -68,7 +74,7 @@ internal object LyricsLookup {
         // Full title/artist (including version suffixes) before similar metadata.
         // Duration is a ranking hint only; a person must choose even an exact candidate.
         return candidates.sortedWith(compareByDescending<Candidate> { it.exactMetadata }
-            .thenBy { c -> if (q.durationMs != null && c.durationMs != null) abs(q.durationMs - c.durationMs) else Long.MAX_VALUE }
+            .thenBy { c -> durationDifference(c, q.durationMs) ?: Long.MAX_VALUE }
             .thenBy { it.id }).take(MAX_RESULTS)
     }
     fun search(q: Query): List<Candidate> {

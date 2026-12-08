@@ -24,6 +24,10 @@ class ExternalHudTextTest {
         assertEquals(listOf(3L, 2L, 1L), found.map { it.id })
         assertTrue(found.first().exactMetadata)
         assertFalse(found.last().exactMetadata)
+        assertTrue(LyricsLookup.matchesMetadata(found.first(), q))
+        assertFalse(LyricsLookup.matchesMetadata(found.last(), q))
+        assertEquals(1000L, LyricsLookup.durationDifference(found.first(), q.durationMs))
+        assertNull(LyricsLookup.durationDifference(found.first(), -1L))
         assertTrue(runCatching { LyricsLookup.query("곡\n제목", "가수") }.isFailure)
         assertTrue(runCatching { LyricsLookup.query("곡", "") }.isFailure)
     }
