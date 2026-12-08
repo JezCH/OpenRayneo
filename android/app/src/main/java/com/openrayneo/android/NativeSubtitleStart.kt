@@ -69,6 +69,16 @@ internal data class NativeSubtitleStart(
     private fun wireSettings() = JSONObject().put("mode", mode).put("source_language", source).put("target_language", target)
         .put("direction", direction).put("save_audio", false)
     fun reply() = JSONObject().put("sid", sid).put("code", 1).put("final_settings", wireSettings())
+
+    /** Stock v1.0.30 Type 5 presentation: text/transcription=3, translation=1
+     * (classes4.dex Ljm0/f.r and tmk/online/common/f.a). Do not use the
+     * Type 12 segmented/multi-speaker layout without its separate negotiation. */
+    fun displayResult(sourceText: String, translatedText: String?, final: Boolean): JSONObject =
+        JSONObject().put("sid", sid).put("mode", if (captions) 3 else 1).put("status", if (final) 1 else 0)
+            .put("content", JSONObject().put("source_transcript", sourceText).apply {
+                if (!captions && !translatedText.isNullOrBlank()) put("target_translation", translatedText)
+            })
+
     fun phoneStart() = JSONObject().put("sid", sid).put("trigger", 1).put("force", false).put("code", 0)
         .put("settings", wireSettings())
     companion object {
