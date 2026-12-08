@@ -279,6 +279,10 @@ class SelectedModelTransportTest {
         val malformed = listOf(
             """{"choices":[{"finish_reason":"stop","message":{"content":{"tool":"device_read","arguments":{}}}}]}""",
             """{"choices":[{"finish_reason":"stop","message":{"content":"ok","tool_calls":[{}]}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"content":"ok","function_call":{"name":"todo_add"}}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"content":"ok","refusal":"no"}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"role":"user","content":"ok"}}]}""",
+            """{"error":{"message":"private-example"},"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}""",
             """{"choices":[{"finish_reason":"length","finish_reason":"stop","message":{"content":"partial"}}]}""",
             """{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]} trailing"""
         )
@@ -332,8 +336,27 @@ class SelectedModelTransportTest {
         assertEquals("subscription-stream-ended", RelayDiagnosticExport.failureCategory(earlyEnd))
         assertTrue(runCatching { SelectedModelTransport.readSubscription(stream("""{"type":"response.output_text.delta","delta":42}""", terminal)) }.isFailure)
         // Preserve the compatible terminal-without-output route, not a plain EOF.
-        assertEquals("partial", SelectedModelTransport.readSubscription(stream(partial,
-            """{"type":"response.completed","response":{"status":"completed"}}""")).text)
+        val bareCompleted = """{"type":"response.completed","response":{"status":"completed"}}"""
+        assertEquals("partial", SelectedModelTransport.readSubscription(stream(partial, bareCompleted)).text)
+        // An unsupported intermediate output must not disappear when the server
+        // sends a completed event without the authoritative output array.
+        val incompatible = listOf(
+            """{"type":"response.output_item.done","item":{"type":"function_call","name":"todo_add"}}""",
+            """{"type":"response.refusal.delta","delta":"no"}""",
+            """{"type":"response.content_part.done","part":{"type":"refusal"}}""",
+            """{"type":"response.output_item.done","item":{"type":"message","status":"incomplete"}}"""
+        )
+        for (event in incompatible)
+            assertTrue(event, runCatching { SelectedModelTransport.readSubscription(stream(partial, event, bareCompleted)) }.isFailure)
+        val started = """{"type":"response.created","response":{"id":"resp_a"}}"""
+        val wrongCompleted = """{"type":"response.completed","response":{"id":"resp_b","status":"completed"}}"""
+        assertTrue(runCatching { SelectedModelTransport.readSubscription(stream(started, partial, wrongCompleted)) }.isFailure)
+        val sameCompleted = """{"type":"response.completed","response":{"id":"resp_a","status":"completed"}}"""
+        assertEquals("partial", SelectedModelTransport.readSubscription(stream(started, partial, sameCompleted)).text)
+        val mismatched = okio.Buffer().writeUtf8("data: $partial\n\nevent: response.failed\ndata: $bareCompleted\n\n")
+        assertTrue(runCatching { SelectedModelTransport.readSubscription(mismatched) }.isFailure)
+        val named = okio.Buffer().writeUtf8("event: response.output_text.delta\ndata: $partial\n\nevent: response.completed\ndata: $bareCompleted\n\n")
+        assertEquals("partial", SelectedModelTransport.readSubscription(named).text)
     }
 
     @Test fun aNullUsageCountIsNotReadAsZeroTokens() {

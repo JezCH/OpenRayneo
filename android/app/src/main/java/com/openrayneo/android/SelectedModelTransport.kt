@@ -190,6 +190,7 @@ internal object SelectedModelTransport : LlmPort {
         // A successful reply is where a provider says its bucket is spent before refusing: the
         // remaining counters and the reset it names are learned here, not only at the 429.
         admission.noteRateLimitHeaders(route, rateLimitHeaders(response))
+        check(!body.has("error") || body.isNull("error")) { "AI 응답에서 오류가 보고되었습니다" }
         val choice = body.getJSONArray("choices").getJSONObject(0)
         val finish = choice.optString("finish_reason")
         check(finish == "stop") {
@@ -198,8 +199,13 @@ internal object SelectedModelTransport : LlmPort {
             if (finish == "length") "답변이 상한에서 잘렸습니다 · 문맥을 줄여 다시 시도하세요" else "AI 답변 미완료"
         }
         val message = choice.getJSONObject("message")
-        check(!message.has("tool_calls") || message.isNull("tool_calls") ||
-            message.optJSONArray("tool_calls")?.length() == 0) { "지원되지 않는 모델 도구 응답" }
+        check(!message.has("role") || message.opt("role") == "assistant") { "AI 응답 역할 오류" }
+        check((!message.has("tool_calls") || message.isNull("tool_calls") ||
+            message.optJSONArray("tool_calls")?.length() == 0) &&
+            (!message.has("function_call") || message.isNull("function_call"))) { "지원되지 않는 모델 도구 응답" }
+        check(!message.has("refusal") || message.isNull("refusal") || message.opt("refusal") == "") {
+            "AI 요청 거부 · 최종 답변 없음"
+        }
         val answer = (message.opt("content") as? String)?.trim()?.takeIf { it.isNotBlank() }
             ?: error("빈 AI 답변 또는 응답 형식 오류")
         return LlmPort.Answer(answer, reportedModel(body), usage)
@@ -268,12 +274,49 @@ internal object SelectedModelTransport : LlmPort {
         var remaining = MAX_RESPONSE_BYTES
         val data = StringBuilder()
         val delta = StringBuilder()
+        var eventName: String? = null
+        var responseId: String? = null
+        // Do not let a text delta become a completed answer if another output
+        // type or a different response was observed in this same stream.
+        fun bindResponseId(value: Any?) {
+            val id = value as? String ?: SubscriptionResponseFailure.INVALID_TERMINAL.abort()
+            if (id.isBlank() || (responseId != null && responseId != id))
+                SubscriptionResponseFailure.INVALID_TERMINAL.abort()
+            responseId = id
+        }
         fun finishEvent(): LlmPort.Answer? {
+            val name = eventName
+            eventName = null
             if (data.isEmpty()) return null
             val event = StrictCommandJson.objectValue(data.toString(), MAX_RESPONSE_BYTES.toInt())
             data.setLength(0)
             val type = event.opt("type") as? String ?: error("ChatGPT 구독 이벤트 형식 오류")
+            if (name != null && name != "message" && name != type)
+                SubscriptionResponseFailure.INVALID_TERMINAL.abort()
+            if (event.has("response_id")) bindResponseId(event.opt("response_id"))
+            event.optJSONObject("response")?.let { response ->
+                if (response.has("id")) bindResponseId(response.opt("id"))
+            }
             return when (type) {
+                "response.output_item.added", "response.output_item.done" -> {
+                    val item = event.optJSONObject("item") ?: SubscriptionResponseFailure.INVALID_TERMINAL.abort()
+                    if (item.opt("type") !in setOf("message", "reasoning"))
+                        SubscriptionResponseFailure.UNSUPPORTED.abort()
+                    if (item.opt("type") == "message" && item.has("role") && item.opt("role") != "assistant")
+                        SubscriptionResponseFailure.INVALID_TERMINAL.abort()
+                    if (type == "response.output_item.done" && item.opt("type") == "message" &&
+                        item.has("status") && item.opt("status") != "completed")
+                        SubscriptionResponseFailure.MESSAGE_INCOMPLETE.abort()
+                    null
+                }
+                "response.content_part.added", "response.content_part.done" -> {
+                    val part = event.optJSONObject("part") ?: SubscriptionResponseFailure.INVALID_TERMINAL.abort()
+                    if (part.opt("type") != "output_text") SubscriptionResponseFailure.UNSUPPORTED.abort()
+                    null
+                }
+                "response.refusal.delta", "response.refusal.done",
+                "response.function_call_arguments.delta", "response.function_call_arguments.done" ->
+                    SubscriptionResponseFailure.UNSUPPORTED.abort()
                 "response.output_text.delta" -> {
                     val text = event.opt("delta") as? String ?: error("ChatGPT 구독 응답 형식 오류")
                     delta.append(text); check(delta.length <= MAX_RESPONSE_BYTES); null
@@ -329,7 +372,9 @@ internal object SelectedModelTransport : LlmPort {
             remaining -= line.toByteArray(Charsets.UTF_8).size + 1L
             check(remaining >= 0) { "ChatGPT 구독 응답 길이 초과" }
             if (line.isEmpty()) finishEvent()?.let { return it }
-            else if (line.startsWith("data:")) {
+            else if (line.startsWith("event:")) {
+                eventName = line.substring(6).removePrefix(" ").ifEmpty { null }
+            } else if (line.startsWith("data:")) {
                 if (data.isNotEmpty()) data.append('\n')
                 data.append(line.substring(5).removePrefix(" "))
             }
