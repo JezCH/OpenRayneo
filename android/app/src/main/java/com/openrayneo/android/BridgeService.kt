@@ -3423,6 +3423,11 @@ internal class BridgeService : Service() {
         }
     }
 
+    fun stepSingingLyrics(delta: Int) {
+        check(hostVisible && timedLyricsDisplayAllowed(linkEpoch)) { "현재 휴대폰 화면 및 안경 연결을 확인하세요." }
+        teleprompter.stepSinging(delta)
+    }
+
     fun stopSingingLyrics(completion: (Result<JSONObject>) -> Unit) {
         val epoch = linkEpoch
         val id = teleprompter.state.active

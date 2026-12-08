@@ -18,6 +18,11 @@ internal class TimedLyrics private constructor(val text: String, val cues: List<
             cursor = rows.indexOfLast { it.byteOffset <= offset }.coerceAtLeast(0)
             previous = ""
         }
+        fun adjacentOffset(offset: Int, delta: Int): Int? {
+            require(delta in setOf(-1, 1))
+            val index = rows.indexOfFirst { it.byteOffset == offset }
+            return if (index < 0) null else rows.getOrNull(index + delta)?.byteOffset
+        }
         fun matchFinal(raw: String): TeleprompterSpeechMatcher.Match? {
             if (raw.length !in 1..240 || raw.any { it.isISOControl() || it.isSurrogate() ||
                 Character.getType(it) == Character.FORMAT.toInt() }) return null
@@ -45,7 +50,7 @@ internal class TimedLyrics private constructor(val text: String, val cues: List<
             private fun score(a: String, b: String): Double {
                 if (a == b) return 1.0
                 // Short/fractional phrases never get fuzzy admission. Whole-line
-                // edit similarity plus ordered bigram continuity for long lines.
+                // edit similarity plus shared adjacent-pair evidence for long lines.
                 if (minOf(a.length, b.length) < 12 || kotlin.math.abs(a.length - b.length) > 1) return 0.0
                 var prev = IntArray(b.length + 1) { it }
                 for (i in a.indices) {

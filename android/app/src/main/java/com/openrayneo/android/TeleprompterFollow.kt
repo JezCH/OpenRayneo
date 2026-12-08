@@ -26,6 +26,7 @@ internal class TeleprompterFollow(private val context: Context,
         var offset = 0
         var pending: Int? = null
         var sending = false
+        var manualSending = false
         var scheduled = false
         var lastSend = -200L
         var started = 0L
@@ -88,13 +89,13 @@ internal class TeleprompterFollow(private val context: Context,
     }
     fun suspend(reason: String) {
         val s = active ?: return
-        s.paused = true; s.epoch++; s.pending = null; s.sending = false; s.scheduled = false; s.matcher.seek(s.offset); s.singing?.seek(s.offset)
+        s.paused = true; s.epoch++; s.pending = null; s.sending = false; s.manualSending = false; s.scheduled = false; s.matcher.seek(s.offset); s.singing?.seek(s.offset)
         val old = s.round; s.round = null; old?.cancel(); audio.stop()
         status(reason, s.offset, s.matcher.totalBytes)
     }
     fun resume() {
         val s = active ?: return
-        if (!s.paused) return
+        if (!s.paused || s.manualSending) return
         if (!s.allowed()) { status("따라 읽기 재개 조건 미충족", s.offset, s.matcher.totalBytes); return }
         s.epoch++; val epoch = s.epoch; s.paused = false; s.resampler = ConversationAudio()
         try {
@@ -120,6 +121,36 @@ internal class TeleprompterFollow(private val context: Context,
             }
             tick(s, epoch)
         }, 500L)
+    }
+    /** A deliberate one-cue correction uses the same document and transport.
+     * Retire the old ASR epoch before the write, so delayed final text cannot
+     * advance from the newly selected position. Never retry an uncertain write. */
+    fun stepSinging(delta: Int) {
+        val s = checkNotNull(active) { "가사 음성 세션이 없습니다." }
+        val tracker = checkNotNull(s.singing) { "음성 따라 가사에서만 사용할 수 있습니다." }
+        check(s.allowed() && !s.sending && !s.manualSending && s.pending == null) { "현재 가사 전송 또는 표시 권한을 확인하세요." }
+        val target = checkNotNull(tracker.adjacentOffset(s.offset, delta)) { "이동할 가사 줄이 없습니다." }
+        suspend("가사 위치 수동 보정 중")
+        val epoch = s.epoch
+        s.manualSending = true
+        val permitted = { active === s && s.epoch == epoch && s.paused && s.manualSending && s.allowed() }
+        try {
+            send(s.id, target, target, permitted) { result ->
+                if (active !== s || s.epoch != epoch || !s.manualSending) return@send
+                s.manualSending = false
+                if (result.isFailure || !s.allowed()) {
+                    suspend("가사 수동 위치 전송 미확인 · 재개 또는 종료 전 상태 확인")
+                } else {
+                    s.offset = target; s.matcher.seek(target); tracker.seek(target)
+                    s.lastSend = SystemClock.elapsedRealtime()
+                    status("가사 위치 수동 전송됨 (표시 미확인)", target, s.matcher.totalBytes)
+                    resume()
+                }
+            }
+        } catch (error: Exception) {
+            if (active === s && s.epoch == epoch) suspend("가사 수동 위치 전송 미확인 · 상태 확인")
+            throw error
+        }
     }
     private fun onSpeech(s: Session, epoch: Long, text: String, final: Boolean) {
         main.post {

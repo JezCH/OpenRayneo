@@ -12,6 +12,11 @@ class ExternalHudTextTest {
         val rows = timeline.singingCues
         assertEquals(4, rows.size)
         val t = TimedLyrics.SingingTracker(timeline, rows[0].byteOffset)
+        assertNull(t.adjacentOffset(rows[0].byteOffset, -1))
+        assertEquals(rows[1].byteOffset, t.adjacentOffset(rows[0].byteOffset, 1))
+        assertEquals(rows[0].byteOffset, t.adjacentOffset(rows[1].byteOffset, -1))
+        assertNull(t.adjacentOffset(rows.last().byteOffset, 1))
+        assertNull(t.adjacentOffset(rows[0].byteOffset + 1, 1))
         assertNull(t.matchFinal("Translation first line"))
         assertNull(t.matchFinal("새로운 길을 열어갑니다"))
         assertNull(t.matchFinal("오늘도 함께"))

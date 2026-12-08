@@ -455,6 +455,12 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         saveDocument(updated)
         return position
     }
+    fun stepSinging(delta: Int) {
+        check(state.singingLyrics && state.active != null && !state.paused && !state.busy && !disconnected) {
+            "현재 활성 가사 원고를 확인하세요."
+        }
+        follow.stepSinging(delta)
+    }
     fun suspendFollow(reason: String) { if (state.smartFollow) follow.suspend(reason) }
     private fun controlBlocking(action: String): JSONObject {
         val id = checkNotNull(state.active) { "이 앱이 시작한 프롬프터가 없음" }

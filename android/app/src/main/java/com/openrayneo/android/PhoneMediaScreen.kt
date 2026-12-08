@@ -168,6 +168,15 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                 if (prompter.timedLyrics || prompter.singingLyrics) {
                     Note(if (prompter.singingLyrics) "음성 따라 가사 · 로컬 ASR" else "재생 시간 동기화")
                     OpticalStateLine(prompter.followStatus.ifBlank { prompter.notice }, OpticalStatusTone.WAITING)
+                    if (prompter.singingLyrics) {
+                        Note("자동 추적이 멈추면 현재 원고를 유지한 채 앞뒤 줄로 보정할 수 있습니다.")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { model.attempt { model.service().stepSingingLyrics(-1) } },
+                                enabled = model.state.available && !prompter.busy && !prompter.paused && prompter.active != null) { Text("이전 가사") }
+                            TextButton(onClick = { model.attempt { model.service().stepSingingLyrics(1) } },
+                                enabled = model.state.available && !prompter.busy && !prompter.paused && prompter.active != null) { Text("다음 가사") }
+                        }
+                    }
                     ToolOutlinedButton(onClick = {
                         model.attempt {
                             val done: (Result<org.json.JSONObject>) -> Unit = { result ->
