@@ -76,14 +76,18 @@ internal class DirectModelInference(
                 }
                 if (input?.optString("purpose") == "record_followup")
                     input.keys().forEach { key -> input.opt(key)?.let { data.put(key, it) } }
-                if (input?.has(ReplyCoachPolicy.CONTEXT_FIELD) == true) {
+                if (input != null) for ((field, revision) in listOf(
+                    ReplyCoachPolicy.CONTEXT_FIELD to "replyCoachContextRevision",
+                    ReplyCoachPolicy.CHOICE_FIELD to ReplyCoachPolicy.CHOICE_REVISION)) {
+                    if (!input.has(field)) continue
                     require(ReplyCoachPolicy.contextAdmitted(input.optBoolean("realtimeHint"), input.optBoolean("replyCoach"),
-                        input.optString("source"), input.optLong("replyCoachContextRevision"),
+                        input.optString("source"), input.optLong(revision),
                         input.optBoolean("backfill"), toolExecutor != null))
-                    val note = ReplyCoachPolicy.validateContext(input.get(ReplyCoachPolicy.CONTEXT_FIELD) as? String
-                        ?: error("상황 메모 형식 오류"))
-                    require(note.isNotBlank())
-                    data.put(ReplyCoachPolicy.CONTEXT_FIELD, note)
+                    val value = input.get(field) as? String ?: error("대화 참고 정보 형식 오류")
+                    val checked = if (field == ReplyCoachPolicy.CHOICE_FIELD) ReplyCoachPolicy.validateChoice(value)
+                        else ReplyCoachPolicy.validateContext(value)
+                    require(checked.isNotBlank())
+                    data.put(field, checked)
                 }
                 val prepared = context?.invoke()
                 val automatic = prepared?.current()
@@ -163,7 +167,7 @@ internal class DirectModelInference(
                     data.has(key) && data.optJSONArray(key)?.length() != 0
                 }
                 val allowAlternate = route.allowQuotaFailover && !hasDialogueContext &&
-                    !data.has(ReplyCoachPolicy.CONTEXT_FIELD) &&
+                    !data.has(ReplyCoachPolicy.CONTEXT_FIELD) && !data.has(ReplyCoachPolicy.CHOICE_FIELD) &&
                     MemoryConsentPolicy.allowAlternate(data.has("references"), data.has("automaticContext"))
                 val allowedAlternates = if (allowAlternate) alternates else emptyList()
                 if (tools) return@runCatching answered(runTask(id, profile, route, allowedAlternates, instruction, text, messages, plan, work, valid, toolExecutor,

@@ -926,9 +926,9 @@ private fun ReplyCoachChoicePanel(model: AppModel, recordId: String) {
                 Text(option.key + ": " + option.text)
             }
         }
-        Note("선택은 초안 표시를 기록하는 현재 세션의 표시이며, 음성 출력이나 업무 실행을 하지 않습니다.")
+        Note("직접 선택한 초안은 60초 내 다음 응답 제안 한 번에 현재 선택한 AI로 전달됩니다. 다른 모델로 자동 전환하지 않고, 발화나 합의로 간주하지 않으며 음성 출력·업무 실행을 하지 않습니다.")
     }
     view.selected?.let { Note("직접 선택: $it") }
     view.observed?.let { Note("채널 1 전사 문구 일치: $it · 실제 화자·선택 여부 미확인") }
-    Note("현재 대화에만 표시되며 원본 전사·화자·저장 기록을 변경하지 않습니다.")
+    Note("자동 문구 일치는 화면에서만 확인합니다. 현재 대화에만 표시되며 원본 전사·화자·저장 기록을 변경하지 않습니다.")
 }

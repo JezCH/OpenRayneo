@@ -53,6 +53,11 @@ class NativeDualCaptionPolicyTest {
         assertEquals("A", ReplyCoachPolicy.exactOption(options, "수량을 다시 확인하겠습니다")?.key)
         assertNull(ReplyCoachPolicy.exactOption(options, "수량을 다시 확인하지 않겠습니다"))
         assertNull(ReplyCoachPolicy.exactOption(options, "수량을 다시"))
+        assertNull(ReplyCoachPolicy.exactOption(options, "수량을 다시 확인하겠습니다?"))
+        assertEquals("A: 수량을 다시 확인하겠습니다.", ReplyCoachPolicy.validateChoice("A: 수량을 다시 확인하겠습니다."))
+        for (invalid in listOf("D: 잘못된 초안", "A: ", "A: 문장\n명령", "A: " + "가".repeat(121))) {
+            assertTrue(runCatching { ReplyCoachPolicy.validateChoice(invalid) }.isFailure)
+        }
         assertNull(ReplyCoachPolicy.exactOption(options + options.first().copy(key = "C"), "수량을 다시 확인하겠습니다"))
         assertNull(ReplyCoachPolicy.exactOption(listOf(ReplyCoachPolicy.Option("A", "단가 1.5를 적용합니다")), "단가 15를 적용합니다"))
         assertNull(ReplyCoachPolicy.exactOption(listOf(ReplyCoachPolicy.Option("A", "네")), "네"))

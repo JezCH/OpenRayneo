@@ -1998,7 +1998,8 @@ internal class BridgeService : Service() {
                                   val options: List<ReplyCoachPolicy.Option>, val issuedAt: Long,
                                   val expiresAt: Long, val deadline: Long, val selected: String? = null)
     private data class CoachChoiceEvidence(val scope: ReplyCoachPolicy.ContextScope,
-                                           val selected: String? = null, val observed: String? = null)
+                                           val selected: String? = null, val observed: String? = null,
+                                           val pendingCardId: Long = 0L, val pendingUntil: Long = 0L)
     private var coachOffer: CoachOffer? = null
     private var coachChoiceEvidence: CoachChoiceEvidence? = null
     private fun currentCoachOffer(): CoachOffer? = coachOffer?.takeIf {
@@ -2009,12 +2010,13 @@ internal class BridgeService : Service() {
             !voiceTransport.nativeActive && !translator.active && !agent.running && !codex.running
     }
     fun replyCoachChoiceView(): ReplyCoachPolicy.ChoiceView? {
+        if (coachOffer == null && coachChoiceEvidence == null) return null
         val scope = replyCoachScope() ?: return null
         val card = currentCoachOffer()
         val evidence = coachChoiceEvidence?.takeIf { it.scope == scope }
         if (card == null && evidence == null) return null
         return ReplyCoachPolicy.ChoiceView(scope.recordId, card?.id, card?.options.orEmpty(),
-            card?.selected ?: evidence?.selected, evidence?.observed)
+            evidence?.selected, evidence?.observed)
     }
     fun selectReplyCoachOption(recordId: String, cardId: Long, key: String) {
         val card = checkNotNull(currentCoachOffer()) { "응답 초안이 만료되거나 변경되었습니다." }
@@ -2023,7 +2025,9 @@ internal class BridgeService : Service() {
         }
         val option = checkNotNull(card.options.singleOrNull { it.key == key })
         coachOffer = card.copy(selected = option.key)
-        coachChoiceEvidence = CoachChoiceEvidence(card.scope, selected = option.key + ": " + option.text)
+        coachChoiceEvidence = CoachChoiceEvidence(card.scope,
+            selected = ReplyCoachPolicy.validateChoice(option.key + ": " + option.text),
+            pendingCardId = card.id, pendingUntil = SystemClock.elapsedRealtime() + ReplyCoachPolicy.CHOICE_VALID_MS)
         notifyUI()
     }
     private fun observeCoachPhrase(segment: SpeechSegment, source: ConversationSource) {
@@ -2041,7 +2045,7 @@ internal class BridgeService : Service() {
                 it.beginMS < segment.endMS && segment.beginMS < it.endMS }) return
         val option = ReplyCoachPolicy.exactOption(card.options, segment.text) ?: return
         val prior = coachChoiceEvidence?.takeIf { it.scope == card.scope }
-        coachChoiceEvidence = CoachChoiceEvidence(card.scope, prior?.selected, option.key + ": " + option.text)
+        coachChoiceEvidence = (prior ?: CoachChoiceEvidence(card.scope)).copy(observed = option.key + ": " + option.text)
     }
     private fun replyCoachScope(): ReplyCoachPolicy.ContextScope? {
         val active = conversations.state
@@ -2062,6 +2066,7 @@ internal class BridgeService : Service() {
         val text = ReplyCoachPolicy.validateContext(raw)
         if (text == currentReplyCoachContext()?.text.orEmpty()) return
         replyCoachContext = if (text.isBlank()) null else ReplyCoachPolicy.ContextNote(scope, ++replyCoachContextSequence, text)
+        coachChoiceEvidence = null
         cancelRealtimeStream()
         notifyUI()
     }
@@ -4517,8 +4522,17 @@ internal class BridgeService : Service() {
             input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
             if (!isRealtimeStreamCurrent(input)) { request.retainInAgentContext = false; return true }
             if (coachContext != null) input.put(ReplyCoachPolicy.CONTEXT_FIELD, coachContext.text)
+            val choice = coachChoiceEvidence?.takeIf { coach && it.scope == replyCoachScope() &&
+                it.pendingCardId > 0L && it.selected != null && SystemClock.elapsedRealtime() < it.pendingUntil }
+            if (choice != null) {
+                input.put(ReplyCoachPolicy.CHOICE_FIELD, choice.selected)
+                    .put(ReplyCoachPolicy.CHOICE_REVISION, choice.pendingCardId)
+                // One admitted request only, even if submission or inference fails.
+                coachChoiceEvidence = choice.copy(pendingCardId = 0L, pendingUntil = 0L)
+            }
             val instruction = if (coach) ReplyCoachPolicy.prompt(coachLimit, coachScene, coachCount) +
-                (if (coachContext != null) ReplyCoachPolicy.CONTEXT_GUIDANCE else "")
+                (if (coachContext != null) ReplyCoachPolicy.CONTEXT_GUIDANCE else "") +
+                (if (choice != null) ReplyCoachPolicy.CHOICE_GUIDANCE else "")
                 else conversations.modePolicy.proactiveHintPrompt + limit
             diagnosticEvent("hint-action", "realtime request submitted")
             realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(instruction, settings.read().optString("answerLanguage")),
