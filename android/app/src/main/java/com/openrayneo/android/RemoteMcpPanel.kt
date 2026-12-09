@@ -19,6 +19,10 @@ internal fun RemoteMcpPanel(model: AppModel) {
     val state = workspace.state
     var address by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
+    var importing by remember(state.id) { mutableStateOf(false) }
+    var importJson by remember(state.id) { mutableStateOf("") }
+    var imported by remember(state.id) { mutableStateOf(emptyList<RemoteMcpClient.ImportedServer>()) }
+    var importMenu by remember(state.id) { mutableStateOf(false) }
     var toolName by remember(state.id) { mutableStateOf("") }
     var arguments by remember(state.id, toolName) { mutableStateOf("{}") }
     var menu by remember(state.id) { mutableStateOf(false) }
@@ -42,13 +46,46 @@ internal fun RemoteMcpPanel(model: AppModel) {
         }
         OpticalPanel {
         if (state.id.isEmpty()) {
+            ToolOutlinedButton(onClick = {
+                importing = !importing; importJson = ""; imported = emptyList(); importMenu = false
+            }, enabled = !taskRunning, modifier = Modifier.fillMaxWidth()) {
+                Text(if (importing) "설정 가져오기 닫기" else "MCP JSON 설정 가져오기")
+            }
+            if (importing) {
+                OutlinedTextField(importJson, {
+                    importJson = it.take(RemoteMcpClient.MAX_IMPORT_CHARS + 1); imported = emptyList(); importMenu = false
+                }, label = { Text("MCP 서버 설정 JSON") }, visualTransformation = PasswordVisualTransformation(),
+                    minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                Note("배열 또는 mcpServers 형식 · HTTPS/로컬 HTTP 및 Bearer 인증만 지원. 설정은 저장하거나 자동 연결하지 않습니다.")
+                ToolButton(onClick = {
+                    model.attempt {
+                        imported = RemoteMcpClient.importServers(importJson)
+                        importJson = ""
+                        importMenu = true
+                    }
+                }, enabled = importJson.isNotBlank() && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("설정 확인") }
+                if (imported.isNotEmpty()) Box {
+                    ToolOutlinedButton(onClick = { importMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("서버 ${imported.size}개 중 선택")
+                    }
+                    DropdownMenu(expanded = importMenu, onDismissRequest = { importMenu = false }) {
+                        imported.forEach { server -> DropdownMenuItem(text = { Text(server.name) }, onClick = {
+                            address = server.url; token = server.token
+                            imported = emptyList(); importJson = ""; importMenu = false; importing = false
+                        }) }
+                    }
+                }
+            }
             OutlinedTextField(address, { address = it.take(2048) }, label = { Text("MCP 서버 전체 주소") },
                 placeholder = { Text("https://server.example/mcp") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(token, { token = it.take(4096) }, label = { Text("Bearer 토큰 (필요할 때)") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
             Note("연결 시 지정한 서버에 인증 정보와 도구 목록 요청을 보냅니다. 토큰은 연결 중에만 보관합니다. 비용과 외부 변경은 서버 정책을 따릅니다.")
             ToolButton(onClick = {
-                model.attempt { workspace.connect(address, token); token = "" }
+                model.attempt {
+                    workspace.connect(address, token)
+                    token = ""; importJson = ""; imported = emptyList(); importing = false; importMenu = false
+                }
             }, enabled = address.isNotBlank() && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
         } else {
             if (state.tools.isNotEmpty()) {

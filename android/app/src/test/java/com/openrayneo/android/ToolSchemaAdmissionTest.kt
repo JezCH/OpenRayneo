@@ -421,4 +421,42 @@ class ToolSchemaAdmissionTest {
         }
     }
 
+    @Test fun importedMcpSettingsAreExplicitConnectionDraftsAndRejectAmbiguity() {
+        val rows = RemoteMcpClient.importServers("""[
+            {"name":"one","url":"https://example.invalid/mcp","token":"Bearer sample-token"},
+            {"name":"disabled","enabled":false,"command":"unsupported"},
+            {"name":"two","serverUrl":"http://127.0.0.1:8080/mcp","type":"streamable-http"}
+        ]""")
+        assertEquals(listOf("one", "two"), rows.map { it.name })
+        assertEquals("sample-token", rows.first().token)
+        assertFalse(rows.first().toString().contains("sample-token"))
+        assertEquals("", rows.last().token)
+        val map = RemoteMcpClient.importServers("""{"mcpServers":{"local":{"url":"https://example.invalid/mcp",
+            "headers":{"authorization":"Bearer other-token"}}}}""").single()
+        assertEquals("local", map.name)
+        assertEquals("other-token", map.token)
+        for (bad in listOf(
+            """[{"name":"x","url":"https://example.invalid","url":"https://other.invalid"}]""",
+            """[{"name":"x","url":"http://remote.invalid"}]""",
+            """[{"name":"x","url":"https://example.invalid?token=secret"}]""",
+            """[{"name":"x","url":"https://example.invalid","apiKey":"secret","token":"another"}]""",
+            """[{"name":"x","url":"https://example.invalid","headers":{"X-API-Key":"secret"}}]""",
+            """[{"name":"x","url":"https://example.invalid","headers":{"Authorization":"Bearer secret","authorization":"Bearer secret"}}]""",
+            """[{"name":"x","url":"https://example.invalid","enabled":"false"}]""",
+            """[{"name":"x","url":"https://example.invalid"},{"name":"x","url":"https://other.invalid"}]""",
+            """{"mcpServers":{"x":{"command":"npx","args":["unsupported"]}}}""",
+            """[{"name":"x","url":"https://example.invalid","enabled":false}]""",
+            """[{"name":"x","url":"https://example.invalid","token":"${'$'}{SECRET}"}]""",
+            """[{"name":"x","url":"https://example.invalid","token":"secret with space"}]""",
+            """[{"name":"x","url":"https://example.invalid","timeoutMs":1}]""",
+            """[{"name":"x","url":"https://example.invalid","transport":"sse"}]""",
+            """[{"name":"x","url":"https://example.invalid","serverUrl":"https://other.invalid"}]""",
+            """[{"name":"x","url":"https://example.invalid"},]"""
+        )) {
+            val failure = runCatching { RemoteMcpClient.importServers(bad) }.exceptionOrNull()
+            assertNotNull(failure)
+            assertFalse(failure!!.message.orEmpty().contains("secret", ignoreCase = true))
+        }
+    }
+
 }
