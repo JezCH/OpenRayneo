@@ -48,6 +48,7 @@ internal class AppUpdateCheck(context: Context) {
                 downloadStatus = "다운로드 취소"; throw e
             } catch (e: Exception) {
                 downloadFailed = true
+                DiagnosticTrace.recordApp(app, DiagnosticIncidentKind.UPDATE_DOWNLOAD_FAILURE)
                 downloadStatus = e.message?.take(300) ?: "업데이트 다운로드 실패"
             } finally {
                 downloading = false; downloadJob = null
@@ -125,6 +126,7 @@ internal class AppUpdateCheck(context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                DiagnosticTrace.recordApp(app, DiagnosticIncidentKind.UPDATE_CHECK_FAILURE)
                 error = e.message?.take(300) ?: "업데이트 확인 실패"
                 candidate = null
                 prefs.edit().putString("error", error).remove("candidate").apply()

@@ -237,7 +237,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
 /** Bounded by a closed vocabulary, independent of raw timeline eviction.
  * Counts are emitted observations, not unique incidents or proven root causes.
  * Never retain free-form details, payloads or exception messages here. */
-internal enum class DiagnosticIncidentKind(val node: String, val label: String, val stateEntry: Boolean = false) {
+internal enum class DiagnosticIncidentKind(val node: String, val label: String, val stateEntry: Boolean = false, val appOwned: Boolean = false) {
     SPP_FAILURE("link", "SPP 연결 실패"),
     LINK_FAILURE("link", "연결 실패 경계"),
     DECODER_ISSUE("link", "통신 디코더 이상"),
@@ -302,7 +302,21 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String, 
     AGENT_SETTINGS_FAILED_STATE("ai-provider", "외부 Agent 설정 저장 실패", true),
     AGENT_LISTENER_FAILED_STATE("ai-provider", "외부 Agent 리스너 중단", true),
     MIGRATION_PREVIEW_FAILED_STATE("migration", "기록 이전 목록 조회 실패", true),
-    MIGRATION_TRANSFER_FAILED_STATE("migration", "기록 이전 항목 처리 실패", true);
+    MIGRATION_TRANSFER_FAILED_STATE("migration", "기록 이전 항목 처리 실패", true),
+    UPDATE_CHECK_FAILURE("update", "업데이트 확인 실패", appOwned = true),
+    UPDATE_DOWNLOAD_FAILURE("update", "APK 다운로드·검증 실패", appOwned = true),
+    UPDATE_SESSION_CREATE_FAILURE("update", "Android 설치 세션 생성 실패", appOwned = true),
+    UPDATE_SESSION_SAVE_FAILURE("update", "설치 세션 정보 저장 실패", appOwned = true),
+    UPDATE_VERIFY_STAGE_FAILURE("update", "설치 파일 검증·복사 실패", appOwned = true),
+    UPDATE_SUBMIT_FAILURE("update", "Android 설치 요청 제출 실패", appOwned = true),
+    UPDATE_INSTALL_UNSUCCESSFUL("update", "Android 설치 콜백 미성공", appOwned = true),
+    UPDATE_INSTALL_RESULT_FAILURE("update", "Android 설치 실패 결과", appOwned = true),
+    UPDATE_INSTALL_ABORTED("update", "Android 설치 중단 결과", appOwned = true),
+    UPDATE_INSTALL_INTERRUPTED("update", "이전 설치 결과 미확인", appOwned = true),
+    UPDATE_CONFIRMATION_MISSING("update", "Android 설치 확인 정보 누락", appOwned = true),
+    UPDATE_CONFIRMATION_LAUNCH_FAILURE("update", "Android 설치 확인 화면 열기 실패", appOwned = true),
+    UPDATE_CANCEL_FAILURE("update", "설치 취소 요청 실패", appOwned = true),
+    UPDATE_SYSTEM_HANDOFF_FAILURE("update", "시스템 설치 화면 전달 실패", appOwned = true);
 
     val countMode get() = if (stateEntry) "state-entry" else "event"
 
@@ -453,7 +467,7 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String, 
 }
 internal data class DiagnosticIncidentCount(val kind: DiagnosticIncidentKind, val first: Long, val last: Long,
                                             val count: Long, val firstBuild: Int, val lastBuild: Int)
-internal class DiagnosticIncidentJournal(saved: String? = null) {
+internal class DiagnosticIncidentJournal(saved: String? = null, private val appOwned: Boolean = false) {
     private val counts = linkedMapOf<DiagnosticIncidentKind, DiagnosticIncidentCount>()
     // Service-local observation baseline. A new service may re-observe a state;
     // this is not evidence of a new independent incident or successful recovery.
@@ -475,7 +489,7 @@ internal class DiagnosticIncidentJournal(saved: String? = null) {
                     val row = array.getJSONObject(i)
                     val kind = DiagnosticIncidentKind.valueOf(row.getString("kind"))
                     val first = row.getLong("first"); val last = row.getLong("last"); val count = row.getLong("count")
-                    require(first > 0 && last > 0 && count > 0 && kind !in counts)
+                    require(first > 0 && last > 0 && count > 0 && kind !in counts && kind.appOwned == appOwned)
                     counts[kind] = DiagnosticIncidentCount(kind, first, last, count, row.getInt("firstBuild"), row.getInt("lastBuild"))
                 }
                 origin = "restored"
@@ -486,6 +500,7 @@ internal class DiagnosticIncidentJournal(saved: String? = null) {
         }
     }
     fun observe(at: Long, category: String, detail: String, build: Int, snapshot: Boolean = false) {
+        check(!appOwned)
         if (since == 0L) since = at
         val states = if (snapshot) DiagnosticIncidentKind.stateKinds(category, detail) else null
         if (states != null) {
@@ -496,6 +511,13 @@ internal class DiagnosticIncidentJournal(saved: String? = null) {
         val kind = DiagnosticIncidentKind.classify(category, detail) ?: return
         count(kind, at, build)
     }
+    /** App-level producers record terminal boundaries, not service snapshots. */
+    fun recordApp(at: Long, kind: DiagnosticIncidentKind, build: Int) {
+        require(appOwned && kind.appOwned)
+        if (since == 0L) since = at
+        count(kind, at, build)
+    }
+    fun noteLoss() { priorLoss = true }
     private fun count(kind: DiagnosticIncidentKind, at: Long, build: Int) {
         val previous = counts[kind]
         counts[kind] = if (previous == null) DiagnosticIncidentCount(kind, at, at, 1L, build, build)
@@ -507,19 +529,26 @@ internal class DiagnosticIncidentJournal(saved: String? = null) {
             array.put(JSONObject().put("kind", r.kind.name).put("first", r.first).put("last", r.last)
                 .put("count", r.count).put("firstBuild", r.firstBuild).put("lastBuild", r.lastBuild))
         } }).toString()
-    fun export(): String = buildString {
+    // Distinct owners persist disjoint kinds. Export one bounded index, with
+    // separate coverage starts rather than pretending the service observed
+    // app-only operations (including updates while the service is absent).
+    fun export(appHistory: DiagnosticIncidentJournal? = null): String = buildString {
+        require(!appOwned && (appHistory == null || appHistory.appOwned))
+        val combined = counts.values + (appHistory?.counts?.values ?: emptyList())
         appendLine(START)
-        appendLine("coverage=allowlisted-event-observations origin=$origin since=$since priorLoss=$priorLoss types=${counts.size} supportedTypes=${DiagnosticIncidentKind.entries.size} recovery=unknown")
-        counts.values.sortedByDescending { it.last }.forEach { r ->
+        val appScope = appHistory?.let { " appSince=${it.since} appOrigin=${it.origin} appPriorLoss=${it.priorLoss}" }.orEmpty()
+        appendLine("coverage=allowlisted-event-observations origin=$origin since=$since priorLoss=$priorLoss types=${combined.size} supportedTypes=${DiagnosticIncidentKind.entries.size} recovery=unknown$appScope")
+        combined.sortedByDescending { it.last }.forEach { r ->
             appendLine("incident=${r.kind.name} node=${r.kind.node} first=${r.first} last=${r.last} count=${r.count} firstBuild=${r.firstBuild} lastBuild=${r.lastBuild} countMode=${r.kind.countMode}")
         }
         appendLine(END)
     }
-    data class View(val block: String, val since: Long, val priorLoss: Boolean, val rows: List<DiagnosticIncidentCount>)
+    data class View(val block: String, val since: Long, val priorLoss: Boolean, val rows: List<DiagnosticIncidentCount>,
+                    val appSince: Long? = null, val appPriorLoss: Boolean = false)
     companion object {
         const val START = "[Nexus retained problem observations v1]"
         const val END = "[Nexus retained problem observations end]"
-        private val meta = Regex("""coverage=allowlisted-event-observations origin=(?:restored|new-or-upgraded|restore-invalid|cleared) since=(\d+) priorLoss=(true|false) types=(\d+) supportedTypes=(\d+) recovery=unknown""")
+        private val meta = Regex("""coverage=allowlisted-event-observations origin=(?:restored|new-or-upgraded|restore-invalid|cleared) since=(\d+) priorLoss=(true|false) types=(\d+) supportedTypes=(\d+) recovery=unknown(?: appSince=(\d+) appOrigin=(?:restored|new-or-upgraded|restore-invalid|cleared) appPriorLoss=(true|false))?""")
         private val row = Regex("""incident=([A-Z_]+) node=([a-z-]+) first=(\d+) last=(\d+) count=(\d+) firstBuild=(\d+) lastBuild=(\d+) countMode=(event|state-entry)""")
         fun readReport(report: String): View? {
             val lines = report.lineSequence().toList()
@@ -536,8 +565,10 @@ internal class DiagnosticIncidentJournal(saved: String? = null) {
                     v[5].toLongOrNull()?.takeIf { it > 0 } ?: return null, v[6].toIntOrNull() ?: return null, v[7].toIntOrNull() ?: return null))
             }
             if (entries.size != m.groupValues[3].toIntOrNull() || m.groupValues[4].toIntOrNull() != DiagnosticIncidentKind.entries.size) return null
+            val appSince = m.groupValues[5].toLongOrNull()
+            if (entries.any { it.kind.appOwned } && appSince == null) return null
             return View(lines.subList(start, end + 1).joinToString("\n") + "\n", m.groupValues[1].toLongOrNull() ?: return null,
-                m.groupValues[2] == "true", entries)
+                m.groupValues[2] == "true", entries, appSince, m.groupValues[6] == "true")
         }
     }
 }
@@ -559,6 +590,28 @@ internal class DiagnosticTrace(context: Context) {
     data class PersistedReport(val timeline: String, val linkTrials: String)
     private data class Snapshot(val timeline: DiagnosticTimeline, val trials: LinkTrialJournal, val incidents: DiagnosticIncidentJournal)
     companion object {
+        // App and service write distinct keys in the existing private diagnostic
+        // preferences. No second service writer and no new telemetry store.
+        private const val APP_HISTORY_KEY = "app-incident-counts-v1"
+        private val appHistoryLock = Any()
+        private var appWriteFailed = false
+        private fun appHistory(values: Map<String, *>): DiagnosticIncidentJournal =
+            DiagnosticIncidentJournal(values[APP_HISTORY_KEY] as? String, appOwned = true).also {
+                if (appWriteFailed || (values.containsKey(APP_HISTORY_KEY) && values[APP_HISTORY_KEY] !is String)) it.noteLoss()
+            }
+        fun recordApp(context: Context, kind: DiagnosticIncidentKind) {
+            require(kind.appOwned)
+            synchronized(appHistoryLock) {
+                // Diagnostic persistence must not change install/operation outcome.
+                runCatching {
+                    val storage = context.applicationContext.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE)
+                    val history = appHistory(storage.all)
+                    history.recordApp(System.currentTimeMillis(), kind, BuildConfig.VERSION_CODE)
+                    // Terminal boundaries only; no progress-loop disk traffic.
+                    if (!storage.edit().putString(APP_HISTORY_KEY, history.json()).commit()) appWriteFailed = true
+                }.onFailure { appWriteFailed = true }
+            }
+        }
         private fun loadSnapshot(values: Map<String, *>): Snapshot {
             val timeline = DiagnosticTimeline(runCatching {
                 val saved = JSONArray(values["events"] as? String ?: "[]")
@@ -576,9 +629,12 @@ internal class DiagnosticTrace(context: Context) {
         }
 
         fun readPersisted(context: Context): PersistedReport {
-            val snapshot = loadSnapshot(context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE).all)
-            return PersistedReport(snapshot.timeline.windowSummary() + "\n" + snapshot.incidents.export() + snapshot.timeline.entries().joinToString("\n"),
-                snapshot.trials.export())
+            return synchronized(appHistoryLock) {
+                val values = context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE).all
+                val snapshot = loadSnapshot(values)
+                PersistedReport(snapshot.timeline.windowSummary() + "\n" + snapshot.incidents.export(appHistory(values)) + snapshot.timeline.entries().joinToString("\n"),
+                    snapshot.trials.export())
+            }
         }
     }
     private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString())
@@ -598,10 +654,20 @@ internal class DiagnosticTrace(context: Context) {
     fun beginLinkTrial(condition: String, scope: String) { trials.begin(condition, System.currentTimeMillis(), scope); flush() }
     fun endLinkTrial() { trials.end(System.currentTimeMillis()); flush() }
     fun flush() { main.removeCallbacks(write); pending = false; save() }
-    fun export() = timeline.windowSummary() + "\n" + incidents.export() + timeline.entries().joinToString("\n")
+    fun export() = synchronized(appHistoryLock) {
+        timeline.windowSummary() + "\n" + incidents.export(appHistory(prefs.all)) + timeline.entries().joinToString("\n")
+    }
     fun exportLinkTrials() = trials.export()
     fun exportLinkHistory() = timeline.entries().filter { LinkTrialJournal.relevant(it.substringAfter(" | ").substringBefore(" | ")) }.takeLast(100).joinToString("\n")
-    fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); trials.clear(); incidents.clear(); prefs.edit().remove("events").remove("dropped").remove("link-trials").putString("incident-counts-v1", incidents.json()).apply() }
+    fun clear() {
+        main.removeCallbacks(write); pending = false; timeline.clear(); trials.clear(); incidents.clear()
+        synchronized(appHistoryLock) {
+            val app = DiagnosticIncidentJournal(appOwned = true).apply { clear() }
+            prefs.edit().remove("events").remove("dropped").remove("link-trials")
+                .putString("incident-counts-v1", incidents.json()).putString(APP_HISTORY_KEY, app.json()).apply()
+            appWriteFailed = false
+        }
+    }
 }
 
 /** Report wire structure rather than raw JSON or arbitrary capability names. */

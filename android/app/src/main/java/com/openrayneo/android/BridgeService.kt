@@ -3516,9 +3516,9 @@ internal class BridgeService : Service() {
     fun stopConversation() {
         nativeRouteRecordDrain = null
         // A pending capture is also a user-requested session, even before it starts.
-        if (wakeOwnership.deferred(SystemClock.elapsedRealtime()) != null && voiceTransport.source == null) {
-            wakeOwnership.peerExit("user-stop")
-            voiceTransport.declineUnownedWake()
+        val stoppedWake = voiceTransport.wakeId
+        if (wakeOwnership.reject(stoppedWake, "user-stop", SystemClock.elapsedRealtime())) {
+            voiceTransport.releaseUnclaimedWake(stoppedWake)
         }
         // An explicit stop remains a stop, including during automatic recovery.
         if (nativeChatRequest != null) cancelNativeChat()
@@ -3773,7 +3773,14 @@ internal class BridgeService : Service() {
      * not stay blocked until a type-8 exit the firmware may never send. */
     private fun refuseWake(wake: String?, reason: String) {
         val now = SystemClock.elapsedRealtime()
-        if (wakeOwnership.reject(wake, reason, now)) runCatching { voiceTransport.releaseUnclaimedWake() }
+        if (wakeOwnership.reject(wake, reason, now) && voiceTransport.releaseUnclaimedWake(wake)) {
+            // If a newer wake superseded the opening/running native record but
+            // cannot be admitted, finish that retired local capture. Its stop
+            // is fenced to its old wake and cannot command the peer's new page.
+            val record = conversations.state
+            if (record.running && !record.stopping && !record.reprocessing &&
+                record.source == ConversationSource.NATIVE) conversations.stop()
+        }
         diagnosticEvent("native-gate", wakeOwnership.line(now))
     }
     /** Wait behind a blocker this app ends itself (a record flush, a page handoff). */
@@ -3794,9 +3801,7 @@ internal class BridgeService : Service() {
         if (wakeOwnership.deferredReason(now) in setOf("page-in-use", "record-saving") && resumeDeferredWake()) return
         val expired = wakeOwnership.expire(now) ?: return
         diagnosticEvent("native-gate", wakeOwnership.line(now))
-        if (voiceTransport.source != null) return
-        if (voiceTransport.wakeId != expired || !voiceTransport.nativeActive) return
-        voiceTransport.declineUnownedWake()
+        if (!voiceTransport.releaseUnclaimedWake(expired)) return
         nativeWakeStatus = "안경 호출 만료 · 로컬 점유 해제"; notifyUI()
     }
     /** The record this wake waited for has finished flushing: start its capture now, but
@@ -3895,7 +3900,7 @@ internal class BridgeService : Service() {
                 val wake = voiceTransport.wakeId
                 val now = SystemClock.elapsedRealtime()
                 val expired = wakeOwnership.expire(now)
-                if (expired != null && expired == wake) voiceTransport.releaseUnclaimedWake()
+                if (expired != null && expired == wake) voiceTransport.releaseUnclaimedWake(expired)
                 val owned = voiceTransport.nativeActive && wake != null && wakeOwnership.capture(wake, now)
                 diagnosticEvent("native-gate", wakeOwnership.line(now))
                 if (!owned) {

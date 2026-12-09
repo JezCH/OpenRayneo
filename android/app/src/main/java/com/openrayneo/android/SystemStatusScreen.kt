@@ -459,8 +459,6 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
                 }
             }
             HorizontalDivider(color = colors.outlineVariant)
-
-            HorizontalDivider(color = colors.outlineVariant)
             Text("모든 현재 문제·제약·관측 공백", style = MaterialTheme.typography.titleSmall)
             if (snapshot.issues.isEmpty()) Note("등록 상태에서 발견된 문제 없음 · 전체 기능 성공을 의미하지 않습니다.")
             snapshot.issues.groupBy { it.nodeId }.forEach { (id, issues) ->
@@ -488,9 +486,12 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
                 if (retained == null) Note("관측 이력을 읽을 수 없습니다 · 보고서에서 수집 상태 확인")
                 else {
                     Note("이벤트 또는 이상 상태 진입 관측 횟수 · 현재 장애·복구와 별도 · 서비스 재시작 시 재관측 가능")
-                    if (retained.priorLoss) OpticalStateLine("이전 이력 복원 실패 · 일부 유실", OpticalStatusTone.ERROR)
+                    if (retained.priorLoss || retained.appPriorLoss) OpticalStateLine("진단 이력 저장·복원 불완전 가능", OpticalStatusTone.ERROR)
                     if (retained.since == 0L) Note("아직 새 관측 집계 시작 전")
                     else Note("집계 시작: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(retained.since)))
+                    if (retained.appSince == null) Note("앱 자체 이력 수집 범위 미확인")
+                    else if (retained.appSince > 0L) Note("앱 자체 문제 관측 시작: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(retained.appSince)))
+                    else Note("앱 자체 등록 문제 관측 없음")
                     if (retained.rows.isEmpty()) Note("등록된 종류의 문제 관측 없음 · 전체 정상 보장 아님")
                     retained.rows.forEach { entry ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -578,7 +579,7 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
     }
     appendLine("microphone=${permitted(android.Manifest.permission.RECORD_AUDIO)} preciseLocation=${permitted(android.Manifest.permission.ACCESS_FINE_LOCATION)} coarseLocation=${permitted(android.Manifest.permission.ACCESS_COARSE_LOCATION)} installPackages=$installPackages")
     appendLine("bluetooth=${model.bluetoothAllowed} notificationAccess=${model.notificationAllowed} backgroundNotifications=${model.backgroundNotifications} shizuku=${ShizukuPlayback.status().name}")
-    appendLine("updateSupported=${AppUpdate.supported} checking=${update.checking} candidate=${update.candidate?.code ?: "none"} downloading=${update.downloading} bytes=${update.downloadProgress}/${update.downloadTotal} installStage=${AppUpdateInstall.stage} checkError=${update.error.isNotBlank()}")
+    appendLine("updateSupported=${AppUpdate.supported} checking=${update.checking} candidate=${update.candidate?.code ?: "none"} downloading=${update.downloading} bytes=${update.downloadProgress}/${update.downloadTotal} installStage=${AppUpdateInstall.stage} checkError=${update.error.isNotBlank()} downloadFailed=${update.downloadFailed}")
     val ai = when (AiModelSelection.selected(model.config)) {
         AiModelSelection.LEGACY -> "legacy"
         AiModelSelection.GPT -> "gpt"

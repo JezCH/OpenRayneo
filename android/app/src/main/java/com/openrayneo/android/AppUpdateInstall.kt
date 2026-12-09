@@ -55,7 +55,9 @@ internal object AppUpdateInstall {
         }
         override fun onFinished(sessionId: Int, success: Boolean) {
             if (sessionId != state.sessionId) return
-            state = UpdateInstallPolicy.sessionFinished(state, sessionId, success)
+            val next = UpdateInstallPolicy.sessionFinished(state, sessionId, success)
+            if (next != state && !success) app?.let { DiagnosticTrace.recordApp(it, DiagnosticIncidentKind.UPDATE_INSTALL_UNSUCCESSFUL) }
+            state = next
             unregister()
             if (success) persistInstalled()
         }
@@ -109,6 +111,7 @@ internal object AppUpdateInstall {
         } catch (e: Exception) {
             confirmationLaunched = false
             confirmation = intent
+            DiagnosticTrace.recordApp(context, DiagnosticIncidentKind.UPDATE_CONFIRMATION_LAUNCH_FAILURE)
             throw e
         }
     }
@@ -127,7 +130,10 @@ internal object AppUpdateInstall {
         val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         intent.clipData = ClipData.newRawUri("OpenRayneo update", uri)
-        context.startActivity(intent)
+        try { context.startActivity(intent) } catch (error: Exception) {
+            DiagnosticTrace.recordApp(context, DiagnosticIncidentKind.UPDATE_SYSTEM_HANDOFF_FAILURE)
+            throw error
+        }
         state = UpdateInstallState(status = "시스템 설치 화면을 열었습니다 · 설치 승인 후 앱을 다시 열어 버전을 확인하세요")
     }
 
@@ -157,12 +163,14 @@ internal object AppUpdateInstall {
         if (session == null) {
             stored.edit().remove("session").remove("targetVersion").apply()
             state = UpdateInstallPolicy.interrupted(UpdateInstallState(), null, null, current)
+            DiagnosticTrace.recordApp(context, DiagnosticIncidentKind.UPDATE_INSTALL_INTERRUPTED)
             return
         }
         if (session.appPackageName != context.packageName) { clear(context); return }
         // A committed session belongs to Android until it reports a result.
         state = if (session.isActive) UpdateInstallPolicy.resuming(UpdateInstallState(), id, session.progress, current)
             else UpdateInstallPolicy.interrupted(UpdateInstallState(), id, session.progress, current)
+        if (state.stage == UpdateInstallStage.INTERRUPTED) DiagnosticTrace.recordApp(context, DiagnosticIncidentKind.UPDATE_INSTALL_INTERRUPTED)
         register(context)
     }
 
@@ -186,8 +194,14 @@ internal object AppUpdateInstall {
             // initial installation (a no-op on updates) and requires ENFORCE_UPDATE_OWNERSHIP.
             setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
-        val id = installer.createSession(params)
+        val id = try { installer.createSession(params) } catch (error: Exception) {
+            DiagnosticTrace.recordApp(context, DiagnosticIncidentKind.UPDATE_SESSION_CREATE_FAILURE)
+            state = UpdateInstallPolicy.failure(UpdateInstallState(), "Android 설치 세션 생성 실패")
+            throw error
+        }
         if (!prefs(context).edit().putInt("session", id).putLong("targetVersion", candidate.code.toLong()).commit()) {
+            DiagnosticTrace.recordApp(context, DiagnosticIncidentKind.UPDATE_SESSION_SAVE_FAILURE)
+            state = UpdateInstallPolicy.failure(UpdateInstallState(), "설치 요청 상태 저장 실패")
             installer.abandonSession(id)
             error("설치 요청 상태 저장 실패")
         }
@@ -196,6 +210,8 @@ internal object AppUpdateInstall {
         state = UpdateInstallPolicy.verifying(id)
         register(context)
         var committed = false
+        var deferred = false
+        var precommitFailure: DiagnosticIncidentKind? = null
         try {
             withContext(Dispatchers.IO) {
                 AppUpdate.verifyArchive(context, candidate, apk)
@@ -230,16 +246,28 @@ internal object AppUpdateInstall {
                 }
             }
             currentCoroutineContext().ensureActive()
-            check(idle()) { "새 작업이 시작되어 설치를 보류합니다" }
+            deferred = !idle()
+            check(!deferred) { "새 작업이 시작되어 설치를 보류합니다" }
             val callback = PendingIntent.getBroadcast(context, id,
                 Intent(context, AppUpdateInstallReceiver::class.java).setAction(ACTION).putExtra("updateSessionId", id),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
             withContext(Dispatchers.Main) { state = UpdateInstallPolicy.beginCommit(state) }
             installer.openSession(id).use { session -> session.commit(callback.intentSender); committed = true }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (!deferred && !committed) {
+                val kind = if (state.stage == UpdateInstallStage.COMMITTING) DiagnosticIncidentKind.UPDATE_SUBMIT_FAILURE
+                    else DiagnosticIncidentKind.UPDATE_VERIFY_STAGE_FAILURE
+                precommitFailure = kind
+                DiagnosticTrace.recordApp(context, kind)
+            }
+            throw error
         } finally {
             if (!committed) {
                 runCatching { installer.abandonSession(id) }
                 clear(context)
+                precommitFailure?.let { state = UpdateInstallPolicy.failure(UpdateInstallState(), it.label) }
             }
         }
     }
@@ -250,10 +278,13 @@ internal object AppUpdateInstall {
         remember(context)
         if (sessionId == null) state = state.copy(sessionId = id)
         if (id != sessionId) return
-        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+        val resultStatus = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        when (resultStatus) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 if (confirmationLaunched) return
                 confirmation = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                if (confirmation == null && state.stage != UpdateInstallStage.FAILED)
+                    DiagnosticTrace.recordApp(context, DiagnosticIncidentKind.UPDATE_CONFIRMATION_MISSING)
                 state = UpdateInstallPolicy.pendingConfirmation(state, confirmation != null)
             }
             PackageInstaller.STATUS_SUCCESS -> {
@@ -269,6 +300,8 @@ internal object AppUpdateInstall {
                 prefs(context).edit().remove("session").remove("targetVersion").apply()
                 unregister()
                 confirmation = null
+                DiagnosticTrace.recordApp(context, if (resultStatus == PackageInstaller.STATUS_FAILURE_ABORTED)
+                    DiagnosticIncidentKind.UPDATE_INSTALL_ABORTED else DiagnosticIncidentKind.UPDATE_INSTALL_RESULT_FAILURE)
                 state = UpdateInstallPolicy.failure(state, message)
             }
         }
@@ -283,7 +316,10 @@ internal object AppUpdateInstall {
                 confirmation = null
                 state = UpdateInstallPolicy.cancelled(state)
             }
-            .onFailure { state = state.copy(status = "설치 요청을 취소할 수 없습니다. Android 설치 상태를 확인하세요.") }
+            .onFailure {
+                DiagnosticTrace.recordApp(context, DiagnosticIncidentKind.UPDATE_CANCEL_FAILURE)
+                state = state.copy(status = "설치 요청을 취소할 수 없습니다. Android 설치 상태를 확인하세요.")
+            }
     }
 }
 
