@@ -268,8 +268,12 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     ToolOutlinedButton(onClick = runPrimary, enabled = primaryEnabled,
                         modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
                 if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
-                if (c.error != null) Text(c.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
+        }
+        // A previous recording failure is not an error of the shared AI draft.
+        if (c.error != null) item(key = "record-recovery") {
+            OpticalRecoveryLink(if (c.running || c.stopping) "기록 확인 필요" else "최근 기록 오류",
+                c.error) { navigate(2) }
         }
         if (s.aiHasWorkAttention) item {
             FeatureLink(when {

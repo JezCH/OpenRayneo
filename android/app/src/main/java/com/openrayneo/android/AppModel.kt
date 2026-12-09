@@ -199,6 +199,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     var state by mutableStateOf(CompanionState())
         private set
+    var replyCoachChoice by mutableStateOf<ReplyCoachPolicy.ChoiceView?>(null)
+        private set
 
     var config by mutableStateOf(JSONObject())
         private set
@@ -853,6 +855,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
 
             override fun onServiceDisconnected(name: ComponentName) {
                 bridge = null
+                replyCoachChoice = null
                 state = CompanionState()
             }
         }
@@ -916,6 +919,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private fun refresh() {
         subscriptionInfo = ChatGptSubscription.status()
         val s = bridge ?: return
+        replyCoachChoice = s.replyCoachChoiceView()
         state =
             CompanionState(
                 available = true,

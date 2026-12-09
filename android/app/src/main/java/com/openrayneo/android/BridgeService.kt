@@ -1740,13 +1740,17 @@ internal class BridgeService : Service() {
             val code = reply.opt("code")
             val actual = NativeNavigationCapabilities.parse(message, expected.requestId)
             nativeNavCapabilities = actual
-            diagnosticEvent("navigation-reply", "accepted envelope; supportedSchema=${actual != null} raster=${actual?.raster != null}")
+            val retryPartial = actual?.shouldRetryIncompleteRaster(nativeNavQueryAttempts) == true
+            nativeNavQuerySettled = !retryPartial
+            nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
+            diagnosticEvent("navigation-reply", "accepted envelope; supportedSchema=${actual != null} raster=${actual?.raster != null} retryPartial=$retryPartial")
             nativeNavCapabilityStatus = when {
                 code == 17 -> "순정 내비 조회 거부 · 지원하지 않는 프로토콜(17)"
                 code is Int && code != 0 -> "순정 내비 조회 거부 · 오류($code)"
                 actual == null -> "순정 내비 기능 회신 · 지원 범위 외 형식"
                 else -> "순정 내비 요청 일치 기능 회신 · " + actual.summary + " · 실제 시작/표시 미검증"
             }
+            if (retryPartial) nativeNavCapabilityStatus += " · 1회 재조회 대기"
             recordNavigationEvidence()
         }
         notifyUI()
@@ -1999,6 +2003,59 @@ internal class BridgeService : Service() {
     private var realtimeCoachRevision = -1L
     private var replyCoachContext: ReplyCoachPolicy.ContextNote? = null
     private var replyCoachContextSequence = 0L
+    private data class CoachOffer(val scope: ReplyCoachPolicy.ContextScope, val id: Long,
+                                  val options: List<ReplyCoachPolicy.Option>, val issuedAt: Long,
+                                  val expiresAt: Long, val deadline: Long, val selected: String? = null)
+    private data class CoachChoiceEvidence(val scope: ReplyCoachPolicy.ContextScope,
+                                           val selected: String? = null, val observed: String? = null,
+                                           val pendingCardId: Long = 0L, val pendingUntil: Long = 0L)
+    private var coachOffer: CoachOffer? = null
+    private var coachChoiceEvidence: CoachChoiceEvidence? = null
+    private fun currentCoachOffer(): CoachOffer? = coachOffer?.takeIf {
+        it.scope == replyCoachScope() && it.id == latestRealtimeRequest &&
+            realtimeCoachRevision == state.revision && SystemClock.elapsedRealtime() < it.deadline &&
+            focusPolicy.allows(FocusPolicy.Output.PASSIVE_HINT) && conversationOwnsDisplay &&
+            state.intent == DisplayIntent.PromptStandby && state.ownership == DisplayOwnership.APP &&
+            !voiceTransport.nativeActive && !translator.active && !agent.running && !codex.running
+    }
+    fun replyCoachChoiceView(): ReplyCoachPolicy.ChoiceView? {
+        if (coachOffer == null && coachChoiceEvidence == null) return null
+        val scope = replyCoachScope() ?: return null
+        val card = currentCoachOffer()
+        val evidence = coachChoiceEvidence?.takeIf { it.scope == scope }
+        if (card == null && evidence == null) return null
+        return ReplyCoachPolicy.ChoiceView(scope.recordId, card?.id, card?.options.orEmpty(),
+            evidence?.selected, evidence?.observed)
+    }
+    fun selectReplyCoachOption(recordId: String, cardId: Long, key: String) {
+        val card = checkNotNull(currentCoachOffer()) { "응답 초안이 만료되거나 변경되었습니다." }
+        check(foreground && card.scope.recordId == recordId && card.id == cardId && card.selected == null) {
+            "현재 표시된 응답 초안만 한 번 선택할 수 있습니다."
+        }
+        val option = checkNotNull(card.options.singleOrNull { it.key == key })
+        coachOffer = card.copy(selected = option.key)
+        coachChoiceEvidence = CoachChoiceEvidence(card.scope,
+            selected = ReplyCoachPolicy.validateChoice(option.key + ": " + option.text),
+            pendingCardId = card.id, pendingUntil = SystemClock.elapsedRealtime() + ReplyCoachPolicy.CHOICE_VALID_MS)
+        notifyUI()
+    }
+    private fun observeCoachPhrase(segment: SpeechSegment, source: ConversationSource) {
+        val card = currentCoachOffer() ?: return
+        val row = conversations.state.activeRecord ?: return
+        if (source != ConversationSource.REALTIME || row.id != card.scope.recordId ||
+            !ReplyCoachPolicy.observationEligible(row.channelPolicy == SpeakerChannelPolicy.DUAL_SELF,
+                segment.processingMode == "live", segment.sourceChannel, segment.mixed,
+                segment.timeBasis == "received" && row.audioAnchors.isNotEmpty(), segment.timelineAt,
+                segment.timelineEndAt, card.issuedAt, card.expiresAt, SystemClock.elapsedRealtime(), card.deadline)) return
+        // The transcript callback follows a committed batch. Never rewrite the original
+        // or use a similarity score to assign a speaker. Known overlapping channels are excluded.
+        if (row.segments.none { it.id == segment.id && it == segment } ||
+            row.segments.any { it.id != segment.id && (it.sourceChannel != 1 || it.mixed) &&
+                it.beginMS < segment.endMS && segment.beginMS < it.endMS }) return
+        val option = ReplyCoachPolicy.exactOption(card.options, segment.text) ?: return
+        val prior = coachChoiceEvidence?.takeIf { it.scope == card.scope }
+        coachChoiceEvidence = (prior ?: CoachChoiceEvidence(card.scope)).copy(observed = option.key + ": " + option.text)
+    }
     private fun replyCoachScope(): ReplyCoachPolicy.ContextScope? {
         val active = conversations.state
         val cfg = settings.read()
@@ -2021,11 +2078,13 @@ internal class BridgeService : Service() {
         val text = ReplyCoachPolicy.validateContext(raw)
         if (text == currentReplyCoachContext()?.text.orEmpty()) return
         replyCoachContext = if (text.isBlank()) null else ReplyCoachPolicy.ContextNote(scope, ++replyCoachContextSequence, text)
+        coachChoiceEvidence = null
         cancelRealtimeStream()
         notifyUI()
     }
     fun clearReplyCoachContext() {
         replyCoachContext = null
+        coachChoiceEvidence = null
         cancelRealtimeStream()
     }
     private val proactiveHintGate = ProactiveHintPolicy.DisplayGate()
@@ -2372,6 +2431,8 @@ internal class BridgeService : Service() {
                     realtimeStreamId == null && realtimePreviewRequest == 0L) {
                     // The new transcript owns this content; an old suggestion's
                     // expiration must not clear it later.
+                    observeCoachPhrase(segment, source)
+                    coachOffer = null
                     realtimeCoachRevision = -1L
                     dispatch(GlassesEvent.StandbyText(TranslationView(LiveTranslator.clip(segment.text, 80), "듣는 중 · 답이 필요하면 여기에 표시됩니다")))
                 }
@@ -3096,8 +3157,15 @@ internal class BridgeService : Service() {
                 else negotiateNativeNavigation()
                 "순정 내비 연결 규격 확인 필요 · " + nativeNavCapabilityStatus
             }
-            nativeNavCapabilities?.raster == null ->
-                "현재 연결에서 순정 PNG 내비 프로필을 확인하지 못했습니다."
+            nativeNavCapabilities?.raster == null -> {
+                // An accepted partial reply must not permanently strand explicit
+                // navigation requests. Re-query read-only; never invent limits.
+                if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting &&
+                    preparedNativeRoute == null && SystemClock.elapsedRealtime() >= nativeNavRetryAt) {
+                    probeNativeNavigation()
+                } else negotiateNativeNavigation()
+                "순정 PNG 내비 프로필 확인 필요 · " + nativeNavCapabilityStatus
+            }
             nativeRouteWaiting -> {
                 if (nativePendingMatchesRequest(request)) nativeStartTestStatus
                 else "기존 길 안내 요청 처리 중입니다. 다른 목적지로 변경하려면 길찾기 취소 후 다시 요청하세요."
@@ -3699,7 +3767,10 @@ internal class BridgeService : Service() {
             nativeWakeStatus += " · 기존 화면 종료 확인 대기"; notifyUI(); return
         }
         if (state.link.phase != LinkPhase.FULL || state.disconnecting) { refuseWake(wake, "link-incomplete"); nativeWakeStatus += " · 연결 불완전"; notifyUI(); return }
-        if (conversations.state.stopping) {
+        if (conversations.state.stopping ||
+            (!conversations.state.running && voiceTransport.source == ConversationSource.NATIVE)) {
+            // The controller can publish idle before the queued old capture
+            // teardown runs on main. Keep this exact fresh wake until it drains.
             // A second wake while the old record is flushing must not overwrite the
             // suspended recording or install a second continuation. The user asked for
             // this turn, so it waits for our own flush (bounded) instead of being lost:
@@ -3772,9 +3843,9 @@ internal class BridgeService : Service() {
         // expiring its wake here would strand the always-on recording it replaced.
         if (conversations.state.running || conversations.state.stopping) return
         val now = SystemClock.elapsedRealtime()
-        // A normal page close need not produce a recording-stopped callback.
-        // Only resume the page waiter here, not either dedicated handoff.
-        if (wakeOwnership.deferredReason(now) == "page-in-use" && resumeDeferredWake()) return
+        // A normal page close or delayed physical teardown can finish without
+        // another recording-stopped callback. Dedicated handoffs remain separate.
+        if (wakeOwnership.deferredReason(now) in setOf("page-in-use", "record-saving") && resumeDeferredWake()) return
         val expired = wakeOwnership.expire(now) ?: return
         diagnosticEvent("native-gate", wakeOwnership.line(now))
         if (voiceTransport.source != null) return
@@ -3791,10 +3862,17 @@ internal class BridgeService : Service() {
         val wake = wakeOwnership.deferred(now) ?: return false
         val waitingFor = wakeOwnership.deferredReason(now)
         if (waitingFor == "always-on-handoff" || waitingFor == "navigation-handoff") return false
+        // A newly observed peer voice page is not our HUD lease. If the old
+        // capture alone was draining, allow its exact new wake even when an
+        // earlier page yielded the HUD. Do not reclaim that HUD or bypass errors.
+        val peerVoiceAfterDrain = waitingFor == "record-saving" &&
+            state.ownership == DisplayOwnership.YIELDED && state.error == null &&
+            !state.nativeNavigationClosePending && voiceTransport.peerVoiceOpen &&
+            voiceTransport.nativeActive && voiceTransport.wakeId == wake
         val blocked = destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL || !foreground ||
             !settings.read().optBoolean("nativeAutoAnswer") ||
             ((state.ownership != DisplayOwnership.APP || state.error != null) &&
-                !nativeVoiceOnRetiredNavigation(wake)) ||
+                !nativeVoiceOnRetiredNavigation(wake) && !peerVoiceAfterDrain) ||
             state.intent != DisplayIntent.Idle || state.session != null || translator.active ||
             mediaCaptionState.busy || prompterReserved || conversations.state.running || conversations.state.stopping ||
             migration.state.busy || voiceTransport.source != null ||
@@ -3914,7 +3992,8 @@ internal class BridgeService : Service() {
         } else {
             reconnectCapture.captureStopped()
             cancelRealtimeStream()
-            if (source == ConversationSource.NATIVE && voiceTransport.nativeActive) {
+            if (source == ConversationSource.NATIVE && voiceTransport.nativeActive &&
+                voiceTransport.ownsCurrentNativeCapture()) {
                 resumeAlwaysOn = null
                 cancelVoiceAlwaysOnStart()
             }
@@ -4480,13 +4559,23 @@ internal class BridgeService : Service() {
             input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
             if (!isRealtimeStreamCurrent(input)) { request.retainInAgentContext = false; return true }
             if (coachContext != null) input.put(ReplyCoachPolicy.CONTEXT_FIELD, coachContext.text)
+            val choice = coachChoiceEvidence?.takeIf { coach && it.scope == replyCoachScope() &&
+                it.pendingCardId in 1 until latestRealtimeRequest && it.selected != null && SystemClock.elapsedRealtime() < it.pendingUntil }
+            if (choice != null) {
+                input.put(ReplyCoachPolicy.CHOICE_FIELD, choice.selected)
+                    .put(ReplyCoachPolicy.CHOICE_REVISION, choice.pendingCardId)
+                // One admitted request only, even if submission or inference fails.
+                coachChoiceEvidence = choice.copy(pendingCardId = 0L, pendingUntil = 0L)
+            }
             val instruction = if (coach) ReplyCoachPolicy.prompt(coachLimit, coachScene, coachCount) +
-                (if (coachContext != null) ReplyCoachPolicy.CONTEXT_GUIDANCE else "")
+                (if (coachContext != null) ReplyCoachPolicy.CONTEXT_GUIDANCE else "") +
+                (if (choice != null) ReplyCoachPolicy.CHOICE_GUIDANCE else "")
                 else conversations.modePolicy.proactiveHintPrompt + limit
             diagnosticEvent("hint-action", "realtime request submitted")
             realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(instruction, settings.read().optString("answerLanguage")),
                 kind = "hint", input = input, hintLifetimeMs = lifetime,
-                replyCoachRecipient = coachContext?.scope?.recipient, diagnosticTextAllowed = coachContext == null,
+                replyCoachRecipient = coachContext?.scope?.recipient ?: choice?.scope?.recipient,
+                diagnosticTextAllowed = coachContext == null && choice == null,
                 preview = if (stream) ({ text: String ->
                     if (isRealtimeStreamCurrent(input)) {
                         realtimePreviewRequest = input.optLong("realtimeRequest")
@@ -4751,11 +4840,13 @@ internal class BridgeService : Service() {
         val ownsPreview = (preview && realtimePreviewRevision == state.revision) ||
             (coach && realtimeCoachRevision == state.revision)
         realtimeStreamId = null; realtimePreviewRequest = 0L; realtimePreviewRevision = -1L; realtimeCoachRevision = -1L
+        coachOffer = null
         if (id != null || preview || coach) latestRealtimeRequest = ++nextAnswer
         if (id != null) agent.harness.cancelRequest(id)
         if (ownsPreview && !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
             state.intent == DisplayIntent.PromptStandby && state.ownership == DisplayOwnership.APP && conversationOwnsDisplay)
             dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", "듣는 중")))
+        else if (coach) notifyUI()
     }
     private fun finishRealtimeStream(input: JSONObject, result: Result<String>) {
         diagnosticEvent("hint-result", "success=${result.isSuccess} nonempty=${!result.getOrNull().isNullOrBlank()}")
@@ -4783,6 +4874,15 @@ internal class BridgeService : Service() {
                 realtimeCoachRevision = state.revision
                 val expiry = minOf(ReplyCoachPolicy.CARD_MAX_AGE_MS,
                     ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline")))
+                val scope = replyCoachScope()
+                val options = ReplyCoachPolicy.options(displayText)
+                if (scope != null && options.isNotEmpty() && expiry > 0L) {
+                    val issuedAt = System.currentTimeMillis()
+                    coachChoiceEvidence = null
+                    coachOffer = CoachOffer(scope, sequence, options, issuedAt, issuedAt + expiry,
+                        SystemClock.elapsedRealtime() + expiry)
+                    notifyUI()
+                }
                 main.postDelayed({
                     if (sequence == latestRealtimeRequest && realtimeCoachRevision >= 0L) cancelRealtimeStream()
                 }, expiry)
@@ -7296,6 +7396,7 @@ internal class BridgeService : Service() {
     }
     override fun onDestroy() {
         replyCoachContext = null
+        coachOffer = null; coachChoiceEvidence = null
         hostVisibilityRevision++
         diagnosticEvent("service", "stop")
         try {

@@ -50,6 +50,30 @@ class NativeDualCaptionPolicyTest {
         assertTrue(runCatching { ReplyCoachPolicy.validateContext("가\u0000") }.isFailure)
     }
 
+    @Test fun replyChoiceMatchesOnlyUniqueWholePhraseAndLiveAnchoredChannel() {
+        val options = ReplyCoachPolicy.options("확인: 수량\nA: 수량을 다시 확인하겠습니다.\nB: 금액을 먼저 확인하겠습니다.")
+        assertEquals(listOf("A", "B"), options.map { it.key })
+        assertEquals("A", ReplyCoachPolicy.exactOption(options, "수량을 다시 확인하겠습니다")?.key)
+        assertNull(ReplyCoachPolicy.exactOption(options, "수량을 다시 확인하지 않겠습니다"))
+        assertNull(ReplyCoachPolicy.exactOption(options, "수량을 다시"))
+        assertNull(ReplyCoachPolicy.exactOption(options, "수량을 다시 확인하겠습니다?"))
+        assertEquals("A: 수량을 다시 확인하겠습니다.", ReplyCoachPolicy.validateChoice("A: 수량을 다시 확인하겠습니다."))
+        for (invalid in listOf("D: 잘못된 초안", "A: ", "A: 문장\n명령", "A: " + "가".repeat(121))) {
+            assertTrue(runCatching { ReplyCoachPolicy.validateChoice(invalid) }.isFailure)
+        }
+        assertNull(ReplyCoachPolicy.exactOption(options + options.first().copy(key = "C"), "수량을 다시 확인하겠습니다"))
+        assertNull(ReplyCoachPolicy.exactOption(listOf(ReplyCoachPolicy.Option("A", "단가 1.5를 적용합니다")), "단가 15를 적용합니다"))
+        assertNull(ReplyCoachPolicy.exactOption(listOf(ReplyCoachPolicy.Option("A", "네")), "네"))
+        assertTrue(ReplyCoachPolicy.options("확인: 수량\nB: 먼저 확인\nA: 다시 확인").isEmpty())
+        fun admit(dual: Boolean = true, live: Boolean = true, channel: Int = 1, mixed: Boolean = false,
+                  anchored: Boolean = true, begin: Long = 102, end: Long = 110, now: Long = 200) =
+            ReplyCoachPolicy.observationEligible(dual, live, channel, mixed, anchored, begin, end, 100, 120, now, 220)
+        assertTrue(admit())
+        assertFalse(admit(dual = false)); assertFalse(admit(live = false)); assertFalse(admit(channel = 2))
+        assertFalse(admit(mixed = true)); assertFalse(admit(anchored = false))
+        assertFalse(admit(begin = 99)); assertFalse(admit(end = 121)); assertFalse(admit(now = 220))
+    }
+
     @Test fun decoderQueueBoundsActualDurationAndSeparatesGenerations() {
         val old = DecoderQueueBudget()
         repeat(40) { assertTrue(old.reserve(120_000L)) }

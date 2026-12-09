@@ -154,6 +154,108 @@ class StandaloneDeviceProtocolTest {
         assertTrue(legacy.peerCompleted(""))
         assertFalse(legacy.peerCompleted(""))
     }
+    @Test fun nativeTransportReplayOldExitThenNewWakeBeforeCaptureStop() {
+        val writes = mutableListOf<Pair<Int, Int>>()
+        var exits = 0
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                writes += m.type to org.json.JSONObject(m.json!!).optInt("rc", -1)
+                done(Result.success(Unit))
+            }
+        }, {}, {}, { if (it) exits++ }, {}, {}, { fail(it) })
+        fun peer(type: Int, json: String = "{}") {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        peer(1, """{"rc":1}""")
+        val oldWake = transport.wakeId
+        transport.start(ConversationSource.NATIVE)
+        peer(8)
+        assertEquals(1, exits)
+        peer(1, """{"rc":1}""")
+        val newWake = transport.wakeId
+        assertNotEquals(oldWake, newWake)
+        val before = writes.toList()
+        transport.stop() // deferred teardown of the old capture
+        assertEquals(before, writes)
+        assertEquals(newWake, transport.wakeId)
+        assertTrue(transport.nativeActive)
+        assertTrue(transport.peerVoiceOpen)
+        assertNull(transport.source)
+        transport.start(ConversationSource.NATIVE)
+        assertTrue(transport.ownsCurrentNativeCapture())
+        transport.stop()
+        assertEquals(2 to 2, writes.last()) // actual current owner can still stop
+    }
+    @Test fun nativeTransportReplayEarlyLegacyCompletionBeforeWriteCallback() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val writes = java.util.ArrayDeque<Pending>()
+        var wakes = 0
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+            writes.addLast(Pending(m.type, claim, done))
+        }, { wakes++ }, {}, {}, {}, {}, { fail(it) })
+        fun peer(type: Int, json: String = "{}") {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        fun take(type: Int): Pending {
+            val pending = writes.removeFirst()
+            assertEquals(type, pending.type)
+            assertTrue(pending.claim())
+            return pending
+        }
+        peer(1, """{"rc":1}""")
+        val wake = transport.wakeId!!
+        transport.start(ConversationSource.NATIVE)
+        take(2).done(Result.success(Unit))
+        take(9).done(Result.success(Unit))
+        assertTrue(transport.reply("answer", "question", wake))
+        take(2).done(Result.success(Unit))
+        take(9).done(Result.success(Unit))
+        val payload = take(32) // serial writer starts answer; callback not yet posted
+        peer(11)
+        assertEquals(1, wakes)
+        payload.done(Result.success(Unit))
+        assertEquals(1, wakes)
+        take(12).done(Result.success(Unit))
+        assertEquals(2, wakes)
+        assertNotEquals(wake, transport.wakeId)
+        peer(11)
+        assertEquals(2, wakes)
+        assertTrue(writes.isEmpty())
+    }
+    @Test fun staleCaptureStopCannotCloseFreshPeerWake() {
+        assertTrue(NativeAnswerTurnPolicy.sameWake("old", "old"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake("old", "new"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake(null, "new"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake(null, null))
+    }
+    @Test fun nativeLegacyCompletionCanRaceMainThreadWriteCallbacks() {
+        val reply = NativeReplyCompletion("wake-race")
+        assertFalse(reply.peerCompleted(""))
+        reply.answerWriteClaimed()
+        // Real type11 can arrive before the type32 or type12 callback.
+        assertFalse(reply.peerCompleted(""))
+        assertFalse(reply.written(2, true))
+        assertFalse(reply.written(9, true))
+        assertFalse(reply.written(32, true))
+        assertTrue(reply.written(12, true))
+        assertFalse(reply.peerCompleted(""))
+        val failed = NativeReplyCompletion("wake-failure")
+        failed.answerWriteClaimed()
+        assertFalse(failed.peerCompleted(""))
+        assertFalse(failed.written(32, false))
+        assertFalse(failed.written(12, true))
+        assertFalse(failed.allWritten)
+    }
+    @Test fun partialNavigationCapabilityRetriesOnlyOnceWithoutInventingRaster() {
+        val partial = NativeNavigationCapabilities(true, false, true, true)
+        assertTrue(partial.shouldRetryIncompleteRaster(1))
+        assertFalse(partial.shouldRetryIncompleteRaster(2))
+        assertFalse(partial.copy(maps = false).shouldRetryIncompleteRaster(1))
+        assertFalse(partial.copy(phoneGuidance = false).shouldRetryIncompleteRaster(1))
+        assertNull(partial.raster)
+    }
     @Test fun nativeReplyWriteFailureCannotAdvanceEvenWithCorrelatedCompletion() {
         val reply = NativeReplyCompletion("wake-3")
         assertFalse(reply.peerCompleted("wake3"))

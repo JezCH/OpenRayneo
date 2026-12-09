@@ -216,6 +216,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         state.source == ConversationSource.REALTIME && coachRecord != null &&
                         model.config.optBoolean(ReplyCoachPolicy.KEY) && !AiModelSelection.legacy(model.config) &&
                         AiModelSelection.direct(model.config) != null) {
+                        ReplyCoachChoicePanel(model, coachRecord)
                         ReplyCoachContextEditor(model, coachRecord)
                     }
                     if (state.activeRecord?.transcriptOnly == true) Note("기기 내장 전사 · 원본 음성 미보존")
@@ -861,4 +862,25 @@ private fun ReplyCoachContextEditor(model: AppModel, recordId: String) {
     }, enabled = valid && draft.trim() != active, modifier = Modifier.fillMaxWidth()) {
         Text(if (draft.isBlank()) "상황 메모 해제" else "이번 대화에 적용")
     }
+}
+
+
+@Composable
+private fun ReplyCoachChoicePanel(model: AppModel, recordId: String) {
+    val view = model.replyCoachChoice?.takeIf { it.recordId == recordId } ?: return
+    SectionLabel("응답 초안 선택")
+    val cardId = view.cardId
+    if (cardId != null) {
+        for (option in view.options) {
+            ToolOutlinedButton(onClick = { model.attempt {
+                model.service().selectReplyCoachOption(recordId, cardId, option.key)
+            } }, enabled = view.selected == null, modifier = Modifier.fillMaxWidth()) {
+                Text(option.key + ": " + option.text)
+            }
+        }
+        Note("직접 선택한 초안은 60초 내 다음 응답 제안 한 번에 현재 선택한 AI로 전달됩니다. 다른 모델로 자동 전환하지 않고, 발화나 합의로 간주하지 않으며 음성 출력·업무 실행을 하지 않습니다.")
+    }
+    view.selected?.let { Note("직접 선택: $it") }
+    view.observed?.let { Note("채널 1 전사 문구 일치: $it · 실제 화자·선택 여부 미확인") }
+    Note("자동 문구 일치는 화면에서만 확인합니다. 현재 대화에만 표시되며 원본 전사·화자·저장 기록을 변경하지 않습니다.")
 }
