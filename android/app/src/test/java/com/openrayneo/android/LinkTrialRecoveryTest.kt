@@ -5,6 +5,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LinkTrialRecoveryTest {
+    @Test fun initialRetryDoesNotConsumeFirstEstablishedLinkRecovery() {
+        val budget = SppRecoveryBudget()
+        // User trace: initial RFCOMM IOException, second attempt succeeds,
+        // actual data for 56.509s, then a read exception.
+        assertTrue(budget.take(false, true, 0))
+        budget.connected()
+        assertTrue(budget.take(true, true, 56_509))
+        assertTrue(budget.initialUsed)
+        assertTrue(budget.liveUsed)
+        // Failed replacement socket must fall back instead of retrying forever.
+        assertFalse(budget.take(false, true, 0))
+    }
+
+    @Test fun repeatedUnstableLiveFailuresAreBoundedButStableLinkRearms() {
+        val budget = SppRecoveryBudget()
+        budget.connected()
+        assertTrue(budget.take(true, true, 100))
+        budget.connected()
+        assertFalse(budget.take(true, true, 59_999))
+        assertTrue(budget.take(true, true, 60_000))
+        assertFalse(budget.take(false, true, 0))
+        budget.reset()
+        assertTrue(budget.take(false, true, 0))
+        assertFalse(budget.take(false, true, 0))
+        budget.reset()
+        assertFalse(budget.take(false, false, 0))
+    }
+
     @Test fun fourConditionsAndRepeatedStartPreserveOtherBaselines() {
         val journal = LinkTrialJournal()
         val conditions = listOf("official-only", "own-only", "coexistence-observed", "reset-own-only")
