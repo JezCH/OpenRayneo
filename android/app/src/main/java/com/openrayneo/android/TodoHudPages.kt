@@ -75,7 +75,7 @@ internal object TodoHudPages {
         var bytes = 0
         fun append(value: String) {
             val encoded = value.toByteArray(Charsets.UTF_8)
-            require(encoded.size <= TeleprompterTextImport.MAX_TEXT_BYTES - bytes) {
+            require(encoded.size <= TeleprompterFollow.MAX_BYTES - bytes) {
                 "원고가 100,000 UTF-8 바이트를 초과합니다. 목록을 줄인 후 다시 시도하세요."
             }
             bytes += encoded.size
@@ -87,7 +87,7 @@ internal object TodoHudPages {
         if (items.isEmpty()) append("확인된 미완료 항목 없음\n")
         fun appendItem(index: Int, item: TodoHudItem, mark: String) {
             val text = item.title.replace("\r\n", "\n").replace('\r', '\n')
-            require(text.length <= TeleprompterTextImport.MAX_TEXT_BYTES &&
+            require(text.length <= TeleprompterFollow.MAX_BYTES &&
                 text.none { it.isISOControl() && it != '\n' && it != '\t' } &&
                 text == text.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)) {
                 "할 일 제목에 원고로 옮길 수 없는 문자가 있습니다."

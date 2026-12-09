@@ -85,10 +85,13 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
         transfer.phase, hudReady, autoAllowed) {
         val previous = lastSent?.first ?: return@LaunchedEffect
         if (!followChanges || model.state.content.busy || transfer.busy) return@LaunchedEffect
+        if (transfer.phase != ExternalHudTransfer.Phase.WRITTEN) {
+            lastSent = null
+            return@LaunchedEffect
+        }
         if (unknown == 0 && currentPending == previous.items) return@LaunchedEffect
         lastSent = null
-        if (transfer.phase != ExternalHudTransfer.Phase.WRITTEN || unknown > 0 ||
-            currentPending == null || !hudReady || !autoAllowed) {
+        if (unknown > 0 || currentPending == null || !hudReady || !autoAllowed) {
             message = "자동 표시 중단 · 목록과 화면 상태를 다시 확인하세요."
             return@LaunchedEffect
         }
@@ -120,10 +123,10 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
                         next.items == TodoHudItem.snapshot(content.state.todos))
                     val frame = TodoHudPages.build(next.items, display).first()
                     service.checkExternalHudReady()
-                    lastSent = next to frame
                     model.sendTodoHudPage(0, frame.text, expected, content, expectedRevision, next.items, display)
-                    message = if (model.todoHudTransfer.phase in setOf(ExternalHudTransfer.Phase.WRITING, ExternalHudTransfer.Phase.WRITTEN))
-                        "변경 목록 재조회 · 첫 페이지 전송 요청" else "자동 표시 실패 · 다시 표시하세요."
+                    val admitted = model.todoHudTransfer.phase in setOf(ExternalHudTransfer.Phase.WRITING, ExternalHudTransfer.Phase.WRITTEN)
+                    lastSent = if (admitted) next to frame else null
+                    message = if (admitted) "변경 목록 재조회 · 첫 페이지 전송 요청" else "자동 표시 실패 · 다시 표시하세요."
                 }
             }
         }
@@ -138,8 +141,9 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
         if (!hudReady || !fresh) return
         val currentCursor = reviewedOwner.state.todoCursor ?: return
         if (currentCursor.index != target || currentCursor.items != reviewed || currentCursor.display != display.copy(pushOnPage = false)) return
-        lastSent = currentCursor to targetFrame
         model.sendTodoHudPage(target, targetFrame.text, expected, reviewedOwner, reviewedRevision, reviewed, display)
+        lastSent = if (model.todoHudTransfer.phase in setOf(ExternalHudTransfer.Phase.WRITING, ExternalHudTransfer.Phase.WRITTEN))
+            currentCursor to targetFrame else null
     }
     fun movePage(target: Int) {
         if (!canAct || !fresh || target !in pages.getOrNull().orEmpty().indices) return
@@ -293,6 +297,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
                 Text("목록 변경 시 자동 표시", modifier = Modifier.weight(1f))
                 Switch(checked = followChanges, onCheckedChange = {
                     refreshGeneration++
+                    if (!it) lastSent = null
                     followChanges = it
                 }, enabled = followChanges || canAct)
             }
