@@ -5199,8 +5199,9 @@ internal class BridgeService : Service() {
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
             "안경 미디어 자막 연결 필요: " + state.link.detail + (state.link.lastFailure?.let { " · 최근 원인: $it" } ?: "")
         }
+        val explicitMediaReselect = state.canReselectMediaSubtitle && !voiceTransport.peerVoiceOpen
         check(!mediaCaptionState.busy && state.intent == DisplayIntent.Idle && state.session == null &&
-            state.ownership == DisplayOwnership.APP && !state.navigation.enabled && audioOwner == null &&
+            (state.ownership == DisplayOwnership.APP || explicitMediaReselect) && !state.navigation.enabled && audioOwner == null &&
             !conversations.state.running && !conversations.state.stopping && !reconnectCapture.pending &&
             voiceTransport.source == null && !voiceTransport.nativeActive && !translator.active && !prompterReserved &&
             !agent.running && !codex.running && !speechOutput.speaking && !migration.state.busy) {
@@ -6039,6 +6040,12 @@ internal class BridgeService : Service() {
         if (state.ownership == DisplayOwnership.YIELDED && state.nativeHintEnded &&
             !conversations.state.running && !conversations.state.stopping && audioOwner == null && voiceTransport.source == null)
             dispatch(GlassesEvent.ReselectAfterNativeHint)
+        // Explicit navigation can consume exact ended playback-page evidence.
+        // Unknown external page, peer voice and unresolved native close remain blocked.
+        if (state.canReselectMediaSubtitle && !mediaCaptionState.busy && !translator.active &&
+            !conversations.state.running && !conversations.state.stopping && audioOwner == null &&
+            voiceTransport.source == null && !voiceTransport.peerVoiceOpen && !voiceTransport.nativeActive)
+            dispatch(GlassesEvent.ReselectAfterMediaSubtitle)
         val closeTicket = nativeCloseTicket
         if (state.nativeNavigationClosePending && state.ownership == DisplayOwnership.YIELDED &&
             closeTicket != null && closeTicket.epoch == linkEpoch && state.intent == DisplayIntent.Idle &&
