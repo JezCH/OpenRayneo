@@ -10,6 +10,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ScheduledFuture
 
 /**
  * `gemini-3.5-transcribe-live` over the Live API WebSocket, as the non-Chinese cloud ASR lane.
@@ -18,7 +20,7 @@ import java.util.concurrent.TimeUnit
  * `https://ai.google.dev/api/live`):
  *  - endpoint `wss://generativelanguage.googleapis.com/ws/.../BidiGenerateContent?key=…`,
  *  - the first client message is `setup`; **no audio before `setupComplete`** (the server cancels
- *    the session otherwise), so [GeminiLiveSession.canAcceptAudio] stays false until then,
+ *    the session otherwise), so startup PCM is held locally until then,
  *  - audio is raw 16-bit little-endian PCM 16 kHz, base64 inside `realtimeInput.audio`, 100 ms per
  *    chunk (1,024–2,048 frames recommended),
  *  - `serverContent.interimInputTranscription` is the speculative partial and
@@ -152,22 +154,67 @@ internal class GeminiLiveSession(
             remote.sampleRateHz * remote.chunkMillis / 1000 else 1600
     }
     private val pending = ArrayList<Float>(chunkSamples * 2)
+    // Only audio admitted to this explicit round. No cross-round pre-roll.
+    private val startup = ArrayDeque<FloatArray>()
+    private val startupLimit = (sampleRate() * 4).toInt()
+    private var startupSamples = 0
+    private fun clearAudio() { startup.clear(); startupSamples = 0; pending.clear() }
     private var emittedSamples = 0L
     private var sentenceStartSamples = 0L
     @Volatile var phase = Phase.IDLE; private set
 
+    @Synchronized fun connecting() {
+        check(phase == Phase.IDLE) { "Gemini 음성 세션을 다시 열 수 없습니다" }
+        phase = Phase.CONNECTING
+    }
+
     @Synchronized fun onOpen() {
-        if (phase != Phase.IDLE) return
+        if (phase != Phase.CONNECTING) return
         phase = Phase.SETUP_SENT
-        send(GeminiLiveProtocol.setup(speech, languageCodes))
+        write(GeminiLiveProtocol.setup(speech, languageCodes))
+    }
+
+    @Synchronized fun setupTimeout() {
+        if (phase == Phase.CONNECTING || phase == Phase.SETUP_SENT)
+            fail("Gemini 초기 연결 시간 초과 · 미전송 음성 폐기")
+    }
+    @Synchronized fun transportFailed(message: String) = fail(message)
+
+    private fun write(frame: String): Boolean = try {
+        send(frame); true
+    } catch (_: Exception) {
+        fail("Gemini 음성 전송 실패 · 자동 재전송하지 않음"); false
+    }
+    private fun fail(message: String) {
+        if (phase == Phase.CLOSED) return
+        phase = Phase.CLOSED; clearAudio(); listener.onFailed(message)
     }
 
     @Synchronized fun onServerMessage(message: String) {
         if (phase == Phase.CLOSED) return
-        for (event in GeminiLiveProtocol.parse(message)) when (event) {
-            is GeminiLiveProtocol.Event.SetupComplete -> if (phase == Phase.SETUP_SENT) phase = Phase.READY
-            is GeminiLiveProtocol.Event.Interim -> listener.onInterim(event.text, event.language)
+        val events = GeminiLiveProtocol.parse(message)
+        // A refusal in the same frame must not trigger startup audio upload.
+        events.filterIsInstance<GeminiLiveProtocol.Event.Failure>().firstOrNull()?.let {
+            fail(message(it.kind)); return
+        }
+        if ((phase == Phase.CONNECTING || phase == Phase.SETUP_SENT) &&
+            events.any { it is GeminiLiveProtocol.Event.GoAway || it is GeminiLiveProtocol.Event.TurnComplete }) {
+            fail("Gemini 준비 전 세션 종료 · 미전송 음성 폐기"); return
+        }
+        for (event in events) {
+            if (phase == Phase.CLOSED) break
+            when (event) {
+            is GeminiLiveProtocol.Event.SetupComplete -> if (phase == Phase.SETUP_SENT) {
+                phase = Phase.READY
+                while (startup.isNotEmpty() && phase == Phase.READY) {
+                    val next = startup.removeFirst(); startupSamples -= next.size
+                    sendAudio(next)
+                }
+            }
+            is GeminiLiveProtocol.Event.Interim -> if (phase == Phase.READY || phase == Phase.ENDING)
+                listener.onInterim(event.text, event.language)
             is GeminiLiveProtocol.Event.Final -> {
+                if (phase != Phase.READY && phase != Phase.ENDING) continue
                 val end = event.endMillis ?: (emittedSamples * 1000 / sampleRate())
                 val start = event.startMillis ?: (sentenceStartSamples * 1000 / sampleRate())
                 sentenceStartSamples = end * sampleRate() / 1000
@@ -178,57 +225,77 @@ internal class GeminiLiveSession(
             is GeminiLiveProtocol.Event.TurnComplete -> complete()
             is GeminiLiveProtocol.Event.GoAway -> complete()
             is GeminiLiveProtocol.Event.Usage -> Unit
-            is GeminiLiveProtocol.Event.Failure -> {
-                if (phase != Phase.CLOSED) {
-                    phase = Phase.CLOSED
-                    listener.onFailed(message(event.kind))
-                }
+            is GeminiLiveProtocol.Event.Failure -> Unit // handled before any upload
             }
         }
     }
 
-    @Synchronized fun canAcceptAudio() = phase == Phase.READY
-
+    /** Accept means local admission, not permission to transmit before setup. */
+    @Synchronized fun canAcceptAudio() = phase in setOf(Phase.CONNECTING, Phase.SETUP_SENT, Phase.READY)
+    @Synchronized fun readyForReplay() = phase == Phase.READY
     @Synchronized fun append(samples: FloatArray) {
-        if (phase != Phase.READY) return
-        emittedSamples += samples.size
-        for (sample in samples) pending.add(sample)
-        while (pending.size >= chunkSamples) {
-            val chunk = FloatArray(chunkSamples) { pending[it] }
-            repeat(chunkSamples) { pending.removeAt(0) }
-            send(GeminiLiveProtocol.audio(Pcm16.bytes(chunk)))
+        if (samples.isEmpty()) return
+        when (phase) {
+            Phase.CONNECTING, Phase.SETUP_SENT -> {
+                if (samples.size > startupLimit - startupSamples) {
+                    fail("Gemini 연결 대기 음성이 4초를 초과했습니다 · 미전송 음성 폐기"); return
+                }
+                startup.addLast(samples.copyOf()); startupSamples += samples.size
+            }
+            Phase.READY -> sendAudio(samples)
+            else -> Unit
+        }
+    }
+    private fun sendAudio(samples: FloatArray) {
+        // Increment the audio clock only after the corresponding chunk was
+        // admitted to the socket, not when locally queued during initialization.
+        var offset = 0
+        while (offset < samples.size && phase == Phase.READY) {
+            val count = minOf(chunkSamples - pending.size, samples.size - offset)
+            repeat(count) { pending.add(samples[offset + it]) }
+            offset += count
+            if (pending.size == chunkSamples) {
+                val chunk = pending.toFloatArray()
+                if (!write(GeminiLiveProtocol.audio(Pcm16.bytes(chunk)))) return
+                emittedSamples += chunk.size; pending.clear()
+            }
         }
     }
 
     /** Flushes the last partial chunk and asks the server to finalize (Hybrid VAD). */
     @Synchronized fun finish() {
+        if (phase == Phase.CONNECTING || phase == Phase.SETUP_SENT) {
+            // Do not upload a deferred recording after its live owner ended.
+            fail("Gemini 준비 전 음성 세션 종료 · 미전송 음성 폐기"); return
+        }
         if (phase != Phase.READY) return
         if (pending.isNotEmpty()) {
-            send(GeminiLiveProtocol.audio(Pcm16.bytes(pending.toFloatArray())))
-            pending.clear()
+            if (!write(GeminiLiveProtocol.audio(Pcm16.bytes(pending.toFloatArray())))) return
+            emittedSamples += pending.size; pending.clear()
         }
-        send(GeminiLiveProtocol.streamEnd())
-        phase = Phase.ENDING
+        if (write(GeminiLiveProtocol.streamEnd())) phase = Phase.ENDING
     }
 
     @Synchronized fun onClosed(code: Int, reason: String?) {
         if (phase == Phase.CLOSED) return
         if (phase == Phase.ENDING && (code == 1000 || code == 1005)) { phase = Phase.CLOSED; listener.onCompleted(); return }
         val kind = TransportFailure.ofClose(code)
-        phase = Phase.CLOSED
-        listener.onFailed(kind?.let { message(it) } ?: ("Gemini 연결 종료($code)" + (reason?.let { ": $it" } ?: "")))
+        fail(kind?.let { message(it) } ?: "Gemini 연결 종료($code)")
     }
 
     @Synchronized fun cancel() {
         if (phase == Phase.CLOSED) return
         phase = Phase.CLOSED
-        pending.clear()
+        clearAudio()
     }
 
     private fun complete() {
         if (phase == Phase.CLOSED) return
+        if (phase != Phase.READY && phase != Phase.ENDING || pending.isNotEmpty()) {
+            fail("Gemini 세션 종료 · 미전송 음성 있음 또는 준비 미확인"); return
+        }
         phase = Phase.CLOSED
-        pending.clear()
+        clearAudio()
         listener.onCompleted()
     }
 
@@ -286,49 +353,77 @@ internal class GeminiLiveAsr(
     // A fixed configuration may narrow the automatic detection; blank stays automatic.
     private val languageCodes = SpeechEnginePolicy.hints(config).map { SpeechEnginePolicy.bcp47(it) }
     private val http = clientFactory()
-    private var socket: WebSocket? = null
+    @Volatile private var socket: WebSocket? = null
+    @Volatile private var setupDeadline: ScheduledFuture<*>? = null
+    private companion object {
+        val deadlines = ScheduledThreadPoolExecutor(1) { runnable ->
+            Thread(runnable, "gemini-asr-deadline").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
+    }
     private val session = GeminiLiveSession(speech, languageCodes,
-        send = { frame -> socket?.send(frame) },
+        send = { frame ->
+            val current = checkNotNull(socket)
+            val bytes = frame.toByteArray(Charsets.UTF_8).size.toLong()
+            check(bytes <= 320_000L - current.queueSize() && current.send(frame)) { "Gemini 전송 대기 한도 초과" }
+        },
         listener = object : GeminiLiveSession.Listener {
             override fun onInterim(text: String, language: String) { interim?.invoke(text) }
             override fun onFinal(text: String, language: String, startMillis: Long, endMillis: Long) {
                 sentence(text, startMillis, endMillis, language, emptyList())
             }
-            override fun onCompleted() { close(); completed() }
-            override fun onFailed(message: String) { close(); failed(message) }
+            override fun onCompleted() { close(false); completed() }
+            override fun onFailed(message: String) { close(true); failed(message) }
         })
 
     @Synchronized override fun start() {
         require(key.isNotEmpty()) { "먼저 음성 설정에서 Gemini API Key를 입력하세요" }
         val url = GeminiLiveProtocol.endpoint(speech, key)
-        socket = http.newWebSocket(Request.Builder().url(url).build(), this)
+        session.connecting()
+        try {
+            socket = http.newWebSocket(Request.Builder().url(url).build(), this)
+            setupDeadline = deadlines.schedule({ session.setupTimeout() }, 8L, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            session.transportFailed("Gemini 초기 연결 실패")
+        }
     }
 
-    override fun canAcceptAudio() = session.canAcceptAudio() && (socket?.queueSize() ?: 0) < 320_000
+    // Local admission includes bounded startup buffering. Overflow is a
+    // terminal error in append(), not an unreported drop at the caller.
+    override fun canAcceptAudio() = session.canAcceptAudio()
+    override fun canAcceptReplayAudio() = session.readyForReplay() && (socket?.queueSize() ?: Long.MAX_VALUE) < 160_000L
 
     override fun append(samples: FloatArray) = session.append(samples)
 
     override fun finish() = session.finish()
 
-    @Synchronized override fun cancel() { session.cancel(); close() }
+    @Synchronized override fun cancel() { session.cancel(); close(true) }
 
-    override fun onOpen(webSocket: WebSocket, response: Response) = session.onOpen()
-
-    override fun onMessage(webSocket: WebSocket, text: String) = session.onServerMessage(text)
-
+    // Serialize socket identity checks with start(), but never hold the
+    // adapter monitor across a session callback (the session owns its lock).
+    private fun owns(webSocket: WebSocket) = synchronized(this) { socket === webSocket }
+    override fun onOpen(webSocket: WebSocket, response: Response) {
+        if (owns(webSocket)) session.onOpen()
+    }
+    override fun onMessage(webSocket: WebSocket, text: String) {
+        if (!owns(webSocket)) return
+        session.onServerMessage(text)
+        if (session.phase == GeminiLiveSession.Phase.READY) setupDeadline?.cancel(false)
+    }
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        if (!owns(webSocket)) return
         val kind = response?.code?.let { TransportFailure.ofHttp(it) }
-        close()
-        session.cancel()
-        failed(kind?.let { "Gemini 연결 실패 · HTTP ${response!!.code}" }
+        session.transportFailed(kind?.let { "Gemini 연결 실패 · HTTP ${response!!.code}" }
             ?: ("Gemini 연결 끊김: " + t.javaClass.simpleName))
     }
 
-    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = session.onClosed(code, reason)
+    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        if (owns(webSocket)) session.onClosed(code, reason)
+    }
 
-    private fun close() {
-        socket?.close(1000, null)
-        socket = null
+    private fun close(abort: Boolean) {
+        setupDeadline?.cancel(false); setupDeadline = null
+        val current = socket; socket = null
+        if (abort) current?.cancel() else current?.close(1000, null)
         runCatching { http.dispatcher.executorService.shutdown() }
         runCatching { http.connectionPool.evictAll() }
     }

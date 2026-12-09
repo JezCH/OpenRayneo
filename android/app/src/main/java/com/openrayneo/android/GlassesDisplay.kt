@@ -253,11 +253,18 @@ internal class GlassesDisplay(
             // Keep conservative YIELDED ownership and the existing reselect gate;
             // do not treat the close as a failed display write or reopen a page.
             val peerHintClosed = active.nativeHint != null && accepted && reason == 1
+            // Upstream DisplayController: reason 3 is terminal, not pause.
+            // Its cause is unknown. For an accepted phone playback subtitle,
+            // report the actual peer interruption separately from capture error;
+            // retain yielded HUD ownership and never infer a successful display.
+            val mediaPeerInterruption = reason.takeIf { it == 3 && accepted &&
+                active.nativeSubtitle?.phoneOriginated == true && !active.receivesGlassesAudio }
             reset()
             if (peerSubtitleClosed) signal(active.id, PageSignal.PeerSubtitleClosed)
             else signal(active.id, PageSignal.Ended(
-                if (peerHintClosed) null else "안경이 현재 페이지 종료 또는 일시정지를 요청함 (사유 $reason), 표시를 양보함",
-                nativeHintClosed = active.nativeHint != null && reason == 1))
+                if (peerHintClosed || mediaPeerInterruption != null) null else "안경이 현재 페이지 종료 또는 일시정지를 요청함 (사유 $reason), 표시를 양보함",
+                nativeHintClosed = active.nativeHint != null && reason == 1,
+                mediaPeerEndReason = mediaPeerInterruption))
             return
         }
         if (accepted) return

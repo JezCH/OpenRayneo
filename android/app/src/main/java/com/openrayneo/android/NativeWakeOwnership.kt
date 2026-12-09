@@ -62,9 +62,22 @@ internal class NativeWakeOwnership(
     @Synchronized fun defer(wake: String?, reason: String, now: Long, until: Long = now + deferLimitMs): Boolean {
         if (wake == null || wake != id) return false
         if (phase != Phase.WAITING && phase != Phase.DEFERRED) return false
+        if (now >= deadline || until <= now) return false
         phase = Phase.DEFERRED
         this.reason = reason
         deadline = until
+        return true
+    }
+
+    /** Start the asynchronous local record preparation, without extending a
+     * handoff deadline or turning a late callback into a fresh wake. */
+    @Synchronized fun beginOpening(wake: String?, now: Long): Boolean {
+        if (!open(wake, now)) return false
+        if (phase == Phase.WAITING) {
+            phase = Phase.DEFERRED
+            deadline = now + deferLimitMs
+        }
+        reason = "capture-opening"
         return true
     }
 
@@ -120,6 +133,7 @@ internal class NativeWakeOwnership(
             Phase.CLOSED -> false
             Phase.CAPTURING -> true
             Phase.WAITING, Phase.DEFERRED -> {
+                if (now >= deadline) return false
                 phase = Phase.CAPTURING
                 outcome = Outcome.ACCEPTED
                 reason = null
@@ -132,13 +146,13 @@ internal class NativeWakeOwnership(
 
     /** The wake waiting behind an app-controlled blocker, while it is still within its deadline. */
     @Synchronized fun deferred(now: Long): String? {
-        if (phase != Phase.DEFERRED || now > deadline) return null
+        if (phase != Phase.DEFERRED || now >= deadline) return null
         return id
     }
 
     /** Why that wake is waiting, so the flow that owns the blocker can be the one to resume it. */
     @Synchronized fun deferredReason(now: Long): String? {
-        if (phase != Phase.DEFERRED || now > deadline) return null
+        if (phase != Phase.DEFERRED || now >= deadline) return null
         return reason
     }
 
@@ -146,7 +160,7 @@ internal class NativeWakeOwnership(
     @Synchronized fun open(wake: String?, now: Long): Boolean {
         if (wake == null || wake != id) return false
         if (phase != Phase.WAITING && phase != Phase.DEFERRED) return false
-        return now <= deadline
+        return now < deadline
     }
 
     @Synchronized fun owns(wake: String?): Boolean = wake != null && wake == id && phase == Phase.CAPTURING

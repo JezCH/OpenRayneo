@@ -160,7 +160,9 @@ internal class BridgeService : Service() {
         !mediaCaptionState.busy && !wakePending &&
         !speechOutput.speaking && !agent.running && !codex.running && !navigation.enabled
     // Actual peer capabilities belong to this authenticated connection only.
-    private var nativeNavCapabilities: NativeNavigationCapabilities? = null
+    private val nativeNavReceipt = NativeNavigationCapabilityReceipt()
+    private val nativeNavQueryWrites = DisplayWriteFence()
+    private val nativeNavCapabilities get() = nativeNavReceipt.reported
     private var nativeNavQueryAttempts = 0
     private var nativeNavQuerySettled = false
     private var nativeNavRetryAt = 0L
@@ -174,7 +176,7 @@ internal class BridgeService : Service() {
     private var nativeNavCapabilitiesQuerying = false
     /** Only evidence from a *reported* reply may open a mutation gate; never while re-querying. */
     private val verifiedNativeNavCapabilities: NativeNavigationCapabilities?
-        get() = nativeNavCapabilities?.takeIf { !nativeNavCapabilitiesQuerying }
+        get() = nativeNavReceipt.verified.takeIf { !nativeNavCapabilitiesQuerying }
     private var nativeNavCapabilityStatus = "순정 내비 기능 조회 미실행"
     // One explicitly consented, stationary START/READY/END round trip. It is
     // a real stock session, but never sends 0x34/0x35/0x3F or a fabricated route.
@@ -634,7 +636,7 @@ internal class BridgeService : Service() {
             android.content.pm.PackageManager.PERMISSION_GRANTED
         val locationService = foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0
         val gps = offlineGpsEnabled()
-        val caps = nativeNavCapabilities
+        val caps = verifiedNativeNavCapabilities
         return listOf(
             "공급자: " + when (provider) {
                 "tmap" -> if (configured) "TMAP 설정됨 · API 실제 호출 별도 검증" else "TMAP App Key 설정 필요"
@@ -894,7 +896,7 @@ internal class BridgeService : Service() {
             }, requestedDestination = destination.takeIf { requiresProviderSelection },
             recoverySettingsCurrent = recoverySettingsCurrent,
             minimumFixAt = if (recovering) SystemClock.elapsedRealtime() else 0L,
-            initialRasterLimits = nativeNavCapabilities?.raster) { pumpNativeNavigation() }
+            initialRasterLimits = verifiedNativeNavCapabilities?.raster) { pumpNativeNavigation() }
         route.remainingAutomaticReroutes = rerouteBudget
         try { setPreparedNativeRoute(route, preserveRecovery = recovering) } catch (error: Exception) { route.close(); throw error }
         queuedNativeDestination = params.destination
@@ -1490,7 +1492,8 @@ internal class BridgeService : Service() {
         handledPresetSids.clear()
         nativePresetSyncedRevision = null
         nativePresetStatus = "안경 목적지 동기화 미실행"
-        nativeNavCapabilities = null
+        nativeNavReceipt.reset()
+        nativeNavQueryWrites.invalidateSession()
         nativeNavCapabilitiesQuerying = false
         nativeNavQueryAttempts = 0
         nativeNavQuerySettled = false
@@ -1537,6 +1540,9 @@ internal class BridgeService : Service() {
         // A07: an attempt does not erase what the peer already reported on this connection. The
         // previous reply stays as evidence for the status screen; no gate acts on it while the
         // re-query is in flight, so a stale profile can never open a mutation.
+        nativeNavReceipt.beginQuery()
+        nativeNavQueryWrites.invalidateSession()
+        val writeTicket = nativeNavQueryWrites.ticket(content = false)
         nativeNavCapabilitiesQuerying = true
         val sequence = navProbeSequence
         navProbeSequence = if (sequence == Int.MAX_VALUE) 1 else sequence + 1
@@ -1548,6 +1554,7 @@ internal class BridgeService : Service() {
             navProbeRevision == revision && pendingNavProbe == probe
         fun finishWithoutReply(reason: String, retry: Boolean) {
             if (!current()) return
+            nativeNavQueryWrites.invalidateSession()
             pendingNavProbe = null
             nativeNavCapabilitiesQuerying = false
             nativeNavQuerySettled = !retry || nativeNavQueryAttempts >= 2
@@ -1560,7 +1567,7 @@ internal class BridgeService : Service() {
         }
         var writeCompleted = false
         runCatching {
-            connection.sendFrame(ProtocolCodec.navigationCapabilityQuery(navProbeTransportSequence++ and 65535, sequence, probe.requestId)) { result ->
+            connection.sendFrame(ProtocolCodec.navigationCapabilityQuery(navProbeTransportSequence++ and 65535, sequence, probe.requestId), writeTicket) { result ->
                 if (!current()) return@sendFrame
                 diagnosticEvent("navigation-wire", "0x30 query write success=${result.isSuccess}")
                 if (result.isFailure) finishWithoutReply("순정 내비 조회 전송 실패", true)
@@ -1722,6 +1729,8 @@ internal class BridgeService : Service() {
         }
         if (message.type == 0x40) {
             val code = NativeNavigationCapabilities.queryError(message, expected.requestId) ?: return
+            nativeNavQueryWrites.invalidateSession()
+            nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
             pendingNavProbe = null
             nativeNavCapabilitiesQuerying = false
             nativeNavQuerySettled = true
@@ -1734,19 +1743,24 @@ internal class BridgeService : Service() {
                 diagnosticEvent("navigation-reply", "rejected: envelope or request ID")
                 return
             }
+            nativeNavQueryWrites.invalidateSession()
             pendingNavProbe = null
             nativeNavCapabilitiesQuerying = false
             nativeNavQuerySettled = true
             val code = reply.opt("code")
             val actual = NativeNavigationCapabilities.parse(message, expected.requestId)
-            nativeNavCapabilities = actual
-            diagnosticEvent("navigation-reply", "accepted envelope; supportedSchema=${actual != null} raster=${actual?.raster != null}")
+            nativeNavReceipt.accept(actual)
+            val retryPartial = actual?.shouldRetryIncompleteRaster(nativeNavQueryAttempts) == true
+            nativeNavQuerySettled = !retryPartial
+            nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
+            diagnosticEvent("navigation-reply", "accepted envelope; supportedSchema=${actual != null} raster=${actual?.raster != null} retryPartial=$retryPartial")
             nativeNavCapabilityStatus = when {
                 code == 17 -> "순정 내비 조회 거부 · 지원하지 않는 프로토콜(17)"
                 code is Int && code != 0 -> "순정 내비 조회 거부 · 오류($code)"
                 actual == null -> "순정 내비 기능 회신 · 지원 범위 외 형식"
                 else -> "순정 내비 요청 일치 기능 회신 · " + actual.summary + " · 실제 시작/표시 미검증"
             }
+            if (retryPartial) nativeNavCapabilityStatus += " · 1회 재조회 대기"
             recordNavigationEvidence()
         }
         notifyUI()
@@ -2349,7 +2363,9 @@ internal class BridgeService : Service() {
         recordSync = RecordSyncServer(settings, conversations.repository, conversations.recordings, main, ::notifyUI)
         migration = RecordMigration(main, conversations.repository, conversations.recordings, ::notifyUI, conversations::refreshRecords)
         if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
-        voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }
+        voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }.apply {
+            onLoss = { message -> conversations.captureInputLoss(message) }
+        }
         voiceTransport = GlassesVoiceTransport(connection::sendFrame, ::nativeWake, {
             voiceAudio.stop(); conversations.voiceRoundBoundary(); voiceAudio.start(1); conversations.nextRound()
         }, { ended ->
@@ -2363,7 +2379,16 @@ internal class BridgeService : Service() {
                 conversations.stop()
             } else { voiceAudio.stop(); conversations.voiceRoundBoundary(); conversations.endRound() }
         }, { voiceAudio.accept(it) }, { conversations.voiceActivity(it) }, { conversations.transportError(it) }, ::onLog,
-            { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) })
+            { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
+            uncapturedPeerExit = {
+                wakeOwnership.peerExit()
+                diagnosticEvent("native-gate", wakeOwnership.line(SystemClock.elapsedRealtime()))
+                // A record may already be opening although no physical capture
+                // exists. Cancel only that native record, not LifeLog or hints.
+                val record = conversations.state
+                if (record.running && !record.reprocessing && record.source == ConversationSource.NATIVE) conversations.stop()
+                notifyUI()
+            })
         translator = LiveTranslator(this, main, { source, target, final -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final))) }, ::notifyUI) {
             if (mediaCaptionState.busy) stopMediaCaption(translator.status)
             else if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
@@ -2371,6 +2396,11 @@ internal class BridgeService : Service() {
         audio = PromptAudio { left, right ->
             if (translator.active) translator.accept(left, right)
             else if (conversations.state.running && conversations.state.source == ConversationSource.REALTIME) conversations.accept(left, right)
+        }.apply {
+            onLoss = { message ->
+                if (conversations.state.running && conversations.state.source == ConversationSource.REALTIME && !translator.active)
+                    conversations.captureInputLoss(message)
+            }
         }
         display = GlassesDisplay(connection::sendFrame,
             { task, delay -> main.postDelayed(task, delay) }, { main.removeCallbacks(it) }, ::onLog,
@@ -2700,13 +2730,20 @@ internal class BridgeService : Service() {
                 // On link loss the intent would otherwise survive and reopen an orphan window after reconnecting.
                 if (mediaCaptionState.busy) {
                     if (mediaCaptionState.phase != MediaCapturePhase.STOPPING && (!state.mediaCaptionMode || state.link.phase != LinkPhase.FULL || state.disconnecting || state.ownership != DisplayOwnership.APP || state.error != null)) {
-                        val normalPeerClose = currentEvent is GlassesEvent.SessionSignal &&
-                            currentEvent.signal == PageSignal.PeerSubtitleClosed &&
+                        val matchingPeerEnd = currentEvent is GlassesEvent.SessionSignal &&
                             previous.session?.id == currentEvent.id && previous.mediaCaptionMode &&
-                            state.session == null && state.intent == DisplayIntent.Idle && state.error == null &&
-                            state.link.phase == LinkPhase.FULL && !state.disconnecting
-                        if (normalPeerClose) mediaCaptionState = mediaCaptionState.copy(peerCloseRequested = true)
-                        stopMediaCaption(if (normalPeerClose) null else state.error ?: state.link.lastFailure ?: "안경 표시 또는 연결 변경으로 미디어 자막 종료: " + state.link.detail)
+                            previous.error == null && state.session == null && state.intent == DisplayIntent.Idle &&
+                            state.error == null && state.link.phase == LinkPhase.FULL && !state.disconnecting
+                        val signal = (currentEvent as? GlassesEvent.SessionSignal)?.signal
+                        val normalPeerClose = matchingPeerEnd && signal == PageSignal.PeerSubtitleClosed
+                        val interruption = (signal as? PageSignal.Ended)?.mediaPeerEndReason
+                            ?.takeIf { matchingPeerEnd && previous.session?.nativeSubtitle?.phoneOriginated == true &&
+                                previous.session?.receivesGlassesAudio == false && state.ownership == DisplayOwnership.YIELDED }
+                        if (normalPeerClose || interruption != null) {
+                            mediaCaptionState = mediaCaptionState.copy(peerCloseRequested = normalPeerClose,
+                                peerInterruptedReason = interruption)
+                        }
+                        stopMediaCaption(if (normalPeerClose || interruption != null) null else state.error ?: state.link.lastFailure ?: "안경 표시 또는 연결 변경으로 미디어 자막 종료: " + state.link.detail)
                     }
                 } else if (state.intent == DisplayIntent.Translation && (state.link.phase != LinkPhase.FULL || state.ownership != DisplayOwnership.APP ||
                     (state.error != null || state.audio.phase == AudioPhase.FAILED))) {
@@ -3051,14 +3088,25 @@ internal class BridgeService : Service() {
                     nativeStartTestStatus
                 else "다른 순정 내비 세션 처리 중입니다. 종료 후 다시 요청하세요."
             }
-            nativeNavCapabilities == null -> {
+            nativeNavCapabilitiesQuerying ->
+                "순정 내비 규격 재확인 중 · " + nativeNavCapabilityStatus
+            verifiedNativeNavCapabilities == null -> {
+                // Historical reports cannot authorize START after a failed requery.
                 // A rejected or missing capability reply is not a firmware upgrade decision.
-                if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting) probeNativeNavigation()
+                if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting &&
+                    preparedNativeRoute == null && SystemClock.elapsedRealtime() >= nativeNavRetryAt) probeNativeNavigation()
                 else negotiateNativeNavigation()
                 "순정 내비 연결 규격 확인 필요 · " + nativeNavCapabilityStatus
             }
-            nativeNavCapabilities?.raster == null ->
-                "현재 연결에서 순정 PNG 내비 프로필을 확인하지 못했습니다."
+            verifiedNativeNavCapabilities?.raster == null -> {
+                // An accepted partial reply must not permanently strand explicit
+                // navigation requests. Re-query read-only; never invent limits.
+                if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting &&
+                    preparedNativeRoute == null && SystemClock.elapsedRealtime() >= nativeNavRetryAt) {
+                    probeNativeNavigation()
+                } else negotiateNativeNavigation()
+                "순정 PNG 내비 프로필 확인 필요 · " + nativeNavCapabilityStatus
+            }
             nativeRouteWaiting -> {
                 if (nativePendingMatchesRequest(request)) nativeStartTestStatus
                 else "기존 길 안내 요청 처리 중입니다. 다른 목적지로 변경하려면 길찾기 취소 후 다시 요청하세요."
@@ -3318,6 +3366,45 @@ internal class BridgeService : Service() {
         teleprompter.startTimed("가사 · " + track.title, timeline, clock, allowed, completion)
     }
 
+    /** Explicit, current-session local ASR. No media session auto-selection,
+     * network lyric search, or simultaneous recording. */
+    fun startSingingLyrics(timeline: TimedLyrics, offset: Int, completion: (Result<JSONObject>) -> Unit) {
+        requirePrompterFree()
+        requireNativeRecorderFree()
+        val epoch = linkEpoch
+        val cfg = settings.read()
+        val allowed = { timedLyricsDisplayAllowed(epoch) &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+        check(allowed()) { "안경 연결·마이크 권한·다른 음성 및 화면 작업을 확인하세요." }
+        TeleprompterFollow.validate(this, cfg, timeline.text)
+        require(timeline.singingCues.any { it.byteOffset == offset }) { "가사 시작 줄을 확인하세요." }
+        require(timeline.text.none { it.isSurrogate() || Character.getType(it) == Character.FORMAT.toInt() ||
+            it in '\uFE00'..'\uFE0F' || it in '\u2028'..'\u2029' }) { "안경에서 지원하지 않는 가사 문자를 확인하세요." }
+        cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
+        val inherited = requests.permission()
+        val permit = { allowed() && inherited() }
+        val id = teleprompter.save("가사 · 음성 따라가기", timeline.text)
+        requests.withPermission(permit) {
+            teleprompter.start(id, 1, completion, cfg, singing = timeline, singingOffset = offset, sessionAllowed = permit)
+        }
+    }
+
+    fun stepSingingLyrics(delta: Int) {
+        check(hostVisible && timedLyricsDisplayAllowed(linkEpoch)) { "현재 휴대폰 화면 및 안경 연결을 확인하세요." }
+        teleprompter.stepSinging(delta)
+    }
+
+    fun stopSingingLyrics(completion: (Result<JSONObject>) -> Unit) {
+        val epoch = linkEpoch
+        val id = teleprompter.state.active
+        check(teleprompter.state.singingLyrics && id != null && !teleprompter.state.busy &&
+            timedLyricsDisplayAllowed(epoch)) { "현재 가사 원고의 연결 및 표시 권한을 확인하세요." }
+        requests.withPermission({ timedLyricsDisplayAllowed(epoch) && teleprompter.state.singingLyrics &&
+            (teleprompter.state.active == id || teleprompter.state.active == null) }) {
+            teleprompter.control("stop", completion)
+        }
+    }
+
     fun stopTimedLyrics(completion: (Result<JSONObject>) -> Unit) {
         val epoch = linkEpoch
         val id = teleprompter.state.active
@@ -3404,8 +3491,15 @@ internal class BridgeService : Service() {
         check(!resumeOnReconnect || (foreground && mode == ConversationMode.DAILY && source == ConversationSource.ALWAYS_ON)) {
             "종일 일상 기록의 재연결 복구는 연결 서비스가 실행 중일 때만 허용됩니다"
         }
+        val wake = if (source == ConversationSource.NATIVE) voiceTransport.wakeId else null
+        if (source == ConversationSource.NATIVE) {
+            check(wakeOwnership.beginOpening(wake, SystemClock.elapsedRealtime())) {
+                "안경 호출의 시작 시간이 만료되었습니다. 다시 호출하세요."
+            }
+            diagnosticEvent("native-gate", wakeOwnership.line(SystemClock.elapsedRealtime()))
+        }
         cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(preserveSuspendedConsent = source == ConversationSource.NATIVE)
-        conversations.start(mode, source, target, if (source == ConversationSource.NATIVE) voiceTransport.wakeId else null)
+        conversations.start(mode, source, target, wake)
         if (resumeOnReconnect) reconnectCapture.arm()
     }
     fun cancelAlwaysOnRecovery(preserveSuspendedConsent: Boolean = false) {
@@ -3422,9 +3516,9 @@ internal class BridgeService : Service() {
     fun stopConversation() {
         nativeRouteRecordDrain = null
         // A pending capture is also a user-requested session, even before it starts.
-        if (wakeOwnership.deferred(SystemClock.elapsedRealtime()) != null && voiceTransport.source == null) {
-            wakeOwnership.peerExit("user-stop")
-            voiceTransport.declineUnownedWake()
+        val stoppedWake = voiceTransport.wakeId
+        if (wakeOwnership.reject(stoppedWake, "user-stop", SystemClock.elapsedRealtime())) {
+            voiceTransport.releaseUnclaimedWake(stoppedWake)
         }
         // An explicit stop remains a stop, including during automatic recovery.
         if (nativeChatRequest != null) cancelNativeChat()
@@ -3619,7 +3713,10 @@ internal class BridgeService : Service() {
             nativeWakeStatus += " · 기존 화면 종료 확인 대기"; notifyUI(); return
         }
         if (state.link.phase != LinkPhase.FULL || state.disconnecting) { refuseWake(wake, "link-incomplete"); nativeWakeStatus += " · 연결 불완전"; notifyUI(); return }
-        if (conversations.state.stopping) {
+        if (conversations.state.stopping ||
+            (!conversations.state.running && voiceTransport.source == ConversationSource.NATIVE)) {
+            // The controller can publish idle before the queued old capture
+            // teardown runs on main. Keep this exact fresh wake until it drains.
             // A second wake while the old record is flushing must not overwrite the
             // suspended recording or install a second continuation. The user asked for
             // this turn, so it waits for our own flush (bounded) instead of being lost:
@@ -3676,7 +3773,14 @@ internal class BridgeService : Service() {
      * not stay blocked until a type-8 exit the firmware may never send. */
     private fun refuseWake(wake: String?, reason: String) {
         val now = SystemClock.elapsedRealtime()
-        if (wakeOwnership.reject(wake, reason, now)) runCatching { voiceTransport.releaseUnclaimedWake() }
+        if (wakeOwnership.reject(wake, reason, now) && voiceTransport.releaseUnclaimedWake(wake)) {
+            // If a newer wake superseded the opening/running native record but
+            // cannot be admitted, finish that retired local capture. Its stop
+            // is fenced to its old wake and cannot command the peer's new page.
+            val record = conversations.state
+            if (record.running && !record.stopping && !record.reprocessing &&
+                record.source == ConversationSource.NATIVE) conversations.stop()
+        }
         diagnosticEvent("native-gate", wakeOwnership.line(now))
     }
     /** Wait behind a blocker this app ends itself (a record flush, a page handoff). */
@@ -3692,14 +3796,12 @@ internal class BridgeService : Service() {
         // expiring its wake here would strand the always-on recording it replaced.
         if (conversations.state.running || conversations.state.stopping) return
         val now = SystemClock.elapsedRealtime()
-        // A normal page close need not produce a recording-stopped callback.
-        // Only resume the page waiter here, not either dedicated handoff.
-        if (wakeOwnership.deferredReason(now) == "page-in-use" && resumeDeferredWake()) return
+        // A normal page close or delayed physical teardown can finish without
+        // another recording-stopped callback. Dedicated handoffs remain separate.
+        if (wakeOwnership.deferredReason(now) in setOf("page-in-use", "record-saving") && resumeDeferredWake()) return
         val expired = wakeOwnership.expire(now) ?: return
         diagnosticEvent("native-gate", wakeOwnership.line(now))
-        if (voiceTransport.source != null) return
-        if (voiceTransport.wakeId != expired || !voiceTransport.nativeActive) return
-        voiceTransport.declineUnownedWake()
+        if (!voiceTransport.releaseUnclaimedWake(expired)) return
         nativeWakeStatus = "안경 호출 만료 · 로컬 점유 해제"; notifyUI()
     }
     /** The record this wake waited for has finished flushing: start its capture now, but
@@ -3711,10 +3813,17 @@ internal class BridgeService : Service() {
         val wake = wakeOwnership.deferred(now) ?: return false
         val waitingFor = wakeOwnership.deferredReason(now)
         if (waitingFor == "always-on-handoff" || waitingFor == "navigation-handoff") return false
+        // A newly observed peer voice page is not our HUD lease. If the old
+        // capture alone was draining, allow its exact new wake even when an
+        // earlier page yielded the HUD. Do not reclaim that HUD or bypass errors.
+        val peerVoiceAfterDrain = waitingFor == "record-saving" &&
+            state.ownership == DisplayOwnership.YIELDED && state.error == null &&
+            !state.nativeNavigationClosePending && voiceTransport.peerVoiceOpen &&
+            voiceTransport.nativeActive && voiceTransport.wakeId == wake
         val blocked = destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL || !foreground ||
             !settings.read().optBoolean("nativeAutoAnswer") ||
             ((state.ownership != DisplayOwnership.APP || state.error != null) &&
-                !nativeVoiceOnRetiredNavigation(wake)) ||
+                !nativeVoiceOnRetiredNavigation(wake) && !peerVoiceAfterDrain) ||
             state.intent != DisplayIntent.Idle || state.session != null || translator.active ||
             mediaCaptionState.busy || prompterReserved || conversations.state.running || conversations.state.stopping ||
             migration.state.busy || voiceTransport.source != null ||
@@ -3790,6 +3899,8 @@ internal class BridgeService : Service() {
             if (source == ConversationSource.NATIVE) {
                 val wake = voiceTransport.wakeId
                 val now = SystemClock.elapsedRealtime()
+                val expired = wakeOwnership.expire(now)
+                if (expired != null && expired == wake) voiceTransport.releaseUnclaimedWake(expired)
                 val owned = voiceTransport.nativeActive && wake != null && wakeOwnership.capture(wake, now)
                 diagnosticEvent("native-gate", wakeOwnership.line(now))
                 if (!owned) {
@@ -3834,7 +3945,8 @@ internal class BridgeService : Service() {
         } else {
             reconnectCapture.captureStopped()
             cancelRealtimeStream()
-            if (source == ConversationSource.NATIVE && voiceTransport.nativeActive) {
+            if (source == ConversationSource.NATIVE && voiceTransport.nativeActive &&
+                voiceTransport.ownsCurrentNativeCapture()) {
                 resumeAlwaysOn = null
                 cancelVoiceAlwaysOnStart()
             }
@@ -4809,8 +4921,8 @@ internal class BridgeService : Service() {
                 check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
                 requirePrompterFree(); requireCaptureFree()
                 check(!migration.state.busy && !reconnectCapture.pending && wakeRequest == null &&
-                    state.intent == DisplayIntent.Idle && state.session == null && state.ownership == DisplayOwnership.APP &&
-                    !state.navigation.enabled && audioOwner == null && !agent.running && !codex.running &&
+                    state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
+                    audioOwner == null && !agent.running && !codex.running &&
                     !speechOutput.speaking && !translator.mediaTranslation.state.preparing) {
                     "현재 기록·화면·AI 작업을 먼저 종료하세요"
                 }
@@ -5122,8 +5234,8 @@ internal class BridgeService : Service() {
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
             "안경 미디어 자막 연결 필요: " + state.link.detail + (state.link.lastFailure?.let { " · 최근 원인: $it" } ?: "")
         }
-        check(!mediaCaptionState.busy && state.intent == DisplayIntent.Idle && state.session == null &&
-            state.ownership == DisplayOwnership.APP && !state.navigation.enabled && audioOwner == null &&
+        check(!mediaCaptionState.busy && state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
+            audioOwner == null &&
             !conversations.state.running && !conversations.state.stopping && !reconnectCapture.pending &&
             voiceTransport.source == null && !voiceTransport.nativeActive && !translator.active && !prompterReserved &&
             !agent.running && !codex.running && !speechOutput.speaking && !migration.state.busy) {
@@ -5247,7 +5359,7 @@ internal class BridgeService : Service() {
     private fun startCaptionMode(wake: Boolean, allowAI: Boolean, keyword: Boolean = false, autoKorean: Boolean = false) {
         requireNativeRecorderFree()
         check(foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
-        check(state.intent == DisplayIntent.Idle && state.session == null && !state.navigation.enabled &&
+        check(state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
             voiceTransport.source == null && audioOwner == null &&
             !conversations.state.running && !conversations.state.stopping && !reconnectCapture.pending &&
             !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy && !prompterReserved &&
@@ -5707,8 +5819,8 @@ internal class BridgeService : Service() {
         requirePrompterFree()
         requireCaptureFree()
         check(!migration.state.busy && !reconnectCapture.pending && wakeRequest == null &&
-            state.intent == DisplayIntent.Idle && state.session == null && state.ownership == DisplayOwnership.APP &&
-            !state.navigation.enabled && audioOwner == null && !agent.running && !codex.running && !speechOutput.speaking) {
+            state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
+            audioOwner == null && !agent.running && !codex.running && !speechOutput.speaking) {
             "현재 기록·화면·AI·음성 재생을 먼저 종료하세요"
         }
         check(!translator.mediaTranslation.state.preparing) { "내장 번역 엔진 준비 중" }
@@ -5962,6 +6074,12 @@ internal class BridgeService : Service() {
         if (state.ownership == DisplayOwnership.YIELDED && state.nativeHintEnded &&
             !conversations.state.running && !conversations.state.stopping && audioOwner == null && voiceTransport.source == null)
             dispatch(GlassesEvent.ReselectAfterNativeHint)
+        // Explicit navigation can consume exact ended playback-page evidence.
+        // Unknown external page, peer voice and unresolved native close remain blocked.
+        if (state.canReselectMediaSubtitle && !mediaCaptionState.busy && !translator.active &&
+            !conversations.state.running && !conversations.state.stopping && audioOwner == null &&
+            voiceTransport.source == null && !voiceTransport.peerVoiceOpen && !voiceTransport.nativeActive)
+            dispatch(GlassesEvent.ReselectAfterMediaSubtitle)
         val closeTicket = nativeCloseTicket
         if (state.nativeNavigationClosePending && state.ownership == DisplayOwnership.YIELDED &&
             closeTicket != null && closeTicket.epoch == linkEpoch && state.intent == DisplayIntent.Idle &&
@@ -6897,7 +7015,7 @@ internal class BridgeService : Service() {
                 .put("providerConfigured", configuredNativeProvider())
                 .put("preciseLocation", checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED)
                 .put("locationAvailable", offlineLocationAvailable())
-                .put("stockRasterSupported", nativeNavCapabilities?.raster != null)
+                .put("stockRasterSupported", verifiedNativeNavCapabilities?.raster != null)
                 .put("readiness", navigationExecutionStatus())
                 .put("status", if (nativeStartTestPending || kakaoChoice != null ||
                     selectedNativeProvider() != null) nativeStartTestStatus else navigation.status)))
@@ -7034,7 +7152,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("audio", "phase=${a.coordinatorState().phase} channels=${a.channels} firstPacket=${a.firstPacketAt > 0} firstPCM=${a.firstPcmAt > 0} dropped=${a.dropped > 0} dropCount=${a.dropped} error=${a.error != null}", true)
             if (a.active) diagnosticEvent("audio-timing", a.diagnosticTiming(), true)
             val probe = nativeStartProbe
-            diagnosticEvent("navigation", "queryAttempts=$nativeNavQueryAttempts settled=$nativeNavQuerySettled querying=$nativeNavCapabilitiesQuerying raster=${nativeNavCapabilities?.raster != null} hostWrite=$nativeHostCapabilitySent hostPending=$nativeHostCapabilityPending prepared=${preparedNativeRoute != null} calculating=${offlinePreparation != null} waiting=$nativeRouteWaiting phase=${probe?.session?.phase} accepted=${probe?.session?.startAccepted} ready=${probe?.session?.glassReady} reject=${probe?.session?.rejectionCode} rasterState=${probe?.session?.rasterState} closing=${probe?.closing} evidence=${navigationEvidence.reported().level.name} guidanceWrite=${probe?.live?.guidanceWriteCompleted == true} hudFrame=${probe?.session?.hudFirstFrameMs != null} mapCommit=${probe?.session?.mapCommitObserved == true}", true)
+            diagnosticEvent("navigation", "queryAttempts=$nativeNavQueryAttempts settled=$nativeNavQuerySettled querying=$nativeNavCapabilitiesQuerying raster=${verifiedNativeNavCapabilities?.raster != null} priorRaster=${nativeNavCapabilities?.raster != null} hostWrite=$nativeHostCapabilitySent hostPending=$nativeHostCapabilityPending prepared=${preparedNativeRoute != null} calculating=${offlinePreparation != null} waiting=$nativeRouteWaiting phase=${probe?.session?.phase} accepted=${probe?.session?.startAccepted} ready=${probe?.session?.glassReady} reject=${probe?.session?.rejectionCode} rasterState=${probe?.session?.rasterState} closing=${probe?.closing} evidence=${navigationEvidence.reported().level.name} guidanceWrite=${probe?.live?.guidanceWriteCompleted == true} hudFrame=${probe?.session?.hudFirstFrameMs != null} mapCommit=${probe?.session?.mapCommitObserved == true}", true)
             diagnosticEvent("navigation-status", nativeStartTestStatus, true)
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)

@@ -5,6 +5,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExternalHudTextTest {
+    @Test fun singingTracksOnlyNearbyPrimaryLinesAtUtf8CueBoundaries() {
+        val raw = "[00:01]오늘도 함께 걸어갑니다\n[00:05]푸른 하늘을 바라봅니다\n[00:09]오늘도 함께 걸어갑니다\n[00:13]새로운 길을 열어갑니다"
+        val translated = "[00:01]Translation first line\n[00:05]Translation second line"
+        val timeline = TimedLyrics.bundle(raw, TimedLyrics.Mode.TRANSLATED, translated).timeline
+        val rows = timeline.singingCues
+        assertEquals(4, rows.size)
+        val t = TimedLyrics.SingingTracker(timeline, rows[0].byteOffset)
+        assertNull(t.adjacentOffset(rows[0].byteOffset, -1))
+        assertEquals(rows[1].byteOffset, t.adjacentOffset(rows[0].byteOffset, 1))
+        assertEquals(rows[0].byteOffset, t.adjacentOffset(rows[1].byteOffset, -1))
+        assertNull(t.adjacentOffset(rows.last().byteOffset, 1))
+        assertNull(t.adjacentOffset(rows[0].byteOffset + 1, 1))
+        assertNull(t.matchFinal("Translation first line", 1_000L))
+        assertNull(t.matchFinal("새로운 길을 열어갑니다", 2_000L))
+        assertNull(t.matchFinal("오늘도 함께", 3_000L))
+        assertEquals(rows[1].byteOffset, t.matchFinal("오늘도 함께 걸어갑니다", 4_000L)?.byteOffset)
+        assertNull(t.matchFinal("오늘도 함께 걸어갑니다", 5_000L))
+        assertEquals(rows[2].byteOffset, t.matchFinal("푸른 하늘을 바라봅니다", 6_000L)?.byteOffset)
+        t.seek(rows[2].byteOffset)
+        assertEquals(rows[3].byteOffset, t.matchFinal("오늘도 함께 걸어갑니다", 7_000L)?.byteOffset)
+        val duplicate = TimedLyrics.parse("[00:01]오늘도 함께 걸어갑니다\n[00:05]오늘도 함께 걸어갑니다\n[00:09]새로운 길을 열어갑니다")
+        assertNull(TimedLyrics.SingingTracker(duplicate, duplicate.singingCues.first().byteOffset).matchFinal("오늘도 함께 걸어갑니다", 8_000L))
+        assertTrue(rows.all { cue -> timeline.text.toByteArray(Charsets.UTF_8).copyOfRange(cue.byteOffset,
+            timeline.text.toByteArray(Charsets.UTF_8).size).toString(Charsets.UTF_8).startsWith(cue.text) })
+    }
+
+
     @Test fun lyricsLookupRanksFullMetadataAndFiltersInvalidInstrumentalAndDuplicateRows() {
         val q = LyricsLookup.query("가사 시험", "가수 & 이름", 180_000L)
         val endpoint = LyricsLookup.endpoint(q)

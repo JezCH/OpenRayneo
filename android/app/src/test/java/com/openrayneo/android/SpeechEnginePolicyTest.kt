@@ -7,6 +7,28 @@ import org.junit.Test
 
 /** Which engine runs by default. The rule is that no Chinese engine is ever chosen automatically. */
 class SpeechEnginePolicyTest {
+    @Test fun localAsrWatchdogSeparatesInitializationWorkAndSilence() {
+        fun meter(done: Long = 0L, ready: Boolean = false) =
+            AsrWorkTiming(0, 0, done, 0L, initialized = ready)
+        val cold = LocalAsrProgressWatchdog(0L)
+        cold.admit(16000, 0L)
+        assertNull(cold.check(29_999L, meter()))
+        assertEquals(LocalAsrProgressWatchdog.Fault.INITIALIZATION, cold.check(30_000L, meter()))
+        val running = LocalAsrProgressWatchdog(0L)
+        running.admit(16000, 0L)
+        assertNull(running.check(10_000L, meter(ready = true)))
+        assertNull(running.check(29_999L, meter(ready = true)))
+        assertEquals(LocalAsrProgressWatchdog.Fault.PROCESSING, running.check(30_000L, meter(ready = true)))
+        assertNull(running.check(31_000L, meter(16000, true)))
+        // No outstanding PCM, no result text required, however long the silence.
+        assertNull(running.check(100_000L, meter(16000, true)))
+        running.admit(16000, 101_000L)
+        assertNull(running.check(120_999L, meter(16000, true)))
+        assertEquals(LocalAsrProgressWatchdog.Fault.PROCESSING, running.check(121_000L, meter(16000, true)))
+        assertNull(running.check(122_000L, meter(24000, true)))
+        assertNull(running.check(141_999L, meter(24000, true)))
+    }
+
     private val none = SpeechEnginePolicy.Availability(emptySet(), geminiKey = false)
     private val device = SpeechEnginePolicy.Availability(setOf("zipformer-ko", "nemotron-multilingual"), false)
     private val withGemini = SpeechEnginePolicy.Availability(emptySet(), geminiKey = true)
