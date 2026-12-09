@@ -290,7 +290,19 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String, 
     AI_PROVIDER_FAILURE("ai-provider", "AI 공급자 실패 관측"),
     AI_INCOMPLETE_RESPONSE("ai-task", "AI 응답 미완료 관측"),
     AI_OUTBOX_SAVE_FAILED("outbox", "AI 작업 대기열 저장 실패"),
-    AI_TOOL_OBSERVER_FAILED("ai-work", "도구 결과 관측 실패");
+    AI_TOOL_OBSERVER_FAILED("ai-work", "도구 결과 관측 실패"),
+    SYNC_BIND_FAILED_STATE("record-sync", "기록 동기화 포트 연결 실패", true),
+    SYNC_SETTINGS_FAILED_STATE("record-sync", "기록 동기화 설정 저장 실패", true),
+    SYNC_LISTENER_FAILED_STATE("record-sync", "기록 동기화 리스너 중단", true),
+    SYNC_LAN_BIND_FAILED_STATE("record-sync", "LAN 동기화 열기 실패", true),
+    SYNC_LOOPBACK_RESTORE_FAILED_STATE("record-sync", "로컬 동기화 복귀 실패", true),
+    SYNC_EXCHANGE_FAILED_STATE("record-sync", "기록 동기화 처리·응답 실패", true),
+    SYNC_AUDIO_FAILED_STATE("record-sync", "기록 오디오 전송 실패", true),
+    AGENT_BIND_FAILED_STATE("ai-provider", "외부 Agent 포트 연결 실패", true),
+    AGENT_SETTINGS_FAILED_STATE("ai-provider", "외부 Agent 설정 저장 실패", true),
+    AGENT_LISTENER_FAILED_STATE("ai-provider", "외부 Agent 리스너 중단", true),
+    MIGRATION_PREVIEW_FAILED_STATE("migration", "기록 이전 목록 조회 실패", true),
+    MIGRATION_TRANSFER_FAILED_STATE("migration", "기록 이전 항목 처리 실패", true);
 
     val countMode get() = if (stateEntry) "state-entry" else "event"
 
@@ -315,6 +327,32 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String, 
                     val active = boolean("active") ?: return null
                     val retries = token("retries")?.toIntOrNull()?.takeIf { it >= 0 } ?: return null
                     if (active && retries > 0) setOf(CAPTION_RETRY_STATE) else emptySet()
+                }
+                "record-sync" -> {
+                    val endpoint = when (token("failure")) {
+                        "NONE" -> null
+                        "BIND_FAILED" -> SYNC_BIND_FAILED_STATE
+                        "SETTINGS_FAILED" -> SYNC_SETTINGS_FAILED_STATE
+                        "LISTENER_FAILED" -> SYNC_LISTENER_FAILED_STATE
+                        "LAN_BIND_FAILED" -> SYNC_LAN_BIND_FAILED_STATE
+                        "LOOPBACK_RESTORE_FAILED" -> SYNC_LOOPBACK_RESTORE_FAILED_STATE
+                        else -> return null
+                    }
+                    val exchange = boolean("exchangeFailed") ?: return null
+                    val audio = boolean("audioFailed") ?: return null
+                    buildSet { endpoint?.let { add(it) }; if (exchange) add(SYNC_EXCHANGE_FAILED_STATE); if (audio) add(SYNC_AUDIO_FAILED_STATE) }
+                }
+                "agent-endpoint" -> when (token("failure")) {
+                    "NONE" -> emptySet()
+                    "BIND_FAILED" -> setOf(AGENT_BIND_FAILED_STATE)
+                    "SETTINGS_FAILED" -> setOf(AGENT_SETTINGS_FAILED_STATE)
+                    "LISTENER_FAILED" -> setOf(AGENT_LISTENER_FAILED_STATE)
+                    else -> null
+                }
+                "record-migration" -> {
+                    val preview = boolean("previewFailed") ?: return null
+                    val transfer = boolean("transferFailed") ?: return null
+                    buildSet { if (preview) add(MIGRATION_PREVIEW_FAILED_STATE); if (transfer) add(MIGRATION_TRANSFER_FAILED_STATE) }
                 }
                 "recording" -> boolean("error")?.let { if (it) setOf(RECORD_ERROR_STATE) else emptySet() }
                 "display" -> boolean("error")?.let { if (it) setOf(HUD_ERROR_STATE) else emptySet() }

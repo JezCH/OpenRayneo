@@ -155,6 +155,25 @@ class DiagnosticTimelineTest {
         assertFalse(view.block.contains("PrivateClass"))
     }
 
+    @Test fun endpointAndTransferStatesAreIndependentAndIgnoreMalformedSnapshots() {
+        val j = DiagnosticIncidentJournal()
+        j.observe(1, "record-sync", "failure=LAN_BIND_FAILED exchangeFailed=true audioFailed=false", 1, true)
+        j.observe(2, "record-sync", "failure=LAN_BIND_FAILED exchangeFailed=true audioFailed=true", 1, true)
+        j.observe(3, "record-sync", "failure=NONE exchangeFailed=unknown audioFailed=false", 1, true)
+        j.observe(4, "record-sync", "failure=LAN_BIND_FAILED exchangeFailed=true audioFailed=true", 1, true)
+        j.observe(5, "record-sync", "failure=NONE exchangeFailed=false audioFailed=true", 1, true)
+        j.observe(6, "record-sync", "failure=NONE exchangeFailed=true audioFailed=true", 1, true)
+        j.observe(7, "agent-endpoint", "failure=LISTENER_FAILED", 1, true)
+        j.observe(8, "record-migration", "previewFailed=false transferFailed=true", 1, true)
+        val rows = checkNotNull(DiagnosticIncidentJournal.readReport(j.export())).rows.associateBy { it.kind }
+        assertEquals(5, rows.size)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.SYNC_LAN_BIND_FAILED_STATE).count)
+        assertEquals(2L, rows.getValue(DiagnosticIncidentKind.SYNC_EXCHANGE_FAILED_STATE).count)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.SYNC_AUDIO_FAILED_STATE).count)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.AGENT_LISTENER_FAILED_STATE).count)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.MIGRATION_TRANSFER_FAILED_STATE).count)
+    }
+
     @Test fun capabilityShapeDistinguishesObjectAndPairWithoutLeakingValues() {
         fun shape(json: String) = DiagnosticCapabilityShape.describe(json.toByteArray())
         val obj = shape("""{"type":2,"ret":"OK","capabilities":[{"app.navigation.main":"1.0.0.0"}]}""")

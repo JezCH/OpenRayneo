@@ -209,7 +209,11 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
             else -> "허용 앱 알림 전달 대기"
         }, "phone-notifications", s.appNotificationsEnabled, s.appNotificationsEnabled && !s.focusMode && linked && (!model.notificationAllowed || s.notificationReadPhase == NotificationReadPhase.FAILED))
         addRow("foreground-service","자동 기능", "백그라운드 서비스", active(s.foregroundService), "Android 지속 알림 서비스", "device")
-        addRow("record-sync","자동 기능", "기록 동기화", allowed(s.recordSync.enabled,true), "연결 서버 활성 여부 · 전송 성공 별도", "agent-api", s.recordSync.enabled)
+        addRow("record-sync","자동 기능", "기록 동기화", when {
+            s.recordSync.failure != null && !s.recordSync.enabled -> status(Phase.ERROR,"연결 오류")
+            s.recordSync.failure != null || s.recordSync.exchangeFailed || s.recordSync.audioTransferFailed -> status(Phase.BLOCKED,"일부 오류")
+            else -> allowed(s.recordSync.enabled,true)
+        }, "연결 서버 활성 여부 · 전송 성공 별도", "agent-api", s.recordSync.enabled)
         addRow("translation-model","유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", "captions")
         addRow("migration","유지관리", "기록 이전", if(!s.available) unknown else if(s.migration.busy) status(Phase.BUSY,"이전 중") else if(s.migration.previewFailed || s.migration.failed > 0) status(Phase.ERROR,"이전 실패") else off, "기존 앱 기록 가져오기", "record-migration")
         if (model.error != null) addRow("app-ui", "유지관리", "앱 상태", status(Phase.ERROR,"오류"), "앱 오류 정보 있음", "diagnostics")
@@ -221,6 +225,7 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
             updates.downloading -> status(Phase.BUSY, "다운로드·검증")
             updates.checking -> status(Phase.BUSY,"확인 중")
             updates.error.isNotBlank() -> status(Phase.ERROR,"확인 실패")
+            updates.downloadFailed -> status(Phase.ERROR,"다운로드 실패")
             updates.candidate != null -> status(Phase.READY,"새 버전 있음")
             else -> status(Phase.READY,"대기")
         }, when {
@@ -278,6 +283,21 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
         // Independent conditions: the first blocked prerequisite must not hide
         // a second one. These are observations, not causal dependency verdicts.
         if (s.available) {
+            fun endpointIssue(node: String, state: AgentServerState) {
+                val failure = state.failure ?: return
+                val label = when (failure) {
+                    EndpointFailure.BIND_FAILED -> "포트 열기 실패"
+                    EndpointFailure.SETTINGS_FAILED -> "연결 설정 저장 실패"
+                    EndpointFailure.LISTENER_FAILED -> "리스너 중단"
+                    EndpointFailure.LAN_BIND_FAILED -> "LAN 열기 실패 · 로컬 연결은 별도"
+                    EndpointFailure.LOOPBACK_RESTORE_FAILED -> "로컬 연결 복귀 실패"
+                }
+                addIssue(node, if (state.enabled) NexusKind.RESTRICTION else NexusKind.ERROR, "ENDPOINT_" + failure.name, label, "listenerEnabled=${state.enabled}")
+            }
+            endpointIssue("record-sync", s.recordSync)
+            endpointIssue("ai-provider", s.agentServer)
+            if (s.recordSync.exchangeFailed) addIssue("record-sync", NexusKind.ERROR, "SYNC_EXCHANGE_FAILED", "기록 처리·응답 실패 관측 · 적용 여부 별도 확인")
+            if (s.recordSync.audioTransferFailed) addIssue("record-sync", NexusKind.ERROR, "SYNC_AUDIO_FAILED", "기록 오디오 전송 실패 관측")
             val c = s.conversation
             val archive = c.recovery
             if (archive.keyUnavailable) addIssue("record-archive", NexusKind.ERROR, "ARCHIVE_KEY_UNAVAILABLE", "기록 키 불일치 · 원본 보존")
@@ -318,6 +338,7 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
             if (AppUpdateInstall.stage == UpdateInstallStage.CONFIRMING) addIssue("update", NexusKind.ACTION_REQUIRED, "INSTALL_CONFIRMATION", "Android 설치 확인 대기")
             if (AppUpdateInstall.stage == UpdateInstallStage.FAILED) addIssue("update", NexusKind.ERROR, "INSTALL_FAILED", "설치 실패")
             if (model.updateCheck.error.isNotBlank()) addIssue("update", NexusKind.ERROR, "UPDATE_CHECK_FAILED", "업데이트 확인 오류 정보 있음")
+            if (model.updateCheck.downloadFailed) addIssue("update", NexusKind.ERROR, "UPDATE_DOWNLOAD_FAILED", "다운로드·검증 실패")
         }
         for (r in data) {
             val kind = when {

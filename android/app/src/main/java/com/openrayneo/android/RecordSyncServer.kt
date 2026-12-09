@@ -45,7 +45,12 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         require(exposure != RecordSyncExposure.LAN || lanGrant.active(now())) { "LAN 노출은 앱에서 직접 허용해야 합니다" }
         val config = settings.read()
         token = config.optString("recordSyncToken").ifBlank { newToken() }
-        val server = open(exposure, config.optInt("recordSyncPort", 8767))
+        val server = try { open(exposure, config.optInt("recordSyncPort", 8767)) } catch (error: Exception) {
+            token = ""
+            state = AgentServerState(notice = "기록 동기화 포트 사용 불가", failure = EndpointFailure.BIND_FAILED)
+            changed()
+            throw error
+        }
         try {
             settings.editStored { current ->
                 check(current.optInt("recordSyncPort", 8767) == config.optInt("recordSyncPort", 8767) &&
@@ -58,6 +63,8 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
             closeListener()
             token = ""
             lanGrant.revoke(); lanExpiresAt = null
+            state = AgentServerState(notice = "기록 동기화 설정 저장 실패", failure = EndpointFailure.SETTINGS_FAILED)
+            changed()
             throw error
         }
         if (exposure == RecordSyncExposure.LAN) armLease()
@@ -80,9 +87,9 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
             installCredential(usbToken)
             lanGrant.revoke()
             try { open(RecordSyncExposure.LOOPBACK, port) } catch (fallback: Exception) {
-                state = AgentServerState(notice = "동기화가 닫힘: ${fallback.message}"); changed(); return
+                state = AgentServerState(notice = "동기화가 닫힘: ${fallback.message}", failure = EndpointFailure.LOOPBACK_RESTORE_FAILED); changed(); return
             }
-            publish(port, "LAN으로 열지 못했습니다: ${error.message} · USB·로컬 전용으로 유지")
+            publish(port, "LAN으로 열지 못했습니다: ${error.message} · USB·로컬 전용으로 유지", EndpointFailure.LAN_BIND_FAILED)
             return
         }
         armLease()
@@ -100,7 +107,7 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         // listener binds, so it is not accepted on loopback after the window ends either.
         rotateCredential()
         try { open(RecordSyncExposure.LOOPBACK, port) } catch (error: Exception) {
-            state = AgentServerState(notice = "동기화가 닫힘: ${error.message}"); changed(); return
+            state = AgentServerState(notice = "동기화가 닫힘: ${error.message}", failure = EndpointFailure.LOOPBACK_RESTORE_FAILED); changed(); return
         }
         publish(port, "$reason · USB·로컬 전용으로 돌아감 · 토큰이 새로 발급되어 컴퓨터에 다시 입력해야 함")
     }
@@ -137,7 +144,7 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
                 if (socket === server) {
                     closeListener()
                     main.removeCallbacks(closeLanAt); lanGrant.revoke(); lanExpiresAt = null
-                    state = AgentServerState(notice = "동기화 엔드포인트 중단: ${error.message}")
+                    state = AgentServerState(notice = "동기화 엔드포인트 중단: ${error.message}", failure = EndpointFailure.LISTENER_FAILED)
                     changed()
                 }
             }
@@ -145,8 +152,8 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         return server
     }
 
-    private fun publish(port: Int, notice: String) {
-        state = AgentServerState(true, port, notice, lanExposed = exposure == RecordSyncExposure.LAN); changed()
+    private fun publish(port: Int, notice: String, failure: EndpointFailure? = null) {
+        state = AgentServerState(true, port, notice, lanExposed = exposure == RecordSyncExposure.LAN, failure = failure); changed()
     }
 
     private fun armLease() {
@@ -175,6 +182,18 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
 
     private fun handle(lease: RecordSyncConnections.Lease) {
         val client = lease.socket
+        val owner = socket
+        var operation: String? = null
+        // Only current, authorized work may update its own outcome. Normal
+        // authentication denials, retired listeners and missing audio are not server faults.
+        fun noteTransfer(exchange: Boolean, failed: Boolean) {
+            if (!lease.isCurrent()) return
+            main.post {
+                if (owner == null || socket !== owner) return@post
+                val next = if (exchange) state.copy(exchangeFailed = failed) else state.copy(audioTransferFailed = failed)
+                if (next != state) { state = next; changed() }
+            }
+        }
         // A listener switch closes clients the previous listener accepted, so a handler can start on
         // an already closed socket; that is a replaced request, not a listener failure.
         val output = try { client.soTimeout = 10_000; lease.output() } catch (error: Exception) { runCatching { client.close() }; return }
@@ -205,8 +224,10 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
                 val body = JSONObject(bytes.toString(Charsets.UTF_8)); require(body.getInt("protocolVersion") == 1)
                 val incoming = body.optJSONArray("derived")?.let { a -> List(a.length()) { RecordDerived.parse(a.getJSONObject(it)) } } ?: emptyList()
                 check(lease.isCurrent()) { "동기화 연결이 변경됨" }
+                operation = "exchange"
                 val result = repository.exchange(body.optLong("cursor"), body.optInt("limit", 100), incoming)
                 json(200, result)
+                noteTransfer(exchange = true, failed = false)
                 // Capture the current listener before the worker closes the completed socket.
                 val completedOn = socket
                 if (lease.isCurrent()) main.post {
@@ -221,9 +242,14 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
                 if (record == null) { json(404, JSONObject().put("error", "사용 가능한 오디오 없음")); return }
                 if (record.audioPending) { json(409, JSONObject().put("error", "오디오 기록 중")); return }
                 if (record.transcriptOnly || record.audioSamples == 0L) { json(404, JSONObject().put("error", "사용 가능한 오디오 없음")); return }
+                operation = "audio"
                 output.write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: ${44 + record.audioSamples * 2 * record.audioChannels}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
                 audio.exportWav(record.audioId ?: record.id, record.audioSamples, output); output.flush()
+                noteTransfer(exchange = false, failed = false)
             } else json(404, JSONObject().put("error", "해당 동기화 엔드포인트가 없음"))
-        } catch (error: Exception) { if (!client.isClosed) runCatching { json(400, JSONObject().put("error", error.message ?: "동기화가 완료되지 않음")) } }
+        } catch (error: Exception) {
+            operation?.let { noteTransfer(exchange = it == "exchange", failed = true) }
+            if (!client.isClosed) runCatching { json(400, JSONObject().put("error", error.message ?: "동기화가 완료되지 않음")) }
+        }
     }
 }

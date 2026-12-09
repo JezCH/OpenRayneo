@@ -68,6 +68,15 @@ internal data class GlassesState(
         link.phase == LinkPhase.FULL && !disconnecting && ownership == DisplayOwnership.YIELDED &&
         intent == DisplayIntent.Idle && session == null && !navigation.enabled &&
         !nativeNavigationClosePending && error == null
+    /** All explicit phone caption/translation/wake selections use the same
+     * local page admission. A matched ended playback page allows fresh user
+     * selection, not automatic replay. An unresolved peer voice or external
+     * page cannot be replaced merely because the local capture has stopped. */
+    fun canSelectPhoneCaption(peerVoiceOpen: Boolean): Boolean =
+        link.phase == LinkPhase.FULL && !disconnecting && intent == DisplayIntent.Idle &&
+            session == null && !navigation.enabled && !nativeNavigationClosePending &&
+            !peerVoiceOpen && (ownership == DisplayOwnership.APP || canReselectMediaSubtitle)
+
     val displayDescription: String get() = when {
         disconnecting -> "안경 세션 닫는 중"
         ownership == DisplayOwnership.YIELDED -> error ?: "안경 표시를 양보했습니다. 재개할 기능을 선택하세요"

@@ -4916,8 +4916,8 @@ internal class BridgeService : Service() {
                 check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
                 requirePrompterFree(); requireCaptureFree()
                 check(!migration.state.busy && !reconnectCapture.pending && wakeRequest == null &&
-                    state.intent == DisplayIntent.Idle && state.session == null && state.ownership == DisplayOwnership.APP &&
-                    !state.navigation.enabled && audioOwner == null && !agent.running && !codex.running &&
+                    state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
+                    audioOwner == null && !agent.running && !codex.running &&
                     !speechOutput.speaking && !translator.mediaTranslation.state.preparing) {
                     "현재 기록·화면·AI 작업을 먼저 종료하세요"
                 }
@@ -5229,9 +5229,8 @@ internal class BridgeService : Service() {
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
             "안경 미디어 자막 연결 필요: " + state.link.detail + (state.link.lastFailure?.let { " · 최근 원인: $it" } ?: "")
         }
-        val explicitMediaReselect = state.canReselectMediaSubtitle && !voiceTransport.peerVoiceOpen
-        check(!mediaCaptionState.busy && state.intent == DisplayIntent.Idle && state.session == null &&
-            (state.ownership == DisplayOwnership.APP || explicitMediaReselect) && !state.navigation.enabled && audioOwner == null &&
+        check(!mediaCaptionState.busy && state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
+            audioOwner == null &&
             !conversations.state.running && !conversations.state.stopping && !reconnectCapture.pending &&
             voiceTransport.source == null && !voiceTransport.nativeActive && !translator.active && !prompterReserved &&
             !agent.running && !codex.running && !speechOutput.speaking && !migration.state.busy) {
@@ -5355,7 +5354,7 @@ internal class BridgeService : Service() {
     private fun startCaptionMode(wake: Boolean, allowAI: Boolean, keyword: Boolean = false, autoKorean: Boolean = false) {
         requireNativeRecorderFree()
         check(foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
-        check(state.intent == DisplayIntent.Idle && state.session == null && !state.navigation.enabled &&
+        check(state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
             voiceTransport.source == null && audioOwner == null &&
             !conversations.state.running && !conversations.state.stopping && !reconnectCapture.pending &&
             !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy && !prompterReserved &&
@@ -5815,8 +5814,8 @@ internal class BridgeService : Service() {
         requirePrompterFree()
         requireCaptureFree()
         check(!migration.state.busy && !reconnectCapture.pending && wakeRequest == null &&
-            state.intent == DisplayIntent.Idle && state.session == null && state.ownership == DisplayOwnership.APP &&
-            !state.navigation.enabled && audioOwner == null && !agent.running && !codex.running && !speechOutput.speaking) {
+            state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
+            audioOwner == null && !agent.running && !codex.running && !speechOutput.speaking) {
             "현재 기록·화면·AI·음성 재생을 먼저 종료하세요"
         }
         check(!translator.mediaTranslation.state.preparing) { "내장 번역 엔진 준비 중" }
@@ -7156,6 +7155,13 @@ internal class BridgeService : Service() {
             diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount), true)
             if (translator.active) diagnosticEvent("caption-latency", translator.diagnosticCaptionTiming, true)
             if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
+            // Existing state owners publish typed outcomes; never export notice,
+            // credentials, addresses, record IDs or free-form exception text.
+            val sync = recordSync.state
+            diagnosticEvent("record-sync", "failure=${sync.failure?.name ?: "NONE"} exchangeFailed=${sync.exchangeFailed} audioFailed=${sync.audioTransferFailed}", true)
+            diagnosticEvent("agent-endpoint", "failure=${agentServer.state.failure?.name ?: "NONE"}", true)
+            val migrationState = migration.state
+            diagnosticEvent("record-migration", "previewFailed=${migrationState.previewFailed} transferFailed=${migrationState.failed > 0}", true)
             diagnosticEvent("ai", "phoneRunning=${agent.running} computerRunning=${codex.running} voicePending=$voiceAiPending hintPending=${pendingNativeHint != null} stream=${realtimeStreamId != null} preview=${realtimePreviewRequest != 0L} answerPresent=${state.answer != null}", true)
         }
     }

@@ -30,10 +30,11 @@ internal class AppUpdateCheck(context: Context) {
     var downloadProgress by mutableStateOf(0L); private set
     var downloadTotal by mutableStateOf(0L); private set
     var downloadStatus by mutableStateOf(""); private set
+    var downloadFailed by mutableStateOf(false); private set
 
     fun startDownload(item: AppUpdate.Candidate, forceFull: Boolean = false) {
         check(!checking && error.isBlank() && candidate == item && downloadJob == null) { "최신 업데이트 정보를 확인하세요" }
-        downloadCandidate = item; downloaded = null; downloadProgress = 0L
+        downloadCandidate = item; downloaded = null; downloadProgress = 0L; downloadFailed = false
         downloadTotal = if (forceFull) item.size else item.transferSize
         downloadStatus = if (!forceFull && item.delta != null) "변경 패치 다운로드 및 APK 복원 중" else "APK 확보 및 무결성 확인 중"
         downloading = true
@@ -46,6 +47,7 @@ internal class AppUpdateCheck(context: Context) {
             } catch (e: CancellationException) {
                 downloadStatus = "다운로드 취소"; throw e
             } catch (e: Exception) {
+                downloadFailed = true
                 downloadStatus = e.message?.take(300) ?: "업데이트 다운로드 실패"
             } finally {
                 downloading = false; downloadJob = null
