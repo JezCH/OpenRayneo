@@ -154,6 +154,33 @@ class StandaloneDeviceProtocolTest {
         assertTrue(legacy.peerCompleted(""))
         assertFalse(legacy.peerCompleted(""))
     }
+    @Test fun nativePeerExitBeforeCaptureClosesWakeWithoutStoppingOtherAudio() {
+        val ledger = NativeWakeOwnership()
+        var uncaptured = 0
+        var nativeEnds = 0
+        lateinit var transport: GlassesVoiceTransport
+        transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            { ledger.arrive(transport.wakeId!!, 100L) }, {}, { if (it) nativeEnds++ }, {}, {}, { fail(it) },
+            uncapturedPeerExit = { uncaptured++; ledger.peerExit() })
+        fun peer(type: Int, json: String = "{}") {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        peer(1, """{"rc":1}""")
+        val first = transport.wakeId!!
+        assertTrue(ledger.beginOpening(first, 110L))
+        peer(8)
+        assertEquals(1, uncaptured)
+        assertFalse(ledger.capture(first, 120L))
+        assertFalse(transport.peerVoiceOpen)
+        peer(8)
+        assertEquals(1, uncaptured)
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(1, """{"rc":1}""")
+        peer(8)
+        assertEquals(2, uncaptured)
+        assertEquals(0, nativeEnds)
+        assertEquals(ConversationSource.ALWAYS_ON, transport.source)
+    }
     @Test fun nativeTransportReplayOldExitThenNewWakeBeforeCaptureStop() {
         val writes = mutableListOf<Pair<Int, Int>>()
         var exits = 0
