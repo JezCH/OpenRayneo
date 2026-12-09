@@ -17,6 +17,48 @@ class SelectedModelTransportTest {
     private val profile = AiModelSelection.Profile(
         "custom-12345678-1234-1234-1234-123456789abc", "Local", "http://127.0.0.1:9/v1", "test-model", "")
 
+    @Test fun explicitResponsesProfileUsesExistingTransportWithoutSubscriptionOrFallback() {
+        val server = MockWebServer()
+        val complete = """{"status":"completed","model":"m","output":[{"type":"reasoning"},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":11,"output_tokens":3}}"""
+        server.enqueue(MockResponse().setBody(complete))
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString(), apiProtocol = AiModelSelection.ApiProtocol.RESPONSES)
+            val messages = JSONArray().put(JSONObject().put("role", "system").put("content", "instruction"))
+                .put(JSONObject().put("role", "user").put("content", "hi"))
+            val request = SelectedModelTransport.request(chosen, messages)
+            assertEquals("/v1/responses", request.url.encodedPath)
+            assertNull(request.header("Authorization"))
+            assertNull(request.tag(FreeModelAdmission.Reservation::class.java))
+            val body = JSONObject(bodyOf(request))
+            assertEquals(setOf("model", "stream", "store", "input", "max_output_tokens"), body.keys().asSequence().toSet())
+            assertEquals("developer", body.getJSONArray("input").getJSONObject(0).getString("role"))
+            assertEquals(false, body.getBoolean("stream"))
+            assertEquals(false, body.getBoolean("store"))
+            assertEquals(512, body.getInt("max_output_tokens"))
+            OkHttpClient().newCall(request).execute().use {
+                val answer = SelectedModelTransport.read(it)
+                assertEquals("ok", answer.text)
+                assertEquals(14, answer.usage?.total)
+            }
+            for (bad in listOf(complete.replace("\"status\":\"completed\"", "\"status\":\"incomplete\""),
+                """{"status":"completed","output":[{"type":"function_call"}]}""",
+                """{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no"}]}]}""",
+                """{"status":"completed","output":[]}""", """{"status":"completed"}""")) {
+                server.enqueue(MockResponse().setBody(bad))
+                OkHttpClient().newCall(SelectedModelTransport.request(chosen, messages)).execute().use {
+                    assertTrue(runCatching { SelectedModelTransport.read(it) }.isFailure)
+                }
+            }
+            val free = chosen.copy(url = "https://api.groq.com/openai/v1", model = "openai/gpt-oss-120b", key = "test-key")
+            assertEquals(FreeModelAdmission.Kind.BLOCKED, SelectedModelTransport.routeOf(free).kind)
+            assertTrue(runCatching { SelectedModelTransport.request(free, messages) }.isFailure)
+            assertTrue(runCatching { chosen.copy(url = "https://example.com/v1/chat/completions", key = "test-key").requestUrl() }.isFailure)
+            val directGpt = chosen.copy(id = AiModelSelection.GPT, url = AiModelSelection.GPT_URL, key = "test-key")
+            assertEquals("Bearer test-key", SelectedModelTransport.request(directGpt, messages).header("Authorization"))
+        } finally { server.shutdown() }
+    }
+
     @Test fun unmanagedEndpointCarriesNoReservationAndReportsUsage() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody("""{"model":"m","choices":[{"finish_reason":"stop",""" +
