@@ -27,12 +27,12 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
         fun endpoint(address: String): String {
             val text = address.trim()
             require(text.length in 1..2048 && text.none { it.isWhitespace() || it.isISOControl() }) { "MCP 주소를 확인하세요." }
-            val uri = URI(text)
+            val uri = try { URI(text) } catch (_: Exception) { throw IllegalArgumentException("MCP 주소 형식을 확인하세요.") }
             require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "전체 MCP 주소를 입력하세요. 주소에 토큰이나 쿼리를 넣지 마세요." }
             require(uri.scheme.equals("https", true) || (uri.scheme.equals("http", true) && uri.host.lowercase() in setOf("localhost", "127.0.0.1"))) {
                 "원격 MCP는 HTTPS만 허용합니다. HTTP는 휴대폰 로컬 주소만 가능합니다."
             }
-            return text.toHttpUrl().toString()
+            return try { text.toHttpUrl().toString() } catch (_: Exception) { throw IllegalArgumentException("MCP 주소 형식을 확인하세요.") }
         }
         fun objectJson(text: String): JSONObject = StrictCommandJson.objectValue(text, 16_384)
 
@@ -86,7 +86,9 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
                     val url = endpoint(addresses.single())
                     val credentials = mutableListOf<String>()
                     listOfNotNull(field("token"), field("apiKey")).filter { it.isNotEmpty() }.forEach {
-                        credentials += it.removePrefix("Bearer ")
+                        val credential = it.removePrefix("Bearer ")
+                        require(credential.isNotEmpty())
+                        credentials += credential
                     }
                     if (row.has("headers")) {
                         val headers = row.optJSONObject("headers") ?: error("헤더 형식 오류")

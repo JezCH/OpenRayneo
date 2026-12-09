@@ -448,6 +448,8 @@ class ToolSchemaAdmissionTest {
             """[{"name":"x","url":"https://example.invalid","enabled":false}]""",
             """[{"name":"x","url":"https://example.invalid","token":"${'$'}{SECRET}"}]""",
             """[{"name":"x","url":"https://example.invalid","token":"secret with space"}]""",
+            """[{"name":"x","url":"https://example.invalid","token":"Bearer "}]""",
+            """[{"name":"x","url":"https://example.invalid/mcp secret"}]""",
             """[{"name":"x","url":"https://example.invalid","timeoutMs":1}]""",
             """[{"name":"x","url":"https://example.invalid","transport":"sse"}]""",
             """[{"name":"x","url":"https://example.invalid","serverUrl":"https://other.invalid"}]""",

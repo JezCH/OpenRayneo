@@ -76,17 +76,21 @@ internal fun RemoteMcpPanel(model: AppModel) {
                     }
                 }
             }
-            OutlinedTextField(address, { address = it.take(2048) }, label = { Text("MCP 서버 전체 주소") },
+            OutlinedTextField(address, {
+                val next = it.take(2048)
+                if (next != address) token = ""
+                address = next
+            }, label = { Text("MCP 서버 전체 주소") },
                 placeholder = { Text("https://server.example/mcp") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(token, { token = it.take(4096) }, label = { Text("Bearer 토큰 (필요할 때)") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-            Note("연결 시 지정한 서버에 인증 정보와 도구 목록 요청을 보냅니다. 토큰은 연결 중에만 보관합니다. 비용과 외부 변경은 서버 정책을 따릅니다.")
+            Note("지정한 서버에 인증 정보와 도구 목록 요청을 보냅니다. 주소를 수정하면 토큰을 지우며, 설정은 저장하지 않습니다. 비용과 외부 변경은 서버 정책을 따릅니다.")
             ToolButton(onClick = {
                 model.attempt {
                     workspace.connect(address, token)
                     token = ""; importJson = ""; imported = emptyList(); importing = false; importMenu = false
                 }
-            }, enabled = address.isNotBlank() && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
+            }, enabled = address.isNotBlank() && !taskRunning && !importing, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
         } else {
             if (state.tools.isNotEmpty()) {
                 Box {
