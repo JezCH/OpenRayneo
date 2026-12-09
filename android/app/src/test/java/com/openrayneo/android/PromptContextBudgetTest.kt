@@ -210,6 +210,9 @@ class PromptContextBudgetTest {
         assertTrue(runCatching { chat.configure(false) }.isFailure)
         assertNull(chat.ticket("철회 실패 후"))
         assertNull(chat.remember(beforeRevoke, "phone", "철회 전", "응답"))
+        fail = false
+        assertTrue(runCatching { chat.configureWakeArchive(false) }.isFailure)
+        assertNull(chat.ticket("별도 기록 설정 후"))
         assertFalse(chat.latestAnswer().contains("새 답변"))
         fail = false
         chat.configure(false)

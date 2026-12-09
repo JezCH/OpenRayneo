@@ -102,6 +102,9 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     }
     fun configureWakeArchive(enabled: Boolean) {
         requireReadable()
+        // A local-only archive toggle must not settle an uncertain shared-chat
+        // consent or restore previously retained external context.
+        check(error.isEmpty()) { "공유 대화 저장 상태를 먼저 해결하세요." }
         require(!enabled || state.enabled) { "먼저 대화 이어가기를 켜 주세요." }
         if (state.wakeArchiveEnabled == enabled && error.isEmpty()) return
         replace(state.copy(wakeArchiveEnabled = enabled, wakeTurns = emptyList()))
