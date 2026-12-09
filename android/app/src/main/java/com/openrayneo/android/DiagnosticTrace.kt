@@ -234,11 +234,200 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
     }
 }
 
+/** Bounded by a closed vocabulary, independent of raw timeline eviction.
+ * Counts are emitted observations, not unique incidents or proven root causes.
+ * Never retain free-form details, payloads or exception messages here. */
+internal enum class DiagnosticIncidentKind(val node: String, val label: String) {
+    SPP_FAILURE("link", "SPP 연결 실패"),
+    LINK_FAILURE("link", "연결 실패 경계"),
+    DECODER_ISSUE("link", "통신 디코더 이상"),
+    PREAUTH_DROP("link", "인증 전 프레임 차단"),
+    PAIR_WRITE_FAILED("link", "페어링 쓰기 실패"),
+    PAIR_CHECK_FAILED("link", "페어링 검증 불일치"),
+    PRESENCE_ARM_FAILED("link", "재연결 감시 시작 실패"),
+    HUD_WRITE_FAILED("hud", "HUD 쓰기 실패"),
+    CAPABILITY_WRITE_FAILED("link", "기능 협상 쓰기 실패"),
+    MALFORMED_ENVELOPE("link", "통신 프레임 형식 불일치"),
+    CAPTION_GATE("caption", "자막 시작 차단"),
+    HINT_GATE("realtime-hint", "힌트 시작 차단"),
+    OTHER_NATIVE_GATE("link", "순정 기능 시작 차단"),
+    NAV_PROVIDER_FAILED("navigation", "경로 공급 실패·취소"),
+    NAV_DEADLINE("navigation", "경로 요청 시간 초과"),
+    NAV_START_TIMEOUT("navigation", "길 안내 시작 시간 초과"),
+    NAV_WRITE_FAILED("navigation", "길 안내 쓰기 실패"),
+    NAV_REPLY_REJECTED("navigation", "길 안내 응답 불일치"),
+    NAV_LOCATION_EXCEPTION("navigation", "위치 서비스 예외"),
+    NAV_PREPARE_EXCEPTION("navigation", "경로 준비 예외"),
+    NAV_CALCULATE_EXCEPTION("navigation", "경로 계산 예외"),
+    CAPTURE_START_TIMEOUT("caption", "재생음 시작 시간 초과"),
+    CAPTURE_STALLED("caption", "재생음 공급 중단"),
+    CAPTURE_STOP_TIMEOUT("caption", "재생음 종료 시간 초과"),
+    CAPTURE_SYSTEM_REVOKED("caption", "시스템 캡처 권한 회수"),
+    CAPTURE_LINK_CHANGED("caption", "연결 변경으로 캡처 종료"),
+    CAPTURE_SERVICE_END("caption", "서비스 종료로 캡처 종료"),
+    CAPTURE_PEER_INTERRUPTED("caption", "안경에서 캡처 중단·원인 미확인"),
+    CAPTURE_ERROR("caption", "재생음 캡처 오류"),
+    NATIVE_CAPTION_EXCEPTION("caption", "순정 자막 시작 예외"),
+    NATIVE_HINT_EXCEPTION("realtime-hint", "순정 힌트 시작 예외"),
+    AI_CALLBACK_FAILED("ai-task", "안경 AI 응답 실패"),
+    AI_HINT_FAILED("realtime-hint", "AI 힌트 실패"),
+    AI_TOOL_FAILED("ai-work", "AI 도구 호출 실패"),
+    VOICE_NOTIFICATION_FAILED("hud", "음성 결과 알림 제출 실패"),
+    UI_EXCEPTION("app-ui", "앱 작업 예외");
+
+    companion object {
+        fun classify(category: String, detail: String): DiagnosticIncidentKind? {
+            fun token(key: String) = detail.split(' ').firstOrNull { it.startsWith("$key=") }?.substringAfter('=')
+            fun field(key: String, value: String) = token(key) == value
+            return when (category) {
+                "link-spp" -> SPP_FAILURE.takeIf { field("event", "failure") }
+                "link-lifecycle" -> LINK_FAILURE.takeIf { field("event", "fail") }
+                "link-decoder" -> DECODER_ISSUE.takeIf { field("event", "issue") }
+                "link-ingress" -> PREAUTH_DROP.takeIf { field("event", "preauth-drop") }
+                "link-peer" -> when {
+                    field("event", "pair-tx-result") && field("success", "false") -> PAIR_WRITE_FAILED
+                    field("event", "cmd25-check") && field("matched", "false") -> PAIR_CHECK_FAILED
+                    else -> null
+                }
+                "link-presence" -> PRESENCE_ARM_FAILED.takeIf { field("event", "watch-arm-failed") }
+                "display-wire" -> HUD_WRITE_FAILED.takeIf {
+                    detail.startsWith("write 0x") && (detail.endsWith(" success=false") || detail.endsWith(" failed"))
+                }
+                "wire-capability-tx-result" -> CAPABILITY_WRITE_FAILED.takeIf { field("success", "false") }
+                "wire-parse" -> MALFORMED_ENVELOPE.takeIf { field("result", "malformed-envelope") }
+                "native-gate" -> if (token("blockedAt") == null) null else when (token("protocol")) {
+                    "0x13" -> CAPTION_GATE
+                    "0x17" -> HINT_GATE
+                    else -> OTHER_NATIVE_GATE
+                }
+                "route-provider" -> when {
+                    detail.startsWith("failure=") -> NAV_PROVIDER_FAILED
+                    detail.startsWith("request-deadline ") -> NAV_DEADLINE
+                    else -> null
+                }
+                "navigation-start-wait" -> NAV_START_TIMEOUT.takeIf { detail.startsWith("timeout · ") }
+                "navigation-start-wire" -> when {
+                    detail.startsWith("timeout=") -> NAV_START_TIMEOUT
+                    detail == "write success=false" -> NAV_WRITE_FAILED
+                    else -> null
+                }
+                "navigation-wire" -> NAV_WRITE_FAILED.takeIf { detail == "0x30 query write success=false" }
+                "navigation-reply" -> NAV_REPLY_REJECTED.takeIf {
+                    detail == "rejected: request correlation" || detail == "rejected: envelope or request ID"
+                }
+                "navigation-location-service" -> NAV_LOCATION_EXCEPTION.takeIf { detail.startsWith("failure=") }
+                "navigation-prepare" -> NAV_PREPARE_EXCEPTION.takeIf { detail.startsWith("failure=") }
+                "navigation-calculate" -> NAV_CALCULATE_EXCEPTION.takeIf { detail.startsWith("failure=") }
+                "caption-session" -> when (token("end")) {
+                    "start-timeout" -> CAPTURE_START_TIMEOUT
+                    "supply-stalled" -> CAPTURE_STALLED
+                    "teardown-timeout" -> CAPTURE_STOP_TIMEOUT
+                    "system-revoke" -> CAPTURE_SYSTEM_REVOKED
+                    "link-changed", "link-service-end" -> CAPTURE_LINK_CHANGED
+                    "service-end" -> CAPTURE_SERVICE_END
+                    "peer-interrupted" -> CAPTURE_PEER_INTERRUPTED
+                    "error" -> CAPTURE_ERROR
+                    else -> null
+                }
+                "native-caption-start" -> NATIVE_CAPTION_EXCEPTION.takeIf { detail.startsWith("failure=") }
+                "native-hint-start" -> NATIVE_HINT_EXCEPTION.takeIf { detail.startsWith("failure=") }
+                "ai-routing" -> AI_CALLBACK_FAILED.takeIf { detail == "native callback current success=false" }
+                "hint-result" -> AI_HINT_FAILED.takeIf { detail.startsWith("success=") && field("success", "false") }
+                "ai-tool" -> AI_TOOL_FAILED.takeIf { detail.startsWith("result=") && field("success", "false") }
+                "voice-delivery" -> VOICE_NOTIFICATION_FAILED.takeIf {
+                    detail == "task notification submission failed" || detail == "notification submission failed"
+                }
+                "UI" -> UI_EXCEPTION.takeIf { detail.startsWith("failure=") }
+                else -> null
+            }
+        }
+    }
+}
+internal data class DiagnosticIncidentCount(val kind: DiagnosticIncidentKind, val first: Long, val last: Long,
+                                            val count: Long, val firstBuild: Int, val lastBuild: Int)
+internal class DiagnosticIncidentJournal(saved: String? = null) {
+    private val counts = linkedMapOf<DiagnosticIncidentKind, DiagnosticIncidentCount>()
+    private var since = 0L
+    private var priorLoss = false
+    private var origin = "new-or-upgraded"
+    init {
+        if (saved != null) {
+            val restored = runCatching {
+                val root = JSONObject(saved)
+                require(root.getInt("schema") == 1)
+                since = root.getLong("since")
+                require(since >= 0)
+                priorLoss = root.getBoolean("priorLoss")
+                val array = root.getJSONArray("counts")
+                require(array.length() <= DiagnosticIncidentKind.entries.size)
+                for (i in 0 until array.length()) {
+                    val row = array.getJSONObject(i)
+                    val kind = DiagnosticIncidentKind.valueOf(row.getString("kind"))
+                    val first = row.getLong("first"); val last = row.getLong("last"); val count = row.getLong("count")
+                    require(first > 0 && last > 0 && count > 0 && kind !in counts)
+                    counts[kind] = DiagnosticIncidentCount(kind, first, last, count, row.getInt("firstBuild"), row.getInt("lastBuild"))
+                }
+                origin = "restored"
+            }
+            if (restored.isFailure) {
+                counts.clear(); since = 0L; priorLoss = true; origin = "restore-invalid"
+            }
+        }
+    }
+    fun observe(at: Long, category: String, detail: String, build: Int) {
+        if (since == 0L) since = at
+        val kind = DiagnosticIncidentKind.classify(category, detail) ?: return
+        val previous = counts[kind]
+        counts[kind] = if (previous == null) DiagnosticIncidentCount(kind, at, at, 1L, build, build)
+            else previous.copy(last = at, count = if (previous.count == Long.MAX_VALUE) Long.MAX_VALUE else previous.count + 1L, lastBuild = build)
+    }
+    fun clear() { counts.clear(); since = 0L; priorLoss = false; origin = "cleared" }
+    fun json(): String = JSONObject().put("schema", 1).put("since", since).put("priorLoss", priorLoss)
+        .put("counts", JSONArray().also { array -> counts.values.forEach { r ->
+            array.put(JSONObject().put("kind", r.kind.name).put("first", r.first).put("last", r.last)
+                .put("count", r.count).put("firstBuild", r.firstBuild).put("lastBuild", r.lastBuild))
+        } }).toString()
+    fun export(): String = buildString {
+        appendLine(START)
+        appendLine("coverage=allowlisted-event-observations origin=$origin since=$since priorLoss=$priorLoss types=${counts.size} supportedTypes=${DiagnosticIncidentKind.entries.size} recovery=unknown")
+        counts.values.sortedByDescending { it.last }.forEach { r ->
+            appendLine("incident=${r.kind.name} node=${r.kind.node} first=${r.first} last=${r.last} count=${r.count} firstBuild=${r.firstBuild} lastBuild=${r.lastBuild}")
+        }
+        appendLine(END)
+    }
+    data class View(val block: String, val since: Long, val priorLoss: Boolean, val rows: List<DiagnosticIncidentCount>)
+    companion object {
+        const val START = "[Nexus retained problem observations v1]"
+        const val END = "[Nexus retained problem observations end]"
+        private val meta = Regex("""coverage=allowlisted-event-observations origin=(?:restored|new-or-upgraded|restore-invalid|cleared) since=(\d+) priorLoss=(true|false) types=(\d+) supportedTypes=(\d+) recovery=unknown""")
+        private val row = Regex("""incident=([A-Z_]+) node=([a-z-]+) first=(\d+) last=(\d+) count=(\d+) firstBuild=(\d+) lastBuild=(\d+)""")
+        fun readReport(report: String): View? {
+            val lines = report.lineSequence().toList()
+            val start = lines.indexOf(START)
+            val end = lines.indexOf(END)
+            if (start < 0 || end <= start + 1 || lines.count { it == START } != 1 || lines.count { it == END } != 1) return null
+            val m = meta.matchEntire(lines[start + 1]) ?: return null
+            val entries = mutableListOf<DiagnosticIncidentCount>()
+            for (line in lines.subList(start + 2, end)) {
+                val v = row.matchEntire(line)?.groupValues ?: return null
+                val k = DiagnosticIncidentKind.entries.firstOrNull { it.name == v[1] && it.node == v[2] } ?: return null
+                if (entries.any { it.kind == k }) return null
+                entries.add(DiagnosticIncidentCount(k, v[3].toLongOrNull() ?: return null, v[4].toLongOrNull() ?: return null,
+                    v[5].toLongOrNull()?.takeIf { it > 0 } ?: return null, v[6].toIntOrNull() ?: return null, v[7].toIntOrNull() ?: return null))
+            }
+            if (entries.size != m.groupValues[3].toIntOrNull() || m.groupValues[4].toIntOrNull() != DiagnosticIncidentKind.entries.size) return null
+            return View(lines.subList(start, end + 1).joinToString("\n") + "\n", m.groupValues[1].toLongOrNull() ?: return null,
+                m.groupValues[2] == "true", entries)
+        }
+    }
+}
+
 internal class DiagnosticTrace(context: Context) {
     private val prefs = context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE)
     private val restored = loadSnapshot(prefs.all)
     private val timeline = restored.timeline
     private val trials = restored.trials
+    private val incidents = restored.incidents
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var pending = false
     private val write = Runnable { pending = false; save() }
@@ -248,7 +437,7 @@ internal class DiagnosticTrace(context: Context) {
     /** Persisted-report readers receive immutable text, never a journal writer
      * or a Handler. Both sections come from one preferences snapshot. */
     data class PersistedReport(val timeline: String, val linkTrials: String)
-    private data class Snapshot(val timeline: DiagnosticTimeline, val trials: LinkTrialJournal)
+    private data class Snapshot(val timeline: DiagnosticTimeline, val trials: LinkTrialJournal, val incidents: DiagnosticIncidentJournal)
     companion object {
         private fun loadSnapshot(values: Map<String, *>): Snapshot {
             val timeline = DiagnosticTimeline(runCatching {
@@ -263,22 +452,23 @@ internal class DiagnosticTrace(context: Context) {
             val trials = LinkTrialJournal(runCatching {
                 JSONArray(values["link-trials"] as? String ?: "[]")
             }.getOrDefault(JSONArray()))
-            return Snapshot(timeline, trials)
+            return Snapshot(timeline, trials, DiagnosticIncidentJournal(values["incident-counts-v1"] as? String))
         }
 
         fun readPersisted(context: Context): PersistedReport {
             val snapshot = loadSnapshot(context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE).all)
-            return PersistedReport(snapshot.timeline.windowSummary() + "\n" + snapshot.timeline.entries().joinToString("\n"),
+            return PersistedReport(snapshot.incidents.export() + snapshot.timeline.windowSummary() + "\n" + snapshot.timeline.entries().joinToString("\n"),
                 snapshot.trials.export())
         }
     }
     private fun save() { prefs.edit().putString("events", JSONArray(timeline.entries()).toString())
         .putString("dropped", timeline.droppedJson().toString())
-        .putString("link-trials", trials.json().toString()).apply() }
+        .putString("link-trials", trials.json().toString()).putString("incident-counts-v1", incidents.json()).apply() }
     // Coalesce bursts of state changes into one private metadata write.
     fun event(category: String, detail: String, snapshot: Boolean = false, scope: String = "") {
         val at = System.currentTimeMillis()
         val added = timeline.add(at, category, detail, snapshot)
+        if (added) incidents.observe(at, category, detail, BuildConfig.VERSION_CODE)
         val captured = trials.add(at, category, detail, scope, snapshot)
         if ((added || captured) && !pending) {
             pending = true; main.postDelayed(write, 500L)
@@ -288,10 +478,10 @@ internal class DiagnosticTrace(context: Context) {
     fun beginLinkTrial(condition: String, scope: String) { trials.begin(condition, System.currentTimeMillis(), scope); flush() }
     fun endLinkTrial() { trials.end(System.currentTimeMillis()); flush() }
     fun flush() { main.removeCallbacks(write); pending = false; save() }
-    fun export() = timeline.windowSummary() + "\n" + timeline.entries().joinToString("\n")
+    fun export() = incidents.export() + timeline.windowSummary() + "\n" + timeline.entries().joinToString("\n")
     fun exportLinkTrials() = trials.export()
     fun exportLinkHistory() = timeline.entries().filter { LinkTrialJournal.relevant(it.substringAfter(" | ").substringBefore(" | ")) }.takeLast(100).joinToString("\n")
-    fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); trials.clear(); prefs.edit().remove("events").remove("dropped").remove("link-trials").apply() }
+    fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); trials.clear(); incidents.clear(); prefs.edit().remove("events").remove("dropped").remove("link-trials").putString("incident-counts-v1", incidents.json()).apply() }
 }
 
 /** Report wire structure rather than raw JSON or arbitrary capability names. */

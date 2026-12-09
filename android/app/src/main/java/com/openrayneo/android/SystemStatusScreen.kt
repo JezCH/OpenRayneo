@@ -325,10 +325,12 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
 }
 
 @Composable
-private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit) {
+private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHistory: () -> DiagnosticIncidentJournal.View?) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var pathId by rememberSaveable { mutableStateOf("voice-ai") }
     var selectedNode by rememberSaveable { mutableStateOf<String?>(null) }
+    var history by remember { mutableStateOf<DiagnosticIncidentJournal.View?>(null) }
+    var historyRead by remember { mutableStateOf(false) }
     val errors = snapshot.issues.count { it.kind == NexusKind.ERROR }
     val checks = snapshot.issues.count { it.kind == NexusKind.ACTION_REQUIRED || it.kind == NexusKind.RESTRICTION }
     val gaps = snapshot.issues.count { it.kind == NexusKind.OBSERVATION_GAP }
@@ -385,6 +387,33 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit) {
                             Text("${issue.label} · ${issue.reason}", style = MaterialTheme.typography.labelMedium)
                         }
                         ToolOutlinedButton(onClick = { go(r.route) }) { Text("관련 기능 열기") }
+                    }
+                }
+            }
+            HorizontalDivider(color = colors.outlineVariant)
+
+            HorizontalDivider(color = colors.outlineVariant)
+            Text("누적 문제 관측", style = MaterialTheme.typography.titleSmall)
+            ToolOutlinedButton(onClick = { history = readHistory(); historyRead = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (historyRead) "관측 이력 새로 읽기" else "관측 이력 읽기")
+            }
+            if (historyRead) {
+                val retained = history
+                if (retained == null) Note("관측 이력을 읽을 수 없습니다 · 보고서에서 수집 상태 확인")
+                else {
+                    Note("기록된 관측 횟수 · 현재 장애나 복구 여부와 별도 · 읽은 시점 기준")
+                    if (retained.priorLoss) OpticalStateLine("이전 이력 복원 실패 · 일부 유실", OpticalStatusTone.ERROR)
+                    if (retained.since == 0L) Note("아직 새 관측 집계 시작 전")
+                    else Note("집계 시작: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(retained.since)))
+                    if (retained.rows.isEmpty()) Note("등록된 종류의 문제 관측 없음 · 전체 정상 보장 아님")
+                    retained.rows.forEach { entry ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.kind.label, style = MaterialTheme.typography.titleSmall)
+                                Note("최근: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(entry.last)) + " · 빌드 " + entry.lastBuild)
+                            }
+                            Text("${entry.count}회", style = MaterialTheme.typography.titleMedium)
+                        }
                     }
                 }
             }
@@ -519,7 +548,15 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
     append(nexus.export())
     appendLine("[Recent diagnostic evidence / labelled comparisons]")
     val evidence = model.diagnosticReport(includeDetails, includeAi)
-    append(if (compact) compactDiagnosticEvidence(evidence) else evidence)
+    val history = DiagnosticIncidentJournal.readReport(evidence)
+    if (compact && history != null) {
+        // Protect the complete bounded index before compressing the raw timeline.
+        append(history.block)
+        append(compactDiagnosticEvidence(evidence.replace(history.block.trimEnd(), "")))
+    } else {
+        if (history == null) appendLine("[Nexus retained problem observations unavailable or incomplete]")
+        append(if (compact) compactDiagnosticEvidence(evidence) else evidence)
+    }
     appendLine()
     appendLine("[Export scope] details=$includeDetails ai=$includeAi compact=$compact. Only retained evidence; unavailable and expired history cannot be reconstructed.")
     if (includeDetails || includeAi) appendLine("[Privacy] Optional text may contain private or sensitive information. Review before sharing. No new recording or automatic upload.")
@@ -701,7 +738,7 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
                 UiDetails("상태 표시 기준", "켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
             }
         }
-        item(key = "nexus-monitor") { NexusMonitor(nexus, ::go) }
+        item(key = "nexus-monitor") { NexusMonitor(nexus, ::go) { runCatching { DiagnosticIncidentJournal.readReport(model.diagnosticReport(false, false)) }.getOrNull() } }
         sections.forEach { (group, entries) ->
             item(key = "group:"+group) { SectionLabel(group) }
             items(entries, key = { it.id }) { row ->
