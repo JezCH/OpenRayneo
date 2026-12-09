@@ -6,6 +6,35 @@ import org.junit.Assert.*
 import org.json.JSONObject
 
 class NativeDualCaptionPolicyTest {
+    @Test fun stockClassicMultispeakerTranslationIsSeparateFromBilingualAndTranscription() {
+        val classic = NativeCaptionLayout.choose(captions = false, segmented = true, classicTranslation = true)
+        assertEquals("multi_classic", classic.setting)
+        assertEquals(4, classic.displayMode)
+        assertEquals(1, classic.mode)
+        assertEquals(NativeCaptionLayout.MULTI_BILINGUAL, NativeCaptionLayout.choose(false, true))
+        assertEquals(NativeCaptionLayout.MULTI_TRANSCRIPT, NativeCaptionLayout.choose(true, true, true))
+        assertEquals(NativeCaptionLayout.TRANSLATION, NativeCaptionLayout.choose(false, false, true))
+        assertEquals(NativeCaptionLayout.TRANSCRIPT, NativeCaptionLayout.choose(true, false, true))
+        val presentation = NativeCaptionPresentation()
+        val sync = presentation.syncRequest("sid", classic)
+        assertEquals("multi_classic", sync.getJSONObject("settings").getString("mode"))
+        presentation.syncWritten(classic)
+        val content = PageContent("translation", "hello", "안녕하세요", true,
+            captionSegment = NativeCaptionSegment(1L, 2))
+        val result = presentation.segmentResult("sid", content)!!
+        assertEquals(4, result.getInt("display_mode"))
+        assertEquals(1, result.getInt("mode"))
+        assertEquals(1, result.getInt("status"))
+        assertEquals(0, result.getJSONObject("content").getInt("label"))
+        assertEquals("hello", result.getJSONObject("content").getString("source_transcript"))
+        assertEquals("안녕하세요", result.getJSONObject("content").getString("target_translation"))
+        assertFalse(classic.isFinal(content.copy(answer = "")))
+        assertTrue(presentation.needsSync(NativeCaptionLayout.MULTI_BILINGUAL))
+        assertFalse(NativeSubtitleStart.phone("en-US", "ko-KR").copy(
+            segmentedPresentation = true, segmentedClassicTranslation = true).reply()
+            .getJSONObject("final_settings").has("segmentedClassicTranslation"))
+    }
+
     @Test fun nativeCaptionInputKeepsIndependentPcmAndFilterHistories() {
         val input = NativeCaptionInput()
         val firstReference = ConversationAudio()

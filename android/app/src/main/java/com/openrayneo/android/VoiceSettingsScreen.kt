@@ -32,7 +32,7 @@ import org.json.JSONObject
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1,
                                  focusRequest: Int = 0, onCategoryChanged: (Int) -> Unit = {}, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "nativeSeparateChannels", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "nativeSeparateChannels", "nativeMultiClassic", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
     val vocabularyDraft = drafts[vocabularyKey].orEmpty()
     val vocabularyValidation = remember(vocabularyDraft) {
@@ -247,6 +247,13 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         OpticalCheckRow(checked = drafts["nativeSeparateChannels"] == "true",
             onCheckedChange = { drafts["nativeSeparateChannels"] = it.toString() }) {
             Text("안경 마이크 채널별 인식 (실험)")
+        }
+        if (drafts["nativeSeparateChannels"] == "true") {
+            OpticalCheckRow(checked = drafts["nativeMultiClassic"] == "true",
+                onCheckedChange = { drafts["nativeMultiClassic"] = it.toString() }) {
+                Text("다화자 번역: 순정 classic 레이아웃 (실험)")
+            }
+            UiDetails("번역 레이아웃", "기본은 원문·번역 동시 표시입니다. 선택하면 지원이 확인된 실험용 펌웨어 1.0.7.15의 다음 내장 통역 세션에만 순정 multi_classic 레이아웃을 요청합니다. 자동 한·영 이중 자막, 모노 및 다른 버전에는 적용하지 않습니다. 실제 안경에서의 표시 형태는 검증 전입니다.")
         }
         UiDetails("채널별 인식 상세", "다음 순정 자막·번역 세션부터 기기 내장 ASR에서만 적용합니다. 실제 스테레오 음성이 들어오면 두 채널을 각각 인식하고 현재 표시 문장에 채널 번호를 붙입니다. 모노 입력은 기존 단일 인식을 유지합니다. 펌웨어 1.0.7.15의 일반 전사와 내장 한영 통역에서 실험적으로 순정 다화자 레이아웃을 시도합니다. 다른 버전과 온라인 번역은 기존 화면을 유지합니다. 내장 통역은 발화별 원문과 번역문을 유지하지만 처리량 한도를 넘으면 일부 표시가 생략될 수 있습니다. 실제 안경 화면 적용은 검증되지 않았습니다. 채널별 확정 발화의 음성 구간을 내장 화자 분석기로 분석해 익명 추정 화자(A/B 등)를 표시합니다. 최대 20초 PCM 창과 세션 내 음성 특징을 메모리에만 유지하며 등록된 목소리나 기록에는 접근하지 않습니다. 모델이 바쁘거나 불확실하면 기존 채널 표시를 유지합니다. 순정 다화자 화면은 역할 라벨만 사용하며, 재연결 후 화자 이름은 바뀔 수 있습니다. 인식 부하가 증가할 수 있고 추가 클라우드 인식 연결은 하지 않습니다.")
         }

@@ -368,7 +368,8 @@ internal class GlassesDisplay(
         val ownerGeneration = generation
         val experimental = active.nativeSubtitle?.segmentedPresentation == true && active.receivesGlassesAudio
         val segmented = experimental && content.captionSegment != null
-        val layout = NativeCaptionLayout.choose(active.nativeSubtitle?.captions == true, segmented)
+        val layout = NativeCaptionLayout.choose(active.nativeSubtitle?.captions == true, segmented,
+            active.nativeSubtitle?.segmentedClassicTranslation == true)
         if (experimental && nativePresentation.needsSync(layout)) {
             val sync = nativePresentation.syncRequest(id, layout)
             send(0x13, 10, sync) { result ->

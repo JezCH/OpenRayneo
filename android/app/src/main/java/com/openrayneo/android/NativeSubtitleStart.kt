@@ -49,7 +49,9 @@ internal data class NativeSubtitleStart(
     // Phone-only choice; never included in the stock wire settings.
     val localDualEngine: String? = null,
     // Experimental phone-only admission. Never advertise unknown firmware capability.
-    val segmentedPresentation: Boolean = false
+    val segmentedPresentation: Boolean = false,
+    // Phone-only choice; preserve dual-language layout unless explicitly selected.
+    val segmentedClassicTranslation: Boolean = false
 ) {
     val captions get() = mode == "classic"
     val languageHint get() = language(source)
@@ -213,19 +215,20 @@ internal object NativeSpeechLanguage {
 }
 
 /** Stock Strix 1.0.7.15 presentation layout and wire text/translation mode.
- * Only the observed classic fallback and the two implemented segmented
+ * Only the observed classic fallback and the three implemented segmented
  * layouts are admitted. This is not a peer capability advertisement. */
 internal enum class NativeCaptionLayout(val setting: String, val mode: Int, val displayMode: Int, val segmented: Boolean) {
     TRANSCRIPT("title", 3, 0, false),
     TRANSLATION("classic", 1, 0, false),
     MULTI_TRANSCRIPT("multi_transcript", 3, 1, true),
-    MULTI_BILINGUAL("multi_bilingual", 1, 3, true);
+    MULTI_BILINGUAL("multi_bilingual", 1, 3, true),
+    MULTI_CLASSIC("multi_classic", 1, 4, true);
 
     companion object {
-        fun choose(captions: Boolean, segmented: Boolean) = if (captions) {
+        fun choose(captions: Boolean, segmented: Boolean, classicTranslation: Boolean = false) = if (captions) {
             if (segmented) MULTI_TRANSCRIPT else TRANSCRIPT
         } else {
-            if (segmented) MULTI_BILINGUAL else TRANSLATION
+            if (!segmented) TRANSLATION else if (classicTranslation) MULTI_CLASSIC else MULTI_BILINGUAL
         }
     }
 
