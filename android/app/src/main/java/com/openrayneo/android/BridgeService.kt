@@ -2386,7 +2386,7 @@ internal class BridgeService : Service() {
                 // A record may already be opening although no physical capture
                 // exists. Cancel only that native record, not LifeLog or hints.
                 val record = conversations.state
-                if (record.running && record.source == ConversationSource.NATIVE) conversations.stop()
+                if (record.running && !record.reprocessing && record.source == ConversationSource.NATIVE) conversations.stop()
                 notifyUI()
             })
         translator = LiveTranslator(this, main, { source, target, final -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final))) }, ::notifyUI) {
