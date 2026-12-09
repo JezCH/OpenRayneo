@@ -20,6 +20,47 @@ package com.openrayneo.android
  * stop ends it, and the turn ending may take away the answer, never the work.
  */
 internal object SelectedWorkAuthority {
+    /**
+     * A turn owns at most one HTTP call or tool-answer wait at a time.
+     * Retire the exact resource even if cancellation races its registration.
+     * A tool's cancel closure withdraws its proposal/answer wait, never the
+     * already approved work (LocalAgentServer.selectedTool).
+     * Invoke callbacks outside this monitor: they may post back to the main thread.
+     */
+    class TurnResources {
+        class Slot internal constructor(internal val cancel: () -> Unit)
+        @Volatile var cancelled = false; private set
+        private var active: Slot? = null
+
+        fun attach(cancel: () -> Unit): Slot {
+            val slot = Slot(cancel)
+            val retired = synchronized(this) {
+                if (cancelled) true else {
+                    check(active == null) { "이전 요청 자원이 아직 연결되어 있습니다" }
+                    active = slot
+                    false
+                }
+            }
+            if (retired) slot.cancel()
+            return slot
+        }
+
+        fun release(slot: Slot, withdraw: Boolean = false) {
+            val owned = synchronized(this) {
+                if (active !== slot) false else { active = null; true }
+            }
+            if (owned && withdraw) slot.cancel()
+        }
+
+        fun retire() {
+            val slot = synchronized(this) {
+                cancelled = true
+                active.also { active = null }
+            }
+            slot?.cancel?.invoke()
+        }
+    }
+
     /** The phase in which a submitted call is still only a proposal awaiting the user's answer. */
     const val AWAITING_APPROVAL = "awaiting_approval"
 
