@@ -192,7 +192,12 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     // Android onPause does not imply invisibility (e.g. multi-window or a
     // permission dialog). Keep the protocol's resumed flag independent.
-    private var uiVisible = false
+    var uiVisible by mutableStateOf(false)
+        private set
+
+    /** Read-only access to the existing decoder level; no new capture or service command. */
+    internal fun opticalAudioSnapshot(): PromptAudio.State? = if (uiVisible) bridge?.audioLevels else null
+
     fun setUiVisible(visible: Boolean) {
         uiVisible = visible
         if (visible) refresh()

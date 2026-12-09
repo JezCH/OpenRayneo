@@ -853,11 +853,11 @@ internal fun opticalAiPhase(
  */
 @Composable
 internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modifier) {
-    val alignment by animateFloatAsState(
-        targetValue = if (phase == OpticalAiPhase.REQUEST) 1f else 0f,
-        animationSpec = tween(180),
-        label = "optical-request-alignment",
-    )
+    if (phase == OpticalAiPhase.READY || phase == OpticalAiPhase.REQUEST) {
+        EdithOpticalCore(modifier.size(32.dp), opticalAiTone(phase), compact = true,
+            requesting = phase == OpticalAiPhase.REQUEST)
+        return
+    }
     val color = opticalStatusInk(opticalAiTone(phase))
     val edgeInk = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier.size(32.dp)) {
@@ -904,15 +904,7 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
                     drawCircle(color, 4*u, p(x,y), style = Stroke(stroke))
                 }
             }
-            OpticalAiPhase.READY, OpticalAiPhase.REQUEST -> {
-                // Same original EDITH prism as the expressive workspace mark.
-                // Only an observed request changes its finite optical scale.
-                drawEdithPrism(color, fraction = .72f - .12f*alignment)
-                if (phase == OpticalAiPhase.REQUEST) {
-                    rail(color, 46f to 9f, 54f to 9f)
-                    rail(color, 46f to 91f, 54f to 91f)
-                }
-            }
+            OpticalAiPhase.READY, OpticalAiPhase.REQUEST -> Unit // Rendered by the shared core above.
         }
     }
 }
