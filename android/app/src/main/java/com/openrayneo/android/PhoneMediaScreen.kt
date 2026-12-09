@@ -61,8 +61,11 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
     }
     var refreshAfterWrite by remember { mutableIntStateOf(0) }
     fun refresh() {
+        val previous = snapshot.selected
         snapshot = PhoneMediaSession.snapshot(context)
-        if (queue?.token != snapshot.selected) { queue = null; queueNotice = "" }
+        if (previous != snapshot.selected) { queue = null; queueNotice = "" }
+        else if (snapshot.current?.actions?.and(PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM) != PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM)
+            queue = null
     }
     LaunchedEffect(model.notificationAllowed, model.state.notificationConnected) { refresh() }
     // One readback after a direct action, no polling or background control.
@@ -78,6 +81,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
         model.attempt {
             val result = PhoneMediaSession.execute(context, action, expected = token, searchTarget = searchTarget)
             mediaNotice = result.message
+            if (result.dispatched) { queue = null; queueNotice = "" }
             refresh()
             if (result.dispatched) refreshAfterWrite++
         }
@@ -167,8 +171,8 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                             }
                             TextButton(onClick = { queue = null }, modifier = Modifier.fillMaxWidth()) { Text("재생 목록 닫기") }
                         }
-                        if (queueNotice.isNotBlank()) Note(queueNotice)
                     }
+                    if (queueNotice.isNotBlank()) Note(queueNotice)
                 }
                 // Dispatch receipts stay separate from lyrics results and remain visible even if the session ends.
                 if (mediaNotice.isNotBlank()) Note(mediaNotice)
