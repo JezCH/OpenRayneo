@@ -302,6 +302,25 @@ class StandaloneDeviceProtocolTest {
         assertTrue(policy.canSelect(4, 0, "1.0.7.15"))
         assertTrue(policy.canSelect(5, 0, "1.0.7.15"))
     }
+    @Test fun rewindBatchRequiresExactSequenceAndBinaryLength() {
+        val id = "rewind-test"
+        fun packet(number: Int, finish: Boolean, bytes: ByteArray = ByteArray(240)): NativeLiveRewind.Packet =
+            NativeLiveRewind.Packet(id, number, 1, finish, bytes)
+        val batch = NativeLiveRewind.Batch(id)
+        assertEquals(NativeLiveRewind.Admission.WAITING, batch.accept(packet(0, false)))
+        assertEquals(NativeLiveRewind.Admission.DUPLICATE, batch.accept(packet(0, false)))
+        assertEquals(NativeLiveRewind.Admission.INVALID, batch.accept(packet(2, true)))
+        assertEquals(NativeLiveRewind.Admission.COMPLETE, batch.accept(packet(1, true)))
+        assertEquals(2, batch.frames().size)
+        assertEquals(NativeLiveRewind.Admission.INVALID, batch.accept(packet(2, true)))
+        assertEquals(NativeLiveRewind.Admission.INVALID, NativeLiveRewind.Batch(id).accept(packet(0, true, ByteArray(239))))
+        assertEquals(NativeLiveRewind.Admission.INVALID, NativeLiveRewind.Batch(id).accept(packet(0, true).copy(frameCount = 17)))
+        assertEquals(NativeLiveRewind.Admission.INVALID, NativeLiveRewind.Batch(id).accept(packet(1, true)))
+        assertFalse(CrownWakePolicy.canSelect(6, 0, "1.0.7.15"))
+        assertTrue(CrownWakePolicy.canSelect(6, 0, "1.0.7.15", true))
+        assertFalse(CrownWakePolicy.canSelect(6, 0, "1.0.7.22", true))
+        assertFalse(CrownWakePolicy.choices(0, null, true).any { it.first == 6 })
+    }
     @Test fun bleControlAllowsOnlyReadAndExplicitWakeEnable() {
         assertTrue(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 0, 0, ""))
         assertFalse(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 1, 0, ""))

@@ -1772,6 +1772,30 @@ internal class BridgeService : Service() {
     }
     private lateinit var audio: PromptAudio
     private lateinit var voiceAudio: PromptAudio
+    private fun rewindHostConfig(): JSONObject? {
+        if (!::deviceSettings.isInitialized || deviceSettings.state.initialization.firmwareVersion != "1.0.7.15") return null
+        val config = settings.read()
+        if (!config.optBoolean(NativeLiveRewind.CONSENT_KEY)) return null
+        return NativeLiveRewind.localConfig(this, config)
+    }
+    private fun rewindAdmission(): Boolean =
+        !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            ::deviceSettings.isInitialized && ::voiceTransport.isInitialized && ::conversations.isInitialized &&
+            ::translator.isInitialized && ::speechOutput.isInitialized &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+            deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true &&
+            deviceSettings.state.settings.optJSONObject("wakeupConfig")?.deviceInt("crownSwitch") == 6 &&
+            voiceTransport.source == ConversationSource.ALWAYS_ON && conversations.state.running &&
+            !conversations.state.stopping && conversations.state.source == ConversationSource.ALWAYS_ON &&
+            !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy &&
+            !prompterReserved && !speechOutput.speaking && !navigation.enabled &&
+            state.intent == DisplayIntent.Idle && state.session == null && nativeStartProbe == null
+    private val liveRewind by lazy {
+        NativeLiveRewind(this, main, ::rewindAdmission, ::rewindHostConfig,
+            { packet, current, done -> connection.sendFrame(packet, current, done) },
+            { status -> diagnosticEvent("native-rewind", status) })
+    }
+    fun cancelNativeLiveRewind() { liveRewind.cancel() }
     val navigation get() = NavigationFeed
     lateinit var agent: MobileAgent; private set
     lateinit var chatContinuity: ChatContinuity; private set
@@ -2345,9 +2369,16 @@ internal class BridgeService : Service() {
                     receiveNativeNavigation(frame, source)
                     return@runCatching
                 }
+                if (frame.protocol == NativeLiveRewind.BUSINESS) {
+                    liveRewind.receive(frame, source)
+                    return@runCatching
+                }
                 if (frame.protocol == 0x0d) {
                     val message = ProtocolCodec.message(frame.payload)
-                    if (message.type == 1) clearEarlyNativeMenu("new assistant wake")
+                    if (message.type == 1) {
+                        liveRewind.cancel()
+                        clearEarlyNativeMenu("new assistant wake")
+                    }
                     // A detached answer no longer has a capture source. Terminal control
                     // frames must invalidate it even before FULL or any new capture.
                     if (nativeChatDetached && (state.link.phase == LinkPhase.FULL ||
@@ -2389,7 +2420,7 @@ internal class BridgeService : Service() {
             linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) })
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
         requests.diagnostic = { detail -> diagnosticEvent(if (detail.startsWith("weather-rx ") || detail.contains("weatherCmd=")) "weather-wire" else "request-wire", detail) }
-        deviceSettings = GlassesDeviceSettings(requests, ::notifyUI)
+        deviceSettings = GlassesDeviceSettings(requests, ::notifyUI) { rewindHostConfig() != null }
         // Each initialization fact settles for this connection on its own, so a held stock menu
         // start is decided as soon as the fact it waits for exists instead of after every
         // optional read (A01 · A03).
@@ -2679,6 +2710,11 @@ internal class BridgeService : Service() {
                 val transition = GlassesCoordinator.reduce(state, currentEvent)
                 val previous = state
                 state = transition.state
+                if ((previous.link.phase == LinkPhase.FULL && state.link.phase != LinkPhase.FULL) ||
+                    (!previous.disconnecting && state.disconnecting) ||
+                    (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING))
+                    liveRewind.cancel(resetLink = true)
+                else if (state.intent != DisplayIntent.Idle || state.session != null) liveRewind.cancel()
                 if (!state.nativeNavigationClosePending && currentEvent != GlassesEvent.NativeNavigationCloseUnconfirmed)
                     nativeCloseTicket = null
                 // Retire queued visibility notifications before waiting for a page to close.
@@ -7573,6 +7609,7 @@ internal class BridgeService : Service() {
         }
     }
     override fun onDestroy() {
+        liveRewind.cancel(resetLink = true)
         hostVisibilityRevision++
         diagnosticEvent("service", "stop")
         try {

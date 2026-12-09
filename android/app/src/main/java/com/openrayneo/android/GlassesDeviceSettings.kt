@@ -19,7 +19,8 @@ internal fun JSONObject.deviceFlag(key: String): Boolean? = when (val value = op
     is Number -> when (value.toDouble()) { 0.0 -> false; 1.0 -> true; else -> null }
     else -> null
 }
-internal class GlassesDeviceSettings(private val requests: GlassesRequests, private val changed: () -> Unit) {
+internal class GlassesDeviceSettings(private val requests: GlassesRequests, private val changed: () -> Unit,
+    private val rewindReady: () -> Boolean = { false }) {
     @Volatile var state = DeviceSettingsState(); private set
     private val reported = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val main = Handler(Looper.getMainLooper())
@@ -204,7 +205,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         perform {
             val before = readWakeupValues() ?: error("깨우기 설정의 전체 값을 확인하지 못해 변경하지 않았습니다.")
             val target = WakeupValues(enabled, angle ?: before.angle, crown ?: before.crown)
-            check(CrownWakePolicy.canSelect(target.crown, before.crown, state.initialization.firmwareVersion)) {
+            check(CrownWakePolicy.canSelect(target.crown, before.crown, state.initialization.firmwareVersion, target.crown == 6 && rewindReady())) {
                 "현재 펌웨어에서 확인되지 않은 다이얼 동작입니다. 변경하지 않았습니다."
             }
             if (before == target) return@perform "깨우기 설정이 이미 요청값과 일치합니다."

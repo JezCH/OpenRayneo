@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
@@ -114,12 +115,31 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                         SettingsValue("고개 드는 각도", "$angle°", "$currentAngle°")
                         SettingsRange("고개 드는 각도", angle, 0, 90, 0, editable, unit = "°") { angle = it }
                         val firmware = snapshot.initialization.firmwareVersion
+                        val localContext = LocalContext.current
+                        val rewindAllowed = model.config.optBoolean(NativeLiveRewind.CONSENT_KEY)
+                        val localReady = NativeLiveRewind.localConfig(localContext, model.config) != null
+                        val rewindReady = rewindAllowed && localReady && firmware == "1.0.7.15"
                         SettingsChoice("화면이 꺼졌을 때 다이얼 돌리기", crown,
-                            CrownWakePolicy.choices(currentCrown, firmware), editable, reported = currentCrown) { crown = it }
-                        UiDetails("다이얼 동작 지원 범위", "가상 펫과 광부 게임은 순정 1.0.7.15의 내장 프로그램을 기준으로 제공합니다. 실제 실행은 안경에서 확인해야 합니다. 다른 버전의 신규 선택과 최근 대화 다시 보기는 지원 확인 전까지 보류합니다.")
+                            CrownWakePolicy.choices(currentCrown, firmware, rewindReady), editable, reported = currentCrown) { crown = it }
+                        UiDetails("다이얼 동작 지원 범위", "순정 1.0.7.15의 내장 프로그램 기준입니다. 최근 대화 다시 보기는 별도 허용·내장 음성 모델·종일 기록이 필요하며 실제 안경 표시와 다른 펌웨어는 미검증입니다.")
                         ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(enabled, angle, crown) } },
-                            enabled = editable && CrownWakePolicy.canSelect(crown, currentCrown, firmware),
+                            enabled = editable && CrownWakePolicy.canSelect(crown, currentCrown, firmware, rewindReady),
                             modifier = Modifier.fillMaxWidth()) { Text("깨우기 설정 적용") }
+                        if (firmware == "1.0.7.15" || rewindAllowed || currentCrown == 6) {
+                            Note("최근 대화 다시 보기: 다이얼 실행 시 안경의 기존 음성 묶음을 휴대폰으로 받아 내장 모델로 전사합니다. 파일·기억 저장이나 외부 서버 전송은 하지 않습니다. 종일 기록을 자동으로 켜지 않습니다.")
+                            ToolOutlinedButton(onClick = {
+                                model.saveConfig(mapOf(NativeLiveRewind.CONSENT_KEY to (!rewindAllowed).toString()))
+                            }, enabled = rewindAllowed || (editable && firmware == "1.0.7.15"),
+                                modifier = Modifier.fillMaxWidth()) {
+                                Text(if (rewindAllowed) "최근 음성 전사 허용 철회" else "최근 음성 전사 허용 (실험)")
+                            }
+                            Note(when {
+                                !rewindAllowed -> "휴대폰 처리 허용 안 됨"
+                                firmware != "1.0.7.15" -> "현재 펌웨어 지원 미확인"
+                                !localReady -> "내장 음성 모델 준비 필요"
+                                else -> "휴대폰 내장 전사 준비 · 안경 실행 미검증"
+                            })
+                        }
                     }
                 }
             }

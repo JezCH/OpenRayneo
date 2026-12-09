@@ -1120,7 +1120,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 updated.optString("wakeFollowSeconds", "12").toIntOrNull() ?: 0)
             check(!state.wakeActive && !state.wakePending) { "호출을 중지한 후 설정을 변경하세요" }
         }
-        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", ReplyCoachPolicy.KEY, "nativeDualCaptions", "nativeSeparateChannels", "nativeMultiClassic").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
+        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", ReplyCoachPolicy.KEY, "nativeDualCaptions", "nativeSeparateChannels", "nativeMultiClassic", NativeLiveRewind.CONSENT_KEY).forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
         values[ReplyCoachPolicy.SCENE_KEY]?.let { require(ReplyCoachPolicy.Scene.entries.any { scene -> scene.id == it }) { "대화 상황을 선택하세요." } }
         values[ReplyCoachPolicy.COUNT_KEY]?.let { require(it in setOf("2", "3")) { "응답 초안 수를 선택하세요." } }
         values[SpeechEnginePolicy.NATIVE_ENGINE_KEY]?.let {
@@ -1177,6 +1177,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             current.remove("amapKey"); current.remove("amapConsent")
         })
         config = committed
+        if (listOf(NativeLiveRewind.CONSENT_KEY, "asrEngine", "asrLanguage")
+                .any { old.optString(it) != committed.optString(it) }) bridge?.cancelNativeLiveRewind()
         // Persistent context was already confirmed empty, and old tickets
         // retired before the commit. Reset only transient session state here.
         if (mobileChanged) {
