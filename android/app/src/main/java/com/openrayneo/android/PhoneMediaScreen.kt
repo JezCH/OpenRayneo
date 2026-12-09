@@ -25,6 +25,10 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
     val context = LocalContext.current.applicationContext
     var snapshot by remember { mutableStateOf(PhoneMediaSession.snapshot(context)) }
     var mediaNotice by remember { mutableStateOf("") }
+    var songQuery by remember { mutableStateOf("") }
+    var rejectedSearch by remember { mutableStateOf(false) }
+    var queue by remember { mutableStateOf<PhoneMediaSession.ReviewedQueue?>(null) }
+    var queueNotice by remember { mutableStateOf("") }
     var lyricsNotice by remember { mutableStateOf("") }
     var lrc by remember { mutableStateOf("") }
     // Do not silently truncate a pasted lyric: retain the previous draft and
@@ -56,7 +60,10 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
         }
     }
     var refreshAfterWrite by remember { mutableIntStateOf(0) }
-    fun refresh() { snapshot = PhoneMediaSession.snapshot(context) }
+    fun refresh() {
+        snapshot = PhoneMediaSession.snapshot(context)
+        if (queue?.token != snapshot.selected) { queue = null; queueNotice = "" }
+    }
     LaunchedEffect(model.notificationAllowed, model.state.notificationConnected) { refresh() }
     // One readback after a direct action, no polling or background control.
     LaunchedEffect(refreshAfterWrite) {
@@ -66,10 +73,10 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
         }
     }
     val item = snapshot.current
-    fun send(action: LocalMediaPolicy.Action) {
+    fun send(action: LocalMediaPolicy.Action, searchTarget: String? = null) {
         val token = item?.token ?: return
         model.attempt {
-            val result = PhoneMediaSession.execute(context, action, expected = token)
+            val result = PhoneMediaSession.execute(context, action, expected = token, searchTarget = searchTarget)
             mediaNotice = result.message
             refresh()
             if (result.dispatched) refreshAfterWrite++
@@ -113,6 +120,55 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                     }, second = { control ->
                         ToolOutlinedButton(onClick = { send(LocalMediaPolicy.Action.NEXT) }, enabled = item.supports(LocalMediaPolicy.Action.NEXT), modifier = control) { Text("다음 곡") }
                     })
+                    if (item.supports(LocalMediaPolicy.Action.SEARCH)) {
+                        OpticalOutlinedField(value = songQuery, onValueChange = {
+                            if (it.length > 100) rejectedSearch = true
+                            else { songQuery = it; rejectedSearch = false }
+                        }, label = "곡 또는 가수", modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            errorText = when {
+                                rejectedSearch -> "검색어는 100자 이하로 입력하세요. 이전 입력 유지."
+                                songQuery.isNotBlank() && LocalMediaPolicy.validSearchTarget(songQuery) == null -> "검색어 형식을 확인하세요."
+                                else -> null
+                            })
+                        Note("선택한 앱에 검색어를 전달합니다. 예: 가수: 아이유 / 곡: 밤편지. 앱의 스트리밍·계정 정책이 적용됩니다.")
+                        ToolOutlinedButton(onClick = { send(LocalMediaPolicy.Action.SEARCH, songQuery) },
+                            enabled = !rejectedSearch && LocalMediaPolicy.validSearchTarget(songQuery) != null,
+                            modifier = Modifier.fillMaxWidth()) { Text("검색 재생") }
+                    }
+                    if (item.actions and PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM != 0L) {
+                        ToolOutlinedButton(onClick = {
+                            queue = null
+                            queueNotice = ""
+                            model.attempt {
+                                queue = PhoneMediaSession.readQueue(context, item.token)
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) { Text("재생 목록 읽기") }
+                        queue?.takeIf { it.token == item.token }?.let { reviewed ->
+                            SectionLabel("재생 앱의 공개 목록 · ${reviewed.total}곡")
+                            if (reviewed.total > reviewed.entries.size) Note("앞 ${reviewed.entries.size}곡만 표시")
+                            reviewed.entries.forEach { entry ->
+                                if (entry.title.isNotBlank()) {
+                                    ToolOutlinedButton(onClick = {
+                                        queue = null
+                                        model.attempt {
+                                            val result = PhoneMediaSession.selectQueueItem(context, reviewed, entry)
+                                            queueNotice = result.message
+                                            refresh()
+                                            if (result.dispatched) refreshAfterWrite++
+                                        }
+                                    }, enabled = entry.id != reviewed.activeId, modifier = Modifier.fillMaxWidth()) {
+                                        Column {
+                                            Text(entry.title)
+                                            if (entry.subtitle.isNotBlank()) Note(entry.subtitle)
+                                            if (entry.id == reviewed.activeId) Note("목록에서 선택됨")
+                                        }
+                                    }
+                                }
+                            }
+                            TextButton(onClick = { queue = null }, modifier = Modifier.fillMaxWidth()) { Text("재생 목록 닫기") }
+                        }
+                        if (queueNotice.isNotBlank()) Note(queueNotice)
+                    }
                 }
                 // Dispatch receipts stay separate from lyrics results and remain visible even if the session ends.
                 if (mediaNotice.isNotBlank()) Note(mediaNotice)
