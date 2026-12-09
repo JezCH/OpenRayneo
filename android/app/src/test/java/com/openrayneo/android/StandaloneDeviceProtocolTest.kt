@@ -154,6 +154,38 @@ class StandaloneDeviceProtocolTest {
         assertTrue(legacy.peerCompleted(""))
         assertFalse(legacy.peerCompleted(""))
     }
+    @Test fun staleCaptureStopCannotCloseFreshPeerWake() {
+        assertTrue(NativeAnswerTurnPolicy.sameWake("old", "old"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake("old", "new"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake(null, "new"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake(null, null))
+    }
+    @Test fun nativeLegacyCompletionCanRaceMainThreadWriteCallbacks() {
+        val reply = NativeReplyCompletion("wake-race")
+        assertFalse(reply.peerCompleted(""))
+        reply.answerWriteClaimed()
+        // Real type11 can arrive before the type32 or type12 callback.
+        assertFalse(reply.peerCompleted(""))
+        assertFalse(reply.written(2, true))
+        assertFalse(reply.written(9, true))
+        assertFalse(reply.written(32, true))
+        assertTrue(reply.written(12, true))
+        assertFalse(reply.peerCompleted(""))
+        val failed = NativeReplyCompletion("wake-failure")
+        failed.answerWriteClaimed()
+        assertFalse(failed.peerCompleted(""))
+        assertFalse(failed.written(32, false))
+        assertFalse(failed.written(12, true))
+        assertFalse(failed.allWritten)
+    }
+    @Test fun partialNavigationCapabilityRetriesOnlyOnceWithoutInventingRaster() {
+        val partial = NativeNavigationCapabilities(true, false, true, true)
+        assertTrue(partial.shouldRetryIncompleteRaster(1))
+        assertFalse(partial.shouldRetryIncompleteRaster(2))
+        assertFalse(partial.copy(maps = false).shouldRetryIncompleteRaster(1))
+        assertFalse(partial.copy(phoneGuidance = false).shouldRetryIncompleteRaster(1))
+        assertNull(partial.raster)
+    }
     @Test fun nativeReplyWriteFailureCannotAdvanceEvenWithCorrelatedCompletion() {
         val reply = NativeReplyCompletion("wake-3")
         assertFalse(reply.peerCompleted("wake3"))
