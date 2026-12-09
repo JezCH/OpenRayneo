@@ -179,7 +179,7 @@ internal class GlassesVoiceTransport(
                 lastReply = null; advancedReply = null; finalSent = null; replyCompletion = null
                 wake()
             }
-            3 -> if (source == ConversationSource.NATIVE && !navigationExit.owns(wakeId) &&
+            3 -> if (ownsCurrentNativeCapture() && !navigationExit.owns(wakeId) &&
                 NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply))
                 message.audio?.let(audio)
             8 -> {
