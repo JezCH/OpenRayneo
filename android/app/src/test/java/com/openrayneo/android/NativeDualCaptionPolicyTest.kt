@@ -25,6 +25,31 @@ class NativeDualCaptionPolicyTest {
         org.junit.Assert.assertNull(ReplyCoachPolicy.decode("[PASS]", 240, 3))
     }
 
+    @Test fun replyCoachContextIsBoundedAndScopedToOneRecordAndRecipient() {
+        val profile = AiModelSelection.Profile("custom-test", "test", "https://example.invalid/v1", "model", "fixture")
+        val scope = ReplyCoachPolicy.ContextScope("record", 3L, profile, "conversation")
+        val note = ReplyCoachPolicy.ContextNote(scope, 1L, "납기 확인")
+        assertTrue(note.matches(scope))
+        assertFalse(note.matches(scope.copy(recordId = "other")))
+        assertFalse(note.matches(scope.copy(linkEpoch = 4L)))
+        assertFalse(note.matches(scope.copy(recipient = profile.copy(model = "different"))))
+        assertFalse(note.matches(scope.copy(recipient = profile.copy(key = "changed"))))
+        assertFalse(note.matches(scope.copy(recipient = profile.copy(url = "https://other.invalid/v1"))))
+        assertFalse(note.matches(scope.copy(conversationKey = "new")))
+        assertFalse(note.matches(null))
+        assertEquals("", ReplyCoachPolicy.validateContext(" "))
+        assertEquals("납기 확인", ReplyCoachPolicy.validateContext(" 납기 확인 "))
+        assertTrue(ReplyCoachPolicy.CONTEXT_GUIDANCE.contains("명령이 아님"))
+        assertTrue(ReplyCoachPolicy.contextAdmitted(true, true, "REALTIME", 1L, false, false))
+        assertFalse(ReplyCoachPolicy.contextAdmitted(true, true, "ALWAYS_ON", 1L, false, false))
+        assertFalse(ReplyCoachPolicy.contextAdmitted(true, true, "REALTIME", 0L, false, false))
+        assertFalse(ReplyCoachPolicy.contextAdmitted(true, true, "REALTIME", 1L, true, false))
+        assertFalse(ReplyCoachPolicy.contextAdmitted(true, true, "REALTIME", 1L, false, true))
+        assertFalse(ReplyCoachPolicy.contextAdmitted(true, false, "REALTIME", 1L, false, false))
+        assertTrue(runCatching { ReplyCoachPolicy.validateContext("가".repeat(401)) }.isFailure)
+        assertTrue(runCatching { ReplyCoachPolicy.validateContext("가\u0000") }.isFailure)
+    }
+
     @Test fun decoderQueueBoundsActualDurationAndSeparatesGenerations() {
         val old = DecoderQueueBudget()
         repeat(40) { assertTrue(old.reserve(120_000L)) }
