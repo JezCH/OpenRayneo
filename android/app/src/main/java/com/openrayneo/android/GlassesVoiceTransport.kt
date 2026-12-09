@@ -148,11 +148,15 @@ internal class GlassesVoiceTransport(
     /** The same release for a wake this app refused while another audio source
      * (captions, always-on) still uses the transport: only the wake claim goes,
      * the other source's session is untouched. No wire bytes are sent. */
-    fun releaseUnclaimedWake() {
-        if (source == ConversationSource.NATIVE) return
+    fun releaseUnclaimedWake(expectedWake: String? = wakeId): Boolean {
+        // A native source may still belong to a *different*, retiring wake.
+        // Never let that source keep an unadmitted new wake claimed, or let a
+        // delayed refusal revoke the currently admitted turn.
+        if (expectedWake == null || wakeId != expectedWake || ownsCurrentNativeCapture()) return false
         nativeWrites.invalidateSession()
         resetNavigationExit()
         nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null; replyCompletion = null
+        return true
     }
     fun disconnected() { lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null; replyCompletion = null }
     fun receive(frame: ProtocolCodec.Frame) {
