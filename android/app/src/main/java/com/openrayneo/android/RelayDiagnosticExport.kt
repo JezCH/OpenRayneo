@@ -65,10 +65,24 @@ internal object RelayDiagnosticExport {
     /** Per-request, live-memory metadata only. Owned by DshRelay's existing lock.
      * No request IDs, raw arguments/results, free-text errors or persistent new journal.
      * A returned callback is not proof of execution, readback or physical HUD output. */
-    class Evidence(private val restored: Boolean = false) {
-        class Step internal constructor(internal val name: String) {
+    class Evidence(private val restored: Boolean = false,
+                   private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
+        // Local monotonic offsets only. No wall-clock subtraction or fabricated
+        // timings for a recovered prior-process row.
+        private val origin = clockMs()
+        private fun offset(): Long = (clockMs() - origin).coerceAtLeast(0L)
+        enum class Boundary(val label: String) {
+            DIRECT_SUBMIT("directSubmit"), DIRECT_RETURN("directReturn"),
+            DIRECT_SETTLED("directSettled"), CALLBACK_RETURN("callbackReturn")
+        }
+        private val boundaries = linkedMapOf<Boundary, Long>()
+        fun mark(boundary: Boundary) {
+            if (!restored && boundary !in boundaries) boundaries[boundary] = offset()
+        }
+        class Step internal constructor(internal val name: String, internal val startMs: Long?) {
             internal var callback = "pending-or-unobserved"
             internal var flags = ""
+            internal var returnMs: Long? = null
         }
         private val steps = mutableListOf<Step>()
         private var omitted = 0
@@ -76,11 +90,12 @@ internal object RelayDiagnosticExport {
         fun startTool(name: String, known: Boolean): Step? {
             if (steps.size >= 12) { omitted++; return null }
             val label = if (known && name.matches(Regex("[a-z_]{1,64}"))) name else "other"
-            return Step(label).also { steps.add(it) }
+            return Step(label, if (restored) null else offset()).also { steps.add(it) }
         }
         fun toolReturned(step: Step?, success: Boolean, flags: Map<String, Boolean>) {
             if (step == null || step !in steps || step.callback != "pending-or-unobserved") return
             step.callback = if (success) "returned" else "failure-or-rejected"
+            if (!restored) step.returnMs = offset()
             step.flags = FLAG_NAMES.mapNotNull { key -> flags[key]?.let { "$key=$it" } }.joinToString(",")
         }
         fun failed(error: Throwable) { failure = failureCategory(error) }
@@ -113,10 +128,22 @@ internal object RelayDiagnosticExport {
             append("source=").append(source)
             append(" trace=").append(if (restored) "restored-no-live-trace" else "live-retained")
             append(" directFailure=").append(failure)
+            if (!restored) {
+                append(" timing=monotonic-offset-ms")
+                Boundary.entries.forEach { boundary ->
+                    append(' ').append(boundary.label).append("Ms=").append(boundaries[boundary]?.toString() ?: "unobserved")
+                }
+            } else append(" timing=unavailable-after-restart")
             append(" toolSteps=").append(steps.size).append(" toolStepsOmitted=").append(omitted)
             steps.forEachIndexed { index, step ->
                 append(" step").append(index + 1).append('=').append(step.name).append(':').append(step.callback)
                 if (step.flags.isNotEmpty()) append('(').append(step.flags).append(')')
+                val start = step.startMs
+                if (start != null) {
+                    append(" step").append(index + 1).append("StartMs=").append(start)
+                    append(" step").append(index + 1).append("ReturnMs=").append(step.returnMs?.toString() ?: "unobserved")
+                    step.returnMs?.let { append(" step").append(index + 1).append("ElapsedMs=").append((it - start).coerceAtLeast(0L)) }
+                }
             }
         }
     }

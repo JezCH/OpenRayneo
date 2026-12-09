@@ -38,7 +38,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var answerRetained: Boolean = true, private val restoredRow: Boolean = false,
         private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null,
         val diagnosticTextAllowed: Boolean = true) {
-        val evidence = RelayDiagnosticExport.Evidence(restoredRow)
+        val evidence = RelayDiagnosticExport.Evidence(restoredRow, SystemClock::elapsedRealtime)
         fun diagnosticMetadata() = evidence.render(RelayDiagnosticExport.source(kind, input != null,
             input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty(), wakeEntry))
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
@@ -310,8 +310,16 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 input?.has(ReplyCoachPolicy.CHOICE_FIELD) == true) emptyList()
                 else runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
                     .getOrDefault(emptyList<AiModelSelection.Profile>())
+            synchronized(lock) {
+                if (current() && requests[id] === request && request.state == "running")
+                    request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SUBMIT)
+            }
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
                 alternates = alternates) { rawResult ->
+                synchronized(lock) {
+                    if (current() && requests[id] === request && request.state == "running")
+                        request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_RETURN)
+                }
                 main.post {
                     // The repository/consent can change after the inference worker finishes
                     // but before this posted callback delivers a reply to the phone or HUD.
@@ -327,6 +335,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         else {
                             val completed = result.getOrNull()
                             request.state = if (result.isSuccess) "completed" else "failed"
+                            request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SETTLED)
                             result.exceptionOrNull()?.let(request.evidence::failed)
                             // Link the answer to the row exactly where the external-Agent branch
                             // keeps it. A direct row is never persisted, so this stays in memory
@@ -361,8 +370,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         complete(result.map { it.text })
                         // Match the relay path: delivered means the completion callback
                         // returned, not that a physical HUD displayed the answer.
-                        if (result.isSuccess) synchronized(lock) {
-                            if (current()) { request.delivered = true; persist(writeOutbox = false) }
+                        synchronized(lock) {
+                            if (current() && requests[id] === request) {
+                                request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.CALLBACK_RETURN)
+                                if (result.isSuccess) { request.delivered = true; persist(writeOutbox = false) }
+                            }
                         }
                     }
                 }
@@ -376,6 +388,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         synchronized(lock) {
             if (!current()) return@synchronized
             request.delivered = true
+            request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.CALLBACK_RETURN)
             receipts().noteDelivered(request.id)
             // The callback already returned; do not crash the service or execute it again
             // in this process merely because the delivery marker could not be saved.
@@ -695,7 +708,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         buildString {
             appendLine("[AI request evidence] retained=${requests.size} window=${rows.size} exported=${selected.size} " +
                 "outsideWindow=${requests.size - rows.size}; older pruned requests unavailable; " +
-                "tool callbacks and delivered do not prove device execution or physical HUD; live tool trace is not persisted")
+                "tool callbacks and delivered do not prove device execution or physical HUD; live tool trace is not persisted; " +
+                "timings are local request offsets, tool elapsed includes approval/queue; not provider first-token latency")
             selected.forEach { r ->
                 val metadata = r.diagnosticMetadata()
                 if (includeText) appendLine(RelayDiagnosticExport.turn(r.createdAt, r.kind, r.state, r.direct, r.delivered,
