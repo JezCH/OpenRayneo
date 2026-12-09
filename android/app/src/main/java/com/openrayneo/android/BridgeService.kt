@@ -5299,9 +5299,10 @@ internal class BridgeService : Service() {
             val baseRequest = request.withPhoneLanguage(config, SpeechRounds.availability(this, config))
             // Only the pinned firmware parser has been checked for Type 12.
             // A newer version number alone is not capability evidence.
-            val negotiated = baseRequest.copy(segmentedTranscription =
-                baseRequest.captions && config.optBoolean("nativeSeparateChannels", false) &&
-                    deviceSettings.state.initialization.firmwareVersion == "1.0.7.15")
+            val negotiated = baseRequest.copy(segmentedPresentation =
+                config.optBoolean("nativeSeparateChannels", false) &&
+                    deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+                    (baseRequest.captions || translator.canUseNativeSegmentedTranslation(config, baseRequest)))
             translator.startNativeSubtitle(config, negotiated)
             dispatch(GlassesEvent.StartNativeSubtitle(negotiated))
             check(state.session?.nativeSubtitle?.sid == request.sid && translator.active) { "안경 자막 세션 시작 실패" }

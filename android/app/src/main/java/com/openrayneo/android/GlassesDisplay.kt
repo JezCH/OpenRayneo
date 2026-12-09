@@ -14,9 +14,29 @@ internal class PendingDisplayContent(private val nowMs: () -> Long = { System.na
     private var deferredFinal: PageContent? = null
     private var latestAt = 0L
     private var deferredAt = 0L
+    private val segments = linkedMapOf<NativeCaptionSegment, PageContent>()
+
+    /** Separate bounded queue for the verified-layout experiment. Coalesce
+     * partials of the same utterance, not finals belonging to other lanes.
+     * A slow transport sheds partials before finals and reports overflow. */
+    fun offerSegment(content: PageContent): Boolean {
+        val segment = requireNotNull(content.captionSegment)
+        latest = null; deferredFinal = null
+        if (segments[segment]?.final == true && !content.final) return false
+        var dropped = false
+        if (segment !in segments && segments.size >= 8) {
+            val disposable = segments.entries.firstOrNull { !it.value.final }?.key
+            if (disposable == null && !content.final) return true
+            segments.remove(disposable ?: segments.keys.first())
+            dropped = true
+        }
+        segments[segment] = content
+        return dropped
+    }
 
     /** Returns true when a live hypothesis would otherwise erase an unsent final. */
     fun offer(content: PageContent, retainFinal: Boolean): Boolean {
+        segments.clear() // returning to a legacy/mono layout must not replay segmented content
         val retained = if (retainFinal && !content.final && content.text.isNotBlank())
             latest?.takeIf { it.final && it.text.isNotBlank() } else null
         if (!retainFinal || content.final || content.text.isBlank()) deferredFinal = null
@@ -27,6 +47,7 @@ internal class PendingDisplayContent(private val nowMs: () -> Long = { System.na
     }
 
     fun take(maxDeferredAgeMs: Long? = null): PageContent? {
+        segments.keys.firstOrNull()?.let { return segments.remove(it) }
         deferredFinal?.let {
             deferredFinal = null
             if (maxDeferredAgeMs == null || nowMs() - deferredAt <= maxDeferredAgeMs) return it
@@ -35,7 +56,7 @@ internal class PendingDisplayContent(private val nowMs: () -> Long = { System.na
     }
 
     fun discardDeferredFinal() { deferredFinal = null }
-    fun clear() { latest = null; deferredFinal = null }
+    fun clear() { latest = null; deferredFinal = null; segments.clear() }
 }
 
 /** Protocol executor. It reports facts; only GlassesCoordinator chooses pages. */
@@ -77,7 +98,7 @@ internal class GlassesDisplay(
     private var navigationFrameSent = false
     private var sequence = 0x4000
     private val pending = PendingDisplayContent()
-    private var nativePresentation = NativeTranscriptionPresentation()
+    private var nativePresentation = NativeCaptionPresentation()
     // SPP sees only this volatile revision, not the main-thread pending queue.
     @Volatile private var liveContentRevision = 0L
     private var lastWritten: PageContent? = null
@@ -143,7 +164,13 @@ internal class GlassesDisplay(
         liveContentRevision++
         // Preserve a fresh correction if possible, but never build a playback
         // backlog of old finals. Ambient subtitles keep their original policy.
-        if (pending.offer(content, retainFinal = active.nativeSubtitle != null && !nativePaused))
+        if (active.nativeSubtitle?.segmentedPresentation == true && active.receivesGlassesAudio &&
+            content.captionSegment != null) {
+            if (pending.offerSegment(content)) {
+                diagnostic("caption-segment-display-overflow")
+                report("다화자 화면 전송 지연 · 일부 대기 표시 생략")
+            }
+        } else if (pending.offer(content, retainFinal = active.nativeSubtitle != null && !nativePaused))
             diagnostic("subtitle-final-retained")
         flush()
     }
@@ -339,10 +366,11 @@ internal class GlassesDisplay(
         }
         writing = true
         val ownerGeneration = generation
-        val experimental = active.nativeSubtitle?.segmentedTranscription == true && active.receivesGlassesAudio
+        val experimental = active.nativeSubtitle?.segmentedPresentation == true && active.receivesGlassesAudio
         val segmented = experimental && content.captionSegment != null
-        if (experimental && nativePresentation.needsSync(segmented)) {
-            val sync = nativePresentation.syncRequest(id, segmented)
+        val layout = NativeCaptionLayout.choose(active.nativeSubtitle?.captions == true, segmented)
+        if (experimental && nativePresentation.needsSync(layout)) {
+            val sync = nativePresentation.syncRequest(id, layout)
             send(0x13, 10, sync) { result ->
                 if (generation != ownerGeneration || sid != id || nativePaused || closingNativePage) return@send
                 if (result.isFailure) {
@@ -350,7 +378,7 @@ internal class GlassesDisplay(
                     fail("다화자 표시 모드 전송 실패 · 자막 다시 시작 필요")
                     return@send
                 }
-                nativePresentation.syncWritten(segmented)
+                nativePresentation.syncWritten(layout)
                 diagnostic("caption-presentation settings written; peer apply unconfirmed segmented=$segmented")
                 writeContent(active, id, content, segmented, ownerGeneration)
             }
@@ -451,7 +479,7 @@ internal class GlassesDisplay(
         cancel(timeout); cancel(settle)
         session = null; sid = null; audioAccepted = false; accepted = false; settled = false; writing = false; failed = false
         navigationFrameSent = false; pending.clear(); lastWritten = null
-        nativePresentation = NativeTranscriptionPresentation()
+        nativePresentation = NativeCaptionPresentation()
         nativePaused = false; closingNativePage = false
         discardEarlyAudio()
         recentAudioSequences.clear(); audioReported = false; unmatchedAudioReported = false

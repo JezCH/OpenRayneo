@@ -105,6 +105,10 @@ internal class LiveTranslator(
     private var nativeDual = false
     private var nativePreparing = false
     private var nativePendingFinal: Pair<Long, String>? = null
+    // Only the opted-in segmented local bilingual route preserves multiple
+    // independent finals. Legacy latest-wins routes remain unchanged.
+    private var nativeSegmentedTranslation = false
+    private val nativeTranslationFinals = linkedMapOf<NativeCaptionSegment, String>()
     private var autoKoreanSession: String? = null
     val automaticKoreanCaptions get() = active && autoKoreanSession != null
     private var autoKoreanPartial = false
@@ -193,6 +197,8 @@ internal class LiveTranslator(
         secondaryASR?.cancel(); secondaryASR = null
         nativeChannelInput?.reset()
         nativeSegments.retireRound()
+        nativeTranslationFinals.clear()
+        if (nativeSegmentedTranslation) conversationTranslationId?.let(mediaTranslation::discardPending)
         nativeChannelFaultPosted = false
     }
     // Main-thread display state.
@@ -242,13 +248,22 @@ internal class LiveTranslator(
     }
 
     /** Must be called on the main thread. No cloud fallback in caption mode. */
-    fun start(settings: JSONObject, captions: Boolean = false, local: Boolean = false, bundled: Boolean = false, nativeChannels: Boolean = false) {
+    fun start(settings: JSONObject, captions: Boolean = false, local: Boolean = false, bundled: Boolean = false,
+              nativeChannels: Boolean = false, nativeSegmented: Boolean = false) {
         val speech = if (captions) captionConfig(settings) else {
             validate(settings, local, bundled)
             if (local || bundled) offlineSpeech(settings) else JSONObject(SpeechRounds.bilingual(context, settings).toString()).put("asrLanguage", "ko,en")
         }
-        startSpeech(speech, captions, local, bundledBilingual = bundled && !captions, nativeChannels = nativeChannels)
+        startSpeech(speech, captions, local, bundledBilingual = bundled && !captions, nativeChannels = nativeChannels,
+            nativeSegmented = nativeSegmented && bundled && !captions)
     }
+
+    private fun bundledBilingualReady(settings: JSONObject): Boolean =
+        mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL) &&
+            SpeechRounds.ready(context, offlineSpeech(settings))
+
+    fun canUseNativeSegmentedTranslation(settings: JSONObject, request: NativeSubtitleStart): Boolean =
+        request.localDualEngine != null || bundledBilingualReady(settings)
 
     /** On-glasses captions use installed ASR. Translation uses the selected model. */
     fun startNativeSubtitle(settings: JSONObject, request: NativeSubtitleStart) {
@@ -258,7 +273,8 @@ internal class LiveTranslator(
             val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (koreanStream) "ko" else "ko,en")
             require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
             val ready = mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL)
-            startSpeech(speech, captions = false, local = false, bundledBilingual = ready, nativeDualMode = true, nativeChannels = separateChannels)
+            startSpeech(speech, captions = false, local = false, bundledBilingual = ready,
+                nativeDualMode = true, nativeChannels = separateChannels, nativeSegmented = request.segmentedPresentation)
             if (!ready && active) {
                 val token = generation
                 nativePreparing = true
@@ -270,14 +286,23 @@ internal class LiveTranslator(
                                 val id = java.util.UUID.randomUUID().toString()
                                 mediaTranslation.begin(id, MediaTranslationRoute.BILINGUAL)
                                 conversationTranslationId = id
+                                if (nativeSegmentedTranslation) {
+                                    nativeTranslationFinals.toList().forEach { (segment, text) ->
+                                        submitNativeSegment(token, segment, text)
+                                    }
+                                }
                                 nativePendingFinal?.let { (sequence, text) -> submitNativeDual(token, sequence, text) }
-                            } else nativePendingFinal = null
+                            } else {
+                                nativePendingFinal = null
+                                nativeTranslationFinals.clear()
+                            }
                             status = listening(); changed()
                         }
                     }
                 } catch (_: Exception) {
                     nativePreparing = false
                     nativePendingFinal = null
+                    nativeTranslationFinals.clear()
                     status = listening(); changed()
                 }
             }
@@ -286,9 +311,8 @@ internal class LiveTranslator(
         if (!request.captions) {
             // Use the already prepared built-in bilingual engine where possible;
             // otherwise preserve the previously configured online model route.
-            val bundled = mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL) &&
-                SpeechRounds.ready(context, offlineSpeech(settings))
-            start(settings, bundled = bundled, nativeChannels = separateChannels)
+            val bundled = bundledBilingualReady(settings)
+            start(settings, bundled = bundled, nativeChannels = separateChannels, nativeSegmented = request.segmentedPresentation)
             return
         }
         val language = request.languageHint?.takeUnless { it == "auto" }
@@ -357,9 +381,11 @@ internal class LiveTranslator(
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",
                             wakeOptions: KoreanWakeOptions? = null, wakeCallback: ((String) -> Unit)? = null,
                             keywordWake: Boolean = false, bundledBilingual: Boolean = false, autoKorean: Boolean = false,
-                            nativeDualMode: Boolean = false, nativeChannels: Boolean = false) {
+                            nativeDualMode: Boolean = false, nativeChannels: Boolean = false,
+                            nativeSegmented: Boolean = false) {
         stop()
         nativeDual = nativeDualMode
+        nativeSegmentedTranslation = nativeSegmented
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
         autoKoreanSession = if (autoKorean) mediaId ?: java.util.UUID.randomUUID().toString() else null
         autoKoreanPartial = false
@@ -445,6 +471,7 @@ internal class LiveTranslator(
         conversationTranslationId = null
         if (nativePreparing) mediaTranslation.cancelPreparation()
         nativePreparing = false; nativeDual = false; nativePendingFinal = null
+        nativeSegmentedTranslation = false
         mediaTranslate = false; mediaFinalSource = ""; mediaFinalTarget = ""; mediaRenderedSequence = 0
         wakeWindow = null; wakeAction = null; keywordWakeOptions = null
         history.clear(); sourceLine = ""; targetLine = ""
@@ -863,6 +890,22 @@ internal class LiveTranslator(
         if (text.isBlank()) return
         sourceFinal = true
         val sequence = ++latestFinal
+        val segment = nativeDisplaySegment
+        if (nativeSegmentedTranslation && segment != null) {
+            sourceLine = text; targetLine = "…"
+            render() // ASR final is still a wire partial until translation completes.
+            if (nativeTranslationFinals.size >= 4) {
+                status = "다화자 번역 대기 한도 초과 · 원문만 표시"; changed()
+                return
+            }
+            nativeTranslationFinals[segment] = text
+            if (conversationTranslationId != null) submitNativeSegment(token, segment, text)
+            else if (!nativePreparing) {
+                nativeTranslationFinals.remove(segment)
+                status = "내장 번역 준비 안 됨 · 원문 표시"; changed()
+            }
+            return
+        }
         val from = if (isKorean(text)) "Korean" else "English"
         val to = if (from == "Korean") "English" else "Korean"
         sourceLine = text; targetLine = if (nativeDual) "" else "…"
@@ -917,6 +960,36 @@ internal class LiveTranslator(
                     }
                 })
             }
+        }
+    }
+
+    /** Segment-owned local translation. Unlike the legacy latest-wins path,
+     * completing A after partial B updates A, never B's source/translation.
+     * All accepted waiting work is bounded; an unavailable translation is
+     * not a fabricated final. Session/round retirement clears the map. */
+    private fun submitNativeSegment(token: Int, segment: NativeCaptionSegment, text: String) {
+        if (nativeTranslationFinals[segment] != text) return
+        val id = conversationTranslationId ?: return
+        val accepted = mediaTranslation.submitSegmentBilingual(id, isKorean(text), text) { result ->
+            if (!active || token != generation || nativeAudioPaused || conversationTranslationId != id ||
+                nativeTranslationFinals[segment] != text) return@submitSegmentBilingual
+            nativeTranslationFinals.remove(segment)
+            val translated = result.getOrNull()?.takeIf { it.isNotBlank() }
+            if (translated == null) {
+                status = "내장 다화자 번역 실패 · 원문 표시"; changed()
+                return@submitSegmentBilingual
+            }
+            val target = clip(translated, TARGET_LIMIT)
+            if (diagnosticFirstTranslationMs < 0) diagnosticFirstTranslationMs = diagnosticElapsed()
+            // Do not mutate the latest ASR hypothesis when finishing another lane.
+            // Keep render state consistent if this is still the current utterance.
+            if (nativeDisplaySegment == segment) targetLine = target
+            emit(clip(text, SOURCE_LIMIT), target, true, segment)
+            status = listening(); changed()
+        }
+        if (!accepted) {
+            nativeTranslationFinals.remove(segment)
+            status = "내장 다화자 번역 대기 실패 · 원문 표시"; changed()
         }
     }
 

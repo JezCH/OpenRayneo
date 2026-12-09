@@ -49,7 +49,7 @@ internal data class NativeSubtitleStart(
     // Phone-only choice; never included in the stock wire settings.
     val localDualEngine: String? = null,
     // Experimental phone-only admission. Never advertise unknown firmware capability.
-    val segmentedTranscription: Boolean = false
+    val segmentedPresentation: Boolean = false
 ) {
     val captions get() = mode == "classic"
     val languageHint get() = language(source)
@@ -212,39 +212,60 @@ internal object NativeSpeechLanguage {
     }
 }
 
-/** Stock Strix 1.0.7.15: settings.mode=multi_transcript -> layout 1,
- * mode 3; title -> layout 0, mode 3. A successful local socket write
- * orders the settings request before segments, not proof of peer apply.
- * Logical lane slots follow stock host label 1 / guest label 0; actual
- * acoustic identity is not established by these numbers. */
-internal class NativeTranscriptionPresentation {
+/** Stock Strix 1.0.7.15 presentation layout and wire text/translation mode.
+ * Only the observed classic fallback and the two implemented segmented
+ * layouts are admitted. This is not a peer capability advertisement. */
+internal enum class NativeCaptionLayout(val setting: String, val mode: Int, val displayMode: Int, val segmented: Boolean) {
+    TRANSCRIPT("title", 3, 0, false),
+    TRANSLATION("classic", 1, 0, false),
+    MULTI_TRANSCRIPT("multi_transcript", 3, 1, true),
+    MULTI_BILINGUAL("multi_bilingual", 1, 3, true);
+
+    companion object {
+        fun choose(captions: Boolean, segmented: Boolean) = if (captions) {
+            if (segmented) MULTI_TRANSCRIPT else TRANSCRIPT
+        } else {
+            if (segmented) MULTI_BILINGUAL else TRANSLATION
+        }
+    }
+
+    // Stock Ljm0/f.t: multi-speaker translation cannot become final
+    // until both the original and translated text are non-empty.
+    fun isFinal(content: PageContent): Boolean =
+        content.final && content.text.isNotBlank() && (mode == 3 || !content.answer.isNullOrBlank())
+}
+
+/** A successful local socket write orders the settings request before
+ * segments, not proof of peer apply. Logical host/guest slots do not
+ * establish actual acoustic speaker identity. */
+internal class NativeCaptionPresentation {
     private var revision = 0
-    private var sentMode: Boolean? = null
+    private var sentLayout: NativeCaptionLayout? = null
     private var nextWireId = 0
     private data class Entry(val wireId: Int, var final: Boolean = false)
     private val entries = linkedMapOf<NativeCaptionSegment, Entry>()
 
-    fun needsSync(segmented: Boolean): Boolean =
-        sentMode?.let { it != segmented } ?: (segmented || revision != 0)
+    fun needsSync(layout: NativeCaptionLayout): Boolean =
+        sentLayout?.let { it != layout } ?: (layout.segmented || revision != 0)
 
-    fun syncRequest(sid: String, segmented: Boolean): JSONObject {
+    fun syncRequest(sid: String, layout: NativeCaptionLayout): JSONObject {
         check(revision < Int.MAX_VALUE)
         revision++
-        sentMode = null
+        sentLayout = null
         entries.clear()
         return JSONObject().put("sid", sid).put("settings", JSONObject()
-            .put("mode", if (segmented) "multi_transcript" else "title")
-            .put("mode_revision", revision))
+            .put("mode", layout.setting).put("mode_revision", revision))
     }
 
-    fun syncWritten(segmented: Boolean) { sentMode = segmented }
+    fun syncWritten(layout: NativeCaptionLayout) { sentLayout = layout }
 
     fun pause() {
-        if (revision != 0) { sentMode = null; entries.clear() }
+        if (revision != 0) { sentLayout = null; entries.clear() }
     }
 
     fun segmentResult(sid: String, content: PageContent): JSONObject? {
-        check(sentMode == true)
+        val layout = checkNotNull(sentLayout)
+        check(layout.segmented)
         val segment = requireNotNull(content.captionSegment)
         require(segment.channel in 1..2)
         require(content.text.toByteArray(Charsets.UTF_8).size <= 8192)
@@ -256,15 +277,16 @@ internal class NativeTranscriptionPresentation {
         // Wire IDs are allocated in actual admission order, not ASR callback
         // order: the peer rejects a never-seen ID below its high watermark.
         while (entries.size > 128) entries.remove(entries.keys.first())
-        return JSONObject().put("sid", sid).put("mode", 3)
-            .put("display_mode", 1).put("mode_revision", revision)
-            .put("status", if (content.final) 1 else 0)
+        return JSONObject().put("sid", sid).put("mode", layout.mode)
+            .put("display_mode", layout.displayMode).put("mode_revision", revision)
+            .put("status", if (layout.isFinal(content)) 1 else 0)
             .put("content", JSONObject().put("segment_id", entry.wireId)
                 .put("label", if (segment.channel == 1) 1 else 0)
-                .put("source_transcript", content.text).put("target_translation", ""))
+                .put("source_transcript", content.text)
+                .put("target_translation", if (layout.mode == 3) "" else content.answer.orEmpty()))
     }
 
     fun segmentWritten(content: PageContent) {
-        if (content.final) entries[content.captionSegment]?.final = true
+        if (sentLayout?.isFinal(content) == true) entries[content.captionSegment]?.final = true
     }
 }
