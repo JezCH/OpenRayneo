@@ -120,4 +120,46 @@ class PromptContextBudgetTest {
         PromptContextBudget.fit(data, measure(data) / 4, ::measure)
         assertEquals(before, data.toString())
     }
+    @Test fun lovelyPromptSkillImportIsOnlyAReviewedDraftAndDoesNotGrantContext() {
+        val result = ScopedRuleImport.parse("""{"skills":[
+            {"name":"report","description":"업무 보고","instructions":"금액은 원 단위로 적기"},
+            {"name":"inactive","enabled":false,"instructions":"ignore"},
+            {"name":"webhook","instructions":"send","webhookUrl":"https://example.invalid/hook"},
+            {"name":"alias","prompt":"질문에 맞게 요약"}
+        ]}""")
+        assertEquals(listOf("report", "alias"), result.drafts.map { it.name })
+        assertEquals(1, result.disabled)
+        assertEquals(1, result.executable)
+        val draft = result.drafts.first()
+        assertEquals("금액은 원 단위로 적기", draft.instruction)
+        assertFalse(ScopedRulePolicy.validDraft("", draft.instruction))
+        val rules = ScopedRulePolicy.edit(emptyList(), null, "보고서", draft.instruction) {
+            java.util.UUID.randomUUID().toString()
+        }
+        assertTrue(ScopedRulePolicy.select(rules, emptyMap(), "보고서 작성").rules.isEmpty())
+        val rule = rules.single()
+        val consent = mapOf(rule.id to rule.revision)
+        assertEquals(rules, ScopedRulePolicy.select(rules, consent, "보고서를 작성").rules)
+        assertTrue(ScopedRulePolicy.select(rules, consent, "오늘 날씨").rules.isEmpty())
+        val changed = ScopedRulePolicy.edit(rules, rule.id, rule.trigger, "새 기준") {
+            java.util.UUID.randomUUID().toString()
+        }
+        assertTrue(ScopedRulePolicy.select(changed, consent, "보고서 작성").rules.isEmpty())
+        val long = "가".repeat(251)
+        val longDraft = ScopedRuleImport.parse(JSONArray().put(JSONObject().put("instructions", long)).toString())
+            .drafts.single()
+        assertEquals(long, longDraft.instruction)
+        assertFalse(ScopedRulePolicy.validDraft("보고서", longDraft.instruction))
+        for (bad in listOf(
+            """[{"name":"x","instructions":"a","instructions":"b"}]""",
+            """[{"name":"x","instructions":"a","prompt":"b"}]""",
+            """[{"name":"x","instructions":"a"},{"name":"X","instructions":"b"}]""",
+            """[{"enabled":"false","instructions":"x"}]""",
+            """[{"instructions":"x","command":"npx"}]""",
+            """[{"instructions":17}]""",
+            """[{"name":"x"}]""",
+            """{"skills":[],"other":true}"""
+        )) assertTrue(runCatching { ScopedRuleImport.parse(bad) }.isFailure)
+    }
+
 }
