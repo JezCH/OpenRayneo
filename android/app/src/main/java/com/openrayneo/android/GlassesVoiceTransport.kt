@@ -93,7 +93,9 @@ internal class GlassesVoiceTransport(
         }
     }
     private val client = UUID.randomUUID().toString().replace("-", "")
-    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    // Only navigation exit timers need Android's main scheduler. Ordinary
+    // native voice frames can be replayed with the real transport in JVM tests.
+    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     // Restore upstream's actual peer-driven turn boundary. Raw mic level
     // cannot distinguish wearer speech from the glasses' own answer playback.
     // Do not reopen capture until a real wake or correlated completion.
