@@ -270,7 +270,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         else request.evidence.startTool(name, name in ToolSchemaScope.ALL ||
                             name in setOf(PcDelegation.TASK, RemoteMcpTurn.OFFER, RemoteMcpTurn.CALL))
                     }
-                    selectedTool(name, origin.attach(args), { allowed() && owner() }) { result ->
+                    val returned = java.util.concurrent.atomic.AtomicBoolean(false)
+                    selectedTool(name, origin.attach(args), { allowed() && owner() }, callback@{ result ->
+                        // A duplicate callback must not revive a result observer or replace
+                        // the first settled tool answer. The receipt owner settles separately.
+                        if (!returned.compareAndSet(false, true)) return@callback
                         synchronized(lock) {
                             if (current() && requests[id] === request) {
                                 val flags = RelayDiagnosticExport.FLAG_NAMES.mapNotNull { key ->
@@ -287,7 +291,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             }.onFailure { diagnostic("selected-tool-observer-failed") }
                         }
                         completion(result)
-                    }
+                    })
                 }
             }
             // Only connections the user saved can take over a free turn whose provider ran out of
