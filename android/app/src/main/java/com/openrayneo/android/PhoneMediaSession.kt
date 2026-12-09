@@ -11,6 +11,7 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 
 /** A single explicitly selected Android session, shared by phone controls and local wake
  * commands. Never choose another player on failure, broadcast a media key, or retry a write.
@@ -34,6 +35,7 @@ internal object PhoneMediaSession {
                 LocalMediaPolicy.Action.PAUSE -> PlaybackState.ACTION_PAUSE
                 LocalMediaPolicy.Action.NEXT -> PlaybackState.ACTION_SKIP_TO_NEXT
                 LocalMediaPolicy.Action.PREVIOUS -> PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                LocalMediaPolicy.Action.SEARCH -> PlaybackState.ACTION_PLAY_FROM_SEARCH
             }
             return actions and mask != 0L
         }
@@ -44,6 +46,11 @@ internal object PhoneMediaSession {
         val current get() = tracks.singleOrNull { it.token == selected }
     }
     data class Result(val message: String, val dispatched: Boolean = false, val observed: Boolean = false)
+    /** Provider-exposed queue entries, not inferred catalog search results. */
+    data class QueueEntry(val id: Long, val mediaId: String, val title: String, val subtitle: String)
+    data class ReviewedQueue(val token: MediaSession.Token, val entries: List<QueueEntry>,
+                             val activeId: Long, val total: Int)
+    private const val MAX_QUEUE = 50
     private var selected: MediaSession.Token? = null
     private val voiceRequests = linkedSetOf<String>()
 
@@ -67,13 +74,9 @@ internal object PhoneMediaSession {
         val metadata = controller.metadata
         val playback = controller.playbackState
         val duration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0L } ?: -1L
-        val base = playback?.position ?: -1L
-        val age = SystemClock.elapsedRealtime() - (playback?.lastPositionUpdateTime ?: 0L)
-        val speed = playback?.playbackSpeed ?: 0f
-        val extrapolated = if (base >= 0L && playback?.state == PlaybackState.STATE_PLAYING &&
-            playback.lastPositionUpdateTime > 0L && age in 0..300_000L && speed.isFinite() && speed in 0f..8f)
-            (base.toDouble() + age * speed.toDouble()).coerceAtMost(Long.MAX_VALUE.toDouble()).toLong() else base
-        val position = if (duration > 0L && extrapolated >= 0L) extrapolated.coerceAtMost(duration) else extrapolated
+        val position = LocalMediaPolicy.playbackPosition(playback?.position ?: -1L, duration,
+            playback?.state == PlaybackState.STATE_PLAYING, playback?.lastPositionUpdateTime ?: 0L,
+            SystemClock.elapsedRealtime(), playback?.playbackSpeed ?: 0f)
         val pkg = controller.packageName
         val app = runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
         return Track(controller.sessionToken, pkg, safe(app), safe(metadata?.getString(MediaMetadata.METADATA_KEY_TITLE))
@@ -107,10 +110,59 @@ internal object PhoneMediaSession {
     }
     fun clear() { mainThread(); selected = null; voiceRequests.clear() }
 
+    private fun queueOwner(context: Context, expected: MediaSession.Token): MediaController {
+        check(selected == expected && permitted(context)) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
+        return checkNotNull(controllers(context).singleOrNull { it.sessionToken == expected }) {
+            "선택한 재생 세션이 종료되었습니다."
+        }
+    }
+    private fun queueSnapshot(owner: MediaController): ReviewedQueue {
+        val playback = checkNotNull(owner.playbackState) { "재생 앱의 상태를 확인하세요." }
+        check(playback.actions and PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM != 0L) {
+            "선택한 앱은 재생 목록에서 곡 선택을 지원하지 않습니다."
+        }
+        val rows = owner.queue.orEmpty()
+        check(rows.isNotEmpty()) { "재생 앱이 공개한 재생 목록이 없습니다." }
+        val ids = rows.map { it.queueId }
+        check(ids.none { it == -1L } && ids.distinct().size == ids.size) { "재생 목록의 항목 식별자가 불명확합니다." }
+        val entries = rows.take(MAX_QUEUE).map { row ->
+            val description = row.description
+            QueueEntry(row.queueId, safe(description.mediaId), safe(description.title), safe(description.subtitle))
+        }
+        check(entries.any { it.title.isNotBlank() }) { "재생 목록의 곡 정보를 확인할 수 없습니다." }
+        return ReviewedQueue(owner.sessionToken, entries, playback.activeQueueItemId, rows.size)
+    }
+    fun readQueue(context: Context, expected: MediaSession.Token): ReviewedQueue {
+        mainThread()
+        return queueSnapshot(queueOwner(context, expected))
+    }
+    fun selectQueueItem(context: Context, reviewed: ReviewedQueue, entry: QueueEntry): Result {
+        mainThread()
+        check(entry.title.isNotBlank() && entry in reviewed.entries) { "검토한 재생 목록에서 곡을 선택하세요." }
+        val owner = queueOwner(context, reviewed.token)
+        val current = queueSnapshot(owner)
+        check(current.entries == reviewed.entries && current.total == reviewed.total) {
+            "재생 목록이 변경되었습니다. 다시 읽으세요."
+        }
+        if (current.activeId == entry.id) return Result("이미 선택된 재생 목록 항목입니다.", observed = true)
+        check(selected == reviewed.token && permitted(context)) { "선택한 재생 세션이 변경되었습니다." }
+        try { owner.transportControls.skipToQueueItem(entry.id) }
+        catch (_: Exception) { return Result("곡 선택 결과 미확인 · 자동 재전송하지 않음", dispatched = true) }
+        val observed = runCatching {
+            val after = queueSnapshot(queueOwner(context, reviewed.token))
+            after.activeId == entry.id && after.entries.singleOrNull { it.id == entry.id } == entry
+        }.getOrDefault(false)
+        return if (observed) Result("재생 목록 선택 확인 · 실제 음원 재생은 재생 앱에서 확인하세요.", true, true)
+            else Result("곡 선택 요청 전달 · 실제 선택 결과 미확인", true)
+    }
+
     fun execute(context: Context, action: LocalMediaPolicy.Action, allowed: () -> Boolean = { true },
-                requestId: String? = null, expected: MediaSession.Token? = selected): Result {
+                requestId: String? = null, expected: MediaSession.Token? = selected, searchTarget: String? = null): Result {
         mainThread()
         if (!allowed()) return Result("미디어 요청 만료 · 실행하지 않음")
+        val search = if (action == LocalMediaPolicy.Action.SEARCH)
+            searchTarget?.let(LocalMediaPolicy::searchSpec) ?: return Result("곡 또는 가수 검색어를 확인하세요.")
+        else null
         if (requestId != null) {
             if (!voiceRequests.add(requestId)) return Result("이미 처리한 음성 요청 · 다시 실행하지 않음")
             while (voiceRequests.size > 32) voiceRequests.remove(voiceRequests.first())
@@ -143,9 +195,26 @@ internal object PhoneMediaSession {
                 LocalMediaPolicy.Action.PAUSE -> controls.pause()
                 LocalMediaPolicy.Action.NEXT -> controls.skipToNext()
                 LocalMediaPolicy.Action.PREVIOUS -> controls.skipToPrevious()
+                LocalMediaPolicy.Action.SEARCH -> {
+                    val spec = checkNotNull(search)
+                    val extras = android.os.Bundle().apply {
+                        spec.artist?.let { putString(MediaStore.EXTRA_MEDIA_ARTIST, it) }
+                        spec.title?.let { putString(MediaStore.EXTRA_MEDIA_TITLE, it) }
+                        when {
+                            spec.title != null -> putString(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
+                            spec.artist != null -> putString(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE)
+                            else -> Unit
+                        }
+                    }
+                    controls.playFromSearch(spec.query, extras)
+                }
                 LocalMediaPolicy.Action.READ -> error("read is not a command")
             }
         } catch (error: Exception) { return Result("${action.label} 결과 미확인 · 자동 재전송하지 않음", dispatched = true) }
+        // A search callback has no correlation to the actual matched song. Never
+        // claim it played the requested song even if metadata changes immediately.
+        if (action == LocalMediaPolicy.Action.SEARCH)
+            return Result("선택한 재생 앱에 검색 재생 요청 전달 · 곡 일치 및 재생 결과 미확인. 재생 정보를 확인하세요.", dispatched = true)
         val after = snapshot(context).current?.takeIf { it.token == item.token }
         val observed = after != null && when (action) {
             LocalMediaPolicy.Action.PLAY -> after.playback == PlaybackState.STATE_PLAYING
@@ -153,7 +222,7 @@ internal object PhoneMediaSession {
             LocalMediaPolicy.Action.NEXT, LocalMediaPolicy.Action.PREVIOUS ->
                 (live.mediaId.isNotBlank() && after.mediaId.isNotBlank() && live.mediaId != after.mediaId) ||
                     (live.title.isNotBlank() && after.title.isNotBlank() && (live.title != after.title || live.artist != after.artist))
-            LocalMediaPolicy.Action.READ -> false
+            LocalMediaPolicy.Action.READ, LocalMediaPolicy.Action.SEARCH -> false
         }
         return if (observed) Result("${action.label} 요청 · 선택 세션 상태 확인\n${after?.status} · ${after?.label()}", true, true)
             else Result("${action.label} 요청 전달 · 실제 변경 미확인. 재생 정보를 다시 확인하세요.", true)

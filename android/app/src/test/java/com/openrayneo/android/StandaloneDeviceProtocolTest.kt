@@ -5,6 +5,72 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun multilingualLyricsKeepPrimaryTimeAndExactUtf8Offsets() {
+        val raw = "[00:01.00] 첫 번째\n[00:02.00] 두 번째\n[00:03.00] 세 번째"
+        val translation = "[00:01.00] first\n[00:02.20] second\n[00:08.00] unmatched"
+        val pronunciation = "[00:01.00] cheot\n[00:03.00] se"
+        val bundle = TimedLyrics.bundle(raw, TimedLyrics.Mode.ALL, translation, pronunciation)
+        assertEquals(TimedLyrics.Coverage(2, 3, 1), bundle.translation)
+        assertEquals(TimedLyrics.Coverage(2, 3, 0), bundle.pronunciation)
+        assertEquals("·", bundle.timeline.cueAt(999).text)
+        assertEquals("첫 번째\ncheot\nfirst", bundle.timeline.cueAt(1000).text)
+        assertEquals("두 번째\nsecond", bundle.timeline.cueAt(2200).text)
+        assertEquals("세 번째\nse", bundle.timeline.cueAt(3000).text)
+        for (cue in bundle.timeline.cues) {
+            val bytes = bundle.timeline.text.toByteArray(Charsets.UTF_8)
+            assertEquals(cue.text, bytes.copyOfRange(cue.byteOffset,
+                cue.byteOffset + cue.text.toByteArray(Charsets.UTF_8).size).toString(Charsets.UTF_8))
+        }
+        val ambiguous = TimedLyrics.bundle("[00:01.00] A\n[00:01.40] B\n[00:03.00] C",
+            TimedLyrics.Mode.TRANSLATED, "[00:01.20] unclear\n[00:03.00] clear")
+        assertEquals(TimedLyrics.Coverage(1, 3, 1), ambiguous.translation)
+        assertEquals("A", ambiguous.timeline.cueAt(1000).text)
+        assertEquals("B", ambiguous.timeline.cueAt(1400).text)
+        assertTrue(runCatching { TimedLyrics.bundle(raw, TimedLyrics.Mode.TRANSLATED, "[00:08.00] no match") }.isFailure)
+        assertEquals(TimedLyrics.parse(raw).text, TimedLyrics.bundle(raw, TimedLyrics.Mode.ORIGINAL, "ignored").timeline.text)
+    }
+
+    @Test fun mediaSearchPreservesLiteralQueriesAndOnlyStructuresExplicitLabels() {
+        val p = LocalMediaPolicy
+        assertEquals(LocalMediaPolicy.SearchSpec("아이유의 밤편지"), p.searchSpec("아이유의 밤편지"))
+        assertEquals(LocalMediaPolicy.SearchSpec("A / B (Live)"), p.searchSpec("A / B (Live)"))
+        assertEquals(LocalMediaPolicy.SearchSpec("아이유", artist = "아이유"), p.searchSpec("가수: 아이유"))
+        assertEquals(LocalMediaPolicy.SearchSpec("밤편지 (Live)", title = "밤편지 (Live)"), p.searchSpec("곡: 밤편지 (Live)"))
+        val exact = LocalMediaPolicy.SearchSpec("아이유 밤편지", artist = "아이유", title = "밤편지")
+        assertEquals(exact, p.searchSpec("가수: 아이유 / 곡: 밤편지"))
+        assertEquals(exact, p.searchSpec("가수：아이유/곡：밤편지"))
+        assertEquals(exact, p.searchTarget("음악 검색 재생 가수: 아이유 / 곡: 밤편지")?.let(p::searchSpec))
+        assertNull(p.searchSpec("가수: "))
+        assertNull(p.searchSpec("가수: 아이유 / 곡: "))
+        assertNull(p.searchSpec("곡: 밤편지 / 가수: 아이유"))
+        assertNull(p.searchSpec("가수: 아이유 / 곡: 밤편지 / 곡: 다른곡"))
+        assertNull(p.searchTarget("음악 검색 재생 가수: 아이유 / 곡: 밤편지 하지 마"))
+        assertNull(p.parse("음악 검색 재생 가수: 아이유 / 곡: "))
+        assertNull(p.parse("아이유의 밤편지"))
+    }
+
+    @Test fun mediaClockNeverRewindsToAnExpiredOrInvalidPlayingSample() {
+        fun position(base: Long = 1_000L, duration: Long = 600_000L, playing: Boolean = true,
+                     observedAt: Long = 10_000L, now: Long = 12_000L, speed: Float = 1f) =
+            LocalMediaPolicy.playbackPosition(base, duration, playing, observedAt, now, speed)
+        assertEquals(3_000L, position())
+        assertEquals(5_000L, position(speed = 2f))
+        assertEquals(1_000L, position(playing = false, now = 310_001L))
+        assertEquals(1_000L, position(speed = 0f))
+        assertEquals(2_500L, position(duration = 2_500L))
+        assertEquals(301_000L, position(now = 310_000L))
+        assertEquals(-1L, position(now = 310_001L))
+        assertEquals(-1L, position(observedAt = 0L))
+        assertEquals(-1L, position(now = 9_999L))
+        assertEquals(-1L, position(speed = Float.NaN))
+        assertEquals(-1L, position(speed = Float.POSITIVE_INFINITY))
+        assertEquals(-1L, position(speed = -1f))
+        assertEquals(-1L, position(base = -1L))
+        // A fresh seek is authoritative even when it moves backward.
+        assertEquals(100L, position(base = 100L, observedAt = 12_000L))
+    }
+
+
     @Test fun nativeAnswerRejectsLateMicAndWaitsForPeerCompletion() {
         val p = NativeAnswerTurnPolicy
         assertTrue(p.acceptAudio(true, "wake1", null, null, null))
