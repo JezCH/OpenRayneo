@@ -299,6 +299,24 @@ class StandaloneDeviceProtocolTest {
         assertFalse(failed.written(12, true))
         assertFalse(failed.allWritten)
     }
+    @Test fun automaticReconnectRetiresOldYieldWithoutRestartingOldPage() {
+        val prior = GlassesState(link = LinkState(LinkPhase.FULL), ownership = DisplayOwnership.YIELDED,
+            nativeNavigationClosePending = true, error = "old link close timeout")
+        val lost = GlassesCoordinator.reduce(prior, GlassesEvent.LinkChanged(LinkState(LinkPhase.CONNECTING)))
+        assertEquals(DisplayOwnership.APP, lost.state.ownership)
+        assertFalse(lost.state.nativeNavigationClosePending)
+        assertNull(lost.state.error)
+        assertNull(lost.state.session)
+        val full = GlassesCoordinator.reduce(lost.state, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL)))
+        assertEquals(DisplayIntent.Idle, full.state.intent)
+        assertFalse(full.effects.any { it is GlassesEffect.StartPage })
+        val requested = GlassesCoordinator.reduce(full.state, GlassesEvent.ReserveNativeNavigation)
+        assertEquals(DisplayIntent.NativeNavigation, requested.state.intent)
+        val newPeer = GlassesCoordinator.reduce(lost.state, GlassesEvent.ExternalPage("new peer page")).state
+        val newFull = GlassesCoordinator.reduce(newPeer, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL))).state
+        assertEquals(DisplayOwnership.YIELDED, newFull.ownership)
+        assertEquals(DisplayIntent.Idle, GlassesCoordinator.reduce(newFull, GlassesEvent.ReserveNativeNavigation).state.intent)
+    }
     @Test fun partialNavigationCapabilityRetriesOnlyOnceWithoutInventingRaster() {
         val partial = NativeNavigationCapabilities(true, false, true, true)
         assertTrue(partial.shouldRetryIncompleteRaster(1))
