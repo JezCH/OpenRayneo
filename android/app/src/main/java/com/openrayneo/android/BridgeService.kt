@@ -2349,7 +2349,9 @@ internal class BridgeService : Service() {
         recordSync = RecordSyncServer(settings, conversations.repository, conversations.recordings, main, ::notifyUI)
         migration = RecordMigration(main, conversations.repository, conversations.recordings, ::notifyUI, conversations::refreshRecords)
         if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
-        voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }
+        voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }.apply {
+            onLoss = { message -> conversations.captureInputLoss(message) }
+        }
         voiceTransport = GlassesVoiceTransport(connection::sendFrame, ::nativeWake, {
             voiceAudio.stop(); conversations.voiceRoundBoundary(); voiceAudio.start(1); conversations.nextRound()
         }, { ended ->
@@ -2371,6 +2373,11 @@ internal class BridgeService : Service() {
         audio = PromptAudio { left, right ->
             if (translator.active) translator.accept(left, right)
             else if (conversations.state.running && conversations.state.source == ConversationSource.REALTIME) conversations.accept(left, right)
+        }.apply {
+            onLoss = { message ->
+                if (conversations.state.running && conversations.state.source == ConversationSource.REALTIME && !translator.active)
+                    conversations.captureInputLoss(message)
+            }
         }
         display = GlassesDisplay(connection::sendFrame,
             { task, delay -> main.postDelayed(task, delay) }, { main.removeCallbacks(it) }, ::onLog,
