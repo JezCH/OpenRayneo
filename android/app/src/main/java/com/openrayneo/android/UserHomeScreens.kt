@@ -31,17 +31,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** The sculptural core is distinct from the navigation/brand mark.
+/** The projected optical volume is distinct from the navigation/brand mark.
  * Existing real state text and semantic ink remain authoritative.
  */
 @Composable
 private fun OpticalHomeCommandCore(modifier: Modifier = Modifier, tone: OpticalStatusTone? = null) {
     val colors = MaterialTheme.colorScheme
     val ink = if (tone == null) colors.primary else opticalStatusInk(tone)
-    val highlight = lerp(ink, colors.onSurface, .42f)
-    val shade = lerp(ink, colors.surfaceContainerHigh, .62f)
+    val highlight = lerp(ink, colors.onSurface, .64f)
+    val shade = colors.surfaceContainerHigh
     Canvas(modifier) {
-        drawEdithCore(ink, fraction = .96f, shade = shade, highlight = highlight)
+        drawEdithCore(ink, fraction = 1f, shade = shade, highlight = highlight)
     }
 }
 
@@ -199,8 +199,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     if (idleCommand) {
                         val ai = selectedAiStatus(model)
                         val tone = statusTone(ai.phase)
-                        // Keep the optical instrument, but make it share the heading
-                        // row so the actual question and task controls remain above the fold.
+                        // A spatial optical stage shares the command heading. It
+                        // never overlays the actual composer or recovery controls.
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -210,7 +210,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                                 // fabricated listening or thinking telemetry.
                                 OpticalStateLine("AI · " + ai.label, tone)
                             }
-                            if (wide) OpticalHomeCommandCore(Modifier.size(64.dp), tone)
+                            if (wide) OpticalHomeCommandCore(Modifier.width(152.dp).height(116.dp), tone)
                         }
                     } else {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -222,7 +222,6 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                                 Text(activity, style = MaterialTheme.typography.headlineSmall,
                                     modifier = Modifier.semantics { heading() })
                             }
-                            if (wide) OpticalHomeCommandCore(Modifier.size(48.dp), OpticalStatusTone.NEUTRAL)
                         }
                     }
                 }

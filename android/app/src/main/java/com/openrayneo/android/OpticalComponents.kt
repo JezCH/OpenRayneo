@@ -364,10 +364,10 @@ internal fun DrawScope.drawEdithPrism(ink: Color, fraction: Float = 1f, highligh
     }
 }
 
-/** EDITH core, distinct from the shell/launcher mark. Two unequal polished
- * optical volumes curve around a continuous open seam. No frame, reticle,
- * repeated prism, simulated sensor or progress. The compact version retains
- * the exact silhouettes without fine material detail.
+/** Photonic field sculpture. Coordinates are a fixed authored 3D surface,
+ * not model internals, biometric telemetry, progress, or a targeting reticle.
+ * Perspective and depth separate rear light paths, the suspended kernel and
+ * front paths. A low-detail projection uses the same topology at icon size.
  */
 internal fun DrawScope.drawEdithCore(
     ink: Color,
@@ -375,56 +375,131 @@ internal fun DrawScope.drawEdithCore(
     shade: Color? = null,
     highlight: Color? = null,
 ) {
-    val u = size.minDimension * fraction / 100f
+    val u = size.minDimension * fraction * .42f
     if (u <= 0f) return
+    val detailed = shade != null && highlight != null
+    val light = highlight ?: ink
     val c = center
-    fun p(x: Float, y: Float) = Offset(c.x + (x - 50f) * u, c.y + (y - 50f) * u)
-    fun Path.move(x: Float, y: Float) {
-        val a = p(x, y); moveTo(a.x, a.y)
+    val pi = kotlin.math.PI
+    val tau = 2.0 * pi
+    // Perspective projection of an optical volume, not a flat set of rings.
+    data class Sample(val p: Offset, val depth: Double)
+    fun project(x: Double, y: Double, z: Double): Sample {
+        val a = x * kotlin.math.cos(.52) + z * kotlin.math.sin(.52)
+        val b = -x * kotlin.math.sin(.52) + z * kotlin.math.cos(.52)
+        val q = y * kotlin.math.cos(.31) - b * kotlin.math.sin(.31)
+        val depth = y * kotlin.math.sin(.31) + b * kotlin.math.cos(.31)
+        val f = 3.9 / (3.9 - depth)
+        return Sample(Offset(c.x + (a * u * f).toFloat(), c.y - (q * u * f).toFloat()), depth)
     }
-    fun Path.curve(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {
-        val a = p(x1, y1); val b = p(x2, y2); val d = p(x3, y3)
-        cubicTo(a.x, a.y, b.x, b.y, d.x, d.y)
+    fun surface(t: Double, v: Double): Sample {
+        val r = .70 + .31 * kotlin.math.cos(v)
+        return project(r * kotlin.math.cos(t), r * kotlin.math.sin(t), .38 * kotlin.math.sin(v))
     }
-    val upper = Path().apply {
-        move(50f, 5f)
-        curve(24f, 3f, 7f, 20f, 7f, 46f)
-        curve(7f, 65f, 19f, 81f, 35f, 89f)
-        curve(24f, 72f, 25f, 55f, 37f, 41f)
-        curve(49f, 27f, 68f, 22f, 80f, 25f)
-        curve(74f, 12f, 62f, 5f, 50f, 5f)
-        close()
+    fun segment(path: Path, a: Sample, b: Sample) {
+        path.moveTo(a.p.x, a.p.y)
+        path.lineTo(b.p.x, b.p.y)
     }
-    val lower = Path().apply {
-        move(87f, 32f)
-        curve(99f, 49f, 94f, 75f, 76f, 88f)
-        curve(62f, 98f, 42f, 97f, 27f, 90f)
-        curve(48f, 88f, 64f, 77f, 67f, 61f)
-        curve(70f, 46f, 62f, 38f, 51f, 36f)
-        curve(63f, 29f, 77f, 28f, 87f, 32f)
-        close()
+    val steps = if (detailed) 84 else 14
+    val meridians = if (detailed) 20 else 12
+    val contourSteps = if (detailed) 80 else 24
+    val contours = if (detailed) listOf(-2.55, -1.72, -.80, .18, .95, 1.85, 2.65)
+        else listOf(-2.55, .95)
+    // Bucket line segments by projected depth and intensity to avoid a draw
+    // call for every strand. The finite artwork has no frame-by-frame loop.
+    val back = List(4) { Path() }
+    val front = List(4) { Path() }
+    fun trace(a: Sample, b: Sample, band: Int) {
+        val paths = if (a.depth + b.depth >= 0.0) front else back
+        segment(paths[band.coerceIn(0, 3)], a, b)
     }
-    if (shade == null || highlight == null) {
-        drawPath(upper, ink)
-        drawPath(lower, ink)
-        return
+    for (j in 0 until steps) {
+        val phase = j.toDouble() / steps
+        // Two opposed openings expose the interior optical field.
+        if (phase in 0.107..0.155 || phase in 0.607..0.655) continue
+        val t = phase * tau
+        for (k in 0 until meridians) {
+            val v = -pi + k * tau / meridians
+            val next = -pi + (k + 1) * tau / meridians
+            val a = surface(t + .24 * kotlin.math.sin(v), v)
+            val b = surface(t + .24 * kotlin.math.sin(next), next)
+            val specular = kotlin.math.max(0.0, kotlin.math.sin(v))
+            val band = if (!detailed) 2 else (specular * 2.8).toInt() + if (j % 7 == 0) 1 else 0
+            trace(a, b, band)
+        }
     }
-    // A single upper-left light source; each surface has its own curvature.
-    // Opaque semantic colors work on both day and night reading planes.
-    val mid = androidx.compose.ui.graphics.lerp(ink, shade, .28f)
-    drawPath(upper, brush = Brush.linearGradient(
-        listOf(highlight, ink, mid, shade),
-        start = p(17f, 7f), end = p(43f, 89f)))
-    drawPath(lower, brush = Brush.linearGradient(
-        listOf(shade, mid, ink),
-        start = p(83f, 30f), end = p(38f, 98f)))
-    val reflection = Path().apply {
-        move(13f, 43f)
-        curve(14f, 24f, 30f, 12f, 50f, 11f)
-        curve(58f, 11f, 66f, 14f, 71f, 18f)
+    for (v in contours) {
+        for (j in 0 until contourSteps) {
+            val phase = j.toDouble() / contourSteps
+            if (phase in 0.112..0.162 || phase in 0.612..0.662) continue
+            trace(surface(phase * tau, v), surface((j + 1) * tau / contourSteps, v), 1)
+        }
     }
-    drawPath(reflection, highlight.copy(alpha = .78f),
-        style = Stroke(OpticalMetrics.idleStroke.toPx(), cap = StrokeCap.Round))
+    if (detailed) {
+        drawCircle(brush = Brush.radialGradient(
+            listOf(ink.copy(alpha = .13f), ink.copy(alpha = .04f), Color.Transparent),
+            center = c, radius = u * 1.12f), radius = u * 1.12f, center = c)
+        // A translucent optical lamina gives the front filaments a physical
+        // depth cue without introducing a generic bounding frame.
+        for (sector in listOf(.15 to .30, .65 to .80)) {
+            for (j in 0 until 12) {
+                val t0 = (sector.first + (sector.second - sector.first) * j / 12.0) * tau
+                val t1 = (sector.first + (sector.second - sector.first) * (j + 1) / 12.0) * tau
+                val a = surface(t0, -.25); val b = surface(t1, -.25)
+                val d = surface(t1, 1.25); val e = surface(t0, 1.25)
+                val plane = Path().apply {
+                    moveTo(a.p.x, a.p.y); lineTo(b.p.x, b.p.y)
+                    lineTo(d.p.x, d.p.y); lineTo(e.p.x, e.p.y); close()
+                }
+                drawPath(plane, ink.copy(alpha = if (a.depth + b.depth + d.depth + e.depth > 0.0) .12f else .035f))
+            }
+        }
+    }
+    val rearAlpha = if (detailed) listOf(.16f, .24f, .34f, .46f) else listOf(.20f, .30f, .40f, .52f)
+    val nearAlpha = if (detailed) listOf(.36f, .52f, .72f, .92f) else listOf(.48f, .65f, .88f, 1f)
+    for (i in 0..3) drawPath(back[i], ink.copy(alpha = rearAlpha[i]),
+        style = Stroke(width = (if (detailed) .52.dp else .66.dp).toPx()))
+    // Suspended focus, independent of the surrounding surface. The same
+    // center is retained when the low-detail state mark is drawn.
+    if (detailed) {
+        drawCircle(brush = Brush.radialGradient(
+            listOf(light.copy(alpha = .88f), ink.copy(alpha = .26f), Color.Transparent),
+            center = c, radius = u * .31f), radius = u * .31f, center = c)
+        for (plane in 0..2) {
+            val path = Path()
+            for (i in 0..40) {
+                val t = i * tau / 40.0
+                val a = .24 * kotlin.math.cos(t); val b = .105 * kotlin.math.sin(t)
+                val point = when (plane) {
+                    0 -> project(a, b, 0.0)
+                    1 -> project(a, 0.0, b)
+                    else -> project(0.0, a, b)
+                }.p
+                if (i == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
+            }
+            drawPath(path, light.copy(alpha = .88f), style = Stroke(.72.dp.toPx()))
+        }
+    }
+    drawCircle(light, radius = u * .043f, center = c)
+    for (i in 0..3) {
+        val color = if (detailed && i == 3) androidx.compose.ui.graphics.lerp(ink, light, .36f) else ink
+        drawPath(front[i], color.copy(alpha = nearAlpha[i]),
+            style = Stroke(width = (if (detailed && i == 3) .84.dp else if (detailed) .56.dp else .72.dp).toPx()))
+    }
+    if (detailed) {
+        // Two isolated coupling paths establish the scale of the volume;
+        // no graduations or invented readout.
+        for ((a, b) in listOf(.25 to 1.75, 3.40 to 4.90)) {
+            val path = Path()
+            for (i in 0..36) {
+                val t = a + (b - a) * i / 36.0
+                val p = project(1.10 * kotlin.math.cos(t), 1.10 * kotlin.math.sin(t),
+                    -.16 + .25 * kotlin.math.cos(t)).p
+                if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+            }
+            drawPath(path, ink.copy(alpha = .68f), style = Stroke(.8.dp.toPx(), cap = StrokeCap.Round))
+        }
+    }
 }
 
 @Composable
@@ -970,7 +1045,7 @@ internal fun OpticalAiIndicator(phase: OpticalAiPhase, modifier: Modifier = Modi
             OpticalAiPhase.READY, OpticalAiPhase.REQUEST -> {
                 // The compact core shares the home silhouette. Preserve the
                 // existing finite scale change only for an observed request.
-                drawEdithCore(color, fraction = .72f - .12f*alignment)
+                drawEdithCore(color, fraction = .86f - .12f*alignment)
                 if (phase == OpticalAiPhase.REQUEST) {
                     rail(color, 46f to 9f, 54f to 9f)
                     rail(color, 46f to 91f, 54f to 91f)
