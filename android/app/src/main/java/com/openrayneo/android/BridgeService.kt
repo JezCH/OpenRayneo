@@ -3073,7 +3073,6 @@ internal class BridgeService : Service() {
                 // navigation requests. Re-query read-only; never invent limits.
                 if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting &&
                     preparedNativeRoute == null && SystemClock.elapsedRealtime() >= nativeNavRetryAt) {
-                    nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
                     probeNativeNavigation()
                 } else negotiateNativeNavigation()
                 "순정 PNG 내비 프로필 확인 필요 · " + nativeNavCapabilityStatus
@@ -3753,8 +3752,8 @@ internal class BridgeService : Service() {
         // expiring its wake here would strand the always-on recording it replaced.
         if (conversations.state.running || conversations.state.stopping) return
         val now = SystemClock.elapsedRealtime()
-        // A normal page close need not produce a recording-stopped callback.
-        // Only resume the page waiter here, not either dedicated handoff.
+        // A normal page close or delayed physical teardown can finish without
+        // another recording-stopped callback. Dedicated handoffs remain separate.
         if (wakeOwnership.deferredReason(now) in setOf("page-in-use", "record-saving") && resumeDeferredWake()) return
         val expired = wakeOwnership.expire(now) ?: return
         diagnosticEvent("native-gate", wakeOwnership.line(now))
@@ -3895,7 +3894,8 @@ internal class BridgeService : Service() {
         } else {
             reconnectCapture.captureStopped()
             cancelRealtimeStream()
-            if (source == ConversationSource.NATIVE && voiceTransport.nativeActive) {
+            if (source == ConversationSource.NATIVE && voiceTransport.nativeActive &&
+                voiceTransport.ownsCurrentNativeCapture()) {
                 resumeAlwaysOn = null
                 cancelVoiceAlwaysOnStart()
             }
