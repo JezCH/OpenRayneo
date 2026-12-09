@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.*
@@ -175,7 +176,13 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     // A phone AI question does not require an attached or recording-ready pair of glasses.
     // Keep active-session controls first; expose recording/link recovery separately when idle.
     val idleCommand = primaryAction == null && s.available && !c.summarizing && !recordingBlocked
-    LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val homeListState = rememberLazyListState()
+    val coreVisible by remember(homeListState) {
+        derivedStateOf { homeListState.layoutInfo.visibleItemsInfo.any { it.key == "current-activity" } }
+    }
+    LazyColumn(state = homeListState, modifier = Modifier.imePadding(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "current-activity") {
             OpticalHeroPanel {
                 // The command core is optical artwork, not fabricated telemetry.
@@ -186,18 +193,23 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     if (idleCommand) {
                         val ai = selectedAiStatus(model)
                         val tone = statusTone(ai.phase)
-                        // Keep the optical instrument, but make it share the heading
-                        // row so the actual question and task controls remain above the fold.
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("질문하기", style = MaterialTheme.typography.titleLarge,
-                                    modifier = Modifier.semantics { heading() })
-                                // This is the selected AI's observed readiness, not
-                                // fabricated listening or thinking telemetry.
-                                OpticalStateLine("AI · " + ai.label, tone)
+                        // Give the identity room only when there is room for the
+                        // task controls. Approval, drafts, IME and short displays
+                        // retain the original compact header rather than losing actions.
+                        val expanded = wide && LocalConfiguration.current.screenHeightDp >= 800 &&
+                            !s.aiHasWorkAttention && model.phoneDraft.isBlank() &&
+                            WindowInsets.ime.getBottom(LocalDensity.current) == 0
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("질문하기", style = MaterialTheme.typography.titleLarge,
+                                        modifier = Modifier.semantics { heading() })
+                                    OpticalStateLine("AI · " + ai.label, tone)
+                                }
+                                if (wide && !expanded) EdithOpticalCore(Modifier.size(64.dp), tone, compact = false)
                             }
-                            if (wide) EdithOpticalCore(Modifier.size(64.dp), tone, compact = false)
+                            if (expanded) EdithOpticalCore(Modifier.fillMaxWidth().height(104.dp), tone, compact = false)
                         }
                     } else {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -211,7 +223,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                             }
                             if (wide) {
                                 // Real glasses audio is independent of whether an AI request is running.
-                                val source = model.takeIf { s.available && s.aiApprovalCount == 0 &&
+                                val source = model.takeIf { coreVisible && s.available && s.aiApprovalCount == 0 &&
                                     !c.stopping && !c.reprocessing && s.audioLevels.active }
                                 EdithOpticalCore(
                                     Modifier.size(64.dp),
