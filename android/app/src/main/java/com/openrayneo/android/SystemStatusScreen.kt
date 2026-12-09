@@ -212,6 +212,7 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         addRow("record-sync","자동 기능", "기록 동기화", allowed(s.recordSync.enabled,true), "연결 서버 활성 여부 · 전송 성공 별도", "agent-api", s.recordSync.enabled)
         addRow("translation-model","유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", "captions")
         addRow("migration","유지관리", "기록 이전", if(!s.available) unknown else if(s.migration.busy) status(Phase.BUSY,"이전 중") else off, "기존 앱 기록 가져오기", "record-migration")
+        if (model.error != null) addRow("app-ui", "유지관리", "앱 상태", status(Phase.ERROR,"오류"), "앱 오류 정보 있음", "diagnostics")
         if(AppUpdate.supported) addRow("update","유지관리", "앱 업데이트", when {
             AppUpdateInstall.state.busy -> status(Phase.BUSY, AppUpdateInstall.view.headline)
             AppUpdateInstall.stage == UpdateInstallStage.INSTALLED -> status(Phase.READY, "설치 완료")
@@ -268,7 +269,7 @@ private data class NexusSnapshot(val rows: List<SystemRow>, val issues: List<Nex
 private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
     val data = rows(model, phoneInput)
     val s = model.state
-    val issues = buildList {
+    val issues = buildList<NexusIssue> {
         fun addIssue(node: String, kind: NexusKind, reason: String, label: String) {
             add(NexusIssue("$node.$reason", node, kind, reason, label))
         }
@@ -302,6 +303,7 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
                 r.id == "notifications" && !s.notificationConnected -> "NOTIFICATION_LISTENER_UNAVAILABLE"
                 r.id == "teleprompter" && s.teleprompter.paused -> "USER_OR_SESSION_PAUSE"
                 r.id == "chat-continuity" && s.chatContinuityError.isNotBlank() -> "CHAT_CONTINUITY_ERROR"
+                r.id == "app-ui" -> "APP_ERROR_PRESENT"
                 r.id == "update" && AppUpdateInstall.stage == UpdateInstallStage.FAILED -> "INSTALL_FAILED"
                 r.id == "update" && model.updateCheck.error.isNotBlank() -> "UPDATE_CHECK_FAILED"
                 else -> "STATUS_${r.status.phase.name}"
@@ -316,10 +318,8 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
             if (s.glasses.error != null && none { it.reason == "HUD_ERROR_PRESENT" })
                 addIssue("hud", NexusKind.ERROR, "HUD_ERROR_PRESENT", "화면 오류 정보 있음")
             if (s.conversation.error != null)
-                addIssue("recording", NexusKind.ERROR, "RECORD_ERROR_PRESENT", "기록 오류 정보 있음")
+                addIssue("recording", NexusKind.ACTION_REQUIRED, "RECORD_ERROR_PRESENT", "기록 오류 정보 있음")
         }
-        if (model.error != null)
-            addIssue("app-ui", NexusKind.ERROR, "APP_ERROR_PRESENT", "앱 오류 정보 있음")
     }.distinctBy { it.id }
     return NexusSnapshot(data, issues, s.available, System.currentTimeMillis())
 }
@@ -338,6 +338,12 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit) {
         OpticalStateLine("오류 $errors · 확인·제한 $checks · 관측 공백 $gaps",
             when { errors > 0 -> OpticalStatusTone.ERROR; checks > 0 -> OpticalStatusTone.ACTION; else -> OpticalStatusTone.NEUTRAL })
         Note("현재 등록된 상태 기준 · 실제 안경 표시와 연결선 전달 성공은 별도 확인")
+        if (!expanded && errors + checks > 0) {
+            snapshot.issues.filter { it.kind != NexusKind.OBSERVATION_GAP }.distinctBy { it.nodeId }.take(3).forEach { issue ->
+                OpticalStateLine((snapshot.row(issue.nodeId)?.title ?: "앱 상태") + " · " + issue.label,
+                    if (issue.kind == NexusKind.ERROR) OpticalStatusTone.ERROR else OpticalStatusTone.ACTION)
+            }
+        }
         ToolOutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
             Text(if (expanded) "연결망 접기" else "연결망·문제 상세 보기")
         }
@@ -359,14 +365,20 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit) {
                 }
                 val r = snapshot.row(id)
                 val phase = r?.status?.phase ?: Phase.UNKNOWN
-                val hasIssue = snapshot.issues.any { it.nodeId == id && it.kind != NexusKind.OBSERVATION_GAP }
-                val ink = if (hasIssue && phase != Phase.ERROR) colors.tertiary else statusColor(phase)
+                val nodeIssues = snapshot.issues.filter { it.nodeId == id }
+                val ink = when {
+                    nodeIssues.any { it.kind == NexusKind.ERROR } -> colors.error
+                    nodeIssues.any { it.kind != NexusKind.OBSERVATION_GAP } -> colors.tertiary
+                    else -> statusColor(phase)
+                }
                 Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
                     .border(if (selectedNode == id) 2.dp else 1.dp, ink, OpticalControlShape)
                     .clickable(role = Role.Button) { selectedNode = if (selectedNode == id) null else id }
                     .padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(r?.title ?: id, style = MaterialTheme.typography.titleSmall)
                     OpticalStateLine(r?.status?.label ?: "관측 없음", statusTone(phase))
+                    if (nodeIssues.any { it.kind != NexusKind.OBSERVATION_GAP })
+                        OpticalStateLine("확인할 문제 있음", if (nodeIssues.any { it.kind == NexusKind.ERROR }) OpticalStatusTone.ERROR else OpticalStatusTone.ACTION)
                     if (selectedNode == id && r != null) {
                         Note(r.detail)
                         snapshot.issues.filter { it.nodeId == id }.forEach { issue ->
@@ -450,8 +462,8 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
     val reportId = java.util.UUID.randomUUID().toString()
     val nexus = nexusSnapshot(model, phoneInput)
     appendLine("OpenRayneo unified status v1")
-    appendLine("reportId=$reportId nexusSchema=1")
     appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
+    appendLine("reportId=$reportId nexusSchema=1")
     appendLine("capturedAt=${System.currentTimeMillis()} Android=${android.os.Build.VERSION.SDK_INT} serviceAvailable=${s.available}")
     appendLine("Phone-side observations only; physical HUD results require user observation.")
     val update = model.updateCheck
