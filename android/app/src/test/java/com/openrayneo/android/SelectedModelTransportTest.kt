@@ -77,14 +77,18 @@ class SelectedModelTransportTest {
             assertTrue(JSONObject(bodyOf(request)).getBoolean("stream"))
             server.enqueue(sse(": heartbeat\r\n\r\n" + frame(partial) + "event: response.completed\r\n" + frame(terminal)))
             client.newCall(request).execute().use {
-                val answer = SelectedModelTransport.read(it)
+                val observed = mutableListOf<Boolean>()
+                val answer = SelectedModelTransport.read(it) { delta -> observed.add(delta) }
+                assertEquals(listOf(true, false), observed)
                 assertEquals("최종", answer.text)
                 assertEquals(14, answer.usage?.total)
             }
             // JSON fallback is a complete response to the same request, not another call.
             server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(complete))
             client.newCall(SelectedModelTransport.request(chosen, messages)).execute().use {
-                assertEquals("최종", SelectedModelTransport.read(it).text)
+                val observed = mutableListOf<Boolean>()
+                assertEquals("최종", SelectedModelTransport.read(it) { delta -> observed.add(delta) }.text)
+                assertEquals(listOf(false), observed)
             }
             val rejected = listOf(
                 frame(partial),
