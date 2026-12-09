@@ -306,6 +306,41 @@ class StandaloneDeviceProtocolTest {
         assertEquals(0, nativeEnds)
         assertEquals(ConversationSource.ALWAYS_ON, transport.source)
     }
+    @Test fun refusedNewWakeCanReleaseClaimWhileOldNativeCaptureDrains() {
+        val writes = mutableListOf<Pair<Int, Int>>()
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                writes += m.type to org.json.JSONObject(m.json!!).optInt("rc", -1)
+                done(Result.success(Unit))
+            }
+        }, {}, {}, {}, {}, { _, _ -> }, { fail(it) })
+        fun wake() {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+        }
+        wake()
+        val old = transport.wakeId!!
+        transport.start(ConversationSource.NATIVE)
+        assertFalse(transport.releaseUnclaimedWake(old))
+        wake()
+        val refused = transport.wakeId!!
+        assertFalse(transport.releaseUnclaimedWake(old))
+        assertTrue(transport.releaseUnclaimedWake(refused))
+        assertFalse(transport.nativeActive)
+        assertTrue(transport.peerVoiceOpen) // local refusal is not physical exit
+        assertNull(transport.wakeId)
+        val before = writes.toList()
+        transport.stop()
+        assertEquals(before, writes) // retired local teardown sends no stop to peer
+        assertNull(transport.source)
+        wake()
+        val current = transport.wakeId!!
+        transport.start(ConversationSource.NATIVE)
+        assertFalse(transport.releaseUnclaimedWake(refused))
+        assertTrue(transport.ownsCurrentNativeCapture())
+        assertEquals(current, transport.wakeId)
+    }
     @Test fun nativeTransportReplayOldExitThenNewWakeBeforeCaptureStop() {
         val writes = mutableListOf<Pair<Int, Int>>()
         var exits = 0
