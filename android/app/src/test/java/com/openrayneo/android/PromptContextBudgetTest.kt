@@ -162,4 +162,59 @@ class PromptContextBudgetTest {
         )) assertTrue(runCatching { ScopedRuleImport.parse(bad) }.isFailure)
     }
 
+    @Test fun sharedConversationCompletionBelongsToOneRequestAndStore() {
+        val saved = mutableListOf<ChatContinuity.State>()
+        val chat = ChatContinuity({ ChatContinuity.State(true, wakeArchiveEnabled = true) }, { saved += it })
+        val other = ChatContinuity({ ChatContinuity.State(true) }, {})
+        val first = requireNotNull(chat.ticket("첫 질문"))
+        val second = requireNotNull(chat.ticket("다른 질문"))
+        assertNull(other.remember(first, "phone", "첫 질문", "wrong store"))
+        assertNull(chat.remember(first, "phone", "다른 질문", "wrong question"))
+        assertTrue(chat.remember(first, "phone", "첫 질문", "첫 답변") != null)
+        assertNull(chat.remember(first, "phone", "첫 질문", "첫 답변"))
+        assertTrue(chat.remember(second, "glasses", "다른 질문", "다른 답변") != null)
+        val repeated = chat.ticket("첫 질문")
+        assertTrue(chat.remember(repeated, "phone", "첫 질문", "첫 답변") != null)
+        assertEquals(3, chat.state.turns.size)
+        val wake = chat.wakeArchiveTicket()
+        assertTrue(chat.rememberWake(wake, "호출", "응답") != null)
+        assertNull(chat.rememberWake(wake, "호출", "응답"))
+        assertEquals(1, chat.state.wakeTurns.size)
+        assertEquals(4, saved.size)
+        assertFalse(requireNotNull(chat.ticket("호출")).turns.any { it.question == "호출" })
+    }
+
+    @Test fun sharedConversationUncertainWriteRetiresAllOutstandingCompletionTickets() {
+        var fail = false
+        var durable = ChatContinuity.State(true, wakeArchiveEnabled = true)
+        val chat = ChatContinuity({ durable }, { next -> if (fail) error("disk failure") else durable = next })
+        val first = chat.ticket("질문")
+        val late = chat.ticket("늦은 질문")
+        val wake = chat.wakeArchiveTicket()
+        fail = true
+        assertNull(chat.remember(first, "phone", "질문", "답변"))
+        assertTrue(chat.error.isNotEmpty())
+        assertNull(chat.ticket("다음"))
+        assertNull(chat.wakeArchiveTicket())
+        assertNull(chat.remember(late, "glasses", "늦은 질문", "늦은 답변"))
+        assertNull(chat.rememberWake(wake, "호출", "답변"))
+        assertTrue(chat.state.turns.isEmpty())
+        fail = false
+        chat.clear()
+        assertTrue(chat.error.isEmpty())
+        assertNull(chat.remember(first, "phone", "질문", "답변"))
+        assertNull(chat.remember(late, "glasses", "늦은 질문", "답변"))
+        assertTrue(chat.remember(chat.ticket("새 질문"), "phone", "새 질문", "새 답변") != null)
+        val beforeRevoke = chat.ticket("철회 전")
+        fail = true
+        assertTrue(runCatching { chat.configure(false) }.isFailure)
+        assertNull(chat.ticket("철회 실패 후"))
+        assertNull(chat.remember(beforeRevoke, "phone", "철회 전", "응답"))
+        assertFalse(chat.latestAnswer().contains("새 답변"))
+        fail = false
+        chat.configure(false)
+        assertFalse(chat.state.enabled)
+        assertTrue(durable.turns.isEmpty())
+    }
+
 }

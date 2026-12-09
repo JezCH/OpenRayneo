@@ -51,8 +51,17 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
             require(wakeTurns.all { it.source == "glasses" && turn(it.source, it.question, it.answer) == it })
         }
     }
-    data class Ticket(val epoch: Long, val turns: List<Turn>)
-    data class WakeArchiveTicket internal constructor(val epoch: Long)
+    // Completion authority belongs to the originating store and one request,
+    // not to matching text or the current epoch alone. Independent concurrent
+    // requests can still complete once each within the same consent epoch.
+    class Ticket internal constructor(internal val owner: Any, internal val epoch: Long,
+        internal val question: String, val turns: List<Turn>) {
+        internal var consumed = false
+    }
+    class WakeArchiveTicket internal constructor(internal val owner: Any, internal val epoch: Long) {
+        internal var consumed = false
+    }
+    private val owner = Any()
     private var epoch = 0L
     var error = ""; private set
     private var readFailed = false
@@ -98,12 +107,14 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         replace(state.copy(wakeArchiveEnabled = enabled, wakeTurns = emptyList()))
     }
     fun wakeArchiveTicket(): WakeArchiveTicket? =
-        if (state.enabled && state.wakeArchiveEnabled) WakeArchiveTicket(epoch) else null
+        if (error.isEmpty() && state.enabled && state.wakeArchiveEnabled) WakeArchiveTicket(owner, epoch) else null
 
     // No context ticket is ever constructed from these rows. A clear, revoke or
     // consent change invalidates late callbacks, including OFF→ON.
     fun rememberWake(ticket: WakeArchiveTicket?, question: String, answer: String): Turn? {
-        if (ticket == null || ticket.epoch != epoch || !state.enabled || !state.wakeArchiveEnabled) return null
+        if (ticket == null || ticket.owner !== owner || ticket.epoch != epoch || ticket.consumed ||
+            error.isNotEmpty() || !state.enabled || !state.wakeArchiveEnabled) return null
+        ticket.consumed = true
         val item = turn("glasses", question, answer) ?: return null
         return rememberState(state.copy(wakeTurns = (state.wakeTurns + item).takeLast(MAX_TURNS)), item)
     }
@@ -112,7 +123,8 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         try {
             save(next)
         } catch (failure: Exception) {
-            error = "대화 설정 저장 실패 · 이전 저장 상태를 유지합니다. 다시 시도하세요."
+            epoch++
+            error = "대화 설정 저장 실패 · 공유 문맥 사용 중지 · 다시 설정하거나 새 대화를 시작하세요."
             throw failure
         }
         state = next
@@ -120,7 +132,7 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         error = ""
     }
     fun ticket(question: String): Ticket? {
-        if (!state.enabled) return null
+        if (!state.enabled || error.isNotEmpty()) return null
         val turns = state.turns
         val recent = turns.takeLast(CONTEXT_TURNS - 1)
         val older = turns.dropLast(recent.size)
@@ -129,13 +141,13 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         val relevant = older.asReversed().map { item ->
             item to keys.count { key -> item.question.contains(key, ignoreCase = true) || item.answer.contains(key, ignoreCase = true) }
         }.filter { it.second > 0 }.maxByOrNull { it.second }?.first ?: older.lastOrNull()
-        return Ticket(epoch, listOfNotNull(relevant) + recent)
+        return Ticket(owner, epoch, question, listOfNotNull(relevant) + recent)
     }
     /** Explicit replay of retained ordinary chat, not a new inference or context turn.
      * Never fall back to private per-device history, PC receipts, or attached memory. */
     fun latestAnswer(maxChars: Int = 1900): String {
         require(maxChars >= 64)
-        if (readFailed) return clip(error, maxChars)
+        if (error.isNotEmpty()) return clip(error, maxChars)
         if (!state.enabled) return "대화 이어가기를 먼저 켜 주세요."
         val latest = state.turns.lastOrNull() ?: return "저장된 공유 대화 답변이 없습니다."
         val header = (if (latest.source == "glasses") "안경" else "휴대폰") + " 공유 답변 · 저장본\n"
@@ -147,7 +159,9 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
 
     // Return the actual saved turn for the current UI session, not a text-based match.
     fun remember(ticket: Ticket?, source: String, question: String, answer: String): Turn? {
-        if (ticket == null || ticket.epoch != epoch || !state.enabled) return null
+        if (ticket == null || ticket.owner !== owner || ticket.epoch != epoch || ticket.consumed ||
+            ticket.question != question || error.isNotEmpty() || !state.enabled) return null
+        ticket.consumed = true
         val turn = turn(source, question, answer) ?: return null
         val next = state.copy(turns = (state.turns + turn).takeLast(MAX_TURNS))
         return rememberState(next, turn)
@@ -160,7 +174,8 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
             error = ""
             return turn
         } catch (_: Exception) {
-            error = "대화 저장 실패 · 이전 저장 맥락만 유지됩니다."
+            epoch++
+            error = "대화 저장 실패 · 공유 문맥 사용 중지 · 새 대화를 시작하거나 다시 설정하세요."
             return null
         }
     }
