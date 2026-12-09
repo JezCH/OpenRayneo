@@ -257,6 +257,17 @@ class StandaloneDeviceProtocolTest {
         assertNull(reduced.session)
         assertNull(reduced.error)
         assertFalse(reduced.mediaCaptionMode)
+        assertTrue(reduced.canReselectMediaSubtitle)
+        val reselected = GlassesCoordinator.reduce(reduced, GlassesEvent.ReselectAfterMediaSubtitle).state
+        assertEquals(DisplayOwnership.APP, reselected.ownership)
+        assertFalse(reselected.mediaSubtitleInterrupted)
+        assertNull(reselected.session) // no page started by reselect
+        val external = GlassesCoordinator.reduce(reduced, GlassesEvent.ExternalPage("new external page")).state
+        assertFalse(external.canReselectMediaSubtitle)
+        assertEquals(DisplayOwnership.YIELDED,
+            GlassesCoordinator.reduce(external, GlassesEvent.ReselectAfterMediaSubtitle).state.ownership)
+        val lost = GlassesCoordinator.reduce(reduced, GlassesEvent.LinkChanged(LinkState(LinkPhase.DISCONNECTED))).state
+        assertFalse(lost.mediaSubtitleInterrupted)
         // Rejection before start acceptance must still be treated as failure.
         display.start(page)
         peer(3, subtitle.sid, """"reason_code":3""")
