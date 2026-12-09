@@ -285,12 +285,24 @@ class StandaloneDeviceProtocolTest {
         assertNull(reduced.error)
         assertFalse(reduced.mediaCaptionMode)
         assertTrue(reduced.canReselectMediaSubtitle)
+        assertTrue(reduced.canSelectPhoneCaption(false))
+        assertFalse(reduced.canSelectPhoneCaption(true))
+        val nextSubtitle = NativeSubtitleStart.phone("ko-KR", "en-US")
+        val switched = GlassesCoordinator.reduce(reduced, GlassesEvent.StartNativeSubtitle(nextSubtitle))
+        assertEquals(DisplayOwnership.APP, switched.state.ownership)
+        assertFalse(switched.state.mediaCaptionMode)
+        assertEquals(nextSubtitle, switched.state.session?.nativeSubtitle)
+        assertTrue(switched.effects.any { it is GlassesEffect.StartPage })
+        assertFalse(switched.state.canSelectPhoneCaption(false))
         val reselected = GlassesCoordinator.reduce(reduced, GlassesEvent.ReselectAfterMediaSubtitle).state
         assertEquals(DisplayOwnership.APP, reselected.ownership)
         assertFalse(reselected.mediaSubtitleInterrupted)
         assertNull(reselected.session) // no page started by reselect
         val external = GlassesCoordinator.reduce(reduced, GlassesEvent.ExternalPage("new external page")).state
         assertFalse(external.canReselectMediaSubtitle)
+        assertFalse(external.canSelectPhoneCaption(false))
+        assertFalse(reduced.copy(nativeNavigationClosePending = true).canSelectPhoneCaption(false))
+        assertFalse(reduced.copy(link = LinkState(LinkPhase.CONNECTING)).canSelectPhoneCaption(false))
         assertEquals(DisplayOwnership.YIELDED,
             GlassesCoordinator.reduce(external, GlassesEvent.ReselectAfterMediaSubtitle).state.ownership)
         val lost = GlassesCoordinator.reduce(reduced, GlassesEvent.LinkChanged(LinkState(LinkPhase.DISCONNECTED))).state
