@@ -2513,6 +2513,7 @@ internal class BridgeService : Service() {
             consumeTagged = { left, right, speech -> conversations.accept(left, right, speech) }
             onLoss = { message -> conversations.captureInputLoss(message) }
         }
+        conversations.unsettledLifeAudio = voiceAudio::hasUnsettledLifeAudio
         voiceTransport = GlassesVoiceTransport(connection::sendFrame, ::nativeWake, {
             val recordGeneration = conversations.activityGeneration
             val receivedAt = System.currentTimeMillis()

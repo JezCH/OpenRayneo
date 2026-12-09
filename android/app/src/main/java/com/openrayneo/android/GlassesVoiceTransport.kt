@@ -236,7 +236,15 @@ internal class GlassesVoiceTransport(
                     }
                 }
                 val count = body.optInt("frameCount", bytes.size / 240)
-                if (count !in 1..31 || bytes.size != count * 240) { failure("종일 기록 오디오 프레임 길이 이상으로 이번 라운드를 중지함"); return }
+                if (count !in 1..31 || bytes.size != count * 240) {
+                    // Stock A6 separates abnormal termination from normal A5.
+                    // Until the peer's A6 contract is verified, use the existing
+                    // owned stop path and never declare malformed audio complete.
+                    unverifiedLifeContinuity()
+                    diagnostic("rx life_log_invalid_audio_frame")
+                    failure("종일 기록 오디오 프레임 길이 이상으로 이번 라운드를 중지함")
+                    return
+                }
                 val packets = List(count) { index -> bytes.copyOfRange(index * 240, (index + 1) * 240) }
                 val durations = packets.map { runCatching { VoicePacketActivity.durationUs(it) }.getOrDefault(0L) }
                 // Stock classes4.dex z1.h: frameCount, either mask or mode

@@ -235,6 +235,42 @@ class StandaloneDeviceProtocolTest {
         transport.stop()
         assertFalse(transport.hasActiveLifeRound())
     }
+    @Test fun lifeLogTailWatermarkCannotSettleLaterRoundOrUnfinishedStop() {
+        val tail = LifeLogTailFence()
+        assertFalse(tail.pending()) // armed but no admitted audio
+        tail.admit(); tail.admit()
+        val firstExit = tail.watermark()
+        assertTrue(tail.pending()) // A5 observed; EOS not yet completed
+        tail.admit() // next A1 is already queued
+        tail.settle(firstExit)
+        assertTrue(tail.pending()) // earlier EOS must not settle next round
+        tail.settle(tail.watermark())
+        assertFalse(tail.pending())
+        tail.admit()
+        assertTrue(tail.pending()) // explicit stop/disconnect before EOS
+        tail.reset()
+        assertFalse(tail.pending()) // new generation, no inherited evidence
+    }
+    @Test fun invalidLifeLogFrameMarksContinuityBeforeTerminalFailure() {
+        var task = ""
+        val events = mutableListOf<String>()
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                if (m.type == 162) task = org.json.JSONObject(m.json!!).getString("taskId")
+                done(Result.success(Unit))
+            }
+        }, {}, {}, {}, { events += "audio" }, { _, _ -> events += "audio" }, { events += "failure" },
+            unverifiedLifeContinuity = { events += "uncertain" })
+        transport.start(ConversationSource.ALWAYS_ON)
+        transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, 161, "{}")).single())
+        fun malformed(id: String) = transport.receive(ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x0d, 1, 163, org.json.JSONObject().put("taskId", id).put("frameCount", 1).toString(), byteArrayOf(1))).single())
+        malformed("retired")
+        assertTrue(events.isEmpty())
+        malformed(task)
+        assertEquals(listOf("uncertain", "failure"), events)
+    }
     @Test fun voiceGateKeepsUnknownAudioAndUsesSampleBasedHangover() {
         val gate = VoiceGate()
         fun pcm(n: Int) = ConversationPCM(listOf(FloatArray(n) { 1f }))

@@ -30,6 +30,8 @@ internal class ConversationController(private val context: Context, private val 
     private val stopped: () -> Unit) {
     /** Unfinished ASR text of the current native wake (text, wake id), on the worker thread. */
     var partial: ((String, String) -> Unit)? = null
+    /** Pure lock-free snapshot; capture stops must never acquire the decoder monitor. */
+    var unsettledLifeAudio: () -> Boolean = { false }
     private val gate = VoiceGate()
     @Volatile private var gating = false
     /** Ordered behind admitted PCM; a new round never inherits its predecessor’s speech hold. */
@@ -794,7 +796,14 @@ internal class ConversationController(private val context: Context, private val 
     private var stopAfter: (() -> Unit)? = null
     @Synchronized fun stop() {
         if (!state.running || closing) return
-        closing = true; publish(state.copy(stopping = true, status = if (transcriptOnly) "기기 내장 전사 마무리 중…" else "모든 채널을 저장하고 채널별 전사 마무리를 기다리는 중…"))
+        closing = true
+        // A5 may already have retired its wire task while admitted audio is
+        // still queued or held inside MediaCodec. Hard stop is an intentional
+        // consent boundary, not proof that the pending tail reached the writer.
+        // Read under the same monitor that rejects further PCM admission.
+        if (!state.reprocessing && state.source == ConversationSource.ALWAYS_ON && unsettledLifeAudio())
+            noteLifeContinuityUnverified()
+        publish(state.copy(stopping = true, status = if (transcriptOnly) "기기 내장 전사 마무리 중…" else "모든 채널을 저장하고 채널별 전사 마무리를 기다리는 중…"))
         val token = generation
         val source = state.source
         // This cleanup is queued before the writer barrier and before any later
@@ -863,8 +872,8 @@ internal class ConversationController(private val context: Context, private val 
         else if (metadataFailed) "기록 정보 저장 오류로 중단됨 · 최종 저장본을 확인하세요"
         else if (captureIncomplete && !transcriptOnly) "수신·디코딩 누락 · 확보된 원본만 저장했습니다. 누락된 음성은 보충할 수 없습니다"
         else if (lifeContinuityUnverified) {
-            if (transcriptOnly) "종일 기록의 연결·캐시 구간 연속성 미확인 · 확보된 전사만 저장"
-            else "종일 기록의 연결·캐시 구간 연속성 미확인 · 확보된 원본 저장"
+            if (transcriptOnly) "종일 기록의 연결·캐시·종료 구간 연속성 미확인 · 확보된 전사만 저장"
+            else "종일 기록의 연결·캐시·종료 구간 연속성 미확인 · 확보된 원본 저장"
         } else if (transcriptOnly) {
             if (finished?.transcriptIncomplete == true) "완료된 전사만 저장했습니다. 누락 구간은 원본 음성이 없어 복구할 수 없습니다"
             else "완료된 전사를 저장했습니다. 원본 음성은 보존하지 않았습니다"

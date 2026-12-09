@@ -107,7 +107,7 @@ class SystemStatusPresentationTest {
         chat.configureWakeArchive(true)
         val ticket = chat.wakeArchiveTicket()
         chat.rememberWake(ticket, "비공개 전용 질문", "전용 답변")
-        chat.remember(chat.ticket("일반"), "phone", "일반 질문", "일반 답변")
+        chat.remember(chat.ticket("일반 질문"), "phone", "일반 질문", "일반 답변")
         assertEquals(1, saved.wakeTurns.size)
         assertEquals(1, saved.turns.size)
         assertEquals(listOf("일반 질문"), chat.ticket("비공개 전용 질문")?.turns?.map { it.question })
@@ -126,7 +126,10 @@ class SystemStatusPresentationTest {
         chat.configureWakeArchive(true)
         val ticket = chat.wakeArchiveTicket()
         assertEquals(null, chat.rememberWake(ticket, "질문", "[PASS]"))
-        repeat(34) { chat.rememberWake(ticket, "질문 $it", "답변 $it") }
+        // Each archive request has one completion authority. A filtered PASS
+        // still consumes that request, not the authority for a later wake.
+        assertEquals(null, chat.rememberWake(ticket, "재사용", "답변"))
+        repeat(34) { chat.rememberWake(chat.wakeArchiveTicket(), "질문 $it", "답변 $it") }
         assertEquals(30, saved.wakeTurns.size)
         assertEquals("질문 4", saved.wakeTurns.first().question)
         assertEquals(emptyList<ChatContinuity.Turn>(), chat.ticket("질문")?.turns)

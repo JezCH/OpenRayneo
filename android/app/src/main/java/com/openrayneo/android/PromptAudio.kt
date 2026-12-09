@@ -13,6 +13,20 @@ import java.nio.ByteOrder
 import kotlin.math.log10
 import kotlin.math.sqrt
 
+/** Tracks admission through a natural LifeLog EOS boundary, not decoded
+ * sample counts (Opus delay and output framing may differ). Mutations belong
+ * to the decoder monitor. The record stop path reads a single volatile snapshot
+ * without acquiring the decoder monitor, avoiding decoder -> writer lock inversion. */
+internal class LifeLogTailFence {
+    private data class Snapshot(val admitted: Long = 0L, val settled: Long = 0L)
+    @Volatile private var snapshot = Snapshot()
+    fun admit() { val old = snapshot; snapshot = old.copy(admitted = old.admitted + 1L) }
+    fun watermark(): Long = snapshot.admitted
+    fun settle(through: Long) { val old = snapshot; snapshot = old.copy(settled = maxOf(old.settled, through)) }
+    fun pending(): Boolean = snapshot.let { it.admitted > it.settled }
+    fun reset() { snapshot = Snapshot() }
+}
+
 /** Decodes caption or prompt Opus streams. PCM is consumed on this worker, never stored or uploaded. */
 internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit = { _, _ -> }) {
     data class State(
@@ -83,6 +97,9 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     private var lifeCapture = false
     private var accepting = false
     private var pendingLifeControls = 0
+    private val lifeTail = LifeLogTailFence()
+    // Intentionally lock-free: ConversationController.stop holds its own monitor.
+    fun hasUnsettledLifeAudio(): Boolean = lifeTail.pending()
     @Volatile var state = State(); private set
     private var codec: MediaCodec? = null
     private var timestamp = 0L
@@ -100,6 +117,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         worker.removeCallbacksAndMessages(budget)
         budget = DecoderQueueBudget()
         this.lifeCapture = lifeCapture
+        lifeTail.reset()
         accepting = !lifeCapture
         pendingLifeControls = 0
         state = State(active = true, channels = channels, startedAt = SystemClock.elapsedRealtime())
@@ -146,6 +164,9 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
             return
         }
         accepting = begin
+        // Capture the round's exact admission watermark now, not when the
+        // worker executes: a subsequent A1 may already have admitted PCM.
+        val through = lifeTail.watermark()
         pendingLifeControls++
         val submitted = worker.postAtTime({
             try {
@@ -164,6 +185,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                     synchronized(this) {
                         if (current != generation || state.error != null) return@postAtTime
                         boundary()
+                        lifeTail.settle(through)
                     }
                 }
             } catch (error: Exception) {
@@ -210,6 +232,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     @Synchronized fun accept(packet: ByteArray, speech: Boolean?) {
         if (!state.active || !accepting || packet.isEmpty() || state.error != null) return
         val current = generation
+        if (lifeCapture) lifeTail.admit()
         val now = SystemClock.elapsedRealtime()
         state = state.copy(receivedPackets = state.receivedPackets + 1,
             firstPacketAt = if (state.firstPacketAt == 0L) now else state.firstPacketAt,
@@ -312,6 +335,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         worker.removeCallbacksAndMessages(budget)
         budget = DecoderQueueBudget()
         lifeCapture = false
+        lifeTail.reset()
         accepting = false
         pendingLifeControls = 0
         state = State()
