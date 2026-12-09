@@ -728,6 +728,27 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     var walkingCourseBusy by mutableStateOf(false)
         private set
     private var walkingCourseGeneration = 0L
+    var basemapAvailable by mutableStateOf(OfflineBasemap.available(context)); private set
+    var basemapEnabled by mutableStateOf(OfflineBasemap.enabled(context)); private set
+    var basemapBusy by mutableStateOf(false); private set
+    fun selectBasemap(uri: android.net.Uri) = attempt {
+        check(!basemapBusy && !state.nativeStartTestPending) { "길 안내 종료 후 지도를 선택하세요." }
+        basemapBusy = true
+        files.execute {
+            val result = runCatching { OfflineBasemap.importPack(context, uri) }
+            main.post {
+                basemapBusy = false
+                basemapAvailable = OfflineBasemap.available(context)
+                basemapEnabled = OfflineBasemap.enabled(context)
+                if (result.isFailure) error = "지도 가져오기 실패 · 로컬 Mapsforge .map 파일과 저장 공간을 확인하세요."
+            }
+        }
+    }
+    fun enableBasemap(value: Boolean) = attempt {
+        check(!basemapBusy && !state.nativeStartTestPending) { "길 안내 종료 후 지도를 변경하세요." }
+        OfflineBasemap.setEnabled(context, value)
+        basemapEnabled = OfflineBasemap.enabled(context)
+    }
     fun importWalkingCourse(uri: android.net.Uri) {
         if (walkingCourseBusy) return
         stopOfflineTracking()

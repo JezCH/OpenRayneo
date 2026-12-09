@@ -637,7 +637,7 @@ internal class ConversationController(private val context: Context, private val 
         return true
     }
     private fun drainAgent() {
-        if (disposed || dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed) return
+        if (disposed || dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed || captureIncomplete) return
         if (state.source == ConversationSource.NATIVE) {
             // Never combine old wake segments with a new command or include backfill.
             pendingAgent.removeAll { it.roundId != roundId || it.processingMode == "backfill" }
@@ -695,7 +695,7 @@ internal class ConversationController(private val context: Context, private val 
             replyCoachContextEligible = ReplyCoachPolicy.contextEligible(dualMic, coachSegments))
         dispatching = true; val ids = input.map { it.id }.toSet(); pendingAgent.removeAll { it.id in ids }
         main.post {
-            val accepted = if (!disposed && token == generation && contextGeneration == agentContextGeneration) request(voice) else null
+            val accepted = if (!disposed && token == generation && contextGeneration == agentContextGeneration && !captureIncomplete) request(voice) else null
             worker.post {
                 if (token != generation || contextGeneration != agentContextGeneration) return@post
                 dispatching = false
