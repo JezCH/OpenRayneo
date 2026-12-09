@@ -33,7 +33,10 @@ internal class ConversationController(private val context: Context, private val 
     private val gate = VoiceGate()
     @Volatile private var gating = false
     /** Ordered behind admitted PCM; a new round never inherits its predecessor’s speech hold. */
-    fun voiceRoundBoundary() { writer.post { gate.clearBoundary() } }
+    fun voiceRoundBoundary() {
+        val token = generation
+        writer.post { if (token == generation) gate.clearBoundary() }
+    }
     private val power = context.getSystemService(android.os.PowerManager::class.java)
     private val battery = context.getSystemService(android.os.BatteryManager::class.java)
     private var resourcePauseReason: String? = null
@@ -519,8 +522,8 @@ internal class ConversationController(private val context: Context, private val 
         activeASR.forEach { (channel, round) -> rounds[round]?.let { it.endFrame = inputThrough[channel] ?: it.baseFrame }; round.finish() }
         activeASR.clear()
     }
-    fun nextRound(wakeId: String? = null) {
-        val token = generation; val receivedAt = System.currentTimeMillis()
+    fun nextRound(wakeId: String? = null, receivedAt: Long = System.currentTimeMillis()) {
+        val token = generation
         writer.post { val base = samples; worker.post {
             if (token != generation || !state.running || closing) return@post
             record = record?.let { it.copy(audioAnchors = it.audioAnchors.filter { a -> a.offsetMS != base / 16 } + AudioAnchor(base / 16, receivedAt)) }; saveRecord()
@@ -534,9 +537,12 @@ internal class ConversationController(private val context: Context, private val 
             lanes().forEach { laneStarts[it] = base }
         } }
     }
-    fun endRound() { writer.post { worker.post {
-        if (state.running && !closing && !liveBackfill) { engines.values.forEach { it.flush() }; drainSentences(); finishRounds(); drainAgent() }
-    } } }
+    fun endRound() {
+        val token = generation
+        writer.post { worker.post {
+            if (token == generation && state.running && !closing && !liveBackfill) { engines.values.forEach { it.flush() }; drainSentences(); finishRounds(); drainAgent() }
+        } }
+    }
     /** Only the active consented LifeLog capture; no cached bytes are retained.
      * Latch before the stop barrier, without treating uncertain continuity as a
      * decoder failure or cancelling a healthy live recording. */

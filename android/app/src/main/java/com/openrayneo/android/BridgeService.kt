@@ -2514,7 +2514,14 @@ internal class BridgeService : Service() {
             onLoss = { message -> conversations.captureInputLoss(message) }
         }
         voiceTransport = GlassesVoiceTransport(connection::sendFrame, ::nativeWake, {
-            voiceAudio.stop(); conversations.voiceRoundBoundary(); voiceAudio.start(1); conversations.nextRound()
+            val recordGeneration = conversations.activityGeneration
+            val receivedAt = System.currentTimeMillis()
+            voiceAudio.lifeRound(begin = true) {
+                if (conversations.activityGeneration == recordGeneration) {
+                    conversations.voiceRoundBoundary()
+                    conversations.nextRound(receivedAt = receivedAt)
+                }
+            }
         }, { ended ->
             if (ended) {
                 val wakeNow = SystemClock.elapsedRealtime()
@@ -2524,7 +2531,15 @@ internal class BridgeService : Service() {
                 cancelNativeChat()
                 voiceAlwaysOnStart.nativeEnded(conversations.state.activeRecord?.id)
                 conversations.stop()
-            } else { voiceAudio.stop(); conversations.voiceRoundBoundary(); conversations.endRound() }
+            } else {
+                val recordGeneration = conversations.activityGeneration
+                voiceAudio.lifeRound(begin = false) {
+                    if (conversations.activityGeneration == recordGeneration) {
+                        conversations.voiceRoundBoundary()
+                        conversations.endRound()
+                    }
+                }
+            }
         }, { voiceAudio.accept(it) }, { packet, speech -> voiceAudio.accept(packet, speech) }, { conversations.transportError(it) }, ::onLog,
             { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
             unverifiedLifeContinuity = conversations::noteLifeContinuityUnverified,
@@ -4106,7 +4121,7 @@ internal class BridgeService : Service() {
                     if (!(source == ConversationSource.NATIVE &&
                             (nativeRouteWaiting || nativeVoiceOnRetiredNavigation(voiceTransport.wakeId))))
                         dispatch(GlassesEvent.PauseDisplay)
-                    voiceAudio.start(1); voiceTransport.start(source)
+                    voiceAudio.start(1, lifeCapture = source == ConversationSource.ALWAYS_ON); voiceTransport.start(source)
                 }
             }
         } else {
@@ -5190,8 +5205,8 @@ internal class BridgeService : Service() {
                 check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
                 requirePrompterFree(); requireCaptureFree()
                 check(!migration.state.busy && !reconnectCapture.pending && wakeRequest == null &&
-                    state.intent == DisplayIntent.Idle && state.session == null && state.ownership == DisplayOwnership.APP &&
-                    !state.navigation.enabled && audioOwner == null && !agent.running && !codex.running &&
+                    state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
+                    audioOwner == null && !agent.running && !codex.running &&
                     !speechOutput.speaking && !translator.mediaTranslation.state.preparing) {
                     "현재 기록·화면·AI 작업을 먼저 종료하세요"
                 }
@@ -5511,9 +5526,8 @@ internal class BridgeService : Service() {
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
             "안경 미디어 자막 연결 필요: " + state.link.detail + (state.link.lastFailure?.let { " · 최근 원인: $it" } ?: "")
         }
-        val explicitMediaReselect = state.canReselectMediaSubtitle && !voiceTransport.peerVoiceOpen
-        check(!mediaCaptionState.busy && state.intent == DisplayIntent.Idle && state.session == null &&
-            (state.ownership == DisplayOwnership.APP || explicitMediaReselect) && !state.navigation.enabled && audioOwner == null &&
+        check(!mediaCaptionState.busy && state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
+            audioOwner == null &&
             !conversations.state.running && !conversations.state.stopping && !reconnectCapture.pending &&
             voiceTransport.source == null && !voiceTransport.nativeActive && !translator.active && !prompterReserved &&
             !agent.running && !codex.running && !speechOutput.speaking && !migration.state.busy) {
@@ -5637,7 +5651,7 @@ internal class BridgeService : Service() {
     private fun startCaptionMode(wake: Boolean, allowAI: Boolean, keyword: Boolean = false, autoKorean: Boolean = false) {
         requireNativeRecorderFree()
         check(foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
-        check(state.intent == DisplayIntent.Idle && state.session == null && !state.navigation.enabled &&
+        check(state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
             voiceTransport.source == null && audioOwner == null &&
             !conversations.state.running && !conversations.state.stopping && !reconnectCapture.pending &&
             !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy && !prompterReserved &&
@@ -6123,8 +6137,8 @@ internal class BridgeService : Service() {
         requirePrompterFree()
         requireCaptureFree()
         check(!migration.state.busy && !reconnectCapture.pending && wakeRequest == null &&
-            state.intent == DisplayIntent.Idle && state.session == null && state.ownership == DisplayOwnership.APP &&
-            !state.navigation.enabled && audioOwner == null && !agent.running && !codex.running && !speechOutput.speaking) {
+            state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
+            audioOwner == null && !agent.running && !codex.running && !speechOutput.speaking) {
             "현재 기록·화면·AI·음성 재생을 먼저 종료하세요"
         }
         check(!translator.mediaTranslation.state.preparing) { "내장 번역 엔진 준비 중" }

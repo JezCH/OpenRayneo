@@ -78,6 +78,11 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
      * Consumers may latch loss, but must not do I/O or restart the decoder here. */
     var onLoss: ((String) -> Unit)? = null
     @Volatile private var generation = 0
+    // Ingress is closed immediately at A5; decoder work already admitted stays
+    // on the serial worker until its EOS. A later A1 queues behind that boundary.
+    private var lifeCapture = false
+    private var accepting = false
+    private var pendingLifeControls = 0
     @Volatile var state = State(); private set
     private var codec: MediaCodec? = null
     private var timestamp = 0L
@@ -90,40 +95,120 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     /** Optional consumer for packet-correlated speech evidence; set before starting. */
     var consumeTagged: ((ShortArray, ShortArray, Boolean?) -> Unit)? = null
 
-    @Synchronized fun start(channels: Int = 2) {
+    @Synchronized fun start(channels: Int = 2, lifeCapture: Boolean = false) {
         val current = ++generation
         worker.removeCallbacksAndMessages(budget)
         budget = DecoderQueueBudget()
+        this.lifeCapture = lifeCapture
+        accepting = !lifeCapture
+        pendingLifeControls = 0
         state = State(active = true, channels = channels, startedAt = SystemClock.elapsedRealtime())
-        worker.post {
+        if (!worker.post {
             release()
-            if (current != generation) return@post
+            if (current != generation || lifeCapture) return@post
+            openDecoder(current, channels)
+        }) signalLoss(current, "오디오 처리 작업 등록 실패 · 음성 누락", dropped = false)
+    }
+
+    // Only this worker opens/releases codecs. LifeLog remains armed between
+    // rounds without allocating an idle decoder.
+    private fun openDecoder(current: Int, channels: Int) {
+        if (current != generation || state.error != null) return
+        try {
+            decodeChannels = channels
+            val header = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
+                .put("OpusHead".toByteArray(Charsets.US_ASCII)).put(1).put(channels.toByte()).putShort(0)
+                .putInt(48_000).putShort(0).put(0).array()
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, channels).apply {
+                setByteBuffer("csd-0", ByteBuffer.wrap(header))
+                setByteBuffer("csd-1", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(0).apply { flip() })
+                setByteBuffer("csd-2", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(80_000_000).apply { flip() })
+                setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+            }
+            val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            codec = decoder
+            decoder.configure(format, null, null, 0); decoder.start()
+            timestamp = 0; outputChannels = channels; outputRate = 48_000; outputEncoding = AudioFormat.ENCODING_PCM_16BIT
+        } catch (error: Exception) {
+            release()
+            signalLoss(current, "디코더 시작 실패: ${error.message}", dropped = false)
+        }
+    }
+
+    /** Natural LifeLog A1/A5 only. Do not use this for cancellation, disconnect
+     * or native-assistant ownership changes. Callbacks run after earlier PCM
+     * admission and before a subsequent round can deliver its PCM. */
+    @Synchronized fun lifeRound(begin: Boolean, boundary: () -> Unit) {
+        if (!lifeCapture || !state.active || state.error != null || accepting == begin) return
+        val current = generation
+        if (pendingLifeControls >= 8) {
+            signalLoss(current, "종일 기록 라운드 대기 한도 초과 · 음성 누락")
+            return
+        }
+        accepting = begin
+        pendingLifeControls++
+        val submitted = worker.postAtTime({
             try {
-                decodeChannels = channels
-                val header = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
-                    .put("OpusHead".toByteArray(Charsets.US_ASCII)).put(1).put(channels.toByte()).putShort(0)
-                    .putInt(48_000).putShort(0).put(0).array()
-                val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, channels).apply {
-                    setByteBuffer("csd-0", ByteBuffer.wrap(header))
-                    setByteBuffer("csd-1", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(0).apply { flip() })
-                    setByteBuffer("csd-2", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(80_000_000).apply { flip() })
-                    setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                if (current != generation || state.error != null) return@postAtTime
+                if (begin) {
+                    // The previous A5 (if any) already drained/released the old
+                    // codec. The record writer boundary must precede new PCM.
+                    synchronized(this) {
+                        if (current != generation || state.error != null) return@postAtTime
+                        boundary()
+                    }
+                    openDecoder(current, 1)
+                } else {
+                    finishLifeDecoder(current)
+                    release()
+                    synchronized(this) {
+                        if (current != generation || state.error != null) return@postAtTime
+                        boundary()
+                    }
                 }
-                val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
-                codec = decoder
-                decoder.configure(format, null, null, 0); decoder.start()
-                timestamp = 0; outputChannels = channels; outputRate = 48_000; outputEncoding = AudioFormat.ENCODING_PCM_16BIT
             } catch (error: Exception) {
                 release()
-                signalLoss(current, "디코더 시작 실패: ${error.message}", dropped = false)
+                signalLoss(current, "종일 기록 음성 마무리 실패 · 음성 누락: ${error.message}")
+            } finally {
+                synchronized(this) { if (current == generation) pendingLifeControls-- }
             }
+        }, budget, SystemClock.uptimeMillis())
+        if (!submitted) {
+            pendingLifeControls--
+            signalLoss(current, "종일 기록 라운드 등록 실패 · 음성 누락")
         }
+    }
+
+    // Never interpret a transient empty output queue as the end of a stream.
+    // EOS is queued once, only after all previously admitted packet jobs.
+    // A bounded failure is recorded as incomplete rather than claiming lossless
+    // completion. A retired generation does not write into a new record.
+    private fun finishLifeDecoder(current: Int) {
+        val decoder = codec ?: error("종일 기록 디코더 없음")
+        if (timestamp == 0L) return
+        val deadline = SystemClock.elapsedRealtime() + 500L
+        var eosQueued = false
+        while (current == generation && state.error == null && SystemClock.elapsedRealtime() < deadline) {
+            val index = decoder.dequeueInputBuffer(5_000)
+            if (index >= 0) {
+                decoder.queueInputBuffer(index, 0, 0, timestamp, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                eosQueued = true
+                break
+            }
+            drain(decoder, current, deadline)
+        }
+        if (current != generation || state.error != null) return
+        check(eosQueued) { "종일 기록 EOS 입력 지연" }
+        while (current == generation && state.error == null && SystemClock.elapsedRealtime() < deadline) {
+            if (drain(decoder, current, deadline)) return
+        }
+        if (current == generation && state.error == null) error("종일 기록 EOS 출력 지연")
     }
 
     fun accept(packet: ByteArray) = accept(packet, null)
 
     @Synchronized fun accept(packet: ByteArray, speech: Boolean?) {
-        if (!state.active || packet.isEmpty() || state.error != null) return
+        if (!state.active || !accepting || packet.isEmpty() || state.error != null) return
         val current = generation
         val now = SystemClock.elapsedRealtime()
         state = state.copy(receivedPackets = state.receivedPackets + 1,
@@ -175,54 +260,60 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         }
     }
 
-    private fun drain(decoder: MediaCodec, current: Int) {
-        while (current == generation && state.error == null) {
+    private fun drain(decoder: MediaCodec, current: Int, deadline: Long = Long.MAX_VALUE): Boolean {
+        while (current == generation && state.error == null && SystemClock.elapsedRealtime() < deadline) {
             val index = decoder.dequeueOutputBuffer(info, 1_000)
-            if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return
+            if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return false
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 val format = decoder.outputFormat
                 outputChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                 outputRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                 outputEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) format.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
             } else if (index >= 0) {
+                val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 try {
-                    check(outputChannels in 1..2 && outputRate == 48_000 && outputEncoding == AudioFormat.ENCODING_PCM_16BIT) { "디코딩 출력이 요청한 PCM16 형식과 일치하지 않음" }
-                    if (info.size == 0) continue
-                    val pcm = decoder.getOutputBuffer(index)!!.order(ByteOrder.LITTLE_ENDIAN)
-                    pcm.position(info.offset); pcm.limit(info.offset + info.size)
-                    val count = info.size / (2 * outputChannels)
-                    val actualChannels = outputChannels
-                    val left = ShortArray(count); val right = ShortArray(if (actualChannels == 2) count else 0)
-                    var leftPower = 0.0; var rightPower = 0.0
-                    for (i in 0 until count) {
-                        left[i] = pcm.short
-                        leftPower += left[i].toDouble() * left[i]
-                        if (outputChannels == 2) {
-                            val value = pcm.short
-                            if (actualChannels == 2) { right[i] = value; rightPower += value.toDouble() * value }
+                    if (info.size > 0) {
+                        check(outputChannels in 1..2 && outputRate == 48_000 && outputEncoding == AudioFormat.ENCODING_PCM_16BIT) { "디코딩 출력이 요청한 PCM16 형식과 일치하지 않음" }
+                        val pcm = decoder.getOutputBuffer(index)!!.order(ByteOrder.LITTLE_ENDIAN)
+                        pcm.position(info.offset); pcm.limit(info.offset + info.size)
+                        val count = info.size / (2 * outputChannels)
+                        val actualChannels = outputChannels
+                        val left = ShortArray(count); val right = ShortArray(if (actualChannels == 2) count else 0)
+                        var leftPower = 0.0; var rightPower = 0.0
+                        for (i in 0 until count) {
+                            left[i] = pcm.short
+                            leftPower += left[i].toDouble() * left[i]
+                            if (outputChannels == 2) {
+                                val value = pcm.short
+                                if (actualChannels == 2) { right[i] = value; rightPower += value.toDouble() * value }
+                            }
+                        }
+                        if (current == generation && count > 0) publish(current) {
+                            if (it.error != null) return@publish it
+                            val now = SystemClock.elapsedRealtime()
+                            val activity = activityLedger.take(info.presentationTimeUs, count)
+                            val tagged = consumeTagged
+                            if (tagged != null) tagged(left, right, activity) else consume(left, right)
+                            it.copy(channels = actualChannels, samples = it.samples + count, left = sqrt(leftPower / count) / 32768,
+                                right = sqrt(rightPower / count) / 32768, lastAudio = now,
+                                firstPcmAt = if (it.firstPcmAt == 0L) now else it.firstPcmAt,
+                                error = null)
                         }
                     }
-                    if (current != generation || count == 0) continue
-                    publish(current) {
-                        if (it.error != null) return@publish it
-                        val now = SystemClock.elapsedRealtime()
-                        val activity = activityLedger.take(info.presentationTimeUs, count)
-                        val tagged = consumeTagged
-                        if (tagged != null) tagged(left, right, activity) else consume(left, right)
-                        it.copy(channels = actualChannels, samples = it.samples + count, left = sqrt(leftPower / count) / 32768,
-                            right = sqrt(rightPower / count) / 32768, lastAudio = now,
-                            firstPcmAt = if (it.firstPcmAt == 0L) now else it.firstPcmAt,
-                            error = null)
-                    }
                 } finally { decoder.releaseOutputBuffer(index, false) }
+                if (eos) return true
             }
         }
+        return false
     }
 
     @Synchronized fun stop() {
         ++generation
         worker.removeCallbacksAndMessages(budget)
         budget = DecoderQueueBudget()
+        lifeCapture = false
+        accepting = false
+        pendingLifeControls = 0
         state = State()
         worker.post { release() }
     }

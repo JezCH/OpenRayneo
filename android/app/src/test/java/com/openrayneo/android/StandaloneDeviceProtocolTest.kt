@@ -174,13 +174,16 @@ class StandaloneDeviceProtocolTest {
         var task = ""
         var cache = 0
         var live = 0
+        val roundEvents = mutableListOf<String>()
         val transport = GlassesVoiceTransport({ bytes, claim, done ->
             if (claim()) {
                 val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
                 if (m.type == 162) task = org.json.JSONObject(m.json!!).getString("taskId")
                 done(Result.success(Unit))
             }
-        }, {}, {}, {}, { live++ }, { _, _ -> live++ }, { fail(it) }, unverifiedLifeContinuity = { cache++ })
+        }, {}, { roundEvents += "A1" }, { ended -> roundEvents += if (ended) "native-end" else "A5" },
+            { live++; roundEvents += "audio" }, { _, _ -> live++; roundEvents += "audio" }, { fail(it) },
+            unverifiedLifeContinuity = { cache++ })
         fun peer(type: Int, body: org.json.JSONObject, bytes: ByteArray? = null) {
             transport.receive(ProtocolCodec.StreamDecoder().append(
                 ProtocolCodec.display(0x0d, 1, type, body.toString(), bytes)).single())
@@ -217,6 +220,18 @@ class StandaloneDeviceProtocolTest {
         assertFalse(transport.hasActiveLifeRound())
         peer(164, org.json.JSONObject().put("taskId", task), byteArrayOf(1))
         assertEquals(3, cache)
+        val retired = task
+        // Immediate next wake after a tail burst/exit must have a distinct
+        // identity. The actual decoder's worker drain needs device validation.
+        peer(161, org.json.JSONObject())
+        assertTrue(transport.hasActiveLifeRound())
+        assertNotEquals(retired, task)
+        peer(163, batch(1).put("taskId", retired), packet)
+        peer(165, org.json.JSONObject().put("taskId", retired))
+        assertTrue(transport.hasActiveLifeRound())
+        peer(163, batch(0).put("taskId", task), packet)
+        peer(165, org.json.JSONObject().put("taskId", task))
+        assertEquals(listOf("A1", "audio", "audio", "audio", "A5", "A1", "audio", "A5"), roundEvents)
         transport.stop()
         assertFalse(transport.hasActiveLifeRound())
     }
@@ -395,12 +410,24 @@ class StandaloneDeviceProtocolTest {
         assertNull(reduced.error)
         assertFalse(reduced.mediaCaptionMode)
         assertTrue(reduced.canReselectMediaSubtitle)
+        assertTrue(reduced.canSelectPhoneCaption(false))
+        assertFalse(reduced.canSelectPhoneCaption(true))
+        val nextSubtitle = NativeSubtitleStart.phone("ko-KR", "en-US")
+        val switched = GlassesCoordinator.reduce(reduced, GlassesEvent.StartNativeSubtitle(nextSubtitle))
+        assertEquals(DisplayOwnership.APP, switched.state.ownership)
+        assertFalse(switched.state.mediaCaptionMode)
+        assertEquals(nextSubtitle, switched.state.session?.nativeSubtitle)
+        assertTrue(switched.effects.any { it is GlassesEffect.StartPage })
+        assertFalse(switched.state.canSelectPhoneCaption(false))
         val reselected = GlassesCoordinator.reduce(reduced, GlassesEvent.ReselectAfterMediaSubtitle).state
         assertEquals(DisplayOwnership.APP, reselected.ownership)
         assertFalse(reselected.mediaSubtitleInterrupted)
         assertNull(reselected.session) // no page started by reselect
         val external = GlassesCoordinator.reduce(reduced, GlassesEvent.ExternalPage("new external page")).state
         assertFalse(external.canReselectMediaSubtitle)
+        assertFalse(external.canSelectPhoneCaption(false))
+        assertFalse(reduced.copy(nativeNavigationClosePending = true).canSelectPhoneCaption(false))
+        assertFalse(reduced.copy(link = LinkState(LinkPhase.CONNECTING)).canSelectPhoneCaption(false))
         assertEquals(DisplayOwnership.YIELDED,
             GlassesCoordinator.reduce(external, GlassesEvent.ReselectAfterMediaSubtitle).state.ownership)
         val lost = GlassesCoordinator.reduce(reduced, GlassesEvent.LinkChanged(LinkState(LinkPhase.DISCONNECTED))).state
