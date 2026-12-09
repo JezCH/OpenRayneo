@@ -25,7 +25,8 @@ internal class DirectModelInference(
         .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
         .callTimeout(175, TimeUnit.SECONDS).build()
     private val workers = Executors.newFixedThreadPool(2)
-    private data class Work(@Volatile var cancelled: Boolean = false, @Volatile var call: Call? = null)
+    private data class Work(val timing: RelayDiagnosticExport.ModelTiming?,
+                            @Volatile var cancelled: Boolean = false, @Volatile var call: Call? = null)
     private val active = ConcurrentHashMap<String, Work>()
 
     data class Answer(val text: String, val reportedModel: String?, val usedTools: Boolean = false, val navigationPending: Boolean = false,
@@ -51,8 +52,9 @@ internal class DirectModelInference(
                toolExecutor: SelectedToolExecutor? = null,
                /** Other connections the user saved; only a free, configured one may take over. */
                alternates: List<AiModelSelection.Profile> = emptyList(),
+               timing: RelayDiagnosticExport.ModelTiming? = null,
                complete: (Result<Answer>) -> Unit) {
-        val work = Work()
+        val work = Work(timing)
         check(active.putIfAbsent(id, work) == null)
         workers.execute {
             val result = runCatching {
@@ -231,7 +233,18 @@ internal class DirectModelInference(
         val request = SelectedModelTransport.request(profile, messages)
         val call = http.newCall(request); work.call = call
         check(allowed()) { "모델 요청이 취소되었거나 기억 참조 범위가 변경되었습니다" }
-        return call.execute().use(SelectedModelTransport::read)
+        val attempt = work.timing?.begin()
+        var success = false
+        try {
+            val answer = call.execute().use { response ->
+                work.timing?.headers(attempt)
+                SelectedModelTransport.read(response) { delta -> work.timing?.output(attempt, delta) }
+            }
+            success = true
+            return answer
+        } finally {
+            work.timing?.end(attempt, success, work.cancelled || call.isCanceled())
+        }
     }
 
     private fun runPcDelegation(text: String, work: Work, valid: () -> Boolean, executor: SelectedToolExecutor): Answer {
