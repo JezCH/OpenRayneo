@@ -213,9 +213,18 @@ internal class GlassesVoiceTransport(
                 if (count !in 1..31 || bytes.size != count * 240) { failure("종일 기록 오디오 프레임 길이 이상으로 이번 라운드를 중지함"); return }
                 val packets = List(count) { index -> bytes.copyOfRange(index * 240, (index + 1) * 240) }
                 val durations = packets.map { runCatching { VoicePacketActivity.durationUs(it) }.getOrDefault(0L) }
-                val vpu = VoicePacketActivity.mask(body.opt("vpuMask"), body.has("vpuMask"), count)
-                val vad = VoicePacketActivity.mask(body.opt("vadMask"), body.has("vadMask"), count)
-                val flags = VoicePacketActivity.batch(durations, vpu, vad, body.has("vpuMask") || body.has("vadMask"))
+                // Stock classes4.dex z1.h: frameCount, either mask or mode
+                // selects the batch shape. Only two present masks establish
+                // mask evidence. Preserve strict frame length and task gates.
+                val batchShape = body.has("frameCount") || body.has("vpuMask") ||
+                    body.has("vadMask") || body.has("mode")
+                val flags = if (batchShape) {
+                    val vpu = VoicePacketActivity.mask(body.opt("vpuMask"), body.has("vpuMask"), count)
+                    val vad = VoicePacketActivity.mask(body.opt("vadMask"), body.has("vadMask"), count)
+                    VoicePacketActivity.batch(durations, vpu, vad, body.has("vpuMask") && body.has("vadMask"))
+                } else {
+                    VoicePacketActivity.legacy(body.opt("vpu"), body.opt("vad"), durations)
+                }
                 packets.forEachIndexed { index, packet -> taggedAudio(packet, flags[index]) }
             }
             165 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null && (body.optString("taskId").isBlank() || body.optString("taskId") == lifeTask)) {

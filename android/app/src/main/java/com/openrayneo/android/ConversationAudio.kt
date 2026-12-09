@@ -51,11 +51,23 @@ internal object VoicePacketActivity {
         return (frameUs * count).also { require(it in 2500L..120000L && count > 0) }
     }
 
+    // Stock v1.0.30 classes4.dex z1.h sets its mask-evidence flag only
+    // when BOTH keys exist. An absent mask is not evidence of zero activity.
     fun mask(value: Any?, present: Boolean, count: Int): Long? {
-        if (!present) return 0L
+        if (!present) return null
         val number = value as? Number ?: return null
         val n = number.toLong()
         return n.takeIf { count in 1..31 && n in 0L..((1L shl count) - 1L) && number.toDouble() == n.toDouble() }
+    }
+
+    /** Legacy vpu/vad describe a single raw packet, not a per-frame mask.
+     * Do not manufacture silence from missing, malformed or multi-packet evidence. */
+    fun legacy(vpu: Any?, vad: Any?, durations: List<Long>): List<Boolean?> {
+        val duration = durations.singleOrNull()
+        val v = mask(vpu, vpu != null, 1)
+        val a = mask(vad, vad != null, 1)
+        val known = duration != null && duration in 2500L..120000L && v != null && a != null
+        return if (known) listOf(v == 1L || a == 1L) else List(durations.size) { null }
     }
 
     // Lead-in is bounded by the actual packet durations and the already
