@@ -16,6 +16,44 @@ class NativeNavigationEvidenceTest {
     private fun verifiedOnly() = NavigationEvidence(peerCapabilitiesReported = true,
         startReplyAccepted = true, glassReady = true)
 
+    @Test fun failedRequeryNeverReauthorizesHistoricalRaster() {
+        val limits = NativeNavigationCapabilities.RasterLimits(4096,
+            NativeNavigationCapabilities.ViewLimits(184, 90, 65536, 16),
+            NativeNavigationCapabilities.ViewLimits(540, 220, 262144, 64))
+        val supported = NativeNavigationCapabilities(true, false, true, true, limits)
+        val receipt = NativeNavigationCapabilityReceipt()
+        receipt.accept(supported)
+        assertEquals(limits, receipt.verified?.raster)
+        receipt.beginQuery()
+        assertNull(receipt.verified)
+        assertEquals(limits, receipt.reported?.raster)
+        // Timeout leaves only historical evidence, never authorization.
+        assertNull(receipt.verified)
+        receipt.accept(null) // correlated rejection or incompatible schema
+        assertNull(receipt.verified)
+        assertEquals(limits, receipt.reported?.raster)
+        receipt.beginQuery()
+        receipt.accept(supported.copy(raster = null))
+        assertNull(receipt.verified?.raster)
+        assertNull(receipt.reported?.raster)
+        receipt.beginQuery()
+        receipt.accept(supported)
+        assertEquals(limits, receipt.verified?.raster)
+        receipt.reset()
+        assertNull(receipt.verified)
+        assertNull(receipt.reported)
+    }
+    @Test fun expiredQueryTicketCannotSubmitBehindReplacement() {
+        val fence = DisplayWriteFence()
+        val timedOut = fence.ticket(false)
+        assertTrue(timedOut())
+        fence.invalidateSession()
+        val replacement = fence.ticket(false)
+        assertFalse(timedOut())
+        assertTrue(replacement())
+        fence.invalidateSession()
+        assertFalse(replacement())
+    }
     @Test fun nothingWrittenIsNotAnAttempt() {
         assertEquals(NavigationEvidenceLevel.NONE, empty.level)
         assertEquals("공급자 경로·휴대폰 등록·START 시도", empty.nextMissing)
