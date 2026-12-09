@@ -330,6 +330,20 @@ class StandaloneDeviceProtocolTest {
         assertEquals(1, offer.getInt("type"))
         assertEquals(1, offer.getInt("suggestType"))
         assertEquals("회의", offer.getString("title"))
+        val withdrawal = policy.withdraw(uid)
+        assertEquals(2, withdrawal.getInt("type"))
+        assertEquals(uid, withdrawal.getString("suggestUID"))
+        assertEquals(policy.CALENDAR, withdrawal.getInt("suggestType"))
+        assertEquals(3, withdrawal.length())
+        assertFalse(withdrawal.has("title"))
+        assertFalse(withdrawal.has("cmd"))
+        val withdrawFrame = ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(policy.BUSINESS, 10, policy.OFFER, withdrawal.toString(), byteArrayOf())).single()
+        assertEquals(policy.BUSINESS, withdrawFrame.protocol)
+        val withdrawMessage = ProtocolCodec.message(withdrawFrame.payload)
+        assertEquals(policy.OFFER, withdrawMessage.type)
+        assertEquals(2, org.json.JSONObject(withdrawMessage.json!!).getInt("type"))
+        assertNull(policy.parse(withdrawMessage))
         fun wire(body: String) = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(
             ProtocolCodec.display(0x15, 9, 0x22, body, byteArrayOf())).single().payload)
         val valid = """{"suggestUID":"$uid","suggestType":1,"cmd":1}"""

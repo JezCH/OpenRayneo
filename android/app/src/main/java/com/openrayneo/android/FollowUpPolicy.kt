@@ -83,6 +83,12 @@ internal object NativeScheduleSuggestion {
             .put("content", "일정 등록").put("timeRange", format.format(java.time.Instant.ofEpochSecond(from)) +
                 " ~ " + format.format(java.time.Instant.ofEpochSecond(to)))
     }
+    // Stock AP 1.0.7.15 (0x107f0b02 -> 0x107e8f70) removes a
+    // queued suggestion by UID. This is not an active HUD dismissal ACK.
+    fun withdraw(uid: String): JSONObject {
+        require(uidPattern.matches(uid))
+        return JSONObject().put("type", 2).put("suggestUID", uid).put("suggestType", CALENDAR)
+    }
     fun parse(message: ProtocolCodec.Message): Action? {
         if (message.version != 1 || message.type != ACTION || message.audio?.isNotEmpty() == true ||
             message.mode != 0L || message.sequence != 0L) return null

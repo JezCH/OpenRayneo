@@ -7246,9 +7246,29 @@ internal class BridgeService : Service() {
             cancelScheduleSuggestion("추천 카드 전송 실패 · 등록하지 않았습니다.")
         }
     }
-    private fun cancelScheduleSuggestion(message: String) {
+    private fun cancelScheduleSuggestion(message: String, withdrawQueued: Boolean = true) {
         val ticket = scheduleSuggestion ?: return
+        // First revoke the one-shot approval, even if the offer is already in flight.
         scheduleSuggestion = null; ticket.active = false
+        fun canWithdraw() = scheduleSuggestionLinkCurrent(ticket) &&
+            state.ownership == DisplayOwnership.APP &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15"
+        if (withdrawQueued && canWithdraw()) {
+            val packet = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS,
+                scheduleSuggestionSequence++ and 65535, NativeScheduleSuggestion.OFFER,
+                NativeScheduleSuggestion.withdraw(ticket.uid).toString(), byteArrayOf())
+            // FIFO business lane: a queued offer either sees active=false or
+            // precedes this same-UID withdrawal. Never send on a replacement
+            // link; do not retry, delete a calendar event or claim HUD removal.
+            runCatching {
+                connection.sendFrame(packet, { canWithdraw() }) { result ->
+                    if (!destroyed) diagnosticEvent("native-suggest",
+                        "queued withdrawal write success=${result.isSuccess}; HUD removal unconfirmed")
+                }
+            }.onFailure {
+                if (!destroyed) diagnosticEvent("native-suggest", "queued withdrawal not submitted")
+            }
+        }
         ticket.completion(Result.failure(IllegalStateException(message)))
     }
     fun cancelScheduleSuggestionForRecord(recordId: String): Boolean {
@@ -7737,7 +7757,7 @@ internal class BridgeService : Service() {
         }
     }
     override fun onDestroy() {
-        cancelScheduleSuggestion("서비스 종료 · 승인 요청 취소")
+        cancelScheduleSuggestion("서비스 종료 · 승인 요청 취소", withdrawQueued = false)
         liveRewind.cancel(resetLink = true)
         hostVisibilityRevision++
         diagnosticEvent("service", "stop")
