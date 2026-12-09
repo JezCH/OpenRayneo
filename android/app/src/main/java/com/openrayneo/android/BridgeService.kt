@@ -3771,10 +3771,17 @@ internal class BridgeService : Service() {
         val wake = wakeOwnership.deferred(now) ?: return false
         val waitingFor = wakeOwnership.deferredReason(now)
         if (waitingFor == "always-on-handoff" || waitingFor == "navigation-handoff") return false
+        // A newly observed peer voice page is not our HUD lease. If the old
+        // capture alone was draining, allow its exact new wake even when an
+        // earlier page yielded the HUD. Do not reclaim that HUD or bypass errors.
+        val peerVoiceAfterDrain = waitingFor == "record-saving" &&
+            state.ownership == DisplayOwnership.YIELDED && state.error == null &&
+            !state.nativeNavigationClosePending && voiceTransport.peerVoiceOpen &&
+            voiceTransport.nativeActive && voiceTransport.wakeId == wake
         val blocked = destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL || !foreground ||
             !settings.read().optBoolean("nativeAutoAnswer") ||
             ((state.ownership != DisplayOwnership.APP || state.error != null) &&
-                !nativeVoiceOnRetiredNavigation(wake)) ||
+                !nativeVoiceOnRetiredNavigation(wake) && !peerVoiceAfterDrain) ||
             state.intent != DisplayIntent.Idle || state.session != null || translator.active ||
             mediaCaptionState.busy || prompterReserved || conversations.state.running || conversations.state.stopping ||
             migration.state.busy || voiceTransport.source != null ||
