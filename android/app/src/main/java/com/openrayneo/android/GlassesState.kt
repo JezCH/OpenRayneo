@@ -64,7 +64,14 @@ internal data class GlassesState(
     val nativeHintEnded: Boolean = false,
     // A local 0x20 close timed out; distinct from a generic external page.
     val nativeNavigationClosePending: Boolean = false,
+    // Exact accepted playback subtitle SID ended at the peer (reason 3).
+    // Only explicit fresh selection may use this evidence; never infer HUD idle.
+    val mediaSubtitleInterrupted: Boolean = false,
 ) {
+    val canReselectMediaSubtitle get() = mediaSubtitleInterrupted &&
+        link.phase == LinkPhase.FULL && !disconnecting && ownership == DisplayOwnership.YIELDED &&
+        intent == DisplayIntent.Idle && session == null && !navigation.enabled &&
+        !nativeNavigationClosePending && error == null
     val displayDescription: String get() = when {
         disconnecting -> "안경 세션 닫는 중"
         ownership == DisplayOwnership.YIELDED -> error ?: "안경 표시를 양보했습니다. 재개할 기능을 선택하세요"
@@ -99,9 +106,11 @@ internal sealed interface PageSignal {
     /** Matching, accepted 0x13 subtitle SID ended with the peer's reason 1.
      * Releases the local lease; it is not proof of a physically idle HUD. */
     data object PeerSubtitleClosed : PageSignal
-    /** A null message is a confirmed normal peer close, not an error.
+    /** Matching peer termination; null message means no locally attributed
+     * failure. A media peer reason is an interruption, not a success receipt.
      * Ownership is still yielded; only explicit existing admission may recover it. */
-    data class Ended(val message: String?, val nativeHintClosed: Boolean = false) : PageSignal
+    data class Ended(val message: String?, val nativeHintClosed: Boolean = false,
+                     val mediaPeerEndReason: Int? = null) : PageSignal
     data class Closed(val error: String? = null) : PageSignal
 }
 internal sealed interface GlassesEvent {
@@ -112,6 +121,7 @@ internal sealed interface GlassesEvent {
     data class ResumeNavigation(val key: String) : GlassesEvent
     data object StopNavigation : GlassesEvent
     data object ReselectAfterNativeHint : GlassesEvent
+    data object ReselectAfterMediaSubtitle : GlassesEvent
     data object ReserveNativeNavigation : GlassesEvent
     data object ReleaseNativeNavigation : GlassesEvent
     data object NativeNavigationCloseUnconfirmed : GlassesEvent

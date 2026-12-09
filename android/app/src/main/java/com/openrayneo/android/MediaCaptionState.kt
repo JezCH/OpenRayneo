@@ -31,6 +31,9 @@ internal data class MediaCaptionState(
     val heardNonzero: Boolean = false,
     // A matching subtitle peer ended this attempt; backend failures still win.
     val peerCloseRequested: Boolean = false,
+    // Accepted phone playback page ended at peer with unknown cause; this
+    // remains distinct from user stop, reason-1 close and backend error.
+    val peerInterruptedReason: Int? = null,
 ) {
     val busy get() = phase in setOf(MediaCapturePhase.STARTING, MediaCapturePhase.CAPTURING, MediaCapturePhase.STOPPING)
 }
