@@ -15,7 +15,8 @@ internal object AiModelSelection {
     const val GPT_URL = "https://api.openai.com/v1"
     const val GPT_DEFAULT = "gpt-6.1-terra"
     enum class ApiProtocol(val wire: String, val label: String) {
-        CHAT("chat", "Chat Completions"), RESPONSES("responses", "Responses API");
+        CHAT("chat", "Chat Completions"), RESPONSES("responses", "Responses API · JSON"),
+        RESPONSES_SSE("responses-sse", "Responses API · SSE");
         companion object {
             fun parse(value: Any?): ApiProtocol = entries.singleOrNull { it.wire == value }
                 ?: error("지원하지 않는 API 형식")
@@ -23,7 +24,8 @@ internal object AiModelSelection {
     }
     data class Profile(val id: String, val label: String, val url: String, val model: String, val key: String,
                        val apiProtocol: ApiProtocol = ApiProtocol.CHAT) {
-        val usesResponses get() = apiProtocol == ApiProtocol.RESPONSES
+        val usesResponses get() = apiProtocol != ApiProtocol.CHAT
+        val streamsResponses get() = apiProtocol == ApiProtocol.RESPONSES_SSE
         fun requestUrl(): String = if (usesResponses) {
             require(id == GPT || id.startsWith("custom-")) { "일반 API 프로필에서만 Responses를 선택하세요." }
             MobileModelEndpoint.resolveResponses(url, key)
