@@ -54,6 +54,8 @@ internal interface TranslationPort {
 internal interface StreamingAsrPort {
     fun start()
     fun canAcceptAudio(): Boolean
+    /** Stored audio can wait without loss; never fill a live startup buffer by fast replay. */
+    fun canAcceptReplayAudio(): Boolean = canAcceptAudio()
     fun append(samples: FloatArray)
     fun finish()
     fun cancel()
