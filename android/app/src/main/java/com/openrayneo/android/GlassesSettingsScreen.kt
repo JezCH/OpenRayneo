@@ -157,8 +157,8 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                     var enabled by remember(enabledNow) { mutableStateOf(enabledNow) }; var mode by remember(modeNow) { mutableIntStateOf(modeNow) }
                     SettingsSection("머리 제스처 제어") {
                         SettingsToggle("머리 제스처 허용", enabled, editable, reported = enabledNow) { enabled = it }
-                        SettingsChoice("기기 모드", mode, listOf(0 to "모드 0", 1 to "모드 1"), editable, reported = modeNow) { mode = it }
-                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.headGestures(enabled, mode) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("머리 제스처 적용") }
+                        SettingsChoice("승인·거절 동작", mode, listOf(0 to "끄덕임 승인 · 좌우 흔들기 거절", 1 to "좌우 흔들기 승인 · 끄덕임 거절"), editable, reported = modeNow) { mode = it }
+                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.headGestures(enabled, mode) } }, enabled = editable && mode in 0..1, modifier = Modifier.fillMaxWidth()) { Text("머리 제스처 적용") }
                     }
                 }
             }

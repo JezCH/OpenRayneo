@@ -23,6 +23,7 @@ internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
     var page by remember(record.id, record.revision) { mutableIntStateOf(0) }
     var busy by remember(record.id) { mutableStateOf(false) }
     var message by remember(record.id) { mutableStateOf("") }
+    var hudPending by remember(record.id) { mutableStateOf(false) }
     var reviewing by remember(record.id) { mutableStateOf<FollowUpRecords.Row?>(null) }
     var dismissing by remember(record.id) { mutableStateOf<FollowUpRecords.Row?>(null) }
     val ready = model.state.available && !model.state.conversation.running
@@ -37,6 +38,9 @@ internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
         !record.audioPending && !record.processingPending && record.mode != ConversationMode.ENROLL && pageSources.isNotEmpty()
     val visibleRows = rows.filter { it.status != FollowUpPolicy.Status.DISMISSED }
     val linkReady = ready && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
+    val gesture = model.state.deviceSettings.settings.optJSONObject("headGestures")
+    val hudReady = linkReady && model.state.deviceSettings.initialization.firmwareVersion == "1.0.7.15" &&
+        gesture?.deviceFlag("enabled") == true && gesture.deviceInt("mode") in 0..1 && !hudPending
     if (record.transcriptIncomplete) Note("누락된 전사가 있는 기록입니다. 후보가 전체 업무를 포괄하지 않을 수 있습니다.")
     OpticalPanel {
         Text("후속 조치 현황", style = MaterialTheme.typography.titleMedium)
@@ -60,6 +64,9 @@ internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
         Note("구간당 원문 최대 20개(각 400자까지), 후보 최대 5개. 긴 발화의 일부는 모델 입력에서 잘릴 수 있습니다. 필요한 구간을 각각 선택하세요.")
     }
     if (message.isNotBlank()) Note(message)
+    if (hudPending) ToolOutlinedButton(onClick = {
+        runCatching { model.service().cancelScheduleSuggestionForRecord(record.id) }
+    }, modifier = Modifier.fillMaxWidth()) { Text("안경 승인 요청 취소") }
     if (confirmExtract) AlertDialog(onDismissRequest = { confirmExtract = false },
         title = { Text("원문을 AI로 분석할까요?") },
         text = { Text("선택한 구간 ${page + 1}/$pages 의 원문을 " + AiModelSelection.label(model.config) + "에 전달합니다. 이용량 또는 비용이 발생할 수 있습니다. 후보만 생성하며 실제 일정·할 일은 등록하지 않습니다.") },
@@ -131,7 +138,7 @@ internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
             }
             when (row.status) {
                 FollowUpPolicy.Status.PENDING -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton({ reviewing = row }, enabled = linkReady && !stale) { Text("검토 및 등록") }
+                    TextButton({ reviewing = row }, enabled = linkReady && !stale && !hudPending) { Text("검토 및 등록") }
                     TextButton({ dismissing = row }) { Text("제외") }
                 }
                 FollowUpPolicy.Status.CONFIRMED -> Note("기기 재조회로 등록 확인 · ID ${row.eventId}")
@@ -156,18 +163,43 @@ internal fun FollowUpSection(model: AppModel, record: ConversationRecord) {
                         OutlinedTextField(end, { end = it }, label = { Text("종료 YYYY-MM-DD HH:mm") }, singleLine = true)
                     }
                     Note("이 항목만 현재 연결된 안경에 등록합니다. 원문 전사는 사실을 보장하지 않습니다.")
+                    if (row.candidate.kind == FollowUpPolicy.Kind.SCHEDULE && hudReady) {
+                        Note(if (gesture?.deviceInt("mode") == 0)
+                            "안경 승인: 끄덕이면 등록, 좌우로 흔들면 거절합니다."
+                            else "안경 승인: 좌우로 흔들면 등록, 끄덕이면 거절합니다.")
+                        Note("안경 승인 요청은 45초 동안 유효하며 실제 등록은 기기 재조회로 확인합니다. 거절하면 휴대폰 후보를 유지합니다.")
+                    }
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 }
             },
-            confirmButton = { TextButton(onClick = {
-                try {
-                    val approval = FollowUpPolicy.approval(row.candidate.kind, title, start, end, zone)
-                    model.service().approveFollowUp(record.id, record.revision, row, approval) { result ->
-                        message = result.fold({ if (it == FollowUpPolicy.Status.CONFIRMED) "기기 재조회로 등록 확인" else "결과 미확인: 안경 목록을 확인하세요" }, { it.message ?: "등록 결과 저장 실패" })
+            confirmButton = {
+                Column {
+                    TextButton(onClick = {
+                        try {
+                            val approval = FollowUpPolicy.approval(row.candidate.kind, title, start, end, zone)
+                            model.service().approveFollowUp(record.id, record.revision, row, approval) { result ->
+                                message = result.fold({ if (it == FollowUpPolicy.Status.CONFIRMED) "기기 재조회로 등록 확인" else "결과 미확인: 안경 목록을 확인하세요" }, { it.message ?: "등록 결과 저장 실패" })
+                            }
+                            reviewing = null
+                        } catch (failure: Exception) { error = failure.message ?: "등록 요청 실패" }
+                    }, enabled = linkReady && !hudPending) { Text("확인하고 등록") }
+                    if (row.candidate.kind == FollowUpPolicy.Kind.SCHEDULE && hudReady) {
+                        TextButton(onClick = {
+                            try {
+                                val approval = FollowUpPolicy.approval(row.candidate.kind, title, start, end, zone)
+                                hudPending = true; message = "안경 승인 요청 전송 · 실제 표시 미확인"
+                                model.service().offerScheduleSuggestion(record.id, record.revision, row, approval) { result ->
+                                    hudPending = false
+                                    message = result.fold({ it }, { it.message ?: "안경 승인 처리 실패" })
+                                }
+                                reviewing = null
+                            } catch (failure: Exception) {
+                                hudPending = false; error = failure.message ?: "안경 승인 요청 실패"
+                            }
+                        }) { Text("안경에서 최종 승인 (실험)") }
                     }
-                    reviewing = null
-                } catch (failure: Exception) { error = failure.message ?: "등록 요청 실패" }
-            }, enabled = linkReady) { Text("확인하고 등록") } },
+                }
+            },
             dismissButton = { TextButton({ reviewing = null }) { Text("취소") } })
     }
     dismissing?.let { row ->

@@ -321,6 +321,30 @@ class StandaloneDeviceProtocolTest {
         assertFalse(CrownWakePolicy.canSelect(6, 0, "1.0.7.22", true))
         assertFalse(CrownWakePolicy.choices(0, null, true).any { it.first == 6 })
     }
+    @Test fun stockScheduleSuggestionMatchesOneTypedUidAndDoesNotTreatOtherActionsAsApproval() {
+        val uid = "0123456789abcdef0123456789abcdef"
+        val policy = NativeScheduleSuggestion
+        val approval = FollowUpPolicy.Approval("회의", 1796601600L, 1796605200L)
+        val offer = policy.offer(uid, approval, java.time.ZoneId.of("Asia/Seoul"))
+        assertEquals(uid, offer.getString("suggestUID"))
+        assertEquals(1, offer.getInt("type"))
+        assertEquals(1, offer.getInt("suggestType"))
+        assertEquals("회의", offer.getString("title"))
+        fun wire(body: String) = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x15, 9, 0x22, body, byteArrayOf())).single().payload)
+        val valid = """{"suggestUID":"$uid","suggestType":1,"cmd":1}"""
+        val action = policy.parse(wire(valid))!!
+        assertEquals(policy.ADD, action.command)
+        assertTrue(policy.matches(uid, action, 100L, 101L))
+        assertFalse(policy.matches(uid, action, 101L, 101L))
+        assertFalse(policy.matches("ffffffffffffffffffffffffffffffff", action, 100L, 101L))
+        assertEquals(policy.IGNORE, policy.parse(wire(valid.replace("\"cmd\":1", "\"cmd\":2")))?.command)
+        assertNull(policy.parse(wire(valid.replace("\"cmd\":1", "\"cmd\":3"))))
+        assertNull(policy.parse(wire(valid.replace("\"cmd\":1", "\"cmd\":1.5"))))
+        assertNull(policy.parse(wire(valid.replace("\"suggestType\":1", "\"suggestType\":2"))))
+        assertEquals(0, policy.result(uid, true).getInt("code"))
+        assertEquals(1, policy.result(uid, false).getInt("code"))
+    }
     @Test fun bleControlAllowsOnlyReadAndExplicitWakeEnable() {
         assertTrue(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 0, 0, ""))
         assertFalse(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 1, 0, ""))
