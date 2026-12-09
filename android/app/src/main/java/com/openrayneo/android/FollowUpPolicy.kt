@@ -16,6 +16,14 @@ internal object FollowUpPolicy {
     const val MAX_TITLE = 120
     enum class Kind { TODO, SCHEDULE }
     enum class Status { PENDING, ATTEMPTED, CONFIRMED, UNKNOWN, DISMISSED }
+    // Read-only list projection; it never authorizes a pending or uncertain write.
+    enum class InboxGroup(val label: String) { REVIEW("검토 대기"), RECHECK("재확인"), CONFIRMED("등록 확인") }
+    fun inboxGroup(status: Status, stale: Boolean): InboxGroup? = when (status) {
+        Status.PENDING -> if (stale) InboxGroup.RECHECK else InboxGroup.REVIEW
+        Status.ATTEMPTED, Status.UNKNOWN -> InboxGroup.RECHECK
+        Status.CONFIRMED -> InboxGroup.CONFIRMED
+        Status.DISMISSED -> null
+    }
     data class Candidate(val segmentId: String, val kind: Kind, val title: String)
     data class Approval(val title: String, val start: Long? = null, val end: Long? = null)
     fun title(value: String): String = value.trim().also {

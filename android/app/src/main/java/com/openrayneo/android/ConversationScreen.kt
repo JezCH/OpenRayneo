@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (String) -> Unit) {
     val state = model.state.conversation
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var followUpInbox by rememberSaveable { mutableStateOf(false) }
     var sourceFocus by remember { mutableStateOf<MemoryAttachmentTrace.Source?>(null) }
     LaunchedEffect(model.memorySourceOpenRequested) {
         val request = model.memorySourceOpenRequested ?: return@LaunchedEffect
@@ -45,6 +46,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         val row = model.state.conversation.records.firstOrNull { it.id == request.recordId }
         if (model.state.available && !model.state.migration.busy &&
             request.state(row?.revision, row?.segments?.any { it.id == request.segmentId } == true) == MemoryAttachmentTrace.SourceState.CURRENT) {
+            followUpInbox = false
             sourceFocus = request
             selected = request.recordId
         } else model.notice = "원본 기록이 변경되었거나 현재 확인할 수 없습니다."
@@ -82,6 +84,10 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         ConversationDetail(model, record, actions, topicState, sourceFocus?.takeIf { it.recordId == record.id }) {
             selected = null; sourceFocus = null
         }
+        return
+    }
+    if (followUpInbox) {
+        FollowUpInboxScreen(model, openRecord = { id -> selected = id; sourceFocus = null }, back = { followUpInbox = false })
         return
     }
     liveSpeaker?.let { segment -> state.activeRecord?.let { active ->
@@ -238,6 +244,11 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         if (recordingExpanded && state.running && state.segments.isNotEmpty()) {
             item { SectionLabel("현재 대화") }
             items(state.segments.takeLast(12), key = { it.id }) { segment -> SpeechRow(segment, state.people, state.activeRecord) { liveSpeaker = segment } }
+        }
+        item(key = "followup-inbox-entry") {
+            ToolOutlinedButton(onClick = { followUpInbox = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("추천 후보 · 일정과 할 일")
+            }
         }
         item(key = "record-search") {
             if (liveRecording) SectionLabel("저장된 기록 ${state.records.size}개")
