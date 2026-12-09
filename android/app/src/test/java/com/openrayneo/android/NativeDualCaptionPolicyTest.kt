@@ -74,6 +74,29 @@ class NativeDualCaptionPolicyTest {
         assertFalse(admit(begin = 99)); assertFalse(admit(end = 121)); assertFalse(admit(now = 220))
     }
 
+    @Test fun replyCoachLiveCaptionIsIndependentOfPendingAdviceAndBoundToDisplayLease() {
+        val cursor = ReplyCoachPolicy.CaptionCursor()
+        val scope = ReplyCoachPolicy.CaptionScope("record", 1L, 4L)
+        assertNull(cursor.latest(scope, 100L))
+        assertTrue(cursor.accept(scope, true, 200L, "최초 자막", 100L))
+        assertEquals("최초 자막", cursor.latest(scope, 101L))
+        assertFalse(cursor.accept(scope, false, 300L, "과거 보충 전사", 102L))
+        assertFalse(cursor.accept(scope, true, 199L, "늦게 수신한 채널", 103L))
+        assertFalse(cursor.accept(scope, true, 200L, "중복 전사", 103L))
+        assertTrue(cursor.accept(scope, true, 400L, "AI 대기 중 새 자막", 104L))
+        assertEquals("AI 대기 중 새 자막", cursor.latest(scope, 105L))
+        assertNull(cursor.latest(scope.copy(recordId = "new"), 105L))
+        assertNull(cursor.latest(scope.copy(linkEpoch = 2L), 105L))
+        assertNull(cursor.latest(scope.copy(displayRevision = 5L), 105L))
+        assertNull(cursor.latest(null, 105L))
+        assertNull(cursor.latest(scope, 103L))
+        assertNull(cursor.latest(scope, 104L + ProactiveHintPolicy.MAX_AGE_MS))
+        assertTrue(cursor.accept(scope.copy(recordId = "new"), true, 1L, "새 기록 자막", 106L))
+        assertNull(cursor.latest(scope, 106L))
+        cursor.clear()
+        assertNull(cursor.latest(scope.copy(recordId = "new"), 106L))
+    }
+
     @Test fun decoderQueueBoundsActualDurationAndSeparatesGenerations() {
         val old = DecoderQueueBudget()
         repeat(40) { assertTrue(old.reserve(120_000L)) }
