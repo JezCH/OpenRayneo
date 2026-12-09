@@ -3294,26 +3294,67 @@ internal class BridgeService : Service() {
             !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen && audioOwner == null && !translator.active &&
             !mediaCaptionState.busy && !migration.state.busy && !agent.running && !codex.running
 
-    fun startTimedLyrics(track: PhoneMediaSession.Track, raw: String, completion: (Result<JSONObject>) -> Unit) {
+    fun startTimedLyrics(track: PhoneMediaSession.Track, raw: String, completion: (Result<JSONObject>) -> Unit) =
+        startTimedLyrics(track, TimedLyrics.parse(raw), completion)
+
+    fun startTimedLyrics(track: PhoneMediaSession.Track, timeline: TimedLyrics, completion: (Result<JSONObject>) -> Unit) {
         requirePrompterFree()
         requireNativeRecorderFree()
         val epoch = linkEpoch
         check(timedLyricsDisplayAllowed(epoch)) { "안경 연결 및 다른 화면·음성 작업을 먼저 확인하세요." }
         check(track.title.isNotBlank() && (track.mediaId.isNotBlank() || track.artist.isNotBlank())) { "현재 곡을 식별할 정보가 부족합니다." }
-        val timeline = TimedLyrics.parse(raw)
         val inherited = requests.permission()
         val allowed = { timedLyricsDisplayAllowed(epoch) && inherited() }
-        val position = {
-            PhoneMediaSession.snapshot(this).current?.takeIf {
-                it.token == track.token && it.mediaId == track.mediaId && it.title == track.title &&
-                    it.artist == track.artist && it.duration == track.duration &&
-                    it.playback in setOf(android.media.session.PlaybackState.STATE_PLAYING,
-                        android.media.session.PlaybackState.STATE_PAUSED, android.media.session.PlaybackState.STATE_BUFFERING) &&
-                    it.position >= 0L && (it.duration < 0L || it.position < it.duration)
-            }?.position
+        val clock = {
+            val live = PhoneMediaSession.snapshot(this).current
+            val same = live != null && live.token == track.token && live.mediaId == track.mediaId &&
+                live.title == track.title && live.artist == track.artist && live.duration == track.duration &&
+                live.playback in setOf(android.media.session.PlaybackState.STATE_PLAYING,
+                    android.media.session.PlaybackState.STATE_PAUSED, android.media.session.PlaybackState.STATE_BUFFERING) &&
+                (live.duration < 0L || live.position < live.duration)
+            TeleprompterLibrary.TimedClock(same, live?.position?.takeIf { same && it >= 0L })
         }
-        check(position() != null) { "선택한 곡 또는 재생 시간이 변경되었습니다. 다시 확인하세요." }
-        teleprompter.startTimed("가사 · " + track.title, timeline, position, allowed, completion)
+        check(clock().usablePosition != null) { "선택한 곡 또는 재생 시간이 변경되었습니다. 다시 확인하세요." }
+        teleprompter.startTimed("가사 · " + track.title, timeline, clock, allowed, completion)
+    }
+
+    /** Explicit, current-session local ASR. No media session auto-selection,
+     * network lyric search, or simultaneous recording. */
+    fun startSingingLyrics(timeline: TimedLyrics, offset: Int, completion: (Result<JSONObject>) -> Unit) {
+        requirePrompterFree()
+        requireNativeRecorderFree()
+        val epoch = linkEpoch
+        val cfg = settings.read()
+        val allowed = { timedLyricsDisplayAllowed(epoch) &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+        check(allowed()) { "안경 연결·마이크 권한·다른 음성 및 화면 작업을 확인하세요." }
+        TeleprompterFollow.validate(this, cfg, timeline.text)
+        require(timeline.singingCues.any { it.byteOffset == offset }) { "가사 시작 줄을 확인하세요." }
+        require(timeline.text.none { it.isSurrogate() || Character.getType(it) == Character.FORMAT.toInt() ||
+            it in '\uFE00'..'\uFE0F' || it in '\u2028'..'\u2029' }) { "안경에서 지원하지 않는 가사 문자를 확인하세요." }
+        cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
+        val inherited = requests.permission()
+        val permit = { allowed() && inherited() }
+        val id = teleprompter.save("가사 · 음성 따라가기", timeline.text)
+        requests.withPermission(permit) {
+            teleprompter.start(id, 1, completion, cfg, singing = timeline, singingOffset = offset, sessionAllowed = permit)
+        }
+    }
+
+    fun stepSingingLyrics(delta: Int) {
+        check(hostVisible && timedLyricsDisplayAllowed(linkEpoch)) { "현재 휴대폰 화면 및 안경 연결을 확인하세요." }
+        teleprompter.stepSinging(delta)
+    }
+
+    fun stopSingingLyrics(completion: (Result<JSONObject>) -> Unit) {
+        val epoch = linkEpoch
+        val id = teleprompter.state.active
+        check(teleprompter.state.singingLyrics && id != null && !teleprompter.state.busy &&
+            timedLyricsDisplayAllowed(epoch)) { "현재 가사 원고의 연결 및 표시 권한을 확인하세요." }
+        requests.withPermission({ timedLyricsDisplayAllowed(epoch) && teleprompter.state.singingLyrics &&
+            (teleprompter.state.active == id || teleprompter.state.active == null) }) {
+            teleprompter.control("stop", completion)
+        }
     }
 
     fun stopTimedLyrics(completion: (Result<JSONObject>) -> Unit) {
@@ -4264,7 +4305,8 @@ internal class BridgeService : Service() {
                     runCatching { inheritedPermission() && settings.read().optString("nativeConversationKey") == contextKey }.getOrDefault(false)
             }
             if (allowed()) {
-                val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "media:$serviceInstance:$wake")
+                val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "media:$serviceInstance:$wake",
+                    searchTarget = LocalMediaPolicy.searchTarget(request.text))
                 if (allowed()) {
                     input.put("derivedId", java.util.UUID.randomUUID().toString()).put("nativeChat", true)
                     deliverExternalVoice(request.text, answer.message, input)
@@ -5561,7 +5603,8 @@ internal class BridgeService : Service() {
                 !translator.active && !voiceTransport.nativeActive && !prompterReserved && !migration.state.busy &&
                 runCatching { inheritedPermission() }.getOrDefault(false) }
             if (allowed()) {
-                val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "korean-media:$serviceInstance:$token")
+                val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "korean-media:$serviceInstance:$token",
+                    searchTarget = LocalMediaPolicy.searchTarget(question))
                 wakeResult = answer.message
                 runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
                 notifyUI()
@@ -6300,13 +6343,19 @@ internal class BridgeService : Service() {
             check(!agent.running) { "답변을 기다리거나 먼저 중지하세요" }
             clearNativeRouteCorrection()
             val media = LocalMediaPolicy.parse(text)
+            if (media == LocalMediaPolicy.Action.SEARCH) {
+                check(retainHistory && references == null && memoryAllowed == null && allowTools) {
+                    "음악 검색 재생은 기억 첨부 없이 업무 실행 모드 또는 미디어 화면에서 요청하세요."
+                }
+            }
             if (media != null && retainHistory && references == null && memoryAllowed == null &&
                 (media == LocalMediaPolicy.Action.READ || allowTools)) {
                 invalidateAnswer(source)
                 voiceReply = null
                 phoneNavigationContext?.let { it.localQuestion = null; it.presentedCandidateToken = null }
-                val result = PhoneMediaSession.execute(this, media, { !destroyed && foreground && !agent.running })
-                agent.completeLocal(text, result.message)
+                val result = PhoneMediaSession.execute(this, media, { !destroyed && foreground && !agent.running },
+                    searchTarget = LocalMediaPolicy.searchTarget(text))
+                agent.completeLocal(text, result.message, retainHistory = media != LocalMediaPolicy.Action.SEARCH)
                 return
             }
             // The old action can still explain its last result after selection expires.
@@ -6482,6 +6531,9 @@ internal class BridgeService : Service() {
     }
     fun submitMemoryQuestion(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String>,
         topicId: String?, consent: MemoryConsentPolicy.Consent) {
+        check(LocalMediaPolicy.parse(question) != LocalMediaPolicy.Action.SEARCH) {
+            "음악 검색 재생은 기억 첨부 없이 업무 실행 모드 또는 미디어 화면에서 요청하세요."
+        }
         val localKind = NativeStatusQuestion.parseExplicit(question)
         check(localKind != NativeStatusQuestion.Kind.SHARED_ANSWER) {
             "공유 답변 재표시는 기억 첨부 없이 요청하세요."

@@ -5,6 +5,123 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun singingCanJoinTwoExactCurrentCueFinalsWithoutSearchingOtherSongs() {
+        val timeline = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 멀리 있는 별을 바라봐")
+        val start = timeline.singingCues[0].byteOffset
+        val next = timeline.singingCues[1].byteOffset
+        fun tracker() = TimedLyrics.SingingTracker(timeline, start)
+        val split = tracker()
+        assertNull(split.matchFinal("푸른 하늘", 100L))
+        assertEquals(next, split.matchFinal("위로 날아가", 1_200L)?.byteOffset)
+        assertEquals(timeline.singingCues[2].byteOffset, split.matchFinal("새로운 아침을 기다려", 2_000L)?.byteOffset)
+        val stale = tracker()
+        assertNull(stale.matchFinal("푸른 하늘", 100L))
+        assertNull(stale.matchFinal("위로 날아가", 4_101L))
+        val unrelated = tracker()
+        assertNull(unrelated.matchFinal("푸른 하늘", 100L))
+        assertNull(unrelated.matchFinal("일상 대화", 200L))
+        assertNull(unrelated.matchFinal("위로 날아가", 300L))
+        val seek = tracker()
+        assertNull(seek.matchFinal("푸른 하늘", 100L))
+        seek.seek(start)
+        assertNull(seek.matchFinal("위로 날아가", 200L))
+        val duplicate = tracker()
+        assertNull(duplicate.matchFinal("푸른 하늘", 100L))
+        assertNull(duplicate.matchFinal("푸른 하늘", 200L))
+        assertNull(duplicate.matchFinal("위로 날아가", 300L))
+        val reversed = tracker()
+        assertNull(reversed.matchFinal("푸른 하늘", 200L))
+        assertNull(reversed.matchFinal("위로 날아가", 100L))
+        val repeated = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 푸른 하늘 위로 날아가\n[00:03] 새로운 아침을 기다려")
+        val ambiguous = TimedLyrics.SingingTracker(repeated, repeated.singingCues[0].byteOffset)
+        assertNull(ambiguous.matchFinal("푸른 하늘", 100L))
+        assertNull(ambiguous.matchFinal("위로 날아가", 200L))
+        val joined = tracker()
+        assertEquals(timeline.singingCues[2].byteOffset,
+            joined.matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 100L)?.byteOffset)
+        assertNull(joined.matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 200L))
+        val repeatedPair = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 다른 노래를 부르는 밤\n[00:04] 푸른 하늘 위로 날아가\n[00:05] 새로운 아침을 기다려")
+        assertNull(TimedLyrics.SingingTracker(repeatedPair, repeatedPair.singingCues[0].byteOffset)
+            .matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 100L))
+        val wrongAnchor = tracker()
+        assertNull(wrongAnchor.matchFinal("새로운 아침을 기다려 멀리 있는 별을 바라봐", 100L))
+        val oneCueConflict = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 멀리 있는 별을 바라봐\n[00:04] 푸른 하늘 위로 날아가 새로운 아침을 기다려")
+        assertNull(TimedLyrics.SingingTracker(oneCueConflict, oneCueConflict.singingCues[0].byteOffset)
+            .matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 100L))
+        val bundle = TimedLyrics.bundle("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려",
+            TimedLyrics.Mode.TRANSLATED, "[00:01] blue sky and fly away\n[00:02] wait for morning").timeline
+        val translated = TimedLyrics.SingingTracker(bundle, bundle.singingCues[0].byteOffset)
+        assertNull(translated.matchFinal("blue sky", 100L))
+        assertNull(translated.matchFinal("and fly away", 200L))
+    }
+
+
+    @Test fun multilingualLyricsKeepPrimaryTimeAndExactUtf8Offsets() {
+        val raw = "[00:01.00] 첫 번째\n[00:02.00] 두 번째\n[00:03.00] 세 번째"
+        val translation = "[00:01.00] first\n[00:02.20] second\n[00:08.00] unmatched"
+        val pronunciation = "[00:01.00] cheot\n[00:03.00] se"
+        val bundle = TimedLyrics.bundle(raw, TimedLyrics.Mode.ALL, translation, pronunciation)
+        assertEquals(TimedLyrics.Coverage(2, 3, 1), bundle.translation)
+        assertEquals(TimedLyrics.Coverage(2, 3, 0), bundle.pronunciation)
+        assertEquals("·", bundle.timeline.cueAt(999).text)
+        assertEquals("첫 번째\ncheot\nfirst", bundle.timeline.cueAt(1000).text)
+        assertEquals("두 번째\nsecond", bundle.timeline.cueAt(2200).text)
+        assertEquals("세 번째\nse", bundle.timeline.cueAt(3000).text)
+        for (cue in bundle.timeline.cues) {
+            val bytes = bundle.timeline.text.toByteArray(Charsets.UTF_8)
+            assertEquals(cue.text, bytes.copyOfRange(cue.byteOffset,
+                cue.byteOffset + cue.text.toByteArray(Charsets.UTF_8).size).toString(Charsets.UTF_8))
+        }
+        val ambiguous = TimedLyrics.bundle("[00:01.00] A\n[00:01.40] B\n[00:03.00] C",
+            TimedLyrics.Mode.TRANSLATED, "[00:01.20] unclear\n[00:03.00] clear")
+        assertEquals(TimedLyrics.Coverage(1, 3, 1), ambiguous.translation)
+        assertEquals("A", ambiguous.timeline.cueAt(1000).text)
+        assertEquals("B", ambiguous.timeline.cueAt(1400).text)
+        assertTrue(runCatching { TimedLyrics.bundle(raw, TimedLyrics.Mode.TRANSLATED, "[00:08.00] no match") }.isFailure)
+        assertEquals(TimedLyrics.parse(raw).text, TimedLyrics.bundle(raw, TimedLyrics.Mode.ORIGINAL, "ignored").timeline.text)
+    }
+
+    @Test fun mediaSearchPreservesLiteralQueriesAndOnlyStructuresExplicitLabels() {
+        val p = LocalMediaPolicy
+        assertEquals(LocalMediaPolicy.SearchSpec("아이유의 밤편지"), p.searchSpec("아이유의 밤편지"))
+        assertEquals(LocalMediaPolicy.SearchSpec("A / B (Live)"), p.searchSpec("A / B (Live)"))
+        assertEquals(LocalMediaPolicy.SearchSpec("아이유", artist = "아이유"), p.searchSpec("가수: 아이유"))
+        assertEquals(LocalMediaPolicy.SearchSpec("밤편지 (Live)", title = "밤편지 (Live)"), p.searchSpec("곡: 밤편지 (Live)"))
+        val exact = LocalMediaPolicy.SearchSpec("아이유 밤편지", artist = "아이유", title = "밤편지")
+        assertEquals(exact, p.searchSpec("가수: 아이유 / 곡: 밤편지"))
+        assertEquals(exact, p.searchSpec("가수：아이유/곡：밤편지"))
+        assertEquals(exact, p.searchTarget("음악 검색 재생 가수: 아이유 / 곡: 밤편지")?.let(p::searchSpec))
+        assertNull(p.searchSpec("가수: "))
+        assertNull(p.searchSpec("가수: 아이유 / 곡: "))
+        assertNull(p.searchSpec("곡: 밤편지 / 가수: 아이유"))
+        assertNull(p.searchSpec("가수: 아이유 / 곡: 밤편지 / 곡: 다른곡"))
+        assertNull(p.searchTarget("음악 검색 재생 가수: 아이유 / 곡: 밤편지 하지 마"))
+        assertNull(p.parse("음악 검색 재생 가수: 아이유 / 곡: "))
+        assertNull(p.parse("아이유의 밤편지"))
+    }
+
+    @Test fun mediaClockNeverRewindsToAnExpiredOrInvalidPlayingSample() {
+        fun position(base: Long = 1_000L, duration: Long = 600_000L, playing: Boolean = true,
+                     observedAt: Long = 10_000L, now: Long = 12_000L, speed: Float = 1f) =
+            LocalMediaPolicy.playbackPosition(base, duration, playing, observedAt, now, speed)
+        assertEquals(3_000L, position())
+        assertEquals(5_000L, position(speed = 2f))
+        assertEquals(1_000L, position(playing = false, now = 310_001L))
+        assertEquals(1_000L, position(speed = 0f))
+        assertEquals(2_500L, position(duration = 2_500L))
+        assertEquals(301_000L, position(now = 310_000L))
+        assertEquals(-1L, position(now = 310_001L))
+        assertEquals(-1L, position(observedAt = 0L))
+        assertEquals(-1L, position(now = 9_999L))
+        assertEquals(-1L, position(speed = Float.NaN))
+        assertEquals(-1L, position(speed = Float.POSITIVE_INFINITY))
+        assertEquals(-1L, position(speed = -1f))
+        assertEquals(-1L, position(base = -1L))
+        // A fresh seek is authoritative even when it moves backward.
+        assertEquals(100L, position(base = 100L, observedAt = 12_000L))
+    }
+
+
     @Test fun nativeAnswerRejectsLateMicAndWaitsForPeerCompletion() {
         val p = NativeAnswerTurnPolicy
         assertTrue(p.acceptAudio(true, "wake1", null, null, null))
@@ -19,6 +136,34 @@ class StandaloneDeviceProtocolTest {
         assertTrue(p.acceptAudio(true, "wake2", null, "answer1", "answer1"))
         assertFalse(p.acceptAudio(false, "wake2", null, "answer1", "answer1"))
         assertFalse(p.acceptAudio(true, null, null, null, null))
+    }
+    @Test fun nativeReplyCompletionNeedsAllWritesAndOnePeerSignal() {
+        val reply = NativeReplyCompletion("wake-1")
+        assertFalse(reply.peerCompleted("old"))
+        assertFalse(reply.peerCompleted(""))
+        assertFalse(reply.peerCompleted("wake1"))
+        assertFalse(reply.allWritten)
+        for (type in listOf(2, 9, 32)) assertFalse(reply.written(type, true))
+        assertFalse(reply.allWritten)
+        assertTrue(reply.written(12, true))
+        assertTrue(reply.allWritten)
+        assertFalse(reply.peerCompleted("wake1"))
+        assertFalse(reply.written(12, true))
+        val legacy = NativeReplyCompletion("wake-2")
+        for (type in listOf(2, 9, 32, 12)) assertFalse(legacy.written(type, true))
+        assertTrue(legacy.peerCompleted(""))
+        assertFalse(legacy.peerCompleted(""))
+    }
+    @Test fun nativeReplyWriteFailureCannotAdvanceEvenWithCorrelatedCompletion() {
+        val reply = NativeReplyCompletion("wake-3")
+        assertFalse(reply.peerCompleted("wake3"))
+        assertFalse(reply.written(2, true))
+        assertFalse(reply.written(9, false))
+        assertTrue(reply.failed)
+        assertFalse(reply.allWritten)
+        assertFalse(reply.written(32, true))
+        assertFalse(reply.written(12, true))
+        assertFalse(reply.peerCompleted("wake3"))
     }
     @Test fun explicitPeerPairingResultIsNotRegistrationOrMalformedTraffic() {
         assertEquals(true, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 1, 0)))

@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 internal data class CompanionContentState(val dashboard: JSONObject? = null, val todos: List<JSONObject> = emptyList(),
     val schedules: List<JSONObject> = emptyList(), val busy: Boolean = false, val notice: String = "연결 후 안경 콘텐츠 읽기",
     val weather: WeatherCard? = null, val homeWeather: HomeWeather? = null, val automaticWeather: Boolean = false,
-    val weatherStatus: String = "날씨 동기화 대기")
+    val weatherStatus: String = "날씨 동기화 대기", val todoCursor: TodoHudPages.Cursor? = null)
 
 /** Local-only callback from the admitted receipt, never a model or HTTP argument. */
 internal typealias ContentMutationPrepared = (ContentReceiptIdentity.Target, JSONObject) -> Unit
@@ -37,7 +37,7 @@ internal class CompanionContent(private val context: Context, private val reques
     private fun publishTodos(target: ContentReceiptIdentity.Target, rows: List<JSONObject>) {
         synchronized(todoStateLock) {
             check(receiptTarget() == target) { "안경 연결이 변경되어 이전 할 일 목록 폐기" }
-            state = state.copy(todos = rows)
+            state = state.copy(todos = rows, todoCursor = retainedTodoCursor(rows))
         }
     }
     private fun strictLong(value: Any?): Long? = when (value) {
@@ -278,15 +278,55 @@ internal class CompanionContent(private val context: Context, private val reques
         }
         return JSONObject().put("readBack", true).put("message", LocalScheduleRead.answer(day, rows))
     }
+    private fun retainedTodoCursor(rows: List<JSONObject>): TodoHudPages.Cursor? =
+        state.todoCursor?.takeIf { it.revision == linkRevision &&
+            runCatching { TodoHudItem.snapshot(rows) == it.items }.getOrDefault(false) }
+
+    /** A single process-local reviewed page shared by the phone and both voice routes.
+     * Preview/answer position is not a physical HUD acknowledgement. */
+    fun readTodoPage(display: TodoHudPages.Display, action: LocalTodoPolicy.PageAction, voice: Boolean): JSONObject {
+        val target = checkNotNull(receiptTarget()) { "먼저 안경을 완전히 연결하세요." }
+        val previous = synchronized(todoStateLock) {
+            check(receiptTarget() == target)
+            state.todoCursor.also { state = state.copy(todoCursor = null) }
+        }
+        val items = TodoHudItem.snapshot(events(1, target))
+        check(receiptTarget() == target) { "안경 연결이 변경되었습니다." }
+        val unknown = state.todos.count { it.optString("syncState") == "outcome_unknown" }
+        if (voice && unknown > 0) return JSONObject().put("readBack", true).put("message",
+            "기기 미완료 ${items.size}개 · 변경 결과 미확인 ${unknown}개. 휴대폰 목록을 확인하세요.")
+        val result = TodoHudPages.voicePage(previous, linkRevision, items, display, action)
+        synchronized(todoStateLock) {
+            check(receiptTarget() == target && TodoHudItem.snapshot(state.todos) == items) { "할 일 또는 연결 상태가 변경되었습니다." }
+            state = state.copy(todoCursor = result.cursor)
+        }
+        val position = if (result.count > 1) "${result.cursor.index + 1}/${result.count}쪽 · " else ""
+        val message = (if (result.restarted) "첫 페이지 · " else "") + position + result.page.text
+        return JSONObject().put("readBack", true).put("page", result.cursor.index + 1)
+            .put("pages", result.count).put("message", message)
+    }
+
+    fun selectTodoPage(expected: TodoHudPages.Cursor, display: TodoHudPages.Display, index: Int) {
+        synchronized(todoStateLock) {
+            check(!state.busy && receiptTarget() != null && expected.revision == linkRevision &&
+                state.todoCursor == expected && TodoHudItem.snapshot(state.todos) == expected.items) {
+                "할 일 또는 페이지가 변경되었습니다. 다시 읽으세요."
+            }
+            state = state.copy(todoCursor = TodoHudPages.selectPage(expected, display, index))
+        }
+        changed()
+    }
+
     /** Both voice entry points use the same device list and mutation ledger as the phone UI. */
     fun localTodo(command: LocalTodoPolicy.Command, requestId: String): JSONObject {
         if (command.kind == LocalTodoPolicy.Kind.READ) {
-            val items = TodoHudItem.snapshot(events(1))
-            val unknown = state.todos.count { it.optString("syncState") == "outcome_unknown" }
-            val pages = TodoHudPages.build(items)
-            val message = if (unknown > 0) "기기 미완료 ${items.size}개 · 변경 결과 미확인 ${unknown}개. 휴대폰 목록을 확인하세요."
-                else pages.first().text
-            return JSONObject().put("readBack", true).put("message", message)
+            val prefs = context.getSharedPreferences("companion_ui", Context.MODE_PRIVATE)
+            val format = TodoHudPages.Display(
+                mode = runCatching { TodoHudPages.Mode.valueOf(prefs.getString("todoHudMode", "PAGED").orEmpty()) }
+                    .getOrDefault(TodoHudPages.Mode.PAGED),
+                rows = prefs.getInt("todoHudRows", 3).coerceIn(2, 10),
+                focusRows = prefs.getInt("todoHudFocusRows", 1).coerceIn(1, 3))
+            return readTodoPage(format, command.pageAction, voice = true)
         }
         val args = JSONObject().put("request_id", requestId)
         val action = when (command.kind) {
@@ -300,6 +340,10 @@ internal class CompanionContent(private val context: Context, private val reques
     fun todo(action: String, args: JSONObject, reviewed: TodoHudItem? = null,
              voice: LocalTodoPolicy.Command? = null, prepare: ContentMutationPrepared? = null): JSONObject {
         val link = requireContentTarget()
+        synchronized(todoStateLock) {
+            requireContentTarget(link)
+            state = state.copy(todoCursor = null)
+        }
         val key = "mutation:" + link.device + ":" + args.optString("request_id").ifBlank { UUID.randomUUID().toString() }
         local.getString(key, null)?.let { saved ->
             val old = JSONObject(saved); return JSONObject().put("eventID", old.getLong("id")).put("duplicate", true)
