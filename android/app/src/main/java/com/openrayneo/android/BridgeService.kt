@@ -1997,6 +1997,37 @@ internal class BridgeService : Service() {
     private var realtimePreviewRequest = 0L
     private var realtimePreviewRevision = -1L
     private var realtimeCoachRevision = -1L
+    private var replyCoachContext: ReplyCoachPolicy.ContextNote? = null
+    private var replyCoachContextSequence = 0L
+    private fun replyCoachScope(): ReplyCoachPolicy.ContextScope? {
+        val active = conversations.state
+        val cfg = settings.read()
+        val id = active.activeRecord?.id ?: return null
+        if (!active.running || active.stopping || active.reprocessing || active.source != ConversationSource.REALTIME ||
+            !cfg.optBoolean(ReplyCoachPolicy.KEY) || AiModelSelection.legacy(cfg) ||
+            destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL) return null
+        val recipient = AiModelSelection.direct(cfg) ?: return null
+        val key = cfg.optString("nativeConversationKey").takeIf { it.isNotBlank() } ?: return null
+        return ReplyCoachPolicy.ContextScope(id, linkEpoch, recipient, key)
+    }
+    private fun currentReplyCoachContext() = replyCoachContext?.takeIf { it.matches(replyCoachScope()) }
+    fun replyCoachContextFor(recordId: String): String =
+        currentReplyCoachContext()?.takeIf { it.scope.recordId == recordId }?.text.orEmpty()
+    fun setReplyCoachContext(recordId: String, raw: String) {
+        check(!destroyed && foreground) { "현재 기록 화면에서 적용하세요." }
+        if (settings.read().optString("nativeConversationKey").isBlank()) nativeIdentity()
+        val scope = checkNotNull(replyCoachScope()) { "현재 실시간 응답 제안과 선택한 AI 연결을 확인하세요." }
+        check(foreground && scope.recordId == recordId && aiReady()) { "기록 또는 AI 연결이 변경되었습니다." }
+        val text = ReplyCoachPolicy.validateContext(raw)
+        if (text == currentReplyCoachContext()?.text.orEmpty()) return
+        replyCoachContext = if (text.isBlank()) null else ReplyCoachPolicy.ContextNote(scope, ++replyCoachContextSequence, text)
+        cancelRealtimeStream()
+        notifyUI()
+    }
+    fun clearReplyCoachContext() {
+        replyCoachContext = null
+        cancelRealtimeStream()
+    }
     private val proactiveHintGate = ProactiveHintPolicy.DisplayGate()
     private val passiveInputGate = ProactiveHintPolicy.InputGate()
     private val memoryReferenceWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -2596,6 +2627,7 @@ internal class BridgeService : Service() {
                 }
                 if (voiceAlwaysOnStart.pending && (state.intent != DisplayIntent.Idle || state.session != null)) cancelVoiceAlwaysOnStart()
                 if (previous.link.phase == LinkPhase.FULL && state.link.phase != LinkPhase.FULL) {
+                    clearReplyCoachContext()
                     initialAssistantWake = null
                     clearEarlyNativeMenu("link lost")
                     pendingNativeHint = null
@@ -3466,6 +3498,7 @@ internal class BridgeService : Service() {
         if (pending) { updateNotification(); notifyUI() }
     }
     fun stopConversation() {
+        clearReplyCoachContext()
         nativeRouteRecordDrain = null
         // A pending capture is also a user-requested session, even before it starts.
         if (wakeOwnership.deferred(SystemClock.elapsedRealtime()) != null && voiceTransport.source == null) {
@@ -3490,6 +3523,7 @@ internal class BridgeService : Service() {
         conversations.retranscribe(recordId)
     }
     private fun onConversationStopped() {
+        clearReplyCoachContext()
         reconnectCapture.recordStopped()
         // An explicit wake that only waited for this record's flush goes first.
         if (resumeDeferredWake()) return
@@ -3974,7 +4008,7 @@ internal class BridgeService : Service() {
         !teleprompter.state.smartFollow && followUpExtraction == null
     fun aiModelChanged() {
         clearNativeRouteCorrection()
-        cancelNativeChat(); resetAmbientWake(); cancelKoreanWake(); cancelRealtimeStream()
+        cancelNativeChat(); resetAmbientWake(); cancelKoreanWake(); clearReplyCoachContext()
         resetAgentProbe()
         val config = settings.read()
         if (!AiModelSelection.legacy(config)) agentServer.stop(persistSetting = false)
@@ -4417,6 +4451,7 @@ internal class BridgeService : Service() {
             val coachLimit = ReplyCoachPolicy.limit(maxChars)
             val coachScene = ReplyCoachPolicy.scene(cfg.optString(ReplyCoachPolicy.SCENE_KEY))
             val coachCount = ReplyCoachPolicy.optionCount(cfg.optString(ReplyCoachPolicy.COUNT_KEY))
+            val coachContext = if (coach) currentReplyCoachContext() else null
             val payload = request.hintContext
             val lifetime = ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt)
             if (payload == null || lifetime == 0L || request.recordId.isNullOrBlank()) return true
@@ -4424,6 +4459,7 @@ internal class BridgeService : Service() {
                 .put("replyCoach", coach).put("replyCoachLimit", coachLimit)
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
             if (coach) input.put("replyCoachScene", coachScene.id).put("replyCoachOptions", coachCount)
+                .put("replyCoachContextRevision", coachContext?.revision ?: 0L)
             if (coach && (coachLimit < 16 || !request.replyCoachEligible)) {
                 // An actual wearer reply invalidates previous advice but does
                 // not launch a model turn. Mono, mixed, overlapping or backfill
@@ -4443,11 +4479,15 @@ internal class BridgeService : Service() {
             latestRealtimeRequest = ++nextAnswer
             input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
             if (!isRealtimeStreamCurrent(input)) { request.retainInAgentContext = false; return true }
-            val instruction = if (coach) ReplyCoachPolicy.prompt(coachLimit, coachScene, coachCount)
+            if (coachContext != null) input.put(ReplyCoachPolicy.CONTEXT_FIELD, coachContext.text)
+            val instruction = if (coach) ReplyCoachPolicy.prompt(coachLimit, coachScene, coachCount) +
+                (if (coachContext != null) ReplyCoachPolicy.CONTEXT_GUIDANCE else "")
                 else conversations.modePolicy.proactiveHintPrompt + limit
             diagnosticEvent("hint-action", "realtime request submitted")
             realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(instruction, settings.read().optString("answerLanguage")),
-                kind = "hint", input = input, hintLifetimeMs = lifetime, preview = if (stream) ({ text: String ->
+                kind = "hint", input = input, hintLifetimeMs = lifetime,
+                replyCoachRecipient = coachContext?.scope?.recipient, diagnosticTextAllowed = coachContext == null,
+                preview = if (stream) ({ text: String ->
                     if (isRealtimeStreamCurrent(input)) {
                         realtimePreviewRequest = input.optLong("realtimeRequest")
                         realtimePreviewRevision = state.revision
@@ -4700,7 +4740,8 @@ internal class BridgeService : Service() {
             input.optBoolean("replyCoach") == cfg.optBoolean(ReplyCoachPolicy.KEY) &&
             (!input.optBoolean("replyCoach") || (input.optString("replyCoachScene") == ReplyCoachPolicy.scene(cfg.optString(ReplyCoachPolicy.SCENE_KEY)).id &&
                 input.optInt("replyCoachOptions") == ReplyCoachPolicy.optionCount(cfg.optString(ReplyCoachPolicy.COUNT_KEY)) &&
-                input.optInt("replyCoachLimit") == ReplyCoachPolicy.limit(cfg.optString("answerMaxChars").toIntOrNull() ?: DEFAULT_ANSWER_MAX_CHARS))) &&
+                input.optInt("replyCoachLimit") == ReplyCoachPolicy.limit(cfg.optString("answerMaxChars").toIntOrNull() ?: DEFAULT_ANSWER_MAX_CHARS) &&
+                input.optLong("replyCoachContextRevision") == (currentReplyCoachContext()?.revision ?: 0L))) &&
             input.optBoolean("streamHint") == (cfg.optBoolean("fastRealtimeHints") && !input.optBoolean("replyCoach"))
     }
     fun cancelRealtimeStream() {
@@ -6614,7 +6655,7 @@ internal class BridgeService : Service() {
         nativeIdentity(reset = true)
         conversations.resetAgentConversation()
         cancelVoiceAlwaysOnStart()
-        cancelRealtimeStream()
+        clearReplyCoachContext()
         agent.harness.cancelPassiveHints()
         agent.harness.cancelConversation(previous)
         clearAgent(resetContext = false)
@@ -7254,6 +7295,7 @@ internal class BridgeService : Service() {
         }
     }
     override fun onDestroy() {
+        replyCoachContext = null
         hostVisibilityRevision++
         diagnosticEvent("service", "stop")
         try {
