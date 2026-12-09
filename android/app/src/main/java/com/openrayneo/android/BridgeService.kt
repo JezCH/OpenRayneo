@@ -7188,6 +7188,10 @@ internal class BridgeService : Service() {
         @Volatile var active = true
     }
     private var scheduleSuggestion: ScheduleSuggestionTicket? = null
+    private var scheduleSuggestionInFlight: ScheduleSuggestionTicket? = null
+    // No record, title, approval or callback retained after cancellation.
+    private data class CancelledSuggestion(val uid: String, val epoch: Long, val device: String, val until: Long)
+    private var cancelledSuggestion: CancelledSuggestion? = null
     private var scheduleSuggestionSequence = 0x7500
     private fun scheduleSuggestionReady(): Boolean {
         val head = deviceSettings.state.settings.optJSONObject("headGestures")
@@ -7212,15 +7216,31 @@ internal class BridgeService : Service() {
                     record.segments.any { it.id == row.candidate.segmentId })
         }
     }
-    private fun scheduleSuggestionLinkCurrent(ticket: ScheduleSuggestionTicket) =
+    private fun scheduleSuggestionLinkCurrent(epoch: Long, device: String) =
         !destroyed && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
-            ticket.epoch == linkEpoch && connection.resolvedClassicAddress == ticket.device
+            epoch == linkEpoch && connection.resolvedClassicAddress == device
+    private fun scheduleSuggestionLinkCurrent(ticket: ScheduleSuggestionTicket) =
+        scheduleSuggestionLinkCurrent(ticket.epoch, ticket.device)
+    private fun scheduleSuggestionReplyAllowed(epoch: Long, device: String) =
+        scheduleSuggestionLinkCurrent(epoch, device) && state.ownership == DisplayOwnership.APP &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15"
+
+    private fun sendScheduleSuggestionResult(uid: String, epoch: Long, device: String, success: Boolean) {
+        if (!scheduleSuggestionReplyAllowed(epoch, device)) return
+        val ack = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS, scheduleSuggestionSequence++ and 65535,
+            NativeScheduleSuggestion.RESULT, NativeScheduleSuggestion.result(uid, success).toString(), byteArrayOf())
+        // An unknown or lost ACK never authorizes another calendar write.
+        runCatching { connection.sendFrame(ack, { scheduleSuggestionReplyAllowed(epoch, device) }) { result ->
+            if (!destroyed) diagnosticEvent("native-suggest",
+                "result write success=${result.isSuccess}; action accepted=$success; HUD unconfirmed")
+        } }
+    }
 
     /** A phone-reviewed exact schedule can be handed to the stock approval
      * card. Sending the card never reserves or writes an actual schedule. */
     fun offerScheduleSuggestion(recordId: String, revision: Int, row: FollowUpRecords.Row,
                                 approval: FollowUpPolicy.Approval, completion: (Result<String>) -> Unit) {
-        check(scheduleSuggestionReady() && scheduleSuggestion == null) {
+        check(scheduleSuggestionReady() && scheduleSuggestion == null && scheduleSuggestionInFlight == null) {
             "머리 제스처·안경 연결과 다른 승인/표시 상태를 확인하세요."
         }
         require(row.candidate.kind == FollowUpPolicy.Kind.SCHEDULE)
@@ -7231,6 +7251,7 @@ internal class BridgeService : Service() {
             SystemClock.elapsedRealtime() + NativeScheduleSuggestion.LIFETIME_MS,
             recordId, revision, row, approval, completion)
         check(scheduleSuggestionSourceCurrent(ticket)) { "일정 후보 또는 원본이 변경되었습니다." }
+        cancelledSuggestion = null
         scheduleSuggestion = ticket
         main.postDelayed({
             if (scheduleSuggestion === ticket) cancelScheduleSuggestion("안경 승인 요청 만료 · 등록하지 않았습니다.")
@@ -7250,10 +7271,12 @@ internal class BridgeService : Service() {
         val ticket = scheduleSuggestion ?: return
         // First revoke the one-shot approval, even if the offer is already in flight.
         scheduleSuggestion = null; ticket.active = false
-        fun canWithdraw() = scheduleSuggestionLinkCurrent(ticket) &&
-            state.ownership == DisplayOwnership.APP &&
-            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15"
+        fun canWithdraw() = scheduleSuggestionReplyAllowed(ticket.epoch, ticket.device)
         if (withdrawQueued && canWithdraw()) {
+            // Type 2 removes only queued offers. Retain one bounded identity
+            // for a late action from the still-displayed offer; never approve it.
+            cancelledSuggestion = CancelledSuggestion(ticket.uid, ticket.epoch, ticket.device,
+                SystemClock.elapsedRealtime() + NativeScheduleSuggestion.LIFETIME_MS)
             val packet = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS,
                 scheduleSuggestionSequence++ and 65535, NativeScheduleSuggestion.OFFER,
                 NativeScheduleSuggestion.withdraw(ticket.uid).toString(), byteArrayOf())
@@ -7282,27 +7305,41 @@ internal class BridgeService : Service() {
         if (message.type != NativeScheduleSuggestion.ACTION) return false
         if (source != "SPP") return true
         val action = NativeScheduleSuggestion.parse(message) ?: return true
-        val ticket = scheduleSuggestion ?: return true
-        if (!NativeScheduleSuggestion.matches(ticket.uid, action, SystemClock.elapsedRealtime(), ticket.expiresAt))
-            return true
-        // Claim exactly once before any repository mutation. Other cards,
-        // retries, expired actions and detached callbacks cannot approve.
-        if (!scheduleSuggestionLinkCurrent(ticket) || !scheduleSuggestionReady() ||
-            !runCatching { scheduleSuggestionSourceCurrent(ticket) }.getOrDefault(false)) {
-            cancelScheduleSuggestion("승인 조건 또는 원본이 변경되었습니다. 등록하지 않았습니다.")
+        val now = SystemClock.elapsedRealtime()
+        val ticket = scheduleSuggestion
+        if (ticket == null) {
+            val retired = cancelledSuggestion ?: return true
+            if (now >= retired.until || !scheduleSuggestionReplyAllowed(retired.epoch, retired.device)) {
+                cancelledSuggestion = null
+                return true
+            }
+            // No new offer or executing approval may be displaced by an old result.
+            if (scheduleSuggestionInFlight == null && retired.uid == action.uid) {
+                cancelledSuggestion = null
+                sendScheduleSuggestionResult(retired.uid, retired.epoch, retired.device, false)
+            }
             return true
         }
+        if (ticket.uid != action.uid) return true
+        val sameLink = scheduleSuggestionReplyAllowed(ticket.epoch, ticket.device)
+        val decision = NativeScheduleSuggestion.disposition(ticket.uid, action, now, ticket.expiresAt,
+            sameLink, sameLink && now < ticket.expiresAt && scheduleSuggestionReady() &&
+                runCatching { scheduleSuggestionSourceCurrent(ticket) }.getOrDefault(false))
+        if (decision == NativeScheduleSuggestion.Disposition.IGNORE) return true
+        // Claim exactly once before any repository mutation. Rejecting a matching
+        // action requires the result protocol, not merely a queue withdrawal.
         scheduleSuggestion = null; ticket.active = false
+        cancelledSuggestion = null
+        if (decision == NativeScheduleSuggestion.Disposition.REJECT) {
+            sendScheduleSuggestionResult(ticket.uid, ticket.epoch, ticket.device, false)
+            ticket.completion(Result.failure(IllegalStateException("승인 조건 또는 원본이 변경되었거나 만료되었습니다. 등록하지 않았습니다.")))
+            return true
+        }
+        scheduleSuggestionInFlight = ticket
         fun finish(success: Boolean, text: String) {
-            if (scheduleSuggestionLinkCurrent(ticket)) {
-                val ack = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS, scheduleSuggestionSequence++ and 65535,
-                    NativeScheduleSuggestion.RESULT, NativeScheduleSuggestion.result(ticket.uid, success).toString(), byteArrayOf())
-                // The existing registration/readback is authoritative. An ACK
-                // loss or peer timeout must never trigger a second write.
-                runCatching { connection.sendFrame(ack, { scheduleSuggestionLinkCurrent(ticket) }) { result ->
-                    diagnosticEvent("native-suggest", "result write success=${result.isSuccess}; device readback=$success")
-                } }
-            }
+            if (scheduleSuggestionInFlight !== ticket) return
+            scheduleSuggestionInFlight = null
+            sendScheduleSuggestionResult(ticket.uid, ticket.epoch, ticket.device, success)
             if (!destroyed) ticket.completion(if (success) Result.success(text) else Result.failure(IllegalStateException(text)))
         }
         if (action.command == NativeScheduleSuggestion.IGNORE) {
@@ -7758,6 +7795,7 @@ internal class BridgeService : Service() {
     }
     override fun onDestroy() {
         cancelScheduleSuggestion("서비스 종료 · 승인 요청 취소", withdrawQueued = false)
+        cancelledSuggestion = null; scheduleSuggestionInFlight = null
         liveRewind.cancel(resetLink = true)
         hostVisibilityRevision++
         diagnosticEvent("service", "stop")

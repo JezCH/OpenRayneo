@@ -349,6 +349,11 @@ class StandaloneDeviceProtocolTest {
         val valid = """{"suggestUID":"$uid","suggestType":1,"cmd":1}"""
         val action = policy.parse(wire(valid))!!
         assertEquals(policy.ADD, action.command)
+        assertEquals(NativeScheduleSuggestion.Disposition.ACCEPT, policy.disposition(uid, action, 100L, 101L, true, true))
+        assertEquals(NativeScheduleSuggestion.Disposition.REJECT, policy.disposition(uid, action, 101L, 101L, true, true))
+        assertEquals(NativeScheduleSuggestion.Disposition.REJECT, policy.disposition(uid, action, 100L, 101L, true, false))
+        assertEquals(NativeScheduleSuggestion.Disposition.IGNORE, policy.disposition(uid, action, 100L, 101L, false, true))
+        assertEquals(NativeScheduleSuggestion.Disposition.IGNORE, policy.disposition("ffffffffffffffffffffffffffffffff", action, 100L, 101L, true, true))
         assertTrue(policy.matches(uid, action, 100L, 101L))
         assertFalse(policy.matches(uid, action, 101L, 101L))
         assertFalse(policy.matches("ffffffffffffffffffffffffffffffff", action, 100L, 101L))

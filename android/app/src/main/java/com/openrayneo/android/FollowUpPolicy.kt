@@ -101,6 +101,15 @@ internal object NativeScheduleSuggestion {
     }
     fun matches(expected: String, action: Action, now: Long, expiresAt: Long): Boolean =
         expected == action.uid && now < expiresAt
+    // A matching expired/invalid action is not an unknown card: stock waits
+    // for a type 0x23 result (AP 0x107e9a70, 0x107f2fa0). Never execute it.
+    enum class Disposition { IGNORE, REJECT, ACCEPT }
+    fun disposition(expected: String, action: Action, now: Long, expiresAt: Long,
+                    sameLink: Boolean, ready: Boolean): Disposition = when {
+        expected != action.uid || !sameLink -> Disposition.IGNORE
+        !matches(expected, action, now, expiresAt) || !ready -> Disposition.REJECT
+        else -> Disposition.ACCEPT
+    }
     fun result(uid: String, success: Boolean): JSONObject {
         require(uidPattern.matches(uid))
         return JSONObject().put("suggestUID", uid).put("suggestType", CALENDAR).put("code", if (success) 0 else 1)
