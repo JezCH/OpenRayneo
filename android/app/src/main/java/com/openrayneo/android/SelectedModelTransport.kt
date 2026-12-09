@@ -177,11 +177,25 @@ internal object SelectedModelTransport : LlmPort {
         return builder.post(body.toString().toRequestBody("application/json".toMediaType())).build()
     }
 
-    override fun read(response: Response): LlmPort.Answer {
+    override fun read(response: Response): LlmPort.Answer = readObserved(response, null)
+
+    /** Observation only: true means a non-empty text delta was parsed; false means
+     * the entire answer was validated. No partial text crosses this callback. */
+    fun read(response: Response, onOutput: (Boolean) -> Unit): LlmPort.Answer =
+        readObserved(response, onOutput)
+
+    private fun readObserved(response: Response, onOutput: ((Boolean) -> Unit)?): LlmPort.Answer {
+        val answer = readWire(response, onOutput)
+        onOutput?.invoke(false)
+        return answer
+    }
+
+    private fun readWire(response: Response, onOutput: ((Boolean) -> Unit)?): LlmPort.Answer {
         val wire = response.request.tag(Wire::class.java)
         if (wire == Wire.SUBSCRIPTION) {
             check(response.isSuccessful) { "ChatGPT 구독 응답 실패 (HTTP ${response.code})" }
-            return readSubscription(checkNotNull(response.body).source())
+            return readResponseStream(checkNotNull(response.body).source(), subscription = true,
+                onDelta = { onOutput?.invoke(true) })
         }
         val route = response.request.tag(FreeModelAdmission.Route::class.java)
             ?: admission.routeForHost(response.request.url.host)
@@ -207,7 +221,7 @@ internal object SelectedModelTransport : LlmPort {
             ?.equals("text/event-stream", ignoreCase = true) == true
         if (responses && eventStream) {
             check(wire == Wire.RESPONSES_SSE) { "선택한 JSON API 형식과 응답 형식이 다릅니다" }
-            val answer = readResponseStream(source, subscription = false)
+            val answer = readResponseStream(source, subscription = false, onDelta = { onOutput?.invoke(true) })
             admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), answer.usage)
             admission.noteRateLimitHeaders(route, rateLimitHeaders(response))
             return answer
@@ -314,7 +328,8 @@ internal object SelectedModelTransport : LlmPort {
     /** Both Responses wire formats deliver only an authoritative terminal answer.
      * Ordinary SSE never promotes a partial delta to a tool proposal or saved answer.
      * Subscription retains its existing terminal-without-output compatibility. */
-    private fun readResponseStream(source: okio.BufferedSource, subscription: Boolean): LlmPort.Answer {
+    private fun readResponseStream(source: okio.BufferedSource, subscription: Boolean,
+                                   onDelta: (() -> Unit)? = null): LlmPort.Answer {
         var remaining = MAX_RESPONSE_BYTES
         val data = StringBuilder()
         val delta = StringBuilder()
@@ -339,6 +354,7 @@ internal object SelectedModelTransport : LlmPort {
                 "response.output_text.delta" -> {
                     val text = event.opt("delta") as? String ?: error("AI 응답 형식 오류")
                     if (subscription) { delta.append(text); check(delta.length <= MAX_RESPONSE_BYTES) }
+                    if (text.isNotEmpty()) onDelta?.invoke()
                     null
                 }
                 "response.failed", "response.incomplete", "response.cancelled", "error" -> fail(type, event)
