@@ -218,6 +218,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         }
                     }
                     if (candidate.usesResponses) Note("일반 API 연결이며 구독과 별개입니다. 이용료가 발생할 수 있습니다.")
+                    if (candidate.streamsResponses) Note("SSE로 수신하되 완료된 답변만 표시하고 실행합니다.")
                     protocolError?.let { OpticalStateLine(it, OpticalStatusTone.ERROR) }
                     OpticalOutlinedField(name, { name = it }, "모델 이름",
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
