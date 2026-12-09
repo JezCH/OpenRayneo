@@ -373,4 +373,52 @@ class ToolSchemaAdmissionTest {
             "버거킹청라점까지도보로길안해줘",
             ToolCatalogIndex.plan("버거킹청라점까지도보로길안해줘").admitted).call)
     }
+    @Test fun externalMcpExplicitRefreshRetiresOldSchemaAndNeverReplaysWork() {
+        val server = MockWebServer()
+        val lists = AtomicInteger()
+        val methods = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val rpc = JSONObject(request.body.readUtf8())
+                val method = rpc.getString("method")
+                methods.add(method)
+                if (method == "notifications/initialized") return MockResponse().setResponseCode(202)
+                val result = when (method) {
+                    "initialize" -> JSONObject("""{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}""")
+                    "tools/list" -> {
+                        if (request.getHeader("Mcp-Session-Id") != "test-session" ||
+                            request.getHeader("MCP-Protocol-Version") != "2025-06-18")
+                            return MockResponse().setResponseCode(400)
+                        when (lists.incrementAndGet()) {
+                            1 -> JSONObject("""{"tools":[{"name":"lookup","inputSchema":{"type":"object","properties":{"old":{"type":"string"}},"required":["old"]}}]}""")
+                            2 -> JSONObject("""{"tools":[{"name":"lookup","inputSchema":{"type":"object","properties":{"new":{"type":"string"}},"required":["new"]}}]}""")
+                            else -> return MockResponse().setResponseCode(404)
+                        }
+                    }
+                    else -> return MockResponse().setResponseCode(500)
+                }
+                return MockResponse().setHeader("Content-Type", "application/json")
+                    .apply { if (method == "initialize") setHeader("Mcp-Session-Id", "test-session") }
+                    .setBody(JSONObject().put("jsonrpc", "2.0").put("id", rpc.get("id")).put("result", result).toString())
+            }
+        }
+        server.start()
+        val client = RemoteMcpClient(server.url("/mcp").toString(), "")
+        try {
+            val old = client.discover().single()
+            val current = client.refreshCatalog().single()
+            assertEquals(old.name, current.name)
+            assertNotEquals(old, current)
+            assertTrue(runCatching { client.call(old, JSONObject("""{"old":"value"}""")) }.isFailure)
+            assertTrue(runCatching { client.validate(current, JSONObject("""{"old":"value"}""")) }.isFailure)
+            client.validate(current, JSONObject("""{"new":"value"}"""))
+            assertTrue(runCatching { client.refreshCatalog() }.isFailure)
+            assertTrue(runCatching { client.call(current, JSONObject("""{"new":"value"}""")) }.isFailure)
+            assertEquals(listOf("initialize", "notifications/initialized", "tools/list", "tools/list", "tools/list"), methods.toList())
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
+
 }

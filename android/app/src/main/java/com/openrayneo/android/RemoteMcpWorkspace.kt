@@ -28,8 +28,8 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         return if (grant?.profile == profile) current else emptySet()
     }
 
-    fun setAiTool(name: String, enabled: Boolean, profile: AiModelSelection.Profile?) {
-        check(!state.busy && owns(state.id) && state.tools.any { it.name == name }) { "현재 MCP 도구를 확인하세요." }
+    fun setAiTool(expectedId: String, name: String, enabled: Boolean, profile: AiModelSelection.Profile?) {
+        check(!state.busy && state.id == expectedId && owns(expectedId) && state.tools.any { it.name == name }) { "현재 MCP 도구를 확인하세요." }
         val selected = if (enabled) checkNotNull(profile) { "선택 AI 모델을 먼저 설정하세요." } else profile
         val previous = grant?.takeIf { it.profile == selected }?.names.orEmpty()
         val names = if (enabled) previous + name else previous - name
@@ -95,6 +95,30 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
             }
         }
     }
+    /** New catalog identity even if the server returns identical names. Previous
+     * offers, consent and manual drafts cannot authorize a refreshed schema. */
+    fun refreshCatalog(expectedId: String) {
+        val owner = checkNotNull(client) { "MCP 서버를 먼저 연결하세요." }
+        check(!state.busy && state.id == expectedId && owns(expectedId)) { "현재 MCP 연결을 확인하세요." }
+        val id = UUID.randomUUID().toString()
+        connectionId = id
+        grant = null; offers.clear(); aiTools = emptySet()
+        state = State(id, owner.url, busy = true, status = "도구 목록 갱신 중 · 기존 허용 해제")
+        changed()
+        worker.execute {
+            val result = runCatching { owner.refreshCatalog() }
+            main.post {
+                if (client !== owner || connectionId != id) return@post
+                result.fold({
+                    state = State(id, owner.url, it, false, "도구 ${it.size}개 갱신됨 · 다시 선택 및 허용하세요.")
+                    changed()
+                }, {
+                    disconnect("도구 목록 갱신 실패 · 이전 목록 폐기 · 다시 연결하세요.")
+                })
+            }
+        }
+    }
+
     fun proposal(toolName: String, arguments: JSONObject): JSONObject {
         val owner = checkNotNull(client) { "MCP 서버를 먼저 연결하세요." }
         check(!state.busy && state.id == connectionId && owns(state.id)) { "MCP 연결 상태를 확인하세요." }

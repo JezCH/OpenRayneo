@@ -75,8 +75,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     val remoteMcp = RemoteMcpWorkspace(main, changed)
 
     /** The manual MCP workspace is intentionally not a model/HTTP-callable tool yet. */
-    fun submitRemoteMcp(tool: String, arguments: JSONObject): JSONObject {
+    fun submitRemoteMcp(expectedId: String, tool: String, arguments: JSONObject): JSONObject {
         check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
+        check(remoteMcp.owns(expectedId)) { "도구 목록이 변경되었습니다. 다시 선택하세요." }
         val args = remoteMcp.proposal(tool, arguments)
         val connection = args.getString("connection_id")
         return submitTool(RemoteMcpWorkspace.TASK, args, ownerAllowed = { remoteMcp.owns(connection) })
@@ -87,6 +88,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         if (id.isBlank()) return null
         return tasks[id]?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::taskJSON)
             ?: taskReceipts.row(id)?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::receiptJSON)
+    }
+    fun refreshRemoteMcp(expectedId: String) {
+        check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
+        remoteMcp.refreshCatalog(expectedId)
     }
     fun disconnectRemoteMcp() {
         tasks.values.filter { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }

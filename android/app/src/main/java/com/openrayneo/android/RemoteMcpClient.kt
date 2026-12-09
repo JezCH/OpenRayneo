@@ -140,6 +140,14 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
         check(init.optJSONObject("capabilities")?.optJSONObject("tools") != null) { "서버가 MCP 도구 기능을 제공하지 않습니다." }
         protocol = negotiated
         rpc("notifications/initialized", JSONObject(), notification = true)
+        return refreshCatalog()
+    }
+
+    /** Explicit refresh of this negotiated session. Retire the previous catalog
+     * before I/O; publish only a complete, validated replacement. Never retry a call. */
+    fun refreshCatalog(): List<Tool> {
+        check(protocol != null && !closed) { "MCP 연결을 먼저 확인하세요." }
+        catalog = emptyMap()
         val found = linkedMapOf<String, Tool>()
         var cursor: String? = null
         val seen = mutableSetOf<String>()
