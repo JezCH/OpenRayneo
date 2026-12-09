@@ -19,6 +19,45 @@ internal data class CompanionContentState(val dashboard: JSONObject? = null, val
 /** Local-only callback from the admitted receipt, never a model or HTTP argument. */
 internal typealias ContentMutationPrepared = (ContentReceiptIdentity.Target, JSONObject) -> Unit
 
+/** Stock AP 1.0.7.15 dashboard recommendation type "workpal".
+ * A manual, time-labelled projection of the actual existing queue, not a new
+ * task, approval, live progress feed or inferred work breakdown. */
+internal object DashboardWorkSnapshot {
+    const val COMMAND = "recommend_update"
+    const val LIMIT = 5
+    data class Entry(val name: String, val status: String)
+    fun rows(reviews: List<LocalAgentServer.Review>, receipts: List<LocalAgentServer.Receipt>): List<Entry> =
+        (reviews.map { Entry(SelectedToolApproval.label(it.name) + " · 승인 대기", "pending") } +
+            receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }.map {
+                Entry(SelectedToolApproval.label(it.name) + " · " + it.status, "in_progress")
+            } + receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }.map {
+                Entry(SelectedToolApproval.label(it.name) + " · 재확인: " + it.status, "pending")
+            }).take(LIMIT)
+    // AP 0x107a295c parses an entire array; 0x107a588c parses the workpal
+    // taskId/title/subtasks fields. Empty array is an explicit full clear.
+    fun data(entries: List<Entry>, observedTime: String): JSONArray {
+        require(entries.size <= LIMIT)
+        if (entries.isEmpty()) return JSONArray()
+        require(observedTime.isNotBlank())
+        val subtasks = JSONArray()
+        entries.forEach { entry ->
+            require(entry.name.isNotBlank() && entry.status in setOf("pending", "in_progress"))
+            subtasks.put(JSONObject().put("name", entry.name.take(96)).put("status", entry.status))
+        }
+        return JSONArray().put(JSONObject().put("type", "workpal").put("data", JSONArray().put(
+            JSONObject().put("taskId", "edith-work-status").put("title", "EDITH " + observedTime + " 조회")
+                .put("subtasks", subtasks))))
+    }
+    fun command(entries: List<Entry>, observedTime: String, timestamp: String): JSONObject =
+        JSONObject().put("cmd", COMMAND).put("payload", JSONObject().put("value", 0).put("mode", 0)
+            .put("data", data(entries, observedTime)).put("ts", timestamp))
+    fun code(body: JSONObject): Int? {
+        if (body.optString("cmd") != COMMAND) return null
+        val n = (body.optJSONObject("payload")?.opt("code") as? Number)?.toDouble() ?: return null
+        return n.toInt().takeIf { n == it.toDouble() && it in 0..1 }
+    }
+}
+
 /** Device-backed content shared by manual pages, model tools and the local Agent API. */
 internal class CompanionContent(private val context: Context, private val requests: GlassesRequests,
     private val address: () -> String?, private val changed: () -> Unit,
@@ -208,6 +247,23 @@ internal class CompanionContent(private val context: Context, private val reques
     fun execute(work: () -> JSONObject, completion: (Result<JSONObject>) -> Unit) = requests.perform(work, completion)
     fun execute(name: String, args: JSONObject, completion: (Result<JSONObject>) -> Unit,
                 prepare: ContentMutationPrepared? = null) = execute({ tool(name, args, prepare) }, completion)
+
+    // Deliberately not an Agent tool and not part of automatic weather/layout sync.
+    fun updateWorkDashboard(target: ContentReceiptIdentity.Target, entries: List<DashboardWorkSnapshot.Entry>,
+                            observedTime: String, timestamp: String): JSONObject {
+        requireContentTarget(target)
+        val body = DashboardWorkSnapshot.command(entries, observedTime, timestamp)
+        val response = checkNotNull(requests.request(15, 18, body) { type, json ->
+            type == 19 && json.optString("cmd") == DashboardWorkSnapshot.COMMAND
+        })
+        requireContentTarget(target)
+        val code = DashboardWorkSnapshot.code(response)
+        check(code != null) { "추천 데이터 처리 결과 미확인 · 자동 재전송하지 않습니다." }
+        check(code == 0) { "안경이 추천 데이터 스냅샷을 거절했습니다." }
+        return JSONObject().put("message", if (entries.isEmpty())
+            "추천 데이터 초기화 응답 수신 · 실제 안경 표시 별도 확인"
+            else "작업 상태 스냅샷 처리 응답 수신 · 실제 안경 표시 별도 확인")
+    }
 
     fun dashboard(): JSONObject {
         val id = device(); val revision = linkRevision

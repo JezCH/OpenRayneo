@@ -231,7 +231,10 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             }
         }
         when (page) {
-            0 -> DashboardLayoutEditor(model)
+            0 -> {
+                DashboardLayoutEditor(model)
+                DashboardWorkStatusPanel(model)
+            }
             1 -> {
                 // Keep the editing surface independent from the list. Unknown outcomes
                 // retain the list because readback is part of recovery.
@@ -501,4 +504,49 @@ private fun DashboardLayoutEditor(model: AppModel) {
             if (addedWeather && result.getOrNull()?.optBoolean("readBack") == true) content.syncWeather(home = false)
         }
     } }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("홈 레이아웃 적용") }
+}
+
+
+/** The stock recommendation slot replaces a full snapshot, not one independent widget. */
+@Composable
+private fun DashboardWorkStatusPanel(model: AppModel) {
+    val s = model.state
+    val supported = s.deviceSettings.initialization.firmwareVersion == "1.0.7.15"
+    val rows = DashboardWorkSnapshot.rows(s.agentReviews, s.agentReceipts)
+    val service = if (s.available) runCatching { model.service() }.getOrNull() else null
+    val target = if (s.glasses.link.phase == LinkPhase.FULL) service?.content?.receiptTarget() else null
+    val enabled = supported && target != null && !s.content.busy && !s.glasses.disconnecting
+    var review by remember(target, service) { mutableStateOf<Pair<Boolean, List<DashboardWorkSnapshot.Entry>>?>(null) }
+    var outcome by remember(target, service) { mutableStateOf("") }
+    OpticalPanel {
+        SectionLabel("안경 추천 · 작업 상태")
+        if (!supported) Note("현재 검증 대상은 펌웨어 1.0.7.15입니다.")
+        else Note("현재 대기·실행·재확인 작업 최대 5건의 조회 시점 상태를 표시합니다. 실시간 동기화가 아닙니다.")
+        ToolOutlinedButton(onClick = { review = true to rows }, enabled = enabled && rows.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth()) { Text("작업 상태 스냅샷 검토") }
+        ToolOutlinedButton(onClick = { review = false to emptyList() }, enabled = enabled,
+            modifier = Modifier.fillMaxWidth()) { Text("추천 표시 데이터 비우기") }
+        if (outcome.isNotBlank()) Note(outcome)
+    }
+    review?.let { (publish, selected) ->
+        val unchanged = !publish || rows == selected
+        OpticalDecisionDialog(onDismissRequest = { review = null },
+            title = { Text(if (publish) "안경 추천 표시를 교체할까요?" else "안경 추천 표시를 비울까요?") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("안경의 추천 표시 데이터 전체를 교체합니다. 기존 항공편·택시 추천 표시가 사라질 수 있습니다. 실제 일정·할 일·작업은 변경하지 않습니다.")
+                if (publish) selected.forEach { Text(it.name) }
+                if (!unchanged) Note("작업 상태가 변경되었습니다. 다시 검토하세요.")
+            } },
+            confirmButton = { OpticalDialogConfirm(enabled = enabled && unchanged, onClick = {
+                review = null
+                model.attempt {
+                    val owner = checkNotNull(service)
+                    check(model.service() === owner) { "안경 연결이 변경되었습니다." }
+                    owner.updateWorkDashboard(checkNotNull(target), if (publish) selected else null) { result ->
+                        outcome = result.fold({ it.optString("message") }, { it.message ?: "추천 데이터 결과 미확인" })
+                    }
+                }
+            }) { Text(if (publish) "추천 표시 교체" else "추천 표시 비우기") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { review = null }) { Text("취소") } })
+    }
 }

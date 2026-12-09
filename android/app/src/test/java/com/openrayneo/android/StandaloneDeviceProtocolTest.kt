@@ -364,6 +364,28 @@ class StandaloneDeviceProtocolTest {
         assertEquals(0, policy.result(uid, true).getInt("code"))
         assertEquals(1, policy.result(uid, false).getInt("code"))
     }
+    @Test fun stockDashboardWorkSnapshotUsesArrayAndExactResultCode() {
+        val row = DashboardWorkSnapshot.Entry("실제 작업 · 승인 대기", "pending")
+        val command = DashboardWorkSnapshot.command(listOf(row), "12-09 16:00", "1796799600")
+        val payload = command.getJSONObject("payload")
+        val item = payload.getJSONArray("data").getJSONObject(0)
+        assertEquals("workpal", item.getString("type"))
+        val task = item.getJSONArray("data").getJSONObject(0)
+        assertEquals("edith-work-status", task.getString("taskId"))
+        assertEquals("EDITH 12-09 16:00 조회", task.getString("title"))
+        assertEquals(row.name, task.getJSONArray("subtasks").getJSONObject(0).getString("name"))
+        assertEquals("pending", task.getJSONArray("subtasks").getJSONObject(0).getString("status"))
+        assertEquals(0, DashboardWorkSnapshot.data(emptyList(), "").length())
+        fun ack(code: Any) = org.json.JSONObject().put("cmd", DashboardWorkSnapshot.COMMAND)
+            .put("payload", org.json.JSONObject().put("code", code))
+        assertEquals(0, DashboardWorkSnapshot.code(ack(0)))
+        assertEquals(1, DashboardWorkSnapshot.code(ack(1)))
+        assertNull(DashboardWorkSnapshot.code(ack("0")))
+        assertNull(DashboardWorkSnapshot.code(ack(0.5)))
+        assertNull(DashboardWorkSnapshot.code(ack(2)))
+        assertNull(DashboardWorkSnapshot.code(org.json.JSONObject().put("cmd", DashboardWorkSnapshot.COMMAND)
+            .put("payload", org.json.JSONObject().put("value", 0))))
+    }
     @Test fun bleControlAllowsOnlyReadAndExplicitWakeEnable() {
         assertTrue(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 0, 0, ""))
         assertFalse(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 1, 0, ""))

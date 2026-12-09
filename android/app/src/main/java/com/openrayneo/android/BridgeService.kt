@@ -7148,6 +7148,27 @@ internal class BridgeService : Service() {
         cancelAgentProbe()
         agentProbe.reset()
     }
+    /** User-reviewed work snapshot only. Never dispatch an AI task or grant approval. */
+    fun updateWorkDashboard(target: ContentReceiptIdentity.Target, reviewed: List<DashboardWorkSnapshot.Entry>?,
+                            completion: (Result<JSONObject>) -> Unit) {
+        val epoch = linkEpoch
+        fun allowed() = !destroyed && foreground && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
+            state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Idle && state.session == null &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+            focusPolicy.allows(FocusPolicy.Output.GENERAL_NOTIFICATION) && !migration.state.busy &&
+            epoch == linkEpoch && content.receiptTarget() == target
+        check(allowed()) { "안경 연결·화면 상태와 지원 펌웨어를 확인하세요." }
+        val entries = if (reviewed == null) emptyList() else
+            DashboardWorkSnapshot.rows(agentServer.reviews, agentServer.receipts).also {
+                check(it.isNotEmpty() && it == reviewed) { "작업 상태가 변경되었습니다. 다시 검토하세요." }
+            }
+        val observed = java.time.ZonedDateTime.now()
+        val time = observed.format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+        requests.withPermission(::allowed) {
+            content.runWithResult({ content.updateWorkDashboard(target, entries, time, observed.toEpochSecond().toString()) }, completion)
+        }
+    }
+
     fun checkExternalHudReady() {
         check(AppUpdate.supported) { "검증 앱에서만 사용할 수 있습니다." }
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
