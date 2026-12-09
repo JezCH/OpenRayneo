@@ -94,6 +94,13 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
             queue = null
     }
     LaunchedEffect(model.notificationAllowed, model.state.notificationConnected) { refresh() }
+    LaunchedEffect(prompter.timedLyrics) {
+        refresh()
+        while (prompter.timedLyrics) {
+            kotlinx.coroutines.delay(1_000)
+            refresh()
+        }
+    }
     // One readback after a direct action, no polling or background control.
     LaunchedEffect(refreshAfterWrite) {
         if (refreshAfterWrite != 0) {
@@ -371,6 +378,17 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                                 }
                             }, enabled = item != null, modifier = Modifier.fillMaxWidth()) { Text("이 가사를 현재 곡에 사용 확인") }
                         }
+                    }
+                    if (importedCandidate != null) {
+                        ToolOutlinedButton(onClick = {
+                            // Explicitly discard the imported content rather than retaining
+                            // a prior song under a new track identity.
+                            lrc = ""; translatedLrc = ""; pronunciationLrc = ""
+                            lyricMode = TimedLyrics.Mode.ORIGINAL
+                            rejectedPaste = false; rejectedTranslation = false; rejectedPronunciation = false
+                            importedTrack = null; importedCandidate = null; confirmedTrack = null
+                            lyricsNotice = "검색 원고 해제 · 새 가사를 입력하세요."
+                        }, modifier = Modifier.fillMaxWidth()) { Text("검색 원고 해제·새 원고 입력") }
                     }
                     OpticalOutlinedField(
                         value = lrc,
