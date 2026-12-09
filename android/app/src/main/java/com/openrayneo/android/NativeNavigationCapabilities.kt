@@ -123,3 +123,23 @@ internal data class NativeNavigationCapabilities(
         }
     }
 }
+
+
+/** The last report is useful diagnostic evidence, but only the newest accepted
+ * query may authorize a mutation. A timeout, explicit reject, malformed reply,
+ * or link change must not revive an older PNG profile. Main-thread owned. */
+internal class NativeNavigationCapabilityReceipt {
+    var reported: NativeNavigationCapabilities? = null
+        private set
+    var verified: NativeNavigationCapabilities? = null
+        private set
+    fun beginQuery() { verified = null }
+    fun accept(reply: NativeNavigationCapabilities?) {
+        verified = reply
+        if (reply != null) reported = reply
+    }
+    fun reset() {
+        verified = null
+        reported = null
+    }
+}
