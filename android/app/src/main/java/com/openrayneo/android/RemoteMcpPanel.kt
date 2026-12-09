@@ -128,9 +128,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
             selected?.let { tool ->
                 if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall)
                 UiDetails("입력 규격", tool.schema)
-                if (state.webhook) {
-                    Note("POST · 직접 입력한 JSON만 전송합니다. 매번 승인 필요. AI 자동 호출은 지원하지 않습니다.")
-                } else {
+                if (state.webhook) Note("POST · 등록된 주소에 JSON을 전송합니다.")
                 val profile = AiModelSelection.direct(model.config)
                 val allowedTools = workspace.aiToolsFor(profile)
                 val enabledForAi = tool.name in allowedTools
@@ -139,8 +137,8 @@ internal fun RemoteMcpPanel(model: AppModel) {
                     Text("선택 AI에 이 도구 허용")
                 }
                 Note("대상 AI: ${profile?.let { it.label + " · " + it.model } ?: "모델 설정 필요"}")
-                Note("허용한 도구 ${allowedTools.size}/4개 · 현재 연결 및 선택 AI에만 유효. 명시 요청 \"외부 MCP로 …\" 시 도구 이름·설명·입력 규격을 선택 AI에 보냅니다. 매번 실행 승인 필요. 응답은 모델에 자동 전송하지 않습니다.")
-                }
+                val command = if (state.webhook) "웹훅으로 …" else "외부 MCP로 …"
+                Note("허용한 도구 ${allowedTools.size}/4개 · 현재 연결 및 선택 AI에만 유효. 명시 요청 \"$command\" 시 도구 이름·설명·입력 규격을 선택 AI에 보냅니다. 매번 실행 승인 필요. 응답은 모델에 자동 전송하지 않습니다.")
                 OutlinedTextField(arguments, { arguments = it.take(8193) }, label = { Text("전송할 JSON 인자") },
                     enabled = !state.busy && !taskRunning, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
                 Note("외부 도구는 데이터를 보내거나 변경·결제할 수 있습니다. 전송 대상과 인자를 확인하고 승인해야 실행합니다.")

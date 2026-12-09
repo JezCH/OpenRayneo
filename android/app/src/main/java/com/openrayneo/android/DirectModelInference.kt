@@ -63,10 +63,10 @@ internal class DirectModelInference(
                     check(toolExecutor != null && !input.has("references")) { "PC 위임은 명시적 도구 사용이 허용된 대화에서만 가능합니다." }
                     return@runCatching runPcDelegation(pc, work, valid, toolExecutor)
                 }
-                val external = RemoteMcpTurn.request(text)
+                val external = RemoteMcpTurn.parse(text)
                 if (external != null && input != null && input.optString("purpose") == "explicit_question" &&
                     input.optString("source") in setOf("", "NATIVE") && !input.optBoolean("backfill")) {
-                    check(toolExecutor != null && !input.has("references")) { "외부 MCP는 명시적 도구 사용이 허용된 대화에서만 실행하세요." }
+                    check(toolExecutor != null && !input.has("references")) { "외부 도구는 명시적 도구 사용이 허용된 대화에서만 실행하세요." }
                     return@runCatching runRemoteMcp(profile, external, work, valid, toolExecutor)
                 }
                 val data = JSONObject()
@@ -264,7 +264,7 @@ internal class DirectModelInference(
         } finally { if (latch.count != 0L) cancel() }
     }
 
-    private fun runRemoteMcp(profile: AiModelSelection.Profile, question: String, work: Work,
+    private fun runRemoteMcp(profile: AiModelSelection.Profile, request: RemoteMcpTurn.Request, work: Work,
                              valid: () -> Boolean, executor: SelectedToolExecutor): Answer {
         fun allowed() = !work.cancelled && valid()
         fun local(name: String, args: JSONObject): JSONObject {
@@ -284,8 +284,9 @@ internal class DirectModelInference(
         // No ordinary history, automatic memory, or alternate model receives the
         // explicitly shared external catalog. The existing selected transport
         // and free-budget admission handle the one inference.
-        val offer = RemoteMcpTurn.offer(local(RemoteMcpTurn.OFFER, JSONObject()))
-        val messages = RemoteMcpTurn.messages(question, offer)
+        val offer = RemoteMcpTurn.offer(local(RemoteMcpTurn.OFFER,
+            JSONObject().put("transport", request.transport.wire)), request.transport)
+        val messages = RemoteMcpTurn.messages(request.question, offer)
         val limit = inputBudget(profile, SelectedModelTransport.DEFAULT_ANSWER_TOKENS)
         val estimate = SelectedModelTransport.payloadTokens(profile, messages, SelectedModelTransport.DEFAULT_ANSWER_TOKENS)
             ?: SelectedModelTransport.estimate(messages)
@@ -295,9 +296,10 @@ internal class DirectModelInference(
             is RemoteMcpTurn.Decision.Ask -> Answer(decision.text, response.reportedModel, usedTools = true, route = "remote-mcp clarification")
             is RemoteMcpTurn.Decision.Call -> {
                 val proposal = JSONObject().put("offer_id", offer.id).put("tool", decision.proposal.name)
-                    .put("arguments", decision.proposal.arguments)
+                    .put("arguments", decision.proposal.arguments).put("transport", offer.transport.wire)
                 val result = local(RemoteMcpTurn.CALL, proposal)
-                Answer(RemoteMcpTurn.answer(result), response.reportedModel, usedTools = true, route = "remote-mcp reviewed")
+                Answer(RemoteMcpTurn.answer(result, offer.transport), response.reportedModel, usedTools = true,
+                    route = if (offer.transport == RemoteMcpTurn.Transport.WEBHOOK) "webhook reviewed" else "remote-mcp reviewed")
             }
         }
     }

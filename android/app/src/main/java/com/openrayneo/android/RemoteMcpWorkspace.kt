@@ -20,7 +20,9 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
     @Volatile private var grant: Grant? = null
     // Each phone/glasses inference turn owns its own single-use offer. A second turn
     // must not overwrite the first turn's catalog or redeem its offer. Main-thread only.
-    private data class Offer(val id: String, val grantId: String, val connectionId: String)
+    private data class Offer(val id: String, val grantId: String, val connectionId: String,
+                             val transport: RemoteMcpTurn.Transport)
+    private fun transport() = if (state.webhook) RemoteMcpTurn.Transport.WEBHOOK else RemoteMcpTurn.Transport.MCP
     private val offers = linkedMapOf<SelectedTurnWork.Origin, Offer>()
     var aiTools by mutableStateOf(emptySet<String>()); private set
     fun aiToolsFor(profile: AiModelSelection.Profile?): Set<String> {
@@ -29,7 +31,7 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
     }
 
     fun setAiTool(expectedId: String, name: String, enabled: Boolean, profile: AiModelSelection.Profile?) {
-        check(!state.webhook && !state.busy && state.id == expectedId && owns(expectedId) && state.tools.any { it.name == name }) { "현재 MCP 도구를 확인하세요." }
+        check(!state.busy && state.id == expectedId && owns(expectedId) && state.tools.any { it.name == name }) { "현재 외부 도구를 확인하세요." }
         val selected = if (enabled) checkNotNull(profile) { "선택 AI 모델을 먼저 설정하세요." } else profile
         val previous = grant?.takeIf { it.profile == selected }?.names.orEmpty()
         val names = if (enabled) previous + name else previous - name
@@ -40,9 +42,12 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         changed()
     }
 
-    fun aiOffer(profile: AiModelSelection.Profile?, origin: SelectedTurnWork.Origin): JSONObject {
-        val approved = grant?.takeIf { it.profile == profile } ?: error("외부 MCP 화면에서 현재 AI에 사용할 도구를 허용하세요.")
-        check(!state.busy && owns(state.id)) { "외부 MCP 연결 상태를 확인하세요." }
+    fun aiOffer(profile: AiModelSelection.Profile?, origin: SelectedTurnWork.Origin,
+                expected: RemoteMcpTurn.Transport): JSONObject {
+        check(!state.busy && owns(state.id) && transport() == expected) {
+            "요청한 외부 ${expected.label} 연결 또는 등록 상태를 확인하세요."
+        }
+        val approved = grant?.takeIf { it.profile == profile } ?: error("외부 도구 화면에서 현재 AI에 사용할 도구를 허용하세요.")
         val tools = state.tools.filter { it.name in approved.names }.map {
             JSONObject().put("name", it.name).put("description", it.description).put("inputSchema", JSONObject(it.schema))
         }
@@ -50,16 +55,17 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         require(tools.size == approved.names.size && catalog.toString().length <= 16_384) { "허용된 도구 규격이 너무 큽니다. 도구 수를 줄이세요." }
         val id = UUID.randomUUID().toString()
         offers.remove(origin)
-        offers[origin] = Offer(id, approved.id, state.id)
+        offers[origin] = Offer(id, approved.id, state.id, expected)
         while (offers.size > 8) offers.remove(offers.keys.first())
-        return JSONObject().put("offer_id", id).put("tools", catalog)
+        return JSONObject().put("offer_id", id).put("tools", catalog).put("transport", expected.wire)
     }
 
     fun aiProposal(args: JSONObject, profile: AiModelSelection.Profile?, origin: SelectedTurnWork.Origin): JSONObject {
         val approved = grant?.takeIf { it.profile == profile } ?: error("외부 MCP 도구 허용 또는 선택 AI가 변경되었습니다.")
         val expected = offers[origin]
+        val requested = RemoteMcpTurn.Transport.decode(args.opt("transport"))
         check(expected != null && expected.id == args.getString("offer_id") && expected.grantId == approved.id &&
-            owns(expected.connectionId)) { "현재 대화의 외부 MCP 제안이 아니거나 만료되었습니다." }
+            expected.transport == requested && transport() == requested && owns(expected.connectionId)) { "현재 대화의 외부 MCP 제안이 아니거나 만료되었습니다." }
         val name = args.getString("tool")
         check(name in approved.names) { "현재 허용되지 않은 외부 MCP 도구입니다." }
         // The offer is single-use even if admission subsequently fails.

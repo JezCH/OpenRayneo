@@ -501,4 +501,32 @@ class ToolSchemaAdmissionTest {
         )) assertTrue(runCatching { RemoteMcpClient.importWebhook(bad.toString()) }.isFailure)
     }
 
+    @Test fun webhookAiTurnIsExplicitTransportBoundAndNeverTrustsResponseBody() {
+        val webhook = requireNotNull(RemoteMcpTurn.parse("웹훅으로 메모 저장"))
+        assertEquals(RemoteMcpTurn.Transport.WEBHOOK, webhook.transport)
+        assertEquals("메모 저장", webhook.question)
+        assertEquals(RemoteMcpTurn.Transport.MCP, RemoteMcpTurn.parse("외부 MCP로 메모 저장")?.transport)
+        assertEquals(RemoteMcpTurn.Transport.WEBHOOK, RemoteMcpTurn.parse("Webhook을 이용해서 메모 저장")?.transport)
+        assertNull(RemoteMcpTurn.parse("웹훅 사용법 알려줘"))
+        assertNull(RemoteMcpTurn.parse("웹훅으로"))
+        val catalog = JSONObject().put("offer_id","test-offer").put("transport","webhook-post")
+            .put("tools",org.json.JSONArray().put(JSONObject().put("name","memo")
+                .put("description","untrusted").put("inputSchema",JSONObject())))
+        assertTrue(runCatching { RemoteMcpTurn.offer(catalog, RemoteMcpTurn.Transport.MCP) }.isFailure)
+        val offer = RemoteMcpTurn.offer(catalog, webhook.transport)
+        assertTrue(RemoteMcpTurn.messages(webhook.question, offer).getJSONObject(0).getString("content").contains("웹훅"))
+        assertTrue(RemoteMcpTurn.decode("""{"tool":"memo","arguments":{"text":"hello"}}""", offer) is RemoteMcpTurn.Decision.Call)
+        assertTrue(runCatching { RemoteMcpTurn.decode("""{"tool":"other","arguments":{}}""", offer) }.isFailure)
+        assertTrue(runCatching { RemoteMcpTurn.decode("""{"tool":"memo","arguments":{},"transport":"mcp"}""", offer) }.isFailure)
+        assertTrue(SelectedToolApproval.requiresReview(RemoteMcpWorkspace.TASK, true, true))
+        val result = JSONObject().put("remoteToolError",false).put("remoteResponse", JSONObject()
+            .put("structuredContent",JSONObject().put("httpStatus",204).put("body","private remote text")))
+        val answer = RemoteMcpTurn.answer(result, webhook.transport)
+        assertTrue(answer.contains("HTTP 204"))
+        assertTrue(answer.contains("실제 효과 미확인"))
+        assertFalse(answer.contains("private remote text"))
+        result.put("remoteToolError",true)
+        assertTrue(RemoteMcpTurn.answer(result, webhook.transport).contains("오류 응답"))
+    }
+
 }
