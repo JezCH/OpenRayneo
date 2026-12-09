@@ -46,6 +46,11 @@ internal object PhoneMediaSession {
         val current get() = tracks.singleOrNull { it.token == selected }
     }
     data class Result(val message: String, val dispatched: Boolean = false, val observed: Boolean = false)
+    /** Provider-exposed queue entries, not inferred catalog search results. */
+    data class QueueEntry(val id: Long, val mediaId: String, val title: String, val subtitle: String)
+    data class ReviewedQueue(val token: MediaSession.Token, val entries: List<QueueEntry>,
+                             val activeId: Long, val total: Int)
+    private const val MAX_QUEUE = 50
     private var selected: MediaSession.Token? = null
     private val voiceRequests = linkedSetOf<String>()
 
@@ -104,6 +109,52 @@ internal object PhoneMediaSession {
         selected = token
     }
     fun clear() { mainThread(); selected = null; voiceRequests.clear() }
+
+    private fun queueOwner(context: Context, expected: MediaSession.Token): MediaController {
+        check(selected == expected && permitted(context)) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
+        return checkNotNull(controllers(context).singleOrNull { it.sessionToken == expected }) {
+            "선택한 재생 세션이 종료되었습니다."
+        }
+    }
+    private fun queueSnapshot(owner: MediaController): ReviewedQueue {
+        val playback = checkNotNull(owner.playbackState) { "재생 앱의 상태를 확인하세요." }
+        check(playback.actions and PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM != 0L) {
+            "선택한 앱은 재생 목록에서 곡 선택을 지원하지 않습니다."
+        }
+        val rows = owner.queue.orEmpty()
+        check(rows.isNotEmpty()) { "재생 앱이 공개한 재생 목록이 없습니다." }
+        val ids = rows.map { it.queueId }
+        check(ids.none { it == -1L } && ids.distinct().size == ids.size) { "재생 목록의 항목 식별자가 불명확합니다." }
+        val entries = rows.take(MAX_QUEUE).map { row ->
+            val description = row.description
+            QueueEntry(row.queueId, safe(description.mediaId), safe(description.title), safe(description.subtitle))
+        }
+        check(entries.any { it.title.isNotBlank() }) { "재생 목록의 곡 정보를 확인할 수 없습니다." }
+        return ReviewedQueue(owner.sessionToken, entries, playback.activeQueueItemId, rows.size)
+    }
+    fun readQueue(context: Context, expected: MediaSession.Token): ReviewedQueue {
+        mainThread()
+        return queueSnapshot(queueOwner(context, expected))
+    }
+    fun selectQueueItem(context: Context, reviewed: ReviewedQueue, entry: QueueEntry): Result {
+        mainThread()
+        check(entry.title.isNotBlank() && entry in reviewed.entries) { "검토한 재생 목록에서 곡을 선택하세요." }
+        val owner = queueOwner(context, reviewed.token)
+        val current = queueSnapshot(owner)
+        check(current.entries == reviewed.entries && current.total == reviewed.total) {
+            "재생 목록이 변경되었습니다. 다시 읽으세요."
+        }
+        if (current.activeId == entry.id) return Result("이미 선택된 재생 목록 항목입니다.", observed = true)
+        check(selected == reviewed.token && permitted(context)) { "선택한 재생 세션이 변경되었습니다." }
+        try { owner.transportControls.skipToQueueItem(entry.id) }
+        catch (_: Exception) { return Result("곡 선택 결과 미확인 · 자동 재전송하지 않음", dispatched = true) }
+        val observed = runCatching {
+            val after = queueSnapshot(queueOwner(context, reviewed.token))
+            after.activeId == entry.id && after.entries.singleOrNull { it.id == entry.id } == entry
+        }.getOrDefault(false)
+        return if (observed) Result("재생 목록 선택 확인 · 실제 음원 재생은 재생 앱에서 확인하세요.", true, true)
+            else Result("곡 선택 요청 전달 · 실제 선택 결과 미확인", true)
+    }
 
     fun execute(context: Context, action: LocalMediaPolicy.Action, allowed: () -> Boolean = { true },
                 requestId: String? = null, expected: MediaSession.Token? = selected, searchTarget: String? = null): Result {

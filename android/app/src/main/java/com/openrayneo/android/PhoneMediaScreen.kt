@@ -31,6 +31,8 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
     var mediaNotice by remember { mutableStateOf("") }
     var songQuery by remember { mutableStateOf("") }
     var rejectedSearch by remember { mutableStateOf(false) }
+    var queue by remember { mutableStateOf<PhoneMediaSession.ReviewedQueue?>(null) }
+    var queueNotice by remember { mutableStateOf("") }
     var lyricsNotice by remember { mutableStateOf("") }
     var lrc by remember { mutableStateOf("") }
     var lyricMode by remember { mutableStateOf(TimedLyrics.Mode.ORIGINAL) }
@@ -84,7 +86,13 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
         }
     }
     var refreshAfterWrite by remember { mutableIntStateOf(0) }
-    fun refresh() { snapshot = PhoneMediaSession.snapshot(context) }
+    fun refresh() {
+        val previous = snapshot.selected
+        snapshot = PhoneMediaSession.snapshot(context)
+        if (previous != snapshot.selected) { queue = null; queueNotice = "" }
+        else if (snapshot.current?.actions?.and(PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM) != PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM)
+            queue = null
+    }
     LaunchedEffect(model.notificationAllowed, model.state.notificationConnected) { refresh() }
     // One readback after a direct action, no polling or background control.
     LaunchedEffect(refreshAfterWrite) {
@@ -99,6 +107,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
         model.attempt {
             val result = PhoneMediaSession.execute(context, action, expected = token, searchTarget = searchTarget)
             mediaNotice = result.message
+            if (result.dispatched) { queue = null; queueNotice = "" }
             refresh()
             if (result.dispatched) refreshAfterWrite++
         }
@@ -156,6 +165,40 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                             enabled = !rejectedSearch && LocalMediaPolicy.validSearchTarget(songQuery) != null,
                             modifier = Modifier.fillMaxWidth()) { Text("검색 재생") }
                     }
+                    if (item.actions and PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM != 0L) {
+                        ToolOutlinedButton(onClick = {
+                            queue = null
+                            queueNotice = ""
+                            model.attempt {
+                                queue = PhoneMediaSession.readQueue(context, item.token)
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) { Text("재생 목록 읽기") }
+                        queue?.takeIf { it.token == item.token }?.let { reviewed ->
+                            SectionLabel("재생 앱의 공개 목록 · ${reviewed.total}곡")
+                            if (reviewed.total > reviewed.entries.size) Note("앞 ${reviewed.entries.size}곡만 표시")
+                            reviewed.entries.forEach { entry ->
+                                if (entry.title.isNotBlank()) {
+                                    ToolOutlinedButton(onClick = {
+                                        queue = null
+                                        model.attempt {
+                                            val result = PhoneMediaSession.selectQueueItem(context, reviewed, entry)
+                                            queueNotice = result.message
+                                            refresh()
+                                            if (result.dispatched) refreshAfterWrite++
+                                        }
+                                    }, enabled = entry.id != reviewed.activeId, modifier = Modifier.fillMaxWidth()) {
+                                        Column {
+                                            Text(entry.title)
+                                            if (entry.subtitle.isNotBlank()) Note(entry.subtitle)
+                                            if (entry.id == reviewed.activeId) Note("목록에서 선택됨")
+                                        }
+                                    }
+                                }
+                            }
+                            TextButton(onClick = { queue = null }, modifier = Modifier.fillMaxWidth()) { Text("재생 목록 닫기") }
+                        }
+                    }
+                    if (queueNotice.isNotBlank()) Note(queueNotice)
                 }
                 // Dispatch receipts stay separate from lyrics results and remain visible even if the session ends.
                 if (mediaNotice.isNotBlank()) Note(mediaNotice)
