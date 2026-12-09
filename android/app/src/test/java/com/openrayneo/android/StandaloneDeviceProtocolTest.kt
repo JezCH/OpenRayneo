@@ -154,6 +154,33 @@ class StandaloneDeviceProtocolTest {
         assertTrue(legacy.peerCompleted(""))
         assertFalse(legacy.peerCompleted(""))
     }
+    @Test fun nativePeerExitBeforeCaptureClosesWakeWithoutStoppingOtherAudio() {
+        val ledger = NativeWakeOwnership()
+        var uncaptured = 0
+        var nativeEnds = 0
+        lateinit var transport: GlassesVoiceTransport
+        transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            { ledger.arrive(transport.wakeId!!, 100L) }, {}, { if (it) nativeEnds++ }, {}, {}, { fail(it) },
+            uncapturedPeerExit = { uncaptured++; ledger.peerExit() })
+        fun peer(type: Int, json: String = "{}") {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        peer(1, """{"rc":1}""")
+        val first = transport.wakeId!!
+        assertTrue(ledger.beginOpening(first, 110L))
+        peer(8)
+        assertEquals(1, uncaptured)
+        assertFalse(ledger.capture(first, 120L))
+        assertFalse(transport.peerVoiceOpen)
+        peer(8)
+        assertEquals(1, uncaptured)
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(1, """{"rc":1}""")
+        peer(8)
+        assertEquals(2, uncaptured)
+        assertEquals(0, nativeEnds)
+        assertEquals(ConversationSource.ALWAYS_ON, transport.source)
+    }
     @Test fun nativeTransportReplayOldExitThenNewWakeBeforeCaptureStop() {
         val writes = mutableListOf<Pair<Int, Int>>()
         var exits = 0
@@ -298,6 +325,24 @@ class StandaloneDeviceProtocolTest {
         assertFalse(failed.written(32, false))
         assertFalse(failed.written(12, true))
         assertFalse(failed.allWritten)
+    }
+    @Test fun automaticReconnectRetiresOldYieldWithoutRestartingOldPage() {
+        val prior = GlassesState(link = LinkState(LinkPhase.FULL), ownership = DisplayOwnership.YIELDED,
+            nativeNavigationClosePending = true, error = "old link close timeout")
+        val lost = GlassesCoordinator.reduce(prior, GlassesEvent.LinkChanged(LinkState(LinkPhase.CONNECTING)))
+        assertEquals(DisplayOwnership.APP, lost.state.ownership)
+        assertFalse(lost.state.nativeNavigationClosePending)
+        assertNull(lost.state.error)
+        assertNull(lost.state.session)
+        val full = GlassesCoordinator.reduce(lost.state, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL)))
+        assertEquals(DisplayIntent.Idle, full.state.intent)
+        assertFalse(full.effects.any { it is GlassesEffect.StartPage })
+        val requested = GlassesCoordinator.reduce(full.state, GlassesEvent.ReserveNativeNavigation)
+        assertEquals(DisplayIntent.NativeNavigation, requested.state.intent)
+        val newPeer = GlassesCoordinator.reduce(lost.state, GlassesEvent.ExternalPage("new peer page")).state
+        val newFull = GlassesCoordinator.reduce(newPeer, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL))).state
+        assertEquals(DisplayOwnership.YIELDED, newFull.ownership)
+        assertEquals(DisplayIntent.Idle, GlassesCoordinator.reduce(newFull, GlassesEvent.ReserveNativeNavigation).state.intent)
     }
     @Test fun partialNavigationCapabilityRetriesOnlyOnceWithoutInventingRaster() {
         val partial = NativeNavigationCapabilities(true, false, true, true)

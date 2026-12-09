@@ -292,6 +292,10 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
             if (outbox.skippedRows > 0) addIssue("outbox", NexusKind.ACTION_REQUIRED, "OUTBOX_SKIPPED_ROWS", "읽지 못한 작업 보관", "count=${outbox.skippedRows}")
             if (s.migration.previewFailed) addIssue("migration", NexusKind.ERROR, "MIGRATION_PREVIEW_FAILED", "이전 목록 확인 실패")
             if (s.migration.failed > 0) addIssue("migration", NexusKind.ERROR, "MIGRATION_TRANSFER_FAILED", "기록 이전 실패 항목", "count=${s.migration.failed}")
+            if (s.hasFullLink && s.deviceSettings.readback == DeviceReadback.STATUS_ONLY)
+                addIssue("link", NexusKind.OBSERVATION_GAP, "DEVICE_SETTINGS_MISSING", "기기 상태 회신 확인 · 설정 회신 미확인")
+            if (s.hasFullLink && s.deviceSettings.readback == DeviceReadback.SETTINGS_ONLY)
+                addIssue("link", NexusKind.OBSERVATION_GAP, "DEVICE_STATUS_MISSING", "기기 설정 회신 확인 · 상태 회신 미확인")
             if (s.deviceSettings.initialization.clockSent == false) addIssue("link", NexusKind.ACTION_REQUIRED, "CLOCK_SEND_FAILED", "안경 시간 전송 실패")
             if (s.glasses.navigation.enabled) {
                 if (!model.notificationAllowed) addIssue("navigation", NexusKind.RESTRICTION, "NOTIFICATION_PERMISSION", "알림 접근 권한 필요")

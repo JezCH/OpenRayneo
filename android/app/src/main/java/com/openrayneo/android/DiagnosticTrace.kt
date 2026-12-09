@@ -320,7 +320,7 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String, 
                 "display" -> boolean("error")?.let { if (it) setOf(HUD_ERROR_STATE) else emptySet() }
                 "connection" -> when (token("readback")) {
                     "FAILED" -> setOf(READBACK_FAILED_STATE)
-                    "NONE", "WAITING", "VERIFIED" -> emptySet()
+                    "NONE", "PENDING", "STATUS_ONLY", "SETTINGS_ONLY", "VERIFIED" -> emptySet()
                     else -> null
                 }
                 else -> null

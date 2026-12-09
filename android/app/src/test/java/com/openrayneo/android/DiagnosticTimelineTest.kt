@@ -130,6 +130,19 @@ class DiagnosticTimelineTest {
         assertEquals(1L, rows.getValue(DiagnosticIncidentKind.CAPTION_RETRY_STATE).count)
         assertTrue(view.block.contains("countMode=state-entry"))
     }
+    @Test fun realReadbackStatesSeparateRepeatedFailureFromNewObservation() {
+        val j = DiagnosticIncidentJournal()
+        j.observe(1, "connection", "readback=FAILED", 1, true)
+        j.observe(2, "connection", "readback=FAILED foreground=true", 1, true)
+        j.observe(3, "connection", "readback=PENDING", 1, true)
+        j.observe(4, "connection", "readback=FAILED", 1, true)
+        j.observe(5, "connection", "readback=STATUS_ONLY", 1, true)
+        j.observe(6, "connection", "readback=FAILED", 1, true)
+        val rows = checkNotNull(DiagnosticIncidentJournal.readReport(j.export())).rows
+        assertEquals(3L, rows.single().count)
+        assertEquals(DiagnosticIncidentKind.READBACK_FAILED_STATE, rows.single().kind)
+    }
+
     @Test fun agentFailureUsesSafeCategoryAndDoesNotCallCancellationProviderFailure() {
         val j = DiagnosticIncidentJournal()
         j.observe(1, "agent-request", "createdAt=1 direct-failure=http-429 class=PrivateClass", 1)
