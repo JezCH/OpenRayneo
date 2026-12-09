@@ -2711,13 +2711,20 @@ internal class BridgeService : Service() {
                 // On link loss the intent would otherwise survive and reopen an orphan window after reconnecting.
                 if (mediaCaptionState.busy) {
                     if (mediaCaptionState.phase != MediaCapturePhase.STOPPING && (!state.mediaCaptionMode || state.link.phase != LinkPhase.FULL || state.disconnecting || state.ownership != DisplayOwnership.APP || state.error != null)) {
-                        val normalPeerClose = currentEvent is GlassesEvent.SessionSignal &&
-                            currentEvent.signal == PageSignal.PeerSubtitleClosed &&
+                        val matchingPeerEnd = currentEvent is GlassesEvent.SessionSignal &&
                             previous.session?.id == currentEvent.id && previous.mediaCaptionMode &&
-                            state.session == null && state.intent == DisplayIntent.Idle && state.error == null &&
-                            state.link.phase == LinkPhase.FULL && !state.disconnecting
-                        if (normalPeerClose) mediaCaptionState = mediaCaptionState.copy(peerCloseRequested = true)
-                        stopMediaCaption(if (normalPeerClose) null else state.error ?: state.link.lastFailure ?: "안경 표시 또는 연결 변경으로 미디어 자막 종료: " + state.link.detail)
+                            previous.error == null && state.session == null && state.intent == DisplayIntent.Idle &&
+                            state.error == null && state.link.phase == LinkPhase.FULL && !state.disconnecting
+                        val signal = (currentEvent as? GlassesEvent.SessionSignal)?.signal
+                        val normalPeerClose = matchingPeerEnd && signal == PageSignal.PeerSubtitleClosed
+                        val interruption = (signal as? PageSignal.Ended)?.mediaPeerEndReason
+                            ?.takeIf { matchingPeerEnd && previous.session?.nativeSubtitle?.phoneOriginated == true &&
+                                previous.session?.receivesGlassesAudio == false && state.ownership == DisplayOwnership.YIELDED }
+                        if (normalPeerClose || interruption != null) {
+                            mediaCaptionState = mediaCaptionState.copy(peerCloseRequested = normalPeerClose,
+                                peerInterruptedReason = interruption)
+                        }
+                        stopMediaCaption(if (normalPeerClose || interruption != null) null else state.error ?: state.link.lastFailure ?: "안경 표시 또는 연결 변경으로 미디어 자막 종료: " + state.link.detail)
                     }
                 } else if (state.intent == DisplayIntent.Translation && (state.link.phase != LinkPhase.FULL || state.ownership != DisplayOwnership.APP ||
                     (state.error != null || state.audio.phase == AudioPhase.FAILED))) {
@@ -3062,6 +3069,8 @@ internal class BridgeService : Service() {
                     nativeStartTestStatus
                 else "다른 순정 내비 세션 처리 중입니다. 종료 후 다시 요청하세요."
             }
+            nativeNavCapabilitiesQuerying ->
+                "순정 내비 규격 재확인 중 · " + nativeNavCapabilityStatus
             nativeNavCapabilities == null -> {
                 // A rejected or missing capability reply is not a firmware upgrade decision.
                 if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting) probeNativeNavigation()
@@ -5190,8 +5199,9 @@ internal class BridgeService : Service() {
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
             "안경 미디어 자막 연결 필요: " + state.link.detail + (state.link.lastFailure?.let { " · 최근 원인: $it" } ?: "")
         }
+        val explicitMediaReselect = state.canReselectMediaSubtitle && !voiceTransport.peerVoiceOpen
         check(!mediaCaptionState.busy && state.intent == DisplayIntent.Idle && state.session == null &&
-            state.ownership == DisplayOwnership.APP && !state.navigation.enabled && audioOwner == null &&
+            (state.ownership == DisplayOwnership.APP || explicitMediaReselect) && !state.navigation.enabled && audioOwner == null &&
             !conversations.state.running && !conversations.state.stopping && !reconnectCapture.pending &&
             voiceTransport.source == null && !voiceTransport.nativeActive && !translator.active && !prompterReserved &&
             !agent.running && !codex.running && !speechOutput.speaking && !migration.state.busy) {
@@ -6030,6 +6040,12 @@ internal class BridgeService : Service() {
         if (state.ownership == DisplayOwnership.YIELDED && state.nativeHintEnded &&
             !conversations.state.running && !conversations.state.stopping && audioOwner == null && voiceTransport.source == null)
             dispatch(GlassesEvent.ReselectAfterNativeHint)
+        // Explicit navigation can consume exact ended playback-page evidence.
+        // Unknown external page, peer voice and unresolved native close remain blocked.
+        if (state.canReselectMediaSubtitle && !mediaCaptionState.busy && !translator.active &&
+            !conversations.state.running && !conversations.state.stopping && audioOwner == null &&
+            voiceTransport.source == null && !voiceTransport.peerVoiceOpen && !voiceTransport.nativeActive)
+            dispatch(GlassesEvent.ReselectAfterMediaSubtitle)
         val closeTicket = nativeCloseTicket
         if (state.nativeNavigationClosePending && state.ownership == DisplayOwnership.YIELDED &&
             closeTicket != null && closeTicket.epoch == linkEpoch && state.intent == DisplayIntent.Idle &&
