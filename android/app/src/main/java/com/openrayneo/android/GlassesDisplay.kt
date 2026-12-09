@@ -396,8 +396,11 @@ internal class GlassesDisplay(
             else if (active.nativeSubtitle != null) {
                 // Legacy Type 5 cannot carry the stock Type 12 segment fields.
                 // Preserve the channel indication without contaminating raw ASR/MT text.
-                val label = content.captionSegment?.let { "채널 ${it.channel} · " }.orEmpty()
-                active.nativeSubtitle.displayResult(label + text, content.answer, content.final)
+                val label = content.speakerLabel?.let { "추정 $it · " }
+                    ?: content.captionSegment?.let { "채널 ${it.channel} · " }.orEmpty()
+                val limit = if (active.nativeSubtitle.captions) 120 else 80
+                active.nativeSubtitle.displayResult(if (label.isEmpty()) text else label +
+                    LiveTranslator.clip(text, limit - label.length), content.answer, content.final)
             }
             else JSONObject().put("sid", id).put("mode", 4).put("status", 1).put("content", JSONObject()
                 .put("source_transcript", text).put("target_translation", content.answer.orEmpty()).put("keyword_info", JSONObject.NULL).put("label", 0))

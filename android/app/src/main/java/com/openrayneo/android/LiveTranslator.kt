@@ -74,7 +74,7 @@ internal class MediaCaptionCallbackDispatch(
 internal class LiveTranslator(
     private val context: android.content.Context,
     private val main: Handler,
-    private val show: (source: String, target: String, final: Boolean, segment: NativeCaptionSegment?) -> Unit,
+    private val show: (source: String, target: String, final: Boolean, segment: NativeCaptionSegment?, speakerLabel: String?) -> Unit,
     private val changed: () -> Unit,
     /** The translator gave up on its own (e.g. repeated ASR failures); the owner should close the window. */
     private val gaveUp: () -> Unit,
@@ -153,7 +153,7 @@ internal class LiveTranslator(
     private fun markMediaTranslation() { if (firstMediaTranslationMs == null) firstMediaTranslationMs = mediaElapsed() }
     private fun emit(source: String, target: String, final: Boolean, segment: NativeCaptionSegment? = null) {
         if (target.isNotBlank() && target != "…" && firstMediaDisplayMs == null) firstMediaDisplayMs = mediaElapsed()
-        show(source, target, final, segment)
+        show(source, target, final, segment, segment?.let(nativeSpeakerLabels::get))
     }
     var diagnosticPartialSeen = false; private set
     var diagnosticFinalSeen = false; private set
@@ -192,11 +192,15 @@ internal class LiveTranslator(
     private var nativeChannelFaultPosted = false
     // Main-thread display metadata, never added to the text sent for translation.
     private val nativeSegments = NativeCaptionSegments()
+    private val nativeSpeakerLabels = linkedMapOf<NativeCaptionSegment, String>()
+    private var nativeSpeakerAnalysis: NativeCaptionSpeakerAnalysis? = null
     private var nativeDisplaySegment: NativeCaptionSegment? = null
     private fun retireNativeLanes() {
         secondaryASR?.cancel(); secondaryASR = null
         nativeChannelInput?.reset()
         nativeSegments.retireRound()
+        nativeSpeakerLabels.clear()
+        nativeSpeakerAnalysis?.retire()
         nativeTranslationFinals.clear()
         if (nativeSegmentedTranslation) conversationTranslationId?.let(mediaTranslation::discardPending)
         nativeChannelFaultPosted = false
@@ -412,6 +416,7 @@ internal class LiveTranslator(
             nativeChannelInput = if (nativeChannels && mediaId == null && SpeechRounds.model(speech) != null)
                 NativeCaptionInput() else null
             nativeSegments.resetSession()
+            nativeSpeakerLabels.clear()
             nativeDisplaySegment = null
             generation++
             active = true
@@ -522,7 +527,10 @@ internal class LiveTranslator(
                 val lanes = input.convert(left, right)
                 if (lanes.size == 2 && secondaryASR == null) {
                     val second = SpeechRounds.create(context, config,
-                        { text, _, _, finalId, _ -> main.post { if (epoch == roundEpoch) finished(token, text, lane = 2, finalId = finalId) } },
+                        { text, begin, end, finalId, _ -> main.post {
+                            if (epoch == roundEpoch) finished(token, text, lane = 2, finalId = finalId,
+                                beginMS = begin, endMS = end)
+                        } },
                         { message -> main.post { asrEnded(token, epoch, "채널 2: $message") } },
                         { main.post { asrEnded(token, epoch, null) } },
                         { text -> main.post { if (epoch == roundEpoch) interim(token, text, lane = 2) } })
@@ -571,7 +579,10 @@ internal class LiveTranslator(
     }
 
     /** Must be called on the main thread (service onDestroy). */
-    fun close() { stop(); mediaTranslation.close(); offline.close(); translations.shutdownNow(); translation.cancel() }
+    fun close() {
+        stop(); nativeSpeakerAnalysis?.close(); nativeSpeakerAnalysis = null
+        mediaTranslation.close(); offline.close(); translations.shutdownNow(); translation.cancel()
+    }
 
     private fun openASR() {
         if (!active || nativeAudioPaused) return
@@ -601,7 +612,10 @@ internal class LiveTranslator(
                     { message -> main.post { asrEnded(token, epoch, message) } },
                     { message -> main.post { if (epoch == roundEpoch && token == generation && wakeActive) { status = message; changed() } } })
                 else SpeechRounds.create(context, config,
-                    { text, _, _, finalId, _ -> deliver { if (epoch == roundEpoch) finished(token, text, lane = primaryLane, finalId = finalId) } },
+                    { text, begin, end, finalId, _ -> deliver {
+                        if (epoch == roundEpoch) finished(token, text, lane = primaryLane, finalId = finalId,
+                            beginMS = begin, endMS = end)
+                    } },
                     { message -> deliver { asrEnded(token, epoch, message) } },
                     { deliver { asrEnded(token, epoch, null) } },
                     { text -> deliver(partial = plainMedia) { if (epoch == roundEpoch) interim(token, text, lane = primaryLane) } })
@@ -792,7 +806,8 @@ internal class LiveTranslator(
     private fun ownsConversationFinal(token: Int, sequence: Long, text: String): Boolean =
         conversationFinalOwnsDisplay(active, generation, token, latestFinal, sequence, sourceFinal, sourceLine, text)
 
-    private fun finished(token: Int, text: String, detectedLanguage: String? = null, lane: Int = 0, finalId: String = "") {
+    private fun finished(token: Int, text: String, detectedLanguage: String? = null, lane: Int = 0,
+                         finalId: String = "", beginMS: Long = 0L, endMS: Long = 0L) {
         if (token != generation || !active || (lane != 0 && text.isBlank())) return
         if (mediaSessionId != null && text.isNotBlank()) { markMediaFinal(); mediaFinalCount++; changed() }
         if (keywordWakeOptions == null) heard()
@@ -886,6 +901,7 @@ internal class LiveTranslator(
         nativeDisplaySegment = if (nativeChannelInput?.channelCount == 2 && lane in 1..2) {
             nativeSegments.final(lane, finalId) ?: return
         } else null
+        nativeDisplaySegment?.let { requestNativeSpeaker(token, it, beginMS, endMS) }
         if (captionOnly) { sourceFinal = true; sourceLine = text; render(); return }
         if (text.isBlank()) return
         sourceFinal = true
@@ -959,6 +975,27 @@ internal class LiveTranslator(
                         changed()
                     }
                 })
+            }
+        }
+    }
+
+    /** ASR timestamps belong to the same resampled round. Never substitute
+     * a recent window when the exact interval has been overwritten.
+     * Final captions are not held back while classification runs. */
+    private fun requestNativeSpeaker(token: Int, segment: NativeCaptionSegment, beginMS: Long, endMS: Long) {
+        val epoch = roundEpoch
+        val samples = synchronized(this) {
+            nativeChannelInput?.speakerClip(segment.channel, beginMS, endMS)
+        } ?: return
+        val analyzer = nativeSpeakerAnalysis ?: NativeCaptionSpeakerAnalysis(context, main)
+            .also { nativeSpeakerAnalysis = it }
+        analyzer.classify(samples) { label ->
+            if (!active || nativeAudioPaused || token != generation || epoch != roundEpoch || label == null) return@classify
+            nativeSpeakerLabels[segment] = label
+            while (nativeSpeakerLabels.size > 32) nativeSpeakerLabels.remove(nativeSpeakerLabels.keys.first())
+            if (nativeDisplaySegment == segment && sourceFinal) {
+                render()
+                changed()
             }
         }
     }
@@ -1044,17 +1081,54 @@ internal fun conversationFinalOwnsDisplay(active: Boolean, generation: Int, toke
 internal class NativeCaptionInput {
     @Volatile var channelCount = 0; private set
     private var filters = List(2) { ConversationAudio() }
+    private var speakerAudio: List<NativeCaptionAudioWindow>? = null
     fun reset() {
         channelCount = 0
         filters = List(2) { ConversationAudio() }
+        speakerAudio = null
     }
     fun convert(left: ShortArray, right: ShortArray): List<FloatArray> {
         require(left.isNotEmpty() && (right.isEmpty() || right.size == left.size)) { "안경 PCM 채널 길이 불일치" }
         val count = if (right.isEmpty()) 1 else 2
         check(channelCount == 0 || channelCount == count) { "안경 음성 채널 수 변경 · 인식 라운드 재시작" }
         channelCount = count
-        return if (count == 1) listOf(filters[0].convert(left))
-            else listOf(filters[0].convert(left), filters[1].convert(right))
+        if (count == 1) return listOf(filters[0].convert(left))
+        val lanes = listOf(filters[0].convert(left), filters[1].convert(right))
+        val windows = speakerAudio ?: List(2) { NativeCaptionAudioWindow() }.also { speakerAudio = it }
+        lanes.forEachIndexed { index, samples -> windows[index].append(samples) }
+        return lanes
+    }
+
+    fun speakerClip(channel: Int, beginMS: Long, endMS: Long): FloatArray? =
+        speakerAudio?.getOrNull(channel - 1)?.clip(beginMS, endMS)
+}
+
+/** Bounded volatile PCM, indexed by the exact 16 kHz ASR sample clock. */
+internal class NativeCaptionAudioWindow {
+    private val samples = FloatArray(20 * 16000)
+    private var through = 0L
+    fun append(pcm: FloatArray) {
+        var first = 0
+        while (first < pcm.size) {
+            val index = (through % samples.size).toInt()
+            val count = minOf(pcm.size - first, samples.size - index)
+            pcm.copyInto(samples, index, first, first + count)
+            first += count; through += count
+        }
+    }
+    fun clip(beginMS: Long, endMS: Long): FloatArray? {
+        if (beginMS < 0 || endMS <= beginMS || endMS - beginMS !in 800L..15000L ||
+            endMS > through / 16) return null
+        val first = beginMS * 16
+        val last = endMS * 16
+        if (first < maxOf(0L, through - samples.size)) return null
+        val length = (last - first).toInt()
+        val result = FloatArray(length)
+        val index = (first % samples.size).toInt()
+        val prefix = minOf(length, samples.size - index)
+        samples.copyInto(result, 0, index, index + prefix)
+        if (prefix < length) samples.copyInto(result, prefix, 0, length - prefix)
+        return result
     }
 }
 

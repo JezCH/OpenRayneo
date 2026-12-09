@@ -356,10 +356,13 @@ internal object GlassesCoordinator {
             DisplayIntent.Translation -> if (native != null) {
                 // Caption UI has a title in source and recognized text in target.
                 // The stock subtitle page needs only actual transcript/translation.
+                // Stock Type 12 has only the role label 0/1. Do not invent
+                // person labels or retransmit finalized segments for phone metadata.
+                val speaker = state.translation.speakerLabel.takeUnless { native.segmentedPresentation }
                 if (native.captions) PageMode.PROMPT to PageContent("caption", state.translation.target,
-                    final = state.translation.final, captionSegment = state.translation.captionSegment)
+                    final = state.translation.final, captionSegment = state.translation.captionSegment, speakerLabel = speaker)
                 else PageMode.PROMPT to PageContent("translation", state.translation.source,
-                    state.translation.target.takeUnless { it == "…" }, state.translation.final, state.translation.captionSegment)
+                    state.translation.target.takeUnless { it == "…" }, state.translation.final, state.translation.captionSegment, speaker)
             } else if (state.mediaCaptionMode)
                 PageMode.PROMPT to PageContent("media-caption", state.translation.source.ifBlank { "미디어 원문 자막" },
                     state.translation.target.ifBlank { "휴대폰 재생음을 기다립니다" })

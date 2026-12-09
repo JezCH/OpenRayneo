@@ -1059,8 +1059,10 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 capabilityStatus = s.capabilityStatus,
                 automaticKoreanCaptions = s.translator.automaticKoreanCaptions,
                 captionActive = s.translator.active && s.translator.captionOnly && !s.translator.wakeActive && !s.mediaCaptionState.busy,
-                captionStatus = if (s.mediaCaptionState.busy) "미디어 자막 사용 중" else if (s.translator.captionOnly) s.translator.status else "실시간 자막 꺼짐",
-                translationStatus = if (s.translator.captionOnly) "실시간 번역 꺼짐" else s.translator.status,
+                captionStatus = if (s.mediaCaptionState.busy) "미디어 자막 사용 중" else if (s.translator.captionOnly)
+                    s.translator.status + (s.state.translation.speakerLabel?.takeIf { s.translator.active }?.let { " · 추정 $it" } ?: "") else "실시간 자막 꺼짐",
+                translationStatus = if (s.translator.captionOnly) "실시간 번역 꺼짐" else
+                    s.translator.status + (s.state.translation.speakerLabel?.takeIf { s.translator.active }?.let { " · 추정 $it" } ?: ""),
                 notificationReadStatus = s.navigation.listenerState.detail,
                 notificationSnapshotAt = s.navigation.lastSnapshotAt,
                 notificationReadPhase = s.navigation.listenerState.phase,
