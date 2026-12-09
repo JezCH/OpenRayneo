@@ -3318,6 +3318,45 @@ internal class BridgeService : Service() {
         teleprompter.startTimed("가사 · " + track.title, timeline, clock, allowed, completion)
     }
 
+    /** Explicit, current-session local ASR. No media session auto-selection,
+     * network lyric search, or simultaneous recording. */
+    fun startSingingLyrics(timeline: TimedLyrics, offset: Int, completion: (Result<JSONObject>) -> Unit) {
+        requirePrompterFree()
+        requireNativeRecorderFree()
+        val epoch = linkEpoch
+        val cfg = settings.read()
+        val allowed = { timedLyricsDisplayAllowed(epoch) &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+        check(allowed()) { "안경 연결·마이크 권한·다른 음성 및 화면 작업을 확인하세요." }
+        TeleprompterFollow.validate(this, cfg, timeline.text)
+        require(timeline.singingCues.any { it.byteOffset == offset }) { "가사 시작 줄을 확인하세요." }
+        require(timeline.text.none { it.isSurrogate() || Character.getType(it) == Character.FORMAT.toInt() ||
+            it in '\uFE00'..'\uFE0F' || it in '\u2028'..'\u2029' }) { "안경에서 지원하지 않는 가사 문자를 확인하세요." }
+        cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
+        val inherited = requests.permission()
+        val permit = { allowed() && inherited() }
+        val id = teleprompter.save("가사 · 음성 따라가기", timeline.text)
+        requests.withPermission(permit) {
+            teleprompter.start(id, 1, completion, cfg, singing = timeline, singingOffset = offset, sessionAllowed = permit)
+        }
+    }
+
+    fun stepSingingLyrics(delta: Int) {
+        check(hostVisible && timedLyricsDisplayAllowed(linkEpoch)) { "현재 휴대폰 화면 및 안경 연결을 확인하세요." }
+        teleprompter.stepSinging(delta)
+    }
+
+    fun stopSingingLyrics(completion: (Result<JSONObject>) -> Unit) {
+        val epoch = linkEpoch
+        val id = teleprompter.state.active
+        check(teleprompter.state.singingLyrics && id != null && !teleprompter.state.busy &&
+            timedLyricsDisplayAllowed(epoch)) { "현재 가사 원고의 연결 및 표시 권한을 확인하세요." }
+        requests.withPermission({ timedLyricsDisplayAllowed(epoch) && teleprompter.state.singingLyrics &&
+            (teleprompter.state.active == id || teleprompter.state.active == null) }) {
+            teleprompter.control("stop", completion)
+        }
+    }
+
     fun stopTimedLyrics(completion: (Result<JSONObject>) -> Unit) {
         val epoch = linkEpoch
         val id = teleprompter.state.active
