@@ -31,6 +31,7 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
         var partIndex = 0
         var utterance: String? = null
         var started = false
+        var initializing = true
         var receiverRegistered = false
         var callbackRegistered = false
         val routeWatch = object : Runnable {
@@ -41,8 +42,8 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
             }
         }
         val deviceCallback = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) = verifyRoute(this@Playback)
-            override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) = verifyRoute(this@Playback)
+            override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) { verifyRoute(this@Playback) }
+            override fun onAudioDevicesRemoved(devices: Array<out AudioDeviceInfo>) { verifyRoute(this@Playback) }
         }
         val noisy = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -118,8 +119,9 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
 
     private fun initialize(p: Playback, result: Int) {
         // A second or delayed init callback cannot restart an utterance.
-        if (!owns(p) || p.utterance != null || p.partIndex != 0) return
+        if (!owns(p) || !p.initializing) return
         val tts = p.engine ?: return
+        p.initializing = false
         if (result != TextToSpeech.SUCCESS) { finish(p, "휴대폰 TTS 엔진을 초기화하지 못했습니다"); return }
         if (!verifyRoute(p)) return
         val voice = runCatching { tts.voices.orEmpty().filter { it.locale.language == "ko" && !it.isNetworkConnectionRequired &&
