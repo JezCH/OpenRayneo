@@ -5,6 +5,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExternalHudTextTest {
+    @Test fun lyricsLookupRanksFullMetadataAndFiltersInvalidInstrumentalAndDuplicateRows() {
+        val q = LyricsLookup.query("가사 시험", "가수 & 이름", 180_000L)
+        val endpoint = LyricsLookup.endpoint(q)
+        assertTrue(endpoint.startsWith("https://lrclib.net/api/search?track_name="))
+        assertTrue(endpoint.contains("%26"))
+        assertFalse(endpoint.contains("180000"))
+        fun row(id: Int, title: String, duration: Int, raw: String = "[00:01]테스트 가사 문장") =
+            org.json.JSONObject().put("id", id).put("trackName", title).put("artistName", q.artist)
+                .put("albumName", "시험 앨범").put("duration", duration).put("instrumental", false)
+                .put("syncedLyrics", raw)
+        val rows = org.json.JSONArray().put(row(1, "가사 시험 (Live)", 180))
+            .put(row(2, q.title, 195)).put(row(3, q.title, 181))
+            .put(row(3, q.title, 181)).put(row(4, q.title, 180).put("instrumental", true))
+            .put(row(5, q.title, 180, "시간표 없음"))
+            .put(row(6, q.title, 180, "[00:01]😀"))
+        val found = LyricsLookup.parse(rows.toString(), q)
+        assertEquals(listOf(3L, 2L, 1L), found.map { it.id })
+        assertTrue(found.first().exactMetadata)
+        assertFalse(found.last().exactMetadata)
+        assertTrue(LyricsLookup.matchesMetadata(found.first(), q))
+        assertFalse(LyricsLookup.matchesMetadata(found.last(), q))
+        assertEquals(1000L, LyricsLookup.durationDifference(found.first(), q.durationMs))
+        assertNull(LyricsLookup.durationDifference(found.first(), -1L))
+        assertTrue(runCatching { LyricsLookup.query("곡\n제목", "가수") }.isFailure)
+        assertTrue(runCatching { LyricsLookup.query("곡", "") }.isFailure)
+    }
+
+
     @Test fun longTextKeepsEveryPage() {
         val raw = "한".repeat(251)
         val pages = ExternalHudText.pages(raw)
@@ -58,6 +86,73 @@ class ExternalHudTextTest {
         val failed = pending.complete(false)
         assertFalse(failed.busy)
         assertEquals(ExternalHudTransfer.Phase.FAILED, failed.phase)
+    }
+    @Test fun explicitTodoVoiceNavigationRechecksSnapshotAndNeverWraps() {
+        val next = LocalTodoPolicy.PageAction.NEXT
+        val prev = LocalTodoPolicy.PageAction.PREVIOUS
+        val reset = LocalTodoPolicy.PageAction.RESET
+        assertEquals(next, LocalTodoPolicy.parseExplicit("안경 할 일 다음 페이지 보여줘")?.pageAction)
+        assertEquals(prev, LocalTodoPolicy.parseExplicit("레이네오의 할 일 이전 쪽")?.pageAction)
+        assertEquals(reset, LocalTodoPolicy.parseExplicit("안경 할 일 목록 다시 읽어줘")?.pageAction)
+        assertNull(LocalTodoPolicy.parseExplicit("다음 페이지"))
+        assertNull(LocalTodoPolicy.parseExplicit("안경 할 일 다음 페이지 말고 삭제해줘"))
+        val items = (1L..4L).map { TodoHudItem(it, "항목$it", 1L, 1L, false) }
+        val format = TodoHudPages.Display(TodoHudPages.Mode.PAGED, rows = 2)
+        val first = TodoHudPages.voicePage(null, 1L, items, format, reset)
+        assertEquals(0, first.cursor.index)
+        val phoneSelection = TodoHudPages.selectPage(first.cursor, format.copy(pushOnPage = true), 1)
+        assertEquals(1, phoneSelection.index)
+        assertEquals(format, phoneSelection.display)
+        assertEquals(1, TodoHudPages.voicePage(phoneSelection, 1L, items, format, LocalTodoPolicy.PageAction.CURRENT).cursor.index)
+        assertEquals(0, TodoHudPages.voicePage(phoneSelection, 1L, items, format, prev).cursor.index)
+        assertTrue(runCatching { TodoHudPages.selectPage(first.cursor, format, 2) }.isFailure)
+        val second = TodoHudPages.voicePage(first.cursor, 1L, items, format, next)
+        assertEquals(1, second.cursor.index)
+        assertEquals(items.drop(2), second.page.items)
+        assertEquals(1, TodoHudPages.voicePage(second.cursor, 1L, items, format, next).cursor.index)
+        assertEquals(0, TodoHudPages.voicePage(second.cursor, 1L, items, format, prev).cursor.index)
+        for (changed in listOf(
+            TodoHudPages.voicePage(second.cursor, 2L, items, format, next),
+            TodoHudPages.voicePage(second.cursor, 1L, items.drop(1), format, next),
+            TodoHudPages.voicePage(second.cursor, 1L, items, format.copy(rows = 3), next))) {
+            assertTrue(changed.restarted)
+            assertEquals(0, changed.cursor.index)
+        }
+    }
+    @Test fun todoDisplayModesKeepReviewedIdentityAndWireLimit() {
+        val items = (1L..10L).map { TodoHudItem(it, "항목$it", 1L, 1L, false) }
+        val focus = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.FOCUS))
+        assertEquals(items.map { listOf(it) }, focus.map { it.items })
+        val groupedFocus = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.FOCUS, focusRows = 3))
+        assertEquals(listOf(3, 3, 3, 1), groupedFocus.map { it.items.size })
+        assertEquals(items, groupedFocus.flatMap { it.items })
+        val paged = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.PAGED, 2))
+        assertEquals(listOf(2, 2, 2, 2, 2), paged.map { it.items.size })
+        val all = TodoHudPages.build(items, TodoHudPages.Display(TodoHudPages.Mode.FULL))
+        assertTrue(all.size < paged.size)
+        assertEquals(items, all.flatMap { it.items })
+        assertTrue((focus + paged + all).all { ExternalHudText.validPage(it.text) })
+        val longItem = items.first().copy(title = "한".repeat(240))
+        for (mode in TodoHudPages.Mode.entries) {
+            val pages = TodoHudPages.build(listOf(longItem) + items.drop(1), TodoHudPages.Display(mode))
+            assertTrue(pages.all { ExternalHudText.validPage(it.text) })
+            assertEquals(listOf(longItem) + items.drop(1), pages.flatMap { it.items }.distinct())
+            assertEquals(240, pages.joinToString("") { it.text }.count { it == '한' })
+        }
+        assertEquals(1, TodoHudPages.build(emptyList(), TodoHudPages.Display(TodoHudPages.Mode.FULL)).size)
+    }
+    @Test fun reviewedTodoManuscriptPreservesOrderAndDistinguishesUncertainRows() {
+        val first = TodoHudItem(4L, "현장 확인", 1L, 1L, true)
+        val second = TodoHudItem(7L, "자료 정리\r\n보고", 2L, 2L, false)
+        val script = TodoHudPages.manuscript(listOf(first, second), 2)
+        assertEquals(2, script.count)
+        assertEquals(2, script.unknown)
+        assertTrue(script.text.contains("변경 결과 미확인 2개 제외"))
+        assertTrue(script.text.contains("1. [ ] 현장 확인\n\n2. [ ] 자료 정리\n    보고"))
+        assertTrue(TodoHudPages.manuscript(emptyList(), 0).text.contains("확인된 미완료 항목 없음"))
+        assertTrue(runCatching { TodoHudPages.manuscript(listOf(first, first), 0) }.isFailure)
+        assertTrue(runCatching { TodoHudPages.manuscript(listOf(first.copy(title = "가".repeat(34_000))), 0) }.isFailure)
+        assertTrue(runCatching { TodoHudPages.manuscript(listOf(first.copy(title = "bad\u0000title")), 0) }.isFailure)
     }
     @Test(expected = IllegalArgumentException::class)
     fun oversizedInputRejected() { ExternalHudText.pages("가".repeat(4001)) }

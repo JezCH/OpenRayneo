@@ -4,7 +4,13 @@ package com.openrayneo.android
 /** Local, user-provided LRC only. Time groups map to byte offsets in exactly
  * the same UTF-8 text transferred by the existing teleprompter library. */
 internal class TimedLyrics private constructor(val text: String, val cues: List<Cue>) {
-    data class Cue(val millis: Long, val byteOffset: Int, val text: String)
+    data class Cue(val millis: Long, val byteOffset: Int, val text: String, val primaryText: String = text)
+    enum class Mode(val label: String, val translation: Boolean, val pronunciation: Boolean) {
+        ORIGINAL("원문", false, false), TRANSLATED("원문·번역", true, false),
+        PRONOUNCED("원문·발음", false, true), ALL("원문·발음·번역", true, true)
+    }
+    data class Coverage(val matched: Int, val original: Int, val unmatched: Int)
+    data class Bundle(val timeline: TimedLyrics, val translation: Coverage?, val pronunciation: Coverage?)
     fun cueAt(position: Long): Cue {
         var lo = 0
         var hi = cues.lastIndex
@@ -20,6 +26,58 @@ internal class TimedLyrics private constructor(val text: String, val cues: List<
         private val offsetTag = Regex("""^\[offset:([+-]?\d{1,6})]$""", RegexOption.IGNORE_CASE)
         private val metaTag = Regex("""^\[(?:ar|ti|al|by|au|length|re|ve|id|la):[^\]\r\n]*]$""", RegexOption.IGNORE_CASE)
         private val inlineTag = Regex("""(?:<|\[)\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?(?:>|\])""")
+
+        /** User-supplied companion LRC only. Exact timestamps first, then
+         * mutually unique nearest matches. Never reuse a companion cue or
+         * attach text to an intro/silent interval. Ambiguity stays unmatched. */
+        fun bundle(raw: String, mode: Mode, translation: String = "", pronunciation: String = ""): Bundle {
+            val main = parse(raw)
+            val primary = main.cues.filter { it.text != "·" }
+            fun align(input: String, label: String): Pair<Map<Long, String>, Coverage> {
+                require(input.isNotBlank()) { "$label LRC를 입력하세요." }
+                val companion = parse(input).cues.filter { it.text != "·" }
+                val remaining = primary.toMutableList()
+                val unused = companion.toMutableList()
+                val result = linkedMapOf<Long, String>()
+                fun match(a: Cue, b: Cue) {
+                    result[a.millis] = b.text
+                    remaining.remove(a); unused.remove(b)
+                }
+                for (a in primary) unused.singleOrNull { it.millis == a.millis }?.let { match(a, it) }
+                fun nearest(target: Long, candidates: List<Cue>): Cue? {
+                    val ranked = candidates.filter { kotlin.math.abs(it.millis - target) <= 450L }
+                        .sortedBy { kotlin.math.abs(it.millis - target) }
+                    val first = ranked.firstOrNull() ?: return null
+                    if (ranked.size > 1 && kotlin.math.abs(ranked[1].millis - target) ==
+                        kotlin.math.abs(first.millis - target)) return null
+                    return first
+                }
+                // Simultaneous one-to-one candidates; no greedy rematching of
+                // an initially ambiguous line after another line is consumed.
+                val pairs = remaining.mapNotNull { a ->
+                    nearest(a.millis, unused)?.takeIf { nearest(it.millis, remaining) == a }?.let { a to it }
+                }
+                pairs.forEach { (a, b) -> match(a, b) }
+                require(result.isNotEmpty()) { "$label 가사와 원문 시간표가 일치하지 않습니다." }
+                return result to Coverage(result.size, primary.size, unused.size)
+            }
+            val tr = if (mode.translation) align(translation, "번역") else null
+            val pr = if (mode.pronunciation) align(pronunciation, "발음") else null
+            if (tr == null && pr == null) return Bundle(main, null, null)
+            val text = StringBuilder()
+            val cues = mutableListOf<Cue>()
+            var bytes = 0
+            for (cue in main.cues) {
+                val block = listOfNotNull(cue.text, pr?.first?.get(cue.millis), tr?.first?.get(cue.millis))
+                    .distinct().joinToString("\n")
+                if (text.isNotEmpty()) { text.append('\n'); bytes++ }
+                cues.add(Cue(cue.millis, bytes, block, cue.primaryText))
+                text.append(block)
+                bytes += block.toByteArray(Charsets.UTF_8).size
+                require(bytes <= 65_536) { "합친 가사 원고는 UTF-8 64KB 이하여야 합니다." }
+            }
+            return Bundle(TimedLyrics(text.toString(), cues.toList()), tr?.second, pr?.second)
+        }
 
         fun parse(raw: String): TimedLyrics {
             require(raw.length <= 65_536 && raw.toByteArray(Charsets.UTF_8).size <= 65_536) { "LRC는 UTF-8 64KB까지 지원합니다." }
