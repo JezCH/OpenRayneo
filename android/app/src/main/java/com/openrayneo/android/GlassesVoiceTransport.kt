@@ -97,6 +97,9 @@ internal class GlassesVoiceTransport(
     // Restore upstream's actual peer-driven turn boundary. Raw mic level
     // cannot distinguish wearer speech from the glasses' own answer playback.
     // Do not reopen capture until a real wake or correlated completion.
+    fun ownsCurrentNativeCapture() = source == ConversationSource.NATIVE &&
+        NativeAnswerTurnPolicy.sameWake(captureWakeId, wakeId)
+
     fun start(next: ConversationSource) {
         check(source == null || source == next) { "먼저 기존 오디오 기능을 종료하세요" }
         if (next == ConversationSource.NATIVE) check(nativeActive && nativeCode in 1..6) { "먼저 깨우기 명령어(Hey RayNeo 등)로 안경을 깨우고 자동 응답을 켜세요" }
