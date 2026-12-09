@@ -16,6 +16,9 @@ internal class GlassesVoiceTransport(
     /** App log for assistant control messages we send (live partials excluded). */
     private val trace: (String) -> Unit = {},
     private val diagnostic: (String) -> Unit = {},
+    /** A real peer exit before local capture is admitted must still close
+     * the wake ledger; it must not stop an unrelated always-on recording. */
+    private val uncapturedPeerExit: () -> Unit = {},
 ) {
     var source: ConversationSource? = null; private set
     var wakeId: String? = null; private set
@@ -183,11 +186,15 @@ internal class GlassesVoiceTransport(
                 NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply))
                 message.audio?.let(audio)
             8 -> {
+                val hadPeerPage = peerVoiceOpen
                 if (navigationExit.owns(wakeId)) diagnostic("navigation handoff: peer exit observed")
                 replyCompletion = null
                 nativeWrites.invalidateSession(); resetNavigationExit(); nativeActive = false
                 peerVoiceOpen = false
-                if (source == ConversationSource.NATIVE) endRound(true)
+                if (hadPeerPage) {
+                    if (source == ConversationSource.NATIVE) endRound(true)
+                    else uncapturedPeerExit()
+                }
             }
             11 -> {
                 val completion = replyCompletion ?: return

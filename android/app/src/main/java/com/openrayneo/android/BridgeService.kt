@@ -2379,7 +2379,16 @@ internal class BridgeService : Service() {
                 conversations.stop()
             } else { voiceAudio.stop(); conversations.voiceRoundBoundary(); conversations.endRound() }
         }, { voiceAudio.accept(it) }, { conversations.voiceActivity(it) }, { conversations.transportError(it) }, ::onLog,
-            { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) })
+            { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
+            uncapturedPeerExit = {
+                wakeOwnership.peerExit()
+                diagnosticEvent("native-gate", wakeOwnership.line(SystemClock.elapsedRealtime()))
+                // A record may already be opening although no physical capture
+                // exists. Cancel only that native record, not LifeLog or hints.
+                val record = conversations.state
+                if (record.running && !record.reprocessing && record.source == ConversationSource.NATIVE) conversations.stop()
+                notifyUI()
+            })
         translator = LiveTranslator(this, main, { source, target, final -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final))) }, ::notifyUI) {
             if (mediaCaptionState.busy) stopMediaCaption(translator.status)
             else if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
@@ -3482,8 +3491,15 @@ internal class BridgeService : Service() {
         check(!resumeOnReconnect || (foreground && mode == ConversationMode.DAILY && source == ConversationSource.ALWAYS_ON)) {
             "종일 일상 기록의 재연결 복구는 연결 서비스가 실행 중일 때만 허용됩니다"
         }
+        val wake = if (source == ConversationSource.NATIVE) voiceTransport.wakeId else null
+        if (source == ConversationSource.NATIVE) {
+            check(wakeOwnership.beginOpening(wake, SystemClock.elapsedRealtime())) {
+                "안경 호출의 시작 시간이 만료되었습니다. 다시 호출하세요."
+            }
+            diagnosticEvent("native-gate", wakeOwnership.line(SystemClock.elapsedRealtime()))
+        }
         cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(preserveSuspendedConsent = source == ConversationSource.NATIVE)
-        conversations.start(mode, source, target, if (source == ConversationSource.NATIVE) voiceTransport.wakeId else null)
+        conversations.start(mode, source, target, wake)
         if (resumeOnReconnect) reconnectCapture.arm()
     }
     fun cancelAlwaysOnRecovery(preserveSuspendedConsent: Boolean = false) {
@@ -3878,6 +3894,8 @@ internal class BridgeService : Service() {
             if (source == ConversationSource.NATIVE) {
                 val wake = voiceTransport.wakeId
                 val now = SystemClock.elapsedRealtime()
+                val expired = wakeOwnership.expire(now)
+                if (expired != null && expired == wake) voiceTransport.releaseUnclaimedWake()
                 val owned = voiceTransport.nativeActive && wake != null && wakeOwnership.capture(wake, now)
                 diagnosticEvent("native-gate", wakeOwnership.line(now))
                 if (!owned) {
