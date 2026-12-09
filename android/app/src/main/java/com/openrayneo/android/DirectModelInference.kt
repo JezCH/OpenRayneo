@@ -243,7 +243,9 @@ internal class DirectModelInference(
             success = true
             return answer
         } finally {
-            work.timing?.end(attempt, success, work.cancelled || call.isCanceled())
+            // OkHttp may cancel its own call on timeout. Only the relay's explicit
+            // cancellation fence establishes a cancelled request rather than a failure.
+            work.timing?.end(attempt, success, work.cancelled)
         }
     }
 
