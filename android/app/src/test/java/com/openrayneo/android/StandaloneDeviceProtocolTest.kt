@@ -5,6 +5,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun multilingualLyricsKeepPrimaryTimeAndExactUtf8Offsets() {
+        val raw = "[00:01.00] 첫 번째\n[00:02.00] 두 번째\n[00:03.00] 세 번째"
+        val translation = "[00:01.00] first\n[00:02.20] second\n[00:08.00] unmatched"
+        val pronunciation = "[00:01.00] cheot\n[00:03.00] se"
+        val bundle = TimedLyrics.bundle(raw, TimedLyrics.Mode.ALL, translation, pronunciation)
+        assertEquals(TimedLyrics.Coverage(2, 3, 1), bundle.translation)
+        assertEquals(TimedLyrics.Coverage(2, 3, 0), bundle.pronunciation)
+        assertEquals("·", bundle.timeline.cueAt(999).text)
+        assertEquals("첫 번째\ncheot\nfirst", bundle.timeline.cueAt(1000).text)
+        assertEquals("두 번째\nsecond", bundle.timeline.cueAt(2200).text)
+        assertEquals("세 번째\nse", bundle.timeline.cueAt(3000).text)
+        for (cue in bundle.timeline.cues) {
+            val bytes = bundle.timeline.text.toByteArray(Charsets.UTF_8)
+            assertEquals(cue.text, bytes.copyOfRange(cue.byteOffset,
+                cue.byteOffset + cue.text.toByteArray(Charsets.UTF_8).size).toString(Charsets.UTF_8))
+        }
+        val ambiguous = TimedLyrics.bundle("[00:01.00] A\n[00:01.40] B\n[00:03.00] C",
+            TimedLyrics.Mode.TRANSLATED, "[00:01.20] unclear\n[00:03.00] clear")
+        assertEquals(TimedLyrics.Coverage(1, 3, 1), ambiguous.translation)
+        assertEquals("A", ambiguous.timeline.cueAt(1000).text)
+        assertEquals("B", ambiguous.timeline.cueAt(1400).text)
+        assertTrue(runCatching { TimedLyrics.bundle(raw, TimedLyrics.Mode.TRANSLATED, "[00:08.00] no match") }.isFailure)
+        assertEquals(TimedLyrics.parse(raw).text, TimedLyrics.bundle(raw, TimedLyrics.Mode.ORIGINAL, "ignored").timeline.text)
+    }
+
     @Test fun mediaSearchPreservesLiteralQueriesAndOnlyStructuresExplicitLabels() {
         val p = LocalMediaPolicy
         assertEquals(LocalMediaPolicy.SearchSpec("아이유의 밤편지"), p.searchSpec("아이유의 밤편지"))
