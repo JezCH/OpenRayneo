@@ -168,6 +168,41 @@ class StandaloneDeviceProtocolTest {
         assertEquals(listOf(false, true, true, true, true), VoicePacketActivity.batch(List(5) { 60_000L }, 16L, 0L, true))
         assertEquals(listOf(null, null), VoicePacketActivity.batch(List(2) { 60_000L }, 0L, 0L, false))
         assertEquals(listOf(null, null), VoicePacketActivity.batch(List(2) { 60_000L }, null, 0L, true))
+
+        // Replay the actual transport: cached bytes are never live PCM, and
+        // only an exact active round can mark its recording unverified.
+        var task = ""
+        var cache = 0
+        var live = 0
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                if (m.type == 162) task = org.json.JSONObject(m.json!!).getString("taskId")
+                done(Result.success(Unit))
+            }
+        }, {}, {}, {}, { live++ }, { _, _ -> live++ }, { fail(it) }, unrecoveredCache = { cache++ })
+        fun peer(type: Int, body: org.json.JSONObject, bytes: ByteArray? = null) {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, type, body.toString(), bytes)).single())
+        }
+        transport.start(ConversationSource.ALWAYS_ON)
+        assertFalse(transport.hasActiveLifeRound())
+        peer(161, org.json.JSONObject())
+        assertTrue(transport.hasActiveLifeRound())
+        assertTrue(task.isNotBlank())
+        peer(164, org.json.JSONObject().put("taskId", "previous"), byteArrayOf(1))
+        peer(164, org.json.JSONObject(), byteArrayOf(1))
+        peer(164, org.json.JSONObject().put("taskId", task).put("isFinish", true))
+        assertEquals(0, cache)
+        peer(164, org.json.JSONObject().put("taskId", task), byteArrayOf(1))
+        assertEquals(1, cache)
+        assertEquals(0, live)
+        peer(165, org.json.JSONObject().put("taskId", task))
+        assertFalse(transport.hasActiveLifeRound())
+        peer(164, org.json.JSONObject().put("taskId", task), byteArrayOf(1))
+        assertEquals(1, cache)
+        transport.stop()
+        assertFalse(transport.hasActiveLifeRound())
     }
     @Test fun voiceGateKeepsUnknownAudioAndUsesSampleBasedHangover() {
         val gate = VoiceGate()

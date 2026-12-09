@@ -2516,7 +2516,8 @@ internal class BridgeService : Service() {
                 conversations.stop()
             } else { voiceAudio.stop(); conversations.voiceRoundBoundary(); conversations.endRound() }
         }, { voiceAudio.accept(it) }, { packet, speech -> voiceAudio.accept(packet, speech) }, { conversations.transportError(it) }, ::onLog,
-            { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) })
+            { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
+            unrecoveredCache = conversations::noteLifeContinuityUnverified)
         translator = LiveTranslator(this, main, { source, target, final, segment, speaker -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final, segment, speaker))) }, ::notifyUI) {
             if (mediaCaptionState.busy) stopMediaCaption(translator.status)
             else if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
@@ -2776,6 +2777,10 @@ internal class BridgeService : Service() {
                     clearVoiceNavigation()
                     navigationVoiceHandoff = null
                     val active = conversations.state
+                    // Stock AP1.0.7.15 can keep a disconnected cache and replay
+                    // it later. A new record is not proof of old-record coverage.
+                    if (!previous.disconnecting && !state.disconnecting && voiceTransport.hasActiveLifeRound())
+                        conversations.noteLifeContinuityUnverified()
                     val eligible = foreground && !previous.disconnecting && !state.disconnecting && state.link.reconnectWaiting
                     val suspended = resumeAlwaysOn
                     if (suspended != null) {

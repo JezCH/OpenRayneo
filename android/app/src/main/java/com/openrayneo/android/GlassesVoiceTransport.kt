@@ -16,6 +16,9 @@ internal class GlassesVoiceTransport(
     /** App log for assistant control messages we send (live partials excluded). */
     private val trace: (String) -> Unit = {},
     private val diagnostic: (String) -> Unit = {},
+    // A4 is cached audio, not A3 live PCM. Without verified framing/order
+    // we cannot splice it into the live recording or claim recovery.
+    private val unrecoveredCache: () -> Unit = {},
 ) {
     var source: ConversationSource? = null; private set
     var wakeId: String? = null; private set
@@ -101,6 +104,8 @@ internal class GlassesVoiceTransport(
     // Do not reopen capture until a real wake or correlated completion.
     fun ownsCurrentNativeCapture() = source == ConversationSource.NATIVE &&
         NativeAnswerTurnPolicy.sameWake(captureWakeId, wakeId)
+
+    fun hasActiveLifeRound() = source == ConversationSource.ALWAYS_ON && lifeTask != null
 
     fun start(next: ConversationSource) {
         check(source == null || source == next) { "먼저 기존 오디오 기능을 종료하세요" }
@@ -226,6 +231,13 @@ internal class GlassesVoiceTransport(
                     VoicePacketActivity.legacy(body.opt("vpu"), body.opt("vad"), durations)
                 }
                 packets.forEachIndexed { index, packet -> taggedAudio(packet, flags[index]) }
+            }
+            // Stock classes4.dex z1.c (0x4be8e8) routes A4 separately to
+            // qm0/b$b.a (0x5b723c), then a cached file keyed by taskId.
+            // No fallback to a new/current task or raw live decoder.
+            164 -> if (hasActiveLifeRound() && body.opt("taskId") == lifeTask &&
+                message.audio?.isNotEmpty() == true) {
+                unrecoveredCache()
             }
             165 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null && (body.optString("taskId").isBlank() || body.optString("taskId") == lifeTask)) {
                 lifeWrites.roundChanged()

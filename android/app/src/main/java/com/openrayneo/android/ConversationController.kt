@@ -77,6 +77,9 @@ internal class ConversationController(private val context: Context, private val 
     @Volatile private var transcriptOnly = false
     @Volatile private var transcriptInterrupted = false
     @Volatile private var captureIncomplete = false
+    // A4 bytes or a lost active LifeLog round do not prove how much audio
+    // is missing; later A3 replay may cover it. Do not halt the live decoder.
+    @Volatile private var lifeContinuityUnverified = false
     private var stopWriterReady = false // Worker-owned; every retention mode waits for the writer barrier.
     @Volatile private var rawWriteFailed = false
     // Worker-owned. Retry the final metadata snapshot once, not each queued segment.
@@ -298,7 +301,7 @@ internal class ConversationController(private val context: Context, private val 
                         "휴대폰이 식은 후 다시 시작하세요." else "휴대폰을 충전한 후 다시 시작하세요.")
             }
         }
-        transcriptOnly = only; transcriptInterrupted = false; captureIncomplete = false
+        transcriptOnly = only; transcriptInterrupted = false; captureIncomplete = false; lifeContinuityUnverified = false
         val token = ++generation
         nativeOpeningGeneration = if (source == ConversationSource.NATIVE) token else -1
         nativeOpeningWake = if (source == ConversationSource.NATIVE) wakeId else null
@@ -534,6 +537,16 @@ internal class ConversationController(private val context: Context, private val 
     fun endRound() { writer.post { worker.post {
         if (state.running && !closing && !liveBackfill) { engines.values.forEach { it.flush() }; drainSentences(); finishRounds(); drainAgent() }
     } } }
+    /** Only the active consented LifeLog capture; no cached bytes are retained.
+     * Latch before the stop barrier, without treating uncertain continuity as a
+     * decoder failure or cancelling a healthy live recording. */
+    @Synchronized fun noteLifeContinuityUnverified() {
+        if (!state.running || state.source != ConversationSource.ALWAYS_ON || state.reprocessing ||
+            replaying || disposed) return
+        lifeContinuityUnverified = true
+        if (transcriptOnly) transcriptInterrupted = true
+    }
+
     /** Decoder loss is before the raw writer; backfill cannot recover it.
      * Latch synchronously even if a stop is already being finalized. */
     @Synchronized fun captureInputLoss(message: String) {
@@ -809,7 +822,8 @@ internal class ConversationController(private val context: Context, private val 
                     audioPending = rawWriteFailed, endedAt = record?.endedAt ?: System.currentTimeMillis(),
                     processingPending = AudioRetentionPolicy.backfillPending(transcriptOnly, pending || rawWriteFailed),
                     transcriptIncomplete = transcriptOnly || record?.transcriptIncomplete == true,
-                    audioIncomplete = (!transcriptOnly && captureIncomplete) || rawWriteFailed || record?.audioIncomplete == true)
+                    audioIncomplete = (!transcriptOnly && (captureIncomplete || lifeContinuityUnverified)) ||
+                        rawWriteFailed || record?.audioIncomplete == true)
                 tail?.close(); tail = null; liveBackfill = false
                 stopWriterReady = true
                 engines.values.forEach { it.flush() }; drainSentences(); finishRounds()
@@ -836,13 +850,16 @@ internal class ConversationController(private val context: Context, private val 
             val incomplete = transcriptInterrupted || deferredProcessing || pendingSentences.isNotEmpty()
             record = record?.copy(audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = incomplete)
         } else if (pendingSentences.isNotEmpty()) record = record?.copy(processingPending = true)
-        if (captureIncomplete && !transcriptOnly) record = record?.copy(audioIncomplete = true)
+        if ((captureIncomplete || lifeContinuityUnverified) && !transcriptOnly) record = record?.copy(audioIncomplete = true)
         val persisted = saveRecord(finalAttempt = true); val finished = record
         val finalMessage = if (!persisted) "기록 정보 저장 실패 · 기존 저장본을 확인하세요"
         else if (rawWriteFailed) "원본 음성 저장 실패 · 복구 대기 상태로 기록했습니다"
         else if (metadataFailed) "기록 정보 저장 오류로 중단됨 · 최종 저장본을 확인하세요"
         else if (captureIncomplete && !transcriptOnly) "수신·디코딩 누락 · 확보된 원본만 저장했습니다. 누락된 음성은 보충할 수 없습니다"
-        else if (transcriptOnly) {
+        else if (lifeContinuityUnverified) {
+            if (transcriptOnly) "종일 기록의 연결·캐시 구간 연속성 미확인 · 확보된 전사만 저장"
+            else "종일 기록의 연결·캐시 구간 연속성 미확인 · 확보된 원본 저장"
+        } else if (transcriptOnly) {
             if (finished?.transcriptIncomplete == true) "완료된 전사만 저장했습니다. 누락 구간은 원본 음성이 없어 복구할 수 없습니다"
             else "완료된 전사를 저장했습니다. 원본 음성은 보존하지 않았습니다"
         } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다" else message
@@ -1271,7 +1288,7 @@ internal class ConversationController(private val context: Context, private val 
         check(!state.running && !closing && state.modelReady) { "먼저 현재 기록을 중지하세요" }
         val old = repository.records.first { it.id == recordId }; require(!old.transcriptOnly && !old.audioPending && old.audioSamples > 0)
         val cfg = settings.read(); require(SpeechRounds.ready(context, cfg)) { SpeechRounds.missing(cfg) }
-        transcriptOnly = false; transcriptInterrupted = false; captureIncomplete = false
+        transcriptOnly = false; transcriptInterrupted = false; captureIncomplete = false; lifeContinuityUnverified = false
         val token = ++generation
         publish(state.copy(running = true, stopping = false, reprocessing = true, liveTranscriptOnly = false, mode = old.mode, source = old.source, status = "채널별 완료 커서에 따라 각각 보충하며 원문과 수동 수정은 유지됩니다",
             error = null, activeRecord = old, segments = old.segments, decodedSeconds = 0.0))
