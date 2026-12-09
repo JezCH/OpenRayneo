@@ -192,11 +192,16 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     // Android onPause does not imply invisibility (e.g. multi-window or a
     // permission dialog). Keep the protocol's resumed flag independent.
-    private var uiVisible = false
+    var opticalArtworkVisible by mutableStateOf(false)
+        private set
     fun setUiVisible(visible: Boolean) {
-        uiVisible = visible
+        opticalArtworkVisible = visible
         if (visible) refresh()
     }
+
+    /** Read the existing decoder observation; do not start capture or modify audio processing. */
+    internal fun precisionAudioSnapshot(): PromptAudio.State? =
+        if (opticalArtworkVisible) bridge?.audioLevels else null
     var state by mutableStateOf(CompanionState())
         private set
 
@@ -835,7 +840,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     // Service state remains authoritative while playback captions run. Avoid
     // rebuilding the entire phone UI snapshot for every hidden subtitle update.
     private val observer: () -> Unit = {
-        if (uiVisible || bridge?.mediaCaptionState?.busy != true) refresh()
+        if (opticalArtworkVisible || bridge?.mediaCaptionState?.busy != true) refresh()
     }
     private val connection =
         object : ServiceConnection {
