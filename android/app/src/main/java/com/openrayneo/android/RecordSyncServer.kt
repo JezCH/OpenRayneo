@@ -187,9 +187,9 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         // Only current, authorized work may update its own outcome. Normal
         // authentication denials, retired listeners and missing audio are not server faults.
         fun noteTransfer(exchange: Boolean, failed: Boolean) {
-            if (!lease.isCurrent()) return
+            if (!lease.listenerCurrent()) return
             main.post {
-                if (owner == null || socket !== owner) return@post
+                if (owner == null || socket !== owner || !lease.listenerCurrent()) return@post
                 val next = if (exchange) state.copy(exchangeFailed = failed) else state.copy(audioTransferFailed = failed)
                 if (next != state) { state = next; changed() }
             }

@@ -649,7 +649,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             catch (_: java.io.IOException) {
                 if (!server.isClosed) main.post {
                     // A retired acceptor cannot stop its replacement.
-                    if (socket === server && !server.isClosed) stop(failure = EndpointFailure.LISTENER_FAILED)
+                    if (socket === server && !server.isClosed) {
+                        state = state.copy(notice = "Agent 엔드포인트 중단", failure = EndpointFailure.LISTENER_FAILED)
+                        changed()
+                        stop(failure = EndpointFailure.LISTENER_FAILED)
+                    }
                 }
             }
         }

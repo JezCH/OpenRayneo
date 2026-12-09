@@ -31,7 +31,10 @@ internal class RecordSyncConnections(
         @Volatile private var lastWrite = started
         @Volatile private var received = false
 
-        fun isCurrent(): Boolean = !socket.isClosed && current()
+        // The watchdog may close a socket before an admitted transfer reports failure.
+        // Listener ownership is independent of socket liveness; never use it for admission.
+        fun listenerCurrent(): Boolean = current()
+        fun isCurrent(): Boolean = !socket.isClosed && listenerCurrent()
 
         fun requestRead() {
             check(isCurrent()) { "동기화 연결이 변경됨" }
