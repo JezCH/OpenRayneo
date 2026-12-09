@@ -6824,7 +6824,8 @@ internal class BridgeService : Service() {
         val profile = checkNotNull(AiModelSelection.direct(cfg)) { "선택 AI 연결을 확인하세요" }
         val epoch = if (profile.id == AiModelSelection.CHATGPT_PLAN) ChatGptSubscription.memoryConsentEpoch() else 0L
         return MemoryConsentPolicy.Target(
-            TaskReceiptBook.fingerprint(profile.id, profile.url, profile.model, profile.key),
+            if (profile.usesResponses) TaskReceiptBook.fingerprint(profile.id, profile.url, profile.model, profile.key, profile.apiProtocol.wire)
+            else TaskReceiptBook.fingerprint(profile.id, profile.url, profile.model, profile.key),
             AiModelSelection.label(cfg) + " · " + profile.model, accountEpoch = epoch)
     }
     private fun memoryReferences(question: String, selected: MemoryReferencePolicy.Result,
