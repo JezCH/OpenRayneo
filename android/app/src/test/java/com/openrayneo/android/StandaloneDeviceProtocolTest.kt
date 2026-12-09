@@ -92,6 +92,18 @@ class StandaloneDeviceProtocolTest {
         val ambiguous = TimedLyrics.SingingTracker(repeated, repeated.singingCues[0].byteOffset)
         assertNull(ambiguous.matchFinal("푸른 하늘", 100L))
         assertNull(ambiguous.matchFinal("위로 날아가", 200L))
+        val joined = tracker()
+        assertEquals(timeline.singingCues[2].byteOffset,
+            joined.matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 100L)?.byteOffset)
+        assertNull(joined.matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 200L))
+        val repeatedPair = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 다른 노래를 부르는 밤\n[00:04] 푸른 하늘 위로 날아가\n[00:05] 새로운 아침을 기다려")
+        assertNull(TimedLyrics.SingingTracker(repeatedPair, repeatedPair.singingCues[0].byteOffset)
+            .matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 100L))
+        val wrongAnchor = tracker()
+        assertNull(wrongAnchor.matchFinal("새로운 아침을 기다려 멀리 있는 별을 바라봐", 100L))
+        val oneCueConflict = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 멀리 있는 별을 바라봐\n[00:04] 푸른 하늘 위로 날아가 새로운 아침을 기다려")
+        assertNull(TimedLyrics.SingingTracker(oneCueConflict, oneCueConflict.singingCues[0].byteOffset)
+            .matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 100L))
         val bundle = TimedLyrics.bundle("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려",
             TimedLyrics.Mode.TRANSLATED, "[00:01] blue sky and fly away\n[00:02] wait for morning").timeline
         val translated = TimedLyrics.SingingTracker(bundle, bundle.singingCues[0].byteOffset)

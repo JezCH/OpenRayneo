@@ -42,6 +42,11 @@ internal class TimedLyrics private constructor(val text: String, val cues: List<
             // and backward-refrain veto, before considering exact fragments.
             val direct = candidates(query)
             if (direct.isNotEmpty()) return advance(direct)
+            // A single ASR final can contain two consecutive sung lines.
+            // Accept only an exact, unique pair anchored at the current cue;
+            // never skip to a distant chorus or infer a different song.
+            val span = advanceExactPair(query)
+            if (span != null) return span
             val current = normalized[cursor]
             if (current.length !in 6..80 || rows[cursor].primaryText.contains('\n')) return null
             if (pending != null && pending.cursor == cursor && atMillis >= pending.atMillis &&
@@ -55,6 +60,25 @@ internal class TimedLyrics private constructor(val text: String, val cues: List<
             if (query.length <= current.length - 3 && current.startsWith(query))
                 fragment = Fragment(cursor, query, atMillis)
             return null
+        }
+
+        private fun advanceExactPair(query: String): TeleprompterSpeechMatcher.Match? {
+            if (query.length !in 12..80 || cursor >= rows.lastIndex) return null
+            fun valid(index: Int): Boolean = normalized[index].length in 6..80 &&
+                !rows[index].primaryText.contains('\n')
+            if (!valid(cursor) || !valid(cursor + 1) ||
+                normalized[cursor] + normalized[cursor + 1] != query) return null
+            // A repeated two-line chorus, or the same words in a single
+            // longer cue, is not enough evidence to advance two positions.
+            if (normalized.any { it == query }) return null
+            val matchingPairs = (0 until rows.lastIndex).count { index ->
+                normalized[index] + normalized[index + 1] == query
+            }
+            if (matchingPairs != 1) return null
+            // Do not advance over the final visible cue into a nonexistent row.
+            val next = minOf(cursor + 2, rows.lastIndex)
+            cursor = next
+            return TeleprompterSpeechMatcher.Match(rows[next].byteOffset, 1.0)
         }
 
         private fun candidates(query: String): List<Pair<Int, Double>> {
