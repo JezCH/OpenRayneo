@@ -91,6 +91,30 @@ class NativeWakeOwnershipTest {
         assertTrue(owned.line(3_100L).contains("outcome=expired reason=never-started"))
     }
 
+    @Test fun openingHasABoundAndCannotReviveExpiredWake() {
+        val owned = ledger()
+        owned.arrive("w1", 1_000L)
+        assertTrue(owned.beginOpening("w1", 1_100L))
+        assertEquals("capture-opening", owned.deferredReason(1_100L))
+        assertFalse(owned.open("w1", 9_100L))
+        assertFalse(owned.capture("w1", 9_100L))
+        assertFalse(owned.defer("w1", "late", 9_100L))
+        assertEquals("w1", owned.expire(9_100L))
+        assertFalse(owned.beginOpening("w1", 9_101L))
+    }
+
+    @Test fun openingDoesNotExtendExistingHandoffDeadline() {
+        val owned = ledger()
+        owned.arrive("w1", 1_000L)
+        assertTrue(owned.defer("w1", "record-saving", 1_100L, 5_000L))
+        assertTrue(owned.beginOpening("w1", 4_000L))
+        assertFalse(owned.capture("w1", 5_000L))
+        assertEquals("w1", owned.expire(5_000L))
+        owned.arrive("w2", 6_000L)
+        assertTrue(owned.beginOpening("w2", 6_010L))
+        assertTrue(owned.capture("w2", 6_100L))
+    }
+
     @Test fun aCapturingWakeIsNotExpiredByTime() {
         // Recognition and page deadlines own that decision; this ledger only releases
         // claims that were never used.

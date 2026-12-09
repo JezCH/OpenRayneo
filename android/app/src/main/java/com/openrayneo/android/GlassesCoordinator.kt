@@ -78,7 +78,11 @@ internal object GlassesCoordinator {
                     // Navigation is an explicitly selected ongoing feed. A stale answer,
                     // capture page or blank prompt must not reopen on automatic reconnect.
                     val resumeNavigation = state.intent == DisplayIntent.Navigation && state.navigation.enabled
+                    // Ownership is local to the lost link just like its close tickets.
+                    // APP is admission for a future fresh start, not evidence of HUD idle.
+                    // Any new peer page activity will yield again before a start.
                     state = state.copy(intent = if (resumeNavigation) DisplayIntent.Navigation else DisplayIntent.Idle,
+                        ownership = DisplayOwnership.APP,
                         captionMode = false, mediaCaptionMode = false, nativeHintEnded = false, nativeNavigationClosePending = false,
                         mediaSubtitleInterrupted = false, translation = TranslationView(), standby = TranslationView(),
                         revision = state.revision + 1, answerPermit = null, blockedRevision = null, error = null)

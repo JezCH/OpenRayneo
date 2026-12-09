@@ -160,7 +160,9 @@ internal class BridgeService : Service() {
         !mediaCaptionState.busy && !wakePending &&
         !speechOutput.speaking && !agent.running && !codex.running && !navigation.enabled
     // Actual peer capabilities belong to this authenticated connection only.
-    private var nativeNavCapabilities: NativeNavigationCapabilities? = null
+    private val nativeNavReceipt = NativeNavigationCapabilityReceipt()
+    private val nativeNavQueryWrites = DisplayWriteFence()
+    private val nativeNavCapabilities get() = nativeNavReceipt.reported
     private var nativeNavQueryAttempts = 0
     private var nativeNavQuerySettled = false
     private var nativeNavRetryAt = 0L
@@ -174,7 +176,7 @@ internal class BridgeService : Service() {
     private var nativeNavCapabilitiesQuerying = false
     /** Only evidence from a *reported* reply may open a mutation gate; never while re-querying. */
     private val verifiedNativeNavCapabilities: NativeNavigationCapabilities?
-        get() = nativeNavCapabilities?.takeIf { !nativeNavCapabilitiesQuerying }
+        get() = nativeNavReceipt.verified.takeIf { !nativeNavCapabilitiesQuerying }
     private var nativeNavCapabilityStatus = "순정 내비 기능 조회 미실행"
     // One explicitly consented, stationary START/READY/END round trip. It is
     // a real stock session, but never sends 0x34/0x35/0x3F or a fabricated route.
@@ -634,7 +636,7 @@ internal class BridgeService : Service() {
             android.content.pm.PackageManager.PERMISSION_GRANTED
         val locationService = foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0
         val gps = offlineGpsEnabled()
-        val caps = nativeNavCapabilities
+        val caps = verifiedNativeNavCapabilities
         return listOf(
             "공급자: " + when (provider) {
                 "tmap" -> if (configured) "TMAP 설정됨 · API 실제 호출 별도 검증" else "TMAP App Key 설정 필요"
@@ -894,7 +896,7 @@ internal class BridgeService : Service() {
             }, requestedDestination = destination.takeIf { requiresProviderSelection },
             recoverySettingsCurrent = recoverySettingsCurrent,
             minimumFixAt = if (recovering) SystemClock.elapsedRealtime() else 0L,
-            initialRasterLimits = nativeNavCapabilities?.raster) { pumpNativeNavigation() }
+            initialRasterLimits = verifiedNativeNavCapabilities?.raster) { pumpNativeNavigation() }
         route.remainingAutomaticReroutes = rerouteBudget
         try { setPreparedNativeRoute(route, preserveRecovery = recovering) } catch (error: Exception) { route.close(); throw error }
         queuedNativeDestination = params.destination
@@ -1490,7 +1492,8 @@ internal class BridgeService : Service() {
         handledPresetSids.clear()
         nativePresetSyncedRevision = null
         nativePresetStatus = "안경 목적지 동기화 미실행"
-        nativeNavCapabilities = null
+        nativeNavReceipt.reset()
+        nativeNavQueryWrites.invalidateSession()
         nativeNavCapabilitiesQuerying = false
         nativeNavQueryAttempts = 0
         nativeNavQuerySettled = false
@@ -1537,6 +1540,9 @@ internal class BridgeService : Service() {
         // A07: an attempt does not erase what the peer already reported on this connection. The
         // previous reply stays as evidence for the status screen; no gate acts on it while the
         // re-query is in flight, so a stale profile can never open a mutation.
+        nativeNavReceipt.beginQuery()
+        nativeNavQueryWrites.invalidateSession()
+        val writeTicket = nativeNavQueryWrites.ticket(content = false)
         nativeNavCapabilitiesQuerying = true
         val sequence = navProbeSequence
         navProbeSequence = if (sequence == Int.MAX_VALUE) 1 else sequence + 1
@@ -1548,6 +1554,7 @@ internal class BridgeService : Service() {
             navProbeRevision == revision && pendingNavProbe == probe
         fun finishWithoutReply(reason: String, retry: Boolean) {
             if (!current()) return
+            nativeNavQueryWrites.invalidateSession()
             pendingNavProbe = null
             nativeNavCapabilitiesQuerying = false
             nativeNavQuerySettled = !retry || nativeNavQueryAttempts >= 2
@@ -1560,7 +1567,7 @@ internal class BridgeService : Service() {
         }
         var writeCompleted = false
         runCatching {
-            connection.sendFrame(ProtocolCodec.navigationCapabilityQuery(navProbeTransportSequence++ and 65535, sequence, probe.requestId)) { result ->
+            connection.sendFrame(ProtocolCodec.navigationCapabilityQuery(navProbeTransportSequence++ and 65535, sequence, probe.requestId), writeTicket) { result ->
                 if (!current()) return@sendFrame
                 diagnosticEvent("navigation-wire", "0x30 query write success=${result.isSuccess}")
                 if (result.isFailure) finishWithoutReply("순정 내비 조회 전송 실패", true)
@@ -1722,6 +1729,8 @@ internal class BridgeService : Service() {
         }
         if (message.type == 0x40) {
             val code = NativeNavigationCapabilities.queryError(message, expected.requestId) ?: return
+            nativeNavQueryWrites.invalidateSession()
+            nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
             pendingNavProbe = null
             nativeNavCapabilitiesQuerying = false
             nativeNavQuerySettled = true
@@ -1734,12 +1743,13 @@ internal class BridgeService : Service() {
                 diagnosticEvent("navigation-reply", "rejected: envelope or request ID")
                 return
             }
+            nativeNavQueryWrites.invalidateSession()
             pendingNavProbe = null
             nativeNavCapabilitiesQuerying = false
             nativeNavQuerySettled = true
             val code = reply.opt("code")
             val actual = NativeNavigationCapabilities.parse(message, expected.requestId)
-            nativeNavCapabilities = actual
+            nativeNavReceipt.accept(actual)
             val retryPartial = actual?.shouldRetryIncompleteRaster(nativeNavQueryAttempts) == true
             nativeNavQuerySettled = !retryPartial
             nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
@@ -2517,7 +2527,16 @@ internal class BridgeService : Service() {
             } else { voiceAudio.stop(); conversations.voiceRoundBoundary(); conversations.endRound() }
         }, { voiceAudio.accept(it) }, { packet, speech -> voiceAudio.accept(packet, speech) }, { conversations.transportError(it) }, ::onLog,
             { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
-            unrecoveredCache = conversations::noteLifeContinuityUnverified)
+            unverifiedLifeContinuity = conversations::noteLifeContinuityUnverified,
+            uncapturedPeerExit = {
+                wakeOwnership.peerExit()
+                diagnosticEvent("native-gate", wakeOwnership.line(SystemClock.elapsedRealtime()))
+                // A record may already be opening although no physical capture
+                // exists. Cancel only that native record, not LifeLog or hints.
+                val record = conversations.state
+                if (record.running && !record.reprocessing && record.source == ConversationSource.NATIVE) conversations.stop()
+                notifyUI()
+            })
         translator = LiveTranslator(this, main, { source, target, final, segment, speaker -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final, segment, speaker))) }, ::notifyUI) {
             if (mediaCaptionState.busy) stopMediaCaption(translator.status)
             else if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
@@ -3241,13 +3260,15 @@ internal class BridgeService : Service() {
             }
             nativeNavCapabilitiesQuerying ->
                 "순정 내비 규격 재확인 중 · " + nativeNavCapabilityStatus
-            nativeNavCapabilities == null -> {
+            verifiedNativeNavCapabilities == null -> {
+                // Historical reports cannot authorize START after a failed requery.
                 // A rejected or missing capability reply is not a firmware upgrade decision.
-                if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting) probeNativeNavigation()
+                if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting &&
+                    preparedNativeRoute == null && SystemClock.elapsedRealtime() >= nativeNavRetryAt) probeNativeNavigation()
                 else negotiateNativeNavigation()
                 "순정 내비 연결 규격 확인 필요 · " + nativeNavCapabilityStatus
             }
-            nativeNavCapabilities?.raster == null -> {
+            verifiedNativeNavCapabilities?.raster == null -> {
                 // An accepted partial reply must not permanently strand explicit
                 // navigation requests. Re-query read-only; never invent limits.
                 if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting &&
@@ -3640,8 +3661,15 @@ internal class BridgeService : Service() {
         check(!resumeOnReconnect || (foreground && mode == ConversationMode.DAILY && source == ConversationSource.ALWAYS_ON)) {
             "종일 일상 기록의 재연결 복구는 연결 서비스가 실행 중일 때만 허용됩니다"
         }
+        val wake = if (source == ConversationSource.NATIVE) voiceTransport.wakeId else null
+        if (source == ConversationSource.NATIVE) {
+            check(wakeOwnership.beginOpening(wake, SystemClock.elapsedRealtime())) {
+                "안경 호출의 시작 시간이 만료되었습니다. 다시 호출하세요."
+            }
+            diagnosticEvent("native-gate", wakeOwnership.line(SystemClock.elapsedRealtime()))
+        }
         cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(preserveSuspendedConsent = source == ConversationSource.NATIVE)
-        conversations.start(mode, source, target, if (source == ConversationSource.NATIVE) voiceTransport.wakeId else null)
+        conversations.start(mode, source, target, wake)
         if (resumeOnReconnect) reconnectCapture.arm()
     }
     fun cancelAlwaysOnRecovery(preserveSuspendedConsent: Boolean = false) {
@@ -4038,6 +4066,8 @@ internal class BridgeService : Service() {
             if (source == ConversationSource.NATIVE) {
                 val wake = voiceTransport.wakeId
                 val now = SystemClock.elapsedRealtime()
+                val expired = wakeOwnership.expire(now)
+                if (expired != null && expired == wake) voiceTransport.releaseUnclaimedWake()
                 val owned = voiceTransport.nativeActive && wake != null && wakeOwnership.capture(wake, now)
                 diagnosticEvent("native-gate", wakeOwnership.line(now))
                 if (!owned) {
@@ -7553,7 +7583,7 @@ internal class BridgeService : Service() {
                 .put("providerConfigured", configuredNativeProvider())
                 .put("preciseLocation", checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED)
                 .put("locationAvailable", offlineLocationAvailable())
-                .put("stockRasterSupported", nativeNavCapabilities?.raster != null)
+                .put("stockRasterSupported", verifiedNativeNavCapabilities?.raster != null)
                 .put("readiness", navigationExecutionStatus())
                 .put("status", if (nativeStartTestPending || kakaoChoice != null ||
                     selectedNativeProvider() != null) nativeStartTestStatus else navigation.status)))
@@ -7691,7 +7721,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("audio", "phase=${a.coordinatorState().phase} channels=${a.channels} firstPacket=${a.firstPacketAt > 0} firstPCM=${a.firstPcmAt > 0} dropped=${a.dropped > 0} dropCount=${a.dropped} error=${a.error != null}", true)
             if (a.active) diagnosticEvent("audio-timing", a.diagnosticTiming(), true)
             val probe = nativeStartProbe
-            diagnosticEvent("navigation", "queryAttempts=$nativeNavQueryAttempts settled=$nativeNavQuerySettled querying=$nativeNavCapabilitiesQuerying raster=${nativeNavCapabilities?.raster != null} hostWrite=$nativeHostCapabilitySent hostPending=$nativeHostCapabilityPending prepared=${preparedNativeRoute != null} calculating=${offlinePreparation != null} waiting=$nativeRouteWaiting phase=${probe?.session?.phase} accepted=${probe?.session?.startAccepted} ready=${probe?.session?.glassReady} reject=${probe?.session?.rejectionCode} rasterState=${probe?.session?.rasterState} closing=${probe?.closing} evidence=${navigationEvidence.reported().level.name} guidanceWrite=${probe?.live?.guidanceWriteCompleted == true} hudFrame=${probe?.session?.hudFirstFrameMs != null} mapCommit=${probe?.session?.mapCommitObserved == true}", true)
+            diagnosticEvent("navigation", "queryAttempts=$nativeNavQueryAttempts settled=$nativeNavQuerySettled querying=$nativeNavCapabilitiesQuerying raster=${verifiedNativeNavCapabilities?.raster != null} priorRaster=${nativeNavCapabilities?.raster != null} hostWrite=$nativeHostCapabilitySent hostPending=$nativeHostCapabilityPending prepared=${preparedNativeRoute != null} calculating=${offlinePreparation != null} waiting=$nativeRouteWaiting phase=${probe?.session?.phase} accepted=${probe?.session?.startAccepted} ready=${probe?.session?.glassReady} reject=${probe?.session?.rejectionCode} rasterState=${probe?.session?.rasterState} closing=${probe?.closing} evidence=${navigationEvidence.reported().level.name} guidanceWrite=${probe?.live?.guidanceWriteCompleted == true} hudFrame=${probe?.session?.hudFirstFrameMs != null} mapCommit=${probe?.session?.mapCommitObserved == true}", true)
             diagnosticEvent("navigation-status", nativeStartTestStatus, true)
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)

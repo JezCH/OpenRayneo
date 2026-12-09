@@ -18,7 +18,10 @@ internal class GlassesVoiceTransport(
     private val diagnostic: (String) -> Unit = {},
     // A4 is cached audio, not A3 live PCM. Without verified framing/order
     // we cannot splice it into the live recording or claim recovery.
-    private val unrecoveredCache: () -> Unit = {},
+    private val unverifiedLifeContinuity: () -> Unit = {},
+    /** A real peer exit before local capture is admitted must still close
+     * the wake ledger; it must not stop an unrelated always-on recording. */
+    private val uncapturedPeerExit: () -> Unit = {},
 ) {
     var source: ConversationSource? = null; private set
     var wakeId: String? = null; private set
@@ -188,11 +191,15 @@ internal class GlassesVoiceTransport(
                 NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply))
                 message.audio?.let(audio)
             8 -> {
+                val hadPeerPage = peerVoiceOpen
                 if (navigationExit.owns(wakeId)) diagnostic("navigation handoff: peer exit observed")
                 replyCompletion = null
                 nativeWrites.invalidateSession(); resetNavigationExit(); nativeActive = false
                 peerVoiceOpen = false
-                if (source == ConversationSource.NATIVE) endRound(true)
+                if (hadPeerPage) {
+                    if (source == ConversationSource.NATIVE) endRound(true)
+                    else uncapturedPeerExit()
+                }
             }
             11 -> {
                 val completion = replyCompletion ?: return
@@ -211,9 +218,19 @@ internal class GlassesVoiceTransport(
                 if (round.current()) send(0x0d, 168, JSONObject().put("inRealtimePage", false))
             }
             163 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null) {
-                val task = body.optString("taskId")
-                if (task.isNotBlank() && task != lifeTask) return
                 val bytes = message.audio ?: return
+                val task = body.opt("taskId")
+                // AP 1.0.7.15 sendAudioBatch (0x1078557c) always emits
+                // taskId with mode. Both mode 0 and buffered/replay mode 1
+                // can carry useful speech. Neither authorizes a foreign task.
+                // Mode-less legacy audio keeps its existing absent-ID path.
+                if (task != lifeTask) {
+                    val absent = !body.has("taskId") || (task is String && task.isBlank())
+                    if (body.has("mode") || !absent) {
+                        if ((absent || task !is String) && bytes.isNotEmpty()) unverifiedLifeContinuity()
+                        return
+                    }
+                }
                 val count = body.optInt("frameCount", bytes.size / 240)
                 if (count !in 1..31 || bytes.size != count * 240) { failure("종일 기록 오디오 프레임 길이 이상으로 이번 라운드를 중지함"); return }
                 val packets = List(count) { index -> bytes.copyOfRange(index * 240, (index + 1) * 240) }
@@ -237,7 +254,7 @@ internal class GlassesVoiceTransport(
             // No fallback to a new/current task or raw live decoder.
             164 -> if (hasActiveLifeRound() && body.opt("taskId") == lifeTask &&
                 message.audio?.isNotEmpty() == true) {
-                unrecoveredCache()
+                unverifiedLifeContinuity()
             }
             165 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null && (body.optString("taskId").isBlank() || body.optString("taskId") == lifeTask)) {
                 lifeWrites.roundChanged()
