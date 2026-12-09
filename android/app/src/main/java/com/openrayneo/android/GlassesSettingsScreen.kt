@@ -54,6 +54,14 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 OpticalStateLine("이전 보고값 · 현재 기기 상태 미확인", OpticalStatusTone.ACTION)
             if (snapshot.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
+        if (model.config.optBoolean(NativeLiveRewind.CONSENT_KEY)) {
+            SettingsSection("최근 음성 전사 허용") {
+                Note("다이얼로 다시 보기를 실행할 때 기존 음성을 휴대폰 내장 모델로 전사하도록 허용되어 있습니다. 연결 여부와 관계없이 철회할 수 있습니다.")
+                ToolOutlinedButton(onClick = {
+                    model.saveConfig(mapOf(NativeLiveRewind.CONSENT_KEY to "false"))
+                }, modifier = Modifier.fillMaxWidth()) { Text("최근 음성 전사 허용 철회") }
+            }
+        }
         if (snapshot.loaded) {
             SettingsSection("기기 정보") {
                 val verified = connected && snapshot.readback == DeviceReadback.VERIFIED
@@ -127,11 +135,11 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                             modifier = Modifier.fillMaxWidth()) { Text("깨우기 설정 적용") }
                         if (firmware == "1.0.7.15" || rewindAllowed || currentCrown == 6) {
                             Note("최근 대화 다시 보기: 다이얼 실행 시 안경의 기존 음성 묶음을 휴대폰으로 받아 내장 모델로 전사합니다. 파일·기억 저장이나 외부 서버 전송은 하지 않습니다. 종일 기록을 자동으로 켜지 않습니다.")
-                            ToolOutlinedButton(onClick = {
-                                model.saveConfig(mapOf(NativeLiveRewind.CONSENT_KEY to (!rewindAllowed).toString()))
-                            }, enabled = rewindAllowed || (editable && firmware == "1.0.7.15"),
-                                modifier = Modifier.fillMaxWidth()) {
-                                Text(if (rewindAllowed) "최근 음성 전사 허용 철회" else "최근 음성 전사 허용 (실험)")
+                            if (!rewindAllowed) {
+                                ToolOutlinedButton(onClick = {
+                                    model.saveConfig(mapOf(NativeLiveRewind.CONSENT_KEY to "true"))
+                                }, enabled = editable && firmware == "1.0.7.15",
+                                    modifier = Modifier.fillMaxWidth()) { Text("최근 음성 전사 허용 (실험)") }
                             }
                             Note(when {
                                 !rewindAllowed -> "휴대폰 처리 허용 안 됨"

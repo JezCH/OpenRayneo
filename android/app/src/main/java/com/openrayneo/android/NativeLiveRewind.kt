@@ -10,6 +10,7 @@ import android.os.SystemClock
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Stock 1.0.7.15 RecallProtocol (AP 0x1078c730, 0x10789e66,
@@ -55,7 +56,7 @@ internal class NativeLiveRewind(
             val body = runCatching { JSONObject(message.json ?: "") }.getOrNull() ?: return null
             val id = id(body) ?: return null
             val number = integer(body.opt("number"), 0..65535) ?: return null
-            val count = integer(body.opt("frameCount"), 1..if (number == 0) 16 else 31) ?: return null
+            val count = integer(body.opt("frameCount"), 1..(if (number == 0) 16 else 31)) ?: return null
             val finished = body.opt("isFinish") as? Boolean ?: return null
             val audio = message.audio?.takeIf { it.size == count * FRAME_BYTES } ?: return null
             return Packet(id, number, count, finished, audio)
@@ -103,6 +104,7 @@ internal class NativeLiveRewind(
         val batch = Batch(id)
         val deadline = SystemClock.elapsedRealtime() + SESSION_MS
         @Volatile var cancelled = false
+        @Volatile var stopReplay = false
         var processing = false
         var replying = false
         var round: SpeechRound? = null
@@ -110,6 +112,7 @@ internal class NativeLiveRewind(
         val text = ArrayList<String>()
     }
     private var session: Session? = null
+    private val decoderActive = AtomicBoolean(false)
     private val retired = linkedSetOf<String>()
     private var sequence = 0x7400
 
@@ -120,6 +123,7 @@ internal class NativeLiveRewind(
     private fun retire(s: Session) {
         if (session !== s) return
         s.cancelled = true
+        s.stopReplay = true
         s.watch?.let(main::removeCallbacks)
         s.round?.cancel(); s.round = null
         s.batch.clear(); s.text.clear()
@@ -143,7 +147,7 @@ internal class NativeLiveRewind(
         if (packet.id in retired) return
         var s = session
         if (s?.id != packet.id) {
-            if (packet.number != 0) return
+            if (packet.number != 0 || decoderActive.get() || (s != null && current(s))) return
             val local = config() ?: return
             s?.let(::retire)
             val next = Session(packet.id, local)
@@ -169,6 +173,7 @@ internal class NativeLiveRewind(
         main.postDelayed(tick, 250L)
     }
     private fun startReplay(s: Session) {
+        if (!decoderActive.compareAndSet(false, true)) { fail(s); return }
         s.processing = true
         val frames = s.batch.frames()
         s.batch.clear()
@@ -187,19 +192,21 @@ internal class NativeLiveRewind(
                 } },
                 { _ -> main.post { if (current(s)) fail(s) } },
                 { main.post { if (current(s)) sendText(s) } })
-        } catch (_: Exception) { fail(s); return }
+        } catch (_: Exception) {
+            frames.forEach { it.fill(0) }; decoderActive.set(false); fail(s); return
+        }
         s.round = round
         try {
             round.start()
             Thread({
                 try {
                     replay(s, round, frames)
-                    if (!s.cancelled) round.finish()
+                    if (!s.cancelled && !s.stopReplay) round.finish()
                 } catch (_: Exception) {
                     main.post { if (current(s)) fail(s) }
-                } finally { frames.forEach { it.fill(0) } }
+                } finally { frames.forEach { it.fill(0) }; decoderActive.set(false) }
             }, "glasses-rewind-finite").start()
-        } catch (_: Exception) { frames.forEach { it.fill(0) }; fail(s) }
+        } catch (_: Exception) { frames.forEach { it.fill(0) }; decoderActive.set(false); fail(s) }
     }
 
     /** Decode the finite batch with EOS and bounded backpressure. A live
@@ -225,7 +232,7 @@ internal class NativeLiveRewind(
             var next = 0; var pts = 0L; var inputEnded = false; var outputEnded = false
             var pcmCount = 0
             while (!outputEnded) {
-                check(!s.cancelled && SystemClock.elapsedRealtime() < s.deadline)
+                check(!s.cancelled && !s.stopReplay && SystemClock.elapsedRealtime() < s.deadline)
                 if (!round.canAcceptAudio()) { Thread.sleep(10L); continue }
                 if (!inputEnded) {
                     val i = codec.dequeueInputBuffer(2_000L)
@@ -282,6 +289,7 @@ internal class NativeLiveRewind(
     }
     private fun fail(s: Session) {
         if (!current(s) || s.replying) return
+        s.stopReplay = true
         s.round?.cancel(); s.round = null
         // The exact AP parser maps a decimal string not matching the named
         // success/special cases (e.g. 1001) to the generic failure state.
