@@ -393,6 +393,24 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
             HorizontalDivider(color = colors.outlineVariant)
 
             HorizontalDivider(color = colors.outlineVariant)
+            Text("모든 현재 문제·제약·관측 공백", style = MaterialTheme.typography.titleSmall)
+            if (snapshot.issues.isEmpty()) Note("등록 상태에서 발견된 문제 없음 · 전체 기능 성공을 의미하지 않습니다.")
+            snapshot.issues.groupBy { it.nodeId }.forEach { (id, issues) ->
+                val r = snapshot.row(id)
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(r?.title ?: "앱 상태", style = MaterialTheme.typography.titleSmall)
+                    issues.forEach { issue ->
+                        OpticalStateLine(issue.label, when (issue.kind) {
+                            NexusKind.ERROR -> OpticalStatusTone.ERROR
+                            NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION -> OpticalStatusTone.ACTION
+                            NexusKind.OBSERVATION_GAP -> OpticalStatusTone.NEUTRAL
+                        })
+                        Text(issue.reason, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    }
+                    if (r != null) ToolOutlinedButton(onClick = { go(r.route) }) { Text("관련 기능 열기") }
+                }
+            }
+            HorizontalDivider(color = colors.outlineVariant)
             Text("누적 문제 관측", style = MaterialTheme.typography.titleSmall)
             ToolOutlinedButton(onClick = { history = readHistory(); historyRead = true }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (historyRead) "관측 이력 새로 읽기" else "관측 이력 읽기")
@@ -411,28 +429,12 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
                             Column(Modifier.weight(1f)) {
                                 Text(entry.kind.label, style = MaterialTheme.typography.titleSmall)
                                 Note("최근: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(entry.last)) + " · 빌드 " + entry.lastBuild)
+                                val related = snapshot.row(entry.kind.node)
+                                if (related != null) Text(related.title, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                             }
                             Text("${entry.count}회", style = MaterialTheme.typography.titleMedium)
                         }
                     }
-                }
-            }
-            HorizontalDivider(color = colors.outlineVariant)
-            Text("모든 현재 문제·제약·관측 공백", style = MaterialTheme.typography.titleSmall)
-            if (snapshot.issues.isEmpty()) Note("등록 상태에서 발견된 문제 없음 · 전체 기능 성공을 의미하지 않습니다.")
-            snapshot.issues.groupBy { it.nodeId }.forEach { (id, issues) ->
-                val r = snapshot.row(id)
-                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(r?.title ?: "앱 상태", style = MaterialTheme.typography.titleSmall)
-                    issues.forEach { issue ->
-                        OpticalStateLine(issue.label, when (issue.kind) {
-                            NexusKind.ERROR -> OpticalStatusTone.ERROR
-                            NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION -> OpticalStatusTone.ACTION
-                            NexusKind.OBSERVATION_GAP -> OpticalStatusTone.NEUTRAL
-                        })
-                        Text(issue.reason, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                    }
-                    if (r != null) ToolOutlinedButton(onClick = { go(r.route) }) { Text("관련 기능 열기") }
                 }
             }
         }

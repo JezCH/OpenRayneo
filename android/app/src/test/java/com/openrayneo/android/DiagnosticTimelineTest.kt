@@ -70,6 +70,47 @@ class DiagnosticTimelineTest {
         assertFalse(t.add(2, "audio", "WAITING", true))
         assertEquals(0, t.droppedTotal())
     }
+    @Test fun incidentJournalRetainsObservationsOutsideRawWindowAndRestores() {
+        val timeline = DiagnosticTimeline(limit = 2, categoryLimit = 2)
+        val journal = DiagnosticIncidentJournal()
+        fun event(at: Long, category: String, detail: String, build: Int) {
+            if (timeline.add(at, category, detail)) journal.observe(at, category, detail, build)
+        }
+        event(1, "link-spp", "g=1 event=failure origin=private-provider-text", 100)
+        repeat(5) { event((it + 2).toLong(), "link-spp", "event=connect-success", 100) }
+        assertFalse(timeline.entries().any { "event=failure" in it })
+        event(9, "link-spp", "event=failure origin=another-private-text", 101)
+        val restored = DiagnosticIncidentJournal(journal.json())
+        val report = restored.export()
+        val view = checkNotNull(DiagnosticIncidentJournal.readReport(report))
+        assertEquals(1L, view.since)
+        assertFalse(view.priorLoss)
+        assertEquals(listOf(DiagnosticIncidentCount(DiagnosticIncidentKind.SPP_FAILURE, 1, 9, 2, 100, 101)), view.rows)
+        assertFalse(report.contains("private"))
+        assertFalse(report.contains("connect-success"))
+        assertNull(DiagnosticIncidentJournal.readReport(report.substringBefore(DiagnosticIncidentJournal.END)))
+        assertTrue(checkNotNull(DiagnosticIncidentJournal.readReport(DiagnosticIncidentJournal("invalid").export())).priorLoss)
+        restored.clear()
+        assertTrue(checkNotNull(DiagnosticIncidentJournal.readReport(restored.export())).rows.isEmpty())
+    }
+
+    @Test fun incidentClassificationUsesProducerVocabularyAndDoesNotTreatNormalStopsAsFailures() {
+        val j = DiagnosticIncidentJournal()
+        j.observe(1, "caption-session", "epoch=1 end=user-stop samples=200", 1)
+        j.observe(2, "caption-session", "epoch=2 end=peer-closed samples=200", 1)
+        j.observe(3, "display-wire", "write 0x13 type=2 superseded", 1)
+        j.observe(4, "hint-result", "success=true nonempty=false", 1)
+        j.observe(5, "route-provider", "request=kakao", 1)
+        j.observe(6, "caption-session", "epoch=6 end=supply-stalled samples=200", 1)
+        j.observe(7, "display-wire", "write 0x13 type=2 success=false", 1)
+        j.observe(8, "native-gate", "protocol=0x13 blockedAt=parse", 1)
+        j.observe(9, "ai-tool", "failure=PrivateExceptionType", 1)
+        val view = checkNotNull(DiagnosticIncidentJournal.readReport(j.export()))
+        assertEquals(setOf(DiagnosticIncidentKind.CAPTURE_STALLED, DiagnosticIncidentKind.HUD_WRITE_FAILED,
+            DiagnosticIncidentKind.CAPTION_GATE, DiagnosticIncidentKind.AI_TOOL_EXCEPTION), view.rows.map { it.kind }.toSet())
+        assertFalse(j.export().contains("PrivateExceptionType"))
+    }
+
     @Test fun capabilityShapeDistinguishesObjectAndPairWithoutLeakingValues() {
         fun shape(json: String) = DiagnosticCapabilityShape.describe(json.toByteArray())
         val obj = shape("""{"type":2,"ret":"OK","capabilities":[{"app.navigation.main":"1.0.0.0"}]}""")

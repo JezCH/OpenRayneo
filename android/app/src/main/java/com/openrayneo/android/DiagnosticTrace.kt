@@ -272,6 +272,7 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String) 
     AI_CALLBACK_FAILED("ai-task", "안경 AI 응답 실패"),
     AI_HINT_FAILED("realtime-hint", "AI 힌트 실패"),
     AI_TOOL_FAILED("ai-work", "AI 도구 호출 실패"),
+    AI_TOOL_EXCEPTION("ai-work", "AI 도구 호출 예외"),
     VOICE_NOTIFICATION_FAILED("hud", "음성 결과 알림 제출 실패"),
     UI_EXCEPTION("app-ui", "앱 작업 예외");
 
@@ -333,7 +334,11 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String) 
                 "native-hint-start" -> NATIVE_HINT_EXCEPTION.takeIf { detail.startsWith("failure=") }
                 "ai-routing" -> AI_CALLBACK_FAILED.takeIf { detail == "native callback current success=false" }
                 "hint-result" -> AI_HINT_FAILED.takeIf { detail.startsWith("success=") && field("success", "false") }
-                "ai-tool" -> AI_TOOL_FAILED.takeIf { detail.startsWith("result=") && field("success", "false") }
+                "ai-tool" -> when {
+                    detail.startsWith("result=") && field("success", "false") -> AI_TOOL_FAILED
+                    detail.startsWith("failure=") -> AI_TOOL_EXCEPTION
+                    else -> null
+                }
                 "voice-delivery" -> VOICE_NOTIFICATION_FAILED.takeIf {
                     detail == "task notification submission failed" || detail == "notification submission failed"
                 }
@@ -457,7 +462,7 @@ internal class DiagnosticTrace(context: Context) {
 
         fun readPersisted(context: Context): PersistedReport {
             val snapshot = loadSnapshot(context.getSharedPreferences("diagnostic-metadata-v1", Context.MODE_PRIVATE).all)
-            return PersistedReport(snapshot.incidents.export() + snapshot.timeline.windowSummary() + "\n" + snapshot.timeline.entries().joinToString("\n"),
+            return PersistedReport(snapshot.timeline.windowSummary() + "\n" + snapshot.incidents.export() + snapshot.timeline.entries().joinToString("\n"),
                 snapshot.trials.export())
         }
     }
@@ -478,7 +483,7 @@ internal class DiagnosticTrace(context: Context) {
     fun beginLinkTrial(condition: String, scope: String) { trials.begin(condition, System.currentTimeMillis(), scope); flush() }
     fun endLinkTrial() { trials.end(System.currentTimeMillis()); flush() }
     fun flush() { main.removeCallbacks(write); pending = false; save() }
-    fun export() = incidents.export() + timeline.windowSummary() + "\n" + timeline.entries().joinToString("\n")
+    fun export() = timeline.windowSummary() + "\n" + incidents.export() + timeline.entries().joinToString("\n")
     fun exportLinkTrials() = trials.export()
     fun exportLinkHistory() = timeline.entries().filter { LinkTrialJournal.relevant(it.substringAfter(" | ").substringBefore(" | ")) }.takeLast(100).joinToString("\n")
     fun clear() { main.removeCallbacks(write); pending = false; timeline.clear(); trials.clear(); incidents.clear(); prefs.edit().remove("events").remove("dropped").remove("link-trials").putString("incident-counts-v1", incidents.json()).apply() }
