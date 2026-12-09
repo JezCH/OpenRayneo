@@ -274,7 +274,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                         lrc.isBlank() -> "가사 원고 입력 필요"
                         lyricsBundle == null -> "가사 시간표 확인 필요"
                         singingMode && singingCues.isEmpty() -> "시작할 가사 줄 없음"
-                        singingMode && !model.speechConfigured -> "기기 내장 ASR 설치 및 선택 필요"
+                        singingMode && (SpeechRounds.model(model.config) == null || !model.speechConfigured) -> "기기 내장 ASR 설치 및 선택 필요"
                         else -> null
                     }
                     val canStart = blocker == null
@@ -452,7 +452,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                             TextButton(onClick = { singingStart-- }, enabled = singingStart > 0) { Text("이전 줄") }
                             TextButton(onClick = { singingStart++ }, enabled = singingStart < singingCues.lastIndex) { Text("다음 줄") }
                         }
-                        Note("안경 음성을 기기 내장 ASR로만 처리합니다. 확정 전사가 현재 또는 바로 다음 가사와 충분히 일치할 때 다음 줄을 표시합니다. 짧은 가사·반복·인식 실패는 진행하지 않을 수 있습니다. 가창 음성으로 실제 가창자 판정이나 자동 온라인 검색은 하지 않습니다.")
+                        Note("안경 음성을 기기 내장 ASR로만 처리합니다. 확정 전사가 현재 또는 바로 다음 가사와 충분히 일치하거나 연속 두 줄과 정확히 일치할 때 다음 줄을 표시합니다. 짧은 가사·반복·인식 실패는 진행하지 않을 수 있습니다. 가창 음성으로 실제 가창자 판정이나 자동 온라인 검색은 하지 않습니다.")
                     }
                     ToolButton(onClick = {
                         model.attempt {

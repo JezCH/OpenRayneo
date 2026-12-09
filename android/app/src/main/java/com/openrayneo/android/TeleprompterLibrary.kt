@@ -294,7 +294,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             2, 3 -> action == 2 && (did == current.active || (current.busy && did == startingDocument))
             5, 8 -> action == 2 && did == current.active ||
                 message.type == 5 && action == 1 && (current.smartFollow || current.timedLyrics) && did == current.active
-            4, 6 -> current.timedLyrics && action in setOf(1, 2) && did == current.active
+            4, 6 -> (current.timedLyrics || current.singingLyrics) && action in setOf(1, 2) && did == current.active
             else -> false
         }
     }
