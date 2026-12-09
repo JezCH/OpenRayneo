@@ -433,7 +433,8 @@ internal class LiveTranslator(
         val mixed = if (right.size == left.size) ShortArray(left.size) { ((left[it].toInt() + right[it].toInt()) / 2).toShort() } else left
         val samples = resampler.convert(mixed)
         val target = asr ?: return
-        // Stay live: drop audio rather than queueing behind a slow or reconnecting ASR socket.
+        // Stay live: the remote round admits only a bounded, current-session
+        // startup buffer and fails explicitly on overflow; local ASR may refuse.
         if (!target.canAcceptAudio()) return
         try { target.append(samples) } catch (error: Exception) {
             val token = generation; val epoch = roundEpoch

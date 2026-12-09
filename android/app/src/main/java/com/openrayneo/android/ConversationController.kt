@@ -666,7 +666,7 @@ internal class ConversationController(private val context: Context, private val 
             override fun run() {
                 if (token != generation || epoch != asrEpoch || closing || !state.running) return
                 try {
-                    if (activeASR.values.any { !it.canAcceptAudio() }) { worker.postDelayed(this, 100); return }
+                    if (activeASR.values.any { !it.canAcceptReplayAudio() }) { worker.postDelayed(this, 100); return }
                     val pcm = tail?.nextBlock()
                     if (pcm != null) { val begin = tailSamples; tailSamples += pcm.frames; if (!live) samples = tailSamples; process(pcm, begin) }
                     else if (!live && tail?.finished == true) { replayReadComplete = true; stop(); return }
@@ -719,7 +719,7 @@ internal class ConversationController(private val context: Context, private val 
             worker.post {
                 if (token != generation || !closing) return@post
                 if (!rawWriteFailed && liveBackfill && !deferredProcessing) runCatching {
-                    while (activeASR.values.all { it.canAcceptAudio() }) { val pcm = tail?.nextBlock() ?: break; val begin = tailSamples; tailSamples += pcm.frames; process(pcm, begin) }
+                    while (!deferredProcessing && liveBackfill && activeASR.values.all { it.canAcceptReplayAudio() }) { val pcm = tail?.nextBlock() ?: break; val begin = tailSamples; tailSamples += pcm.frames; process(pcm, begin) }
                 }.onFailure { pauseLive(it.message ?: "마무리 후 보충 대기") }
                 val pending = if (liveBackfill) deferredProcessing || tailSamples < count else deferredProcessing || record?.processingPending == true
                 record = record?.copy(audioSamples = if (rawWriteFailed) 0L else AudioRetentionPolicy.storedFrames(transcriptOnly, count),
