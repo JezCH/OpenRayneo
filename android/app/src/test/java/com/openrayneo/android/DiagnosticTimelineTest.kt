@@ -111,6 +111,37 @@ class DiagnosticTimelineTest {
         assertFalse(j.export().contains("PrivateExceptionType"))
     }
 
+    @Test fun snapshotCountsAbnormalStateEntriesInsteadOfRepeatedChangingCounters() {
+        val j = DiagnosticIncidentJournal()
+        j.observe(1, "audio", "phase=STALLED dropped=false dropCount=0", 1, true)
+        j.observe(2, "audio", "phase=STALLED dropped=true dropCount=1", 1, true)
+        j.observe(3, "audio", "phase=STALLED dropped=true dropCount=2", 1, true)
+        j.observe(4, "audio", "phase=unknown", 1, true)
+        j.observe(5, "audio", "phase=STALLED dropped=true dropCount=3", 1, true)
+        j.observe(6, "audio", "phase=RECEIVING dropped=true dropCount=3", 1, true)
+        j.observe(7, "audio", "phase=STALLED dropped=true dropCount=4", 1, true)
+        j.observe(8, "caption", "active=true retries=1", 1, true)
+        j.observe(9, "caption", "active=true retries=2", 1, true)
+        j.observe(10, "caption", "active=false retries=2", 1, true)
+        val view = checkNotNull(DiagnosticIncidentJournal.readReport(j.export()))
+        val rows = view.rows.associateBy { it.kind }
+        assertEquals(2L, rows.getValue(DiagnosticIncidentKind.PCM_STALL_STATE).count)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.AUDIO_DROP_STATE).count)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.CAPTION_RETRY_STATE).count)
+        assertTrue(view.block.contains("countMode=state-entry"))
+    }
+    @Test fun agentFailureUsesSafeCategoryAndDoesNotCallCancellationProviderFailure() {
+        val j = DiagnosticIncidentJournal()
+        j.observe(1, "agent-request", "createdAt=1 direct-failure=http-429 class=PrivateClass", 1)
+        j.observe(2, "agent-request", "createdAt=2 direct-failure=expired-or-cancelled class=PrivateClass", 1)
+        j.observe(3, "agent-request", "createdAt=3 kind=ask state=unknown direct=false delivered=false", 1)
+        j.observe(4, "agent-request", "outbox-delivery-save-failed", 1)
+        val view = checkNotNull(DiagnosticIncidentJournal.readReport(j.export()))
+        assertEquals(setOf(DiagnosticIncidentKind.AI_RATE_LIMIT, DiagnosticIncidentKind.AI_OUTCOME_UNKNOWN,
+            DiagnosticIncidentKind.AI_OUTBOX_SAVE_FAILED), view.rows.map { it.kind }.toSet())
+        assertFalse(view.block.contains("PrivateClass"))
+    }
+
     @Test fun capabilityShapeDistinguishesObjectAndPairWithoutLeakingValues() {
         fun shape(json: String) = DiagnosticCapabilityShape.describe(json.toByteArray())
         val obj = shape("""{"type":2,"ret":"OK","capabilities":[{"app.navigation.main":"1.0.0.0"}]}""")

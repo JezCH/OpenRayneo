@@ -237,7 +237,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
 /** Bounded by a closed vocabulary, independent of raw timeline eviction.
  * Counts are emitted observations, not unique incidents or proven root causes.
  * Never retain free-form details, payloads or exception messages here. */
-internal enum class DiagnosticIncidentKind(val node: String, val label: String) {
+internal enum class DiagnosticIncidentKind(val node: String, val label: String, val stateEntry: Boolean = false) {
     SPP_FAILURE("link", "SPP 연결 실패"),
     LINK_FAILURE("link", "연결 실패 경계"),
     DECODER_ISSUE("link", "통신 디코더 이상"),
@@ -274,9 +274,58 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String) 
     AI_TOOL_FAILED("ai-work", "AI 도구 호출 실패"),
     AI_TOOL_EXCEPTION("ai-work", "AI 도구 호출 예외"),
     VOICE_NOTIFICATION_FAILED("hud", "음성 결과 알림 제출 실패"),
-    UI_EXCEPTION("app-ui", "앱 작업 예외");
+    UI_EXCEPTION("app-ui", "앱 작업 예외"),
+    PCM_STALL_STATE("glasses-audio", "PCM 공급 지연 상태", true),
+    AUDIO_FAILED_STATE("glasses-audio", "오디오 디코더 실패 상태", true),
+    AUDIO_DROP_STATE("glasses-audio", "오디오 유실 관측 상태", true),
+    CAPTION_RETRY_STATE("caption", "자막 인식 재시도 상태", true),
+    RECORD_ERROR_STATE("recording", "기록 오류 정보 관측 상태", true),
+    HUD_ERROR_STATE("hud", "HUD 오류 정보 관측 상태", true),
+    READBACK_FAILED_STATE("link", "기기 재조회 실패 상태", true),
+    AI_REQUEST_FAILED("ai-task", "AI 요청 실패 상태 보고"),
+    AI_OUTCOME_UNKNOWN("ai-work", "AI 작업 결과 미확인 보고"),
+    AI_RATE_LIMIT("ai-provider", "AI 사용량 한도 관측"),
+    AI_AUTH_FAILURE("ai-provider", "AI 인증·접근 실패 관측"),
+    AI_TRANSPORT_FAILURE("ai-provider", "AI 통신 실패 관측"),
+    AI_PROVIDER_FAILURE("ai-provider", "AI 공급자 실패 관측"),
+    AI_INCOMPLETE_RESPONSE("ai-task", "AI 응답 미완료 관측"),
+    AI_OUTBOX_SAVE_FAILED("outbox", "AI 작업 대기열 저장 실패"),
+    AI_TOOL_OBSERVER_FAILED("ai-work", "도구 결과 관측 실패");
+
+    val countMode get() = if (stateEntry) "state-entry" else "event"
 
     companion object {
+        /** A changing counter or another field in the same snapshot must not
+         * create a new failure observation for an unchanged abnormal state.
+         * Missing/malformed fields do not establish that a condition cleared. */
+        fun stateKinds(category: String, detail: String): Set<DiagnosticIncidentKind>? {
+            fun token(key: String) = detail.split(' ').firstOrNull { it.startsWith("$key=") }?.substringAfter('=')
+            fun boolean(key: String) = token(key)?.takeIf { it == "true" || it == "false" }?.toBoolean()
+            return when (category) {
+                "audio" -> {
+                    val phase = token("phase")?.takeIf { it in setOf("STOPPED", "WAITING_PACKET", "WAITING_PCM", "STALLED", "FAILED", "RECEIVING") } ?: return null
+                    val dropped = boolean("dropped") ?: return null
+                    buildSet {
+                        if (phase == "STALLED") add(PCM_STALL_STATE)
+                        if (phase == "FAILED") add(AUDIO_FAILED_STATE)
+                        if (phase != "STOPPED" && dropped) add(AUDIO_DROP_STATE)
+                    }
+                }
+                "caption" -> {
+                    val active = boolean("active") ?: return null
+                    val retries = token("retries")?.toIntOrNull()?.takeIf { it >= 0 } ?: return null
+                    if (active && retries > 0) setOf(CAPTION_RETRY_STATE) else emptySet()
+                }
+                "recording" -> boolean("error")?.let { if (it) setOf(RECORD_ERROR_STATE) else emptySet() }
+                "display" -> boolean("error")?.let { if (it) setOf(HUD_ERROR_STATE) else emptySet() }
+                "connection" -> when (token("readback")) {
+                    "FAILED" -> setOf(READBACK_FAILED_STATE)
+                    "NONE", "WAITING", "VERIFIED" -> emptySet()
+                    else -> null
+                }
+                else -> null
+            }
+        }
         fun classify(category: String, detail: String): DiagnosticIncidentKind? {
             fun token(key: String) = detail.split(' ').firstOrNull { it.startsWith("$key=") }?.substringAfter('=')
             fun field(key: String, value: String) = token(key) == value
@@ -342,6 +391,22 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String) 
                 "voice-delivery" -> VOICE_NOTIFICATION_FAILED.takeIf {
                     detail == "task notification submission failed" || detail == "notification submission failed"
                 }
+                "agent-request" -> when {
+                    detail.startsWith("createdAt=") && token("direct-failure") != null -> when (token("direct-failure")) {
+                        "http-429", "subscription-limit" -> AI_RATE_LIMIT
+                        "http-401", "http-403" -> AI_AUTH_FAILURE
+                        "timeout", "transport" -> AI_TRANSPORT_FAILURE
+                        "incomplete-response" -> AI_INCOMPLETE_RESPONSE
+                        // Cancellation/expiry does not establish a provider failure.
+                        "expired-or-cancelled" -> null
+                        else -> AI_PROVIDER_FAILURE
+                    }
+                    detail.startsWith("createdAt=") && field("state", "failed") -> AI_REQUEST_FAILED
+                    detail.startsWith("createdAt=") && field("state", "unknown") -> AI_OUTCOME_UNKNOWN
+                    detail in setOf("outbox-delivery-save-failed", "outbox-expiry-save-failed", "outbox-handoff-refusal-save-failed") -> AI_OUTBOX_SAVE_FAILED
+                    detail == "selected-tool-observer-failed" -> AI_TOOL_OBSERVER_FAILED
+                    else -> null
+                }
                 "UI" -> UI_EXCEPTION.takeIf { detail.startsWith("failure=") }
                 else -> null
             }
@@ -352,6 +417,9 @@ internal data class DiagnosticIncidentCount(val kind: DiagnosticIncidentKind, va
                                             val count: Long, val firstBuild: Int, val lastBuild: Int)
 internal class DiagnosticIncidentJournal(saved: String? = null) {
     private val counts = linkedMapOf<DiagnosticIncidentKind, DiagnosticIncidentCount>()
+    // Service-local observation baseline. A new service may re-observe a state;
+    // this is not evidence of a new independent incident or successful recovery.
+    private val stateBaseline = mutableMapOf<String, Set<DiagnosticIncidentKind>>()
     private var since = 0L
     private var priorLoss = false
     private var origin = "new-or-upgraded"
@@ -379,14 +447,23 @@ internal class DiagnosticIncidentJournal(saved: String? = null) {
             }
         }
     }
-    fun observe(at: Long, category: String, detail: String, build: Int) {
+    fun observe(at: Long, category: String, detail: String, build: Int, snapshot: Boolean = false) {
         if (since == 0L) since = at
+        val states = if (snapshot) DiagnosticIncidentKind.stateKinds(category, detail) else null
+        if (states != null) {
+            val previous = stateBaseline.put(category, states).orEmpty()
+            (states - previous).forEach { count(it, at, build) }
+            return
+        }
         val kind = DiagnosticIncidentKind.classify(category, detail) ?: return
+        count(kind, at, build)
+    }
+    private fun count(kind: DiagnosticIncidentKind, at: Long, build: Int) {
         val previous = counts[kind]
         counts[kind] = if (previous == null) DiagnosticIncidentCount(kind, at, at, 1L, build, build)
             else previous.copy(last = at, count = if (previous.count == Long.MAX_VALUE) Long.MAX_VALUE else previous.count + 1L, lastBuild = build)
     }
-    fun clear() { counts.clear(); since = 0L; priorLoss = false; origin = "cleared" }
+    fun clear() { counts.clear(); stateBaseline.clear(); since = 0L; priorLoss = false; origin = "cleared" }
     fun json(): String = JSONObject().put("schema", 1).put("since", since).put("priorLoss", priorLoss)
         .put("counts", JSONArray().also { array -> counts.values.forEach { r ->
             array.put(JSONObject().put("kind", r.kind.name).put("first", r.first).put("last", r.last)
@@ -396,7 +473,7 @@ internal class DiagnosticIncidentJournal(saved: String? = null) {
         appendLine(START)
         appendLine("coverage=allowlisted-event-observations origin=$origin since=$since priorLoss=$priorLoss types=${counts.size} supportedTypes=${DiagnosticIncidentKind.entries.size} recovery=unknown")
         counts.values.sortedByDescending { it.last }.forEach { r ->
-            appendLine("incident=${r.kind.name} node=${r.kind.node} first=${r.first} last=${r.last} count=${r.count} firstBuild=${r.firstBuild} lastBuild=${r.lastBuild}")
+            appendLine("incident=${r.kind.name} node=${r.kind.node} first=${r.first} last=${r.last} count=${r.count} firstBuild=${r.firstBuild} lastBuild=${r.lastBuild} countMode=${r.kind.countMode}")
         }
         appendLine(END)
     }
@@ -405,7 +482,7 @@ internal class DiagnosticIncidentJournal(saved: String? = null) {
         const val START = "[Nexus retained problem observations v1]"
         const val END = "[Nexus retained problem observations end]"
         private val meta = Regex("""coverage=allowlisted-event-observations origin=(?:restored|new-or-upgraded|restore-invalid|cleared) since=(\d+) priorLoss=(true|false) types=(\d+) supportedTypes=(\d+) recovery=unknown""")
-        private val row = Regex("""incident=([A-Z_]+) node=([a-z-]+) first=(\d+) last=(\d+) count=(\d+) firstBuild=(\d+) lastBuild=(\d+)""")
+        private val row = Regex("""incident=([A-Z_]+) node=([a-z-]+) first=(\d+) last=(\d+) count=(\d+) firstBuild=(\d+) lastBuild=(\d+) countMode=(event|state-entry)""")
         fun readReport(report: String): View? {
             val lines = report.lineSequence().toList()
             val start = lines.indexOf(START)
@@ -415,7 +492,7 @@ internal class DiagnosticIncidentJournal(saved: String? = null) {
             val entries = mutableListOf<DiagnosticIncidentCount>()
             for (line in lines.subList(start + 2, end)) {
                 val v = row.matchEntire(line)?.groupValues ?: return null
-                val k = DiagnosticIncidentKind.entries.firstOrNull { it.name == v[1] && it.node == v[2] } ?: return null
+                val k = DiagnosticIncidentKind.entries.firstOrNull { it.name == v[1] && it.node == v[2] && it.countMode == v[8] } ?: return null
                 if (entries.any { it.kind == k }) return null
                 entries.add(DiagnosticIncidentCount(k, v[3].toLongOrNull() ?: return null, v[4].toLongOrNull() ?: return null,
                     v[5].toLongOrNull()?.takeIf { it > 0 } ?: return null, v[6].toIntOrNull() ?: return null, v[7].toIntOrNull() ?: return null))
@@ -473,7 +550,7 @@ internal class DiagnosticTrace(context: Context) {
     fun event(category: String, detail: String, snapshot: Boolean = false, scope: String = "") {
         val at = System.currentTimeMillis()
         val added = timeline.add(at, category, detail, snapshot)
-        if (added) incidents.observe(at, category, detail, BuildConfig.VERSION_CODE)
+        if (added) incidents.observe(at, category, detail, BuildConfig.VERSION_CODE, snapshot)
         val captured = trials.add(at, category, detail, scope, snapshot)
         if ((added || captured) && !pending) {
             pending = true; main.postDelayed(write, 500L)

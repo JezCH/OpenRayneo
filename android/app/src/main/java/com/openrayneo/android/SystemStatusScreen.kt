@@ -211,12 +211,13 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         addRow("foreground-service","자동 기능", "백그라운드 서비스", active(s.foregroundService), "Android 지속 알림 서비스", "device")
         addRow("record-sync","자동 기능", "기록 동기화", allowed(s.recordSync.enabled,true), "연결 서버 활성 여부 · 전송 성공 별도", "agent-api", s.recordSync.enabled)
         addRow("translation-model","유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", "captions")
-        addRow("migration","유지관리", "기록 이전", if(!s.available) unknown else if(s.migration.busy) status(Phase.BUSY,"이전 중") else off, "기존 앱 기록 가져오기", "record-migration")
+        addRow("migration","유지관리", "기록 이전", if(!s.available) unknown else if(s.migration.busy) status(Phase.BUSY,"이전 중") else if(s.migration.previewFailed || s.migration.failed > 0) status(Phase.ERROR,"이전 실패") else off, "기존 앱 기록 가져오기", "record-migration")
         if (model.error != null) addRow("app-ui", "유지관리", "앱 상태", status(Phase.ERROR,"오류"), "앱 오류 정보 있음", "diagnostics")
         if(AppUpdate.supported) addRow("update","유지관리", "앱 업데이트", when {
             AppUpdateInstall.state.busy -> status(Phase.BUSY, AppUpdateInstall.view.headline)
             AppUpdateInstall.stage == UpdateInstallStage.INSTALLED -> status(Phase.READY, "설치 완료")
             AppUpdateInstall.stage == UpdateInstallStage.FAILED -> status(Phase.ERROR, "설치 실패")
+            AppUpdateInstall.stage == UpdateInstallStage.INTERRUPTED -> status(Phase.WAITING, "설치 결과 미확인")
             updates.downloading -> status(Phase.BUSY, "다운로드·검증")
             updates.checking -> status(Phase.BUSY,"확인 중")
             updates.error.isNotBlank() -> status(Phase.ERROR,"확인 실패")
@@ -235,7 +236,7 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
  * No raw messages, transcript, model credentials or user-entered labels are exported. */
 private enum class NexusKind { ERROR, ACTION_REQUIRED, RESTRICTION, OBSERVATION_GAP }
 private data class NexusIssue(val id: String, val nodeId: String, val kind: NexusKind,
-                              val reason: String, val label: String)
+                              val reason: String, val label: String, val facts: String = "")
 private data class NexusPath(val id: String, val label: String, val nodes: List<String>)
 private val nexusPaths = listOf(
     NexusPath("voice-ai", "안경 AI 질문", listOf("link", "glasses-mic", "glasses-audio", "asr-config", "ai-provider", "ai-task", "hud")),
@@ -253,7 +254,7 @@ private data class NexusSnapshot(val rows: List<SystemRow>, val issues: List<Nex
         appendLine("capturedAt=$capturedAt capture=best-effort serviceAvailable=$available rows=${rows.size} issues=${issues.size} coverage=registered-current-status-only historyCoverage=separate physicalHud=unobserved")
         issues.forEach { issue ->
             val r = row(issue.nodeId)
-            appendLine("issue=${issue.id} node=${issue.nodeId} kind=${issue.kind} reason=${issue.reason} phase=${r?.status?.phase ?: Phase.UNKNOWN} permitted=${r?.permitted ?: "n/a"}")
+            appendLine("issue=${issue.id} node=${issue.nodeId} kind=${issue.kind} reason=${issue.reason} phase=${r?.status?.phase ?: Phase.UNKNOWN} permitted=${r?.permitted ?: "n/a"}" + if (issue.facts.isBlank()) "" else " ${issue.facts}")
         }
         appendLine("[Nexus status node index]")
         rows.forEach { r ->
@@ -270,8 +271,49 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
     val data = rows(model, phoneInput)
     val s = model.state
     val issues = buildList<NexusIssue> {
-        fun addIssue(node: String, kind: NexusKind, reason: String, label: String) {
-            add(NexusIssue("$node.$reason", node, kind, reason, label))
+        // facts are fixed keys and typed counts/booleans, never user content or error prose.
+        fun addIssue(node: String, kind: NexusKind, reason: String, label: String, facts: String = "") {
+            add(NexusIssue("$node.$reason", node, kind, reason, label, facts))
+        }
+        // Independent conditions: the first blocked prerequisite must not hide
+        // a second one. These are observations, not causal dependency verdicts.
+        if (s.available) {
+            val c = s.conversation
+            val archive = c.recovery
+            if (archive.keyUnavailable) addIssue("record-archive", NexusKind.ERROR, "ARCHIVE_KEY_UNAVAILABLE", "기록 키 불일치 · 원본 보존")
+            if (archive.quarantined.isNotEmpty()) addIssue("record-archive", NexusKind.RESTRICTION, "ARCHIVE_QUARANTINED", "손상 기록 격리", "count=${archive.quarantined.size}")
+            if (archive.unreadable.isNotEmpty()) addIssue("record-archive", NexusKind.ACTION_REQUIRED, "ARCHIVE_UNREADABLE", "읽기 재시도 필요", "count=${archive.unreadable.size}")
+            if (archive.recovered.isNotEmpty()) addIssue("record-archive", NexusKind.ACTION_REQUIRED, "ARCHIVE_BACKUP_RECOVERED", "이전 저장본 복구 관측", "count=${archive.recovered.size}")
+            val outbox = s.outboxRecovery
+            if (outbox.keyUnavailable) addIssue("outbox", NexusKind.ERROR, "OUTBOX_KEY_UNAVAILABLE", "작업 대기열 키 불일치")
+            if (outbox.quarantined.isNotEmpty()) addIssue("outbox", NexusKind.RESTRICTION, "OUTBOX_QUARANTINED", "작업 대기열 손상 격리", "count=${outbox.quarantined.size}")
+            if (outbox.unreadable) addIssue("outbox", NexusKind.ACTION_REQUIRED, "OUTBOX_UNREADABLE", "작업 대기열 읽기 재시도")
+            if (outbox.recovered) addIssue("outbox", NexusKind.ACTION_REQUIRED, "OUTBOX_BACKUP_RECOVERED", "작업 대기열 이전 저장본 복구 관측")
+            if (outbox.skippedRows > 0) addIssue("outbox", NexusKind.ACTION_REQUIRED, "OUTBOX_SKIPPED_ROWS", "읽지 못한 작업 보관", "count=${outbox.skippedRows}")
+            if (s.migration.previewFailed) addIssue("migration", NexusKind.ERROR, "MIGRATION_PREVIEW_FAILED", "이전 목록 확인 실패")
+            if (s.migration.failed > 0) addIssue("migration", NexusKind.ERROR, "MIGRATION_TRANSFER_FAILED", "기록 이전 실패 항목", "count=${s.migration.failed}")
+            if (s.deviceSettings.initialization.clockSent == false) addIssue("link", NexusKind.ACTION_REQUIRED, "CLOCK_SEND_FAILED", "안경 시간 전송 실패")
+            if (s.glasses.navigation.enabled) {
+                if (!model.notificationAllowed) addIssue("navigation", NexusKind.RESTRICTION, "NOTIFICATION_PERMISSION", "알림 접근 권한 필요")
+                if (!s.notificationConnected) addIssue("navigation", NexusKind.RESTRICTION, "NOTIFICATION_LISTENER_UNAVAILABLE", "알림 리스너 연결 대기")
+                if (!s.hasFullLink) addIssue("navigation", NexusKind.RESTRICTION, "LINK_NOT_FULL", "안경 전체 연결 필요")
+            }
+            if (s.appNotificationsEnabled) {
+                if (s.focusMode) addIssue("notifications", NexusKind.RESTRICTION, "FOCUS_POLICY", "집중 모드 전달 제한")
+                if (!model.notificationAllowed) addIssue("notifications", NexusKind.RESTRICTION, "NOTIFICATION_PERMISSION", "알림 접근 권한 필요")
+                if (!s.notificationConnected) addIssue("notifications", NexusKind.RESTRICTION, "NOTIFICATION_LISTENER_UNAVAILABLE", "알림 리스너 연결 대기")
+                if (!s.hasFullLink) addIssue("notifications", NexusKind.RESTRICTION, "LINK_NOT_FULL", "안경 전체 연결 필요")
+            }
+            if (s.captionNeedsAudioCheck) addIssue("caption", NexusKind.ACTION_REQUIRED, "CAPTION_AUDIO_CHECK", "재생음 PCM 무음 관측", "samples=${s.mediaCaption.samples}")
+            if (s.mediaCaption.phase == MediaCapturePhase.ERROR) addIssue("caption", NexusKind.ERROR, "MEDIA_CAPTURE_ERROR", "최근 재생음 캡처 오류")
+            if (s.aiApprovalCount > 0) addIssue("approval", NexusKind.ACTION_REQUIRED, "APPROVAL_PENDING", "명시 승인 대기", "count=${s.aiApprovalCount}")
+            if (s.aiAttentionCount > 0) addIssue("ai-work", NexusKind.ACTION_REQUIRED, "AI_WORK_ATTENTION", "작업 재확인 필요", "count=${s.aiAttentionCount}")
+        }
+        if (AppUpdate.supported) {
+            if (AppUpdateInstall.stage == UpdateInstallStage.INTERRUPTED) addIssue("update", NexusKind.ACTION_REQUIRED, "INSTALL_INTERRUPTED", "설치 결과 미확인 · 이전 세션 중단")
+            if (AppUpdateInstall.stage == UpdateInstallStage.CONFIRMING) addIssue("update", NexusKind.ACTION_REQUIRED, "INSTALL_CONFIRMATION", "Android 설치 확인 대기")
+            if (AppUpdateInstall.stage == UpdateInstallStage.FAILED) addIssue("update", NexusKind.ERROR, "INSTALL_FAILED", "설치 실패")
+            if (model.updateCheck.error.isNotBlank()) addIssue("update", NexusKind.ERROR, "UPDATE_CHECK_FAILED", "업데이트 확인 오류 정보 있음")
         }
         for (r in data) {
             val kind = when {
@@ -281,6 +323,7 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
                 r.attention() -> NexusKind.ACTION_REQUIRED
                 else -> null
             } ?: continue
+            if (any { it.nodeId == r.id && it.kind == kind }) continue
             val reason = when {
                 r.status.phase == Phase.UNKNOWN && !s.available -> "SERVICE_UNAVAILABLE"
                 r.id == "link" && !model.bluetoothAllowed -> "BLUETOOTH_PERMISSION"
@@ -405,7 +448,7 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
                             NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION -> OpticalStatusTone.ACTION
                             NexusKind.OBSERVATION_GAP -> OpticalStatusTone.NEUTRAL
                         })
-                        Text(issue.reason, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        Text(issue.reason + if (issue.facts.isBlank()) "" else " · " + issue.facts, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     }
                     if (r != null) ToolOutlinedButton(onClick = { go(r.route) }) { Text("관련 기능 열기") }
                 }
@@ -419,7 +462,7 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
                 val retained = history
                 if (retained == null) Note("관측 이력을 읽을 수 없습니다 · 보고서에서 수집 상태 확인")
                 else {
-                    Note("기록된 관측 횟수 · 현재 장애나 복구 여부와 별도 · 읽은 시점 기준")
+                    Note("이벤트 또는 이상 상태 진입 관측 횟수 · 현재 장애·복구와 별도 · 서비스 재시작 시 재관측 가능")
                     if (retained.priorLoss) OpticalStateLine("이전 이력 복원 실패 · 일부 유실", OpticalStatusTone.ERROR)
                     if (retained.since == 0L) Note("아직 새 관측 집계 시작 전")
                     else Note("집계 시작: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(retained.since)))
@@ -432,7 +475,7 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
                                 val related = snapshot.row(entry.kind.node)
                                 if (related != null) Text(related.title, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                             }
-                            Text("${entry.count}회", style = MaterialTheme.typography.titleMedium)
+                            Text(if (entry.kind.stateEntry) "상태 ${entry.count}회" else "${entry.count}회", style = MaterialTheme.typography.titleMedium)
                         }
                     }
                 }
