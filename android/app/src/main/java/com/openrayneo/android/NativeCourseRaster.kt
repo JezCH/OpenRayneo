@@ -54,7 +54,7 @@ internal object NativeCourseRaster {
     /** Route-local immutable geometry shared by both views and all measured
      * fixes. Keep projection, bounds and route identity in one renderer.
      * Only the viewport, moving marker and pixels change per observation. */
-    class Renderer(course: NaverWalkingCourse.Course) {
+    class Renderer(course: NaverWalkingCourse.Course, private val background: OfflineBasemap.Session? = null) {
         private val points = course.points.also { require(it.size in 2..30_000) }
         private val longitudeScale = cos(Math.toRadians(points.map { it.latitude }.average())).coerceAtLeast(0.000001)
         // North up, longitude unwrapped across the date line.
@@ -104,6 +104,21 @@ internal object NativeCourseRaster {
             fun pixel(point: Pair<Double, Double>) =
                 (width / 2.0 + (point.first - centerX) * scale).toFloat() to
                     (height / 2.0 - (point.second - centerY) * scale).toFloat()
+            // The map reader returns WGS84 geometry, not bitmap tiles. Apply
+            // the very same local projection, rotation and scale as the path.
+            // Use a rotation-safe diagonal when requesting a bounded window.
+            val radiusDegrees = kotlin.math.hypot(width.toDouble(), height.toDouble()) / (2 * scale)
+            val mapPaths = if (background == null) null else runCatching {
+                background?.lookup(view, centerY, centerX / longitudeScale,
+                    radiusDegrees, radiusDegrees / longitudeScale, scale * longitudeScale)?.map { feature ->
+                    val shape = Path()
+                    feature.points.forEachIndexed { i, p ->
+                        val (x,y) = pixel(p.longitude * longitudeScale to p.latitude)
+                        if (i == 0) shape.moveTo(x,y) else shape.lineTo(x,y)
+                    }
+                    feature.kind to shape
+                }
+            }.getOrNull()
             val path = Path()
             xy.forEachIndexed { index, point ->
                 val (x, y) = pixel(point)
@@ -111,8 +126,8 @@ internal object NativeCourseRaster {
             }
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             try {
-                val canvas = Canvas(bitmap)
-                fun draw(antialias: Boolean): ByteArray {
+                fun draw(antialias: Boolean, includeBackground: Boolean): ByteArray {
+                    val canvas = Canvas(bitmap)
                     canvas.drawColor(Color.BLACK)
                     val paint = Paint().apply {
                         isAntiAlias = antialias
@@ -124,6 +139,19 @@ internal object NativeCourseRaster {
                     }
                     val saved = canvas.save()
                     canvas.rotate(rotation, width / 2f, height / 2f)
+                    if (includeBackground && mapPaths != null) {
+                        for (kind in listOf(OfflineBasemap.Kind.BUILDING, OfflineBasemap.Kind.ROAD)) {
+                            paint.color = if (kind == OfflineBasemap.Kind.ROAD) Color.rgb(136,136,136) else Color.rgb(70,70,70)
+                            paint.strokeWidth = if (kind == OfflineBasemap.Kind.ROAD) 1.5f else 0.8f
+                            mapPaths.forEach { (type, shape) -> if (type == kind) canvas.drawPath(shape, paint) }
+                        }
+                        // Black casing keeps the actual route distinguishable.
+                        paint.color = Color.BLACK
+                        paint.strokeWidth = if (view == NativeRasterFrame.View.MINI) 5f else 6f
+                        canvas.drawPath(path, paint)
+                        paint.color = Color.WHITE
+                        paint.strokeWidth = if (view == NativeRasterFrame.View.MINI) 2f else 3f
+                    }
                     canvas.drawPath(path, paint)
                     // Circle = recorded start; square = recorded end; measured marker below.
                     val (sx, sy) = pixel(xy.first())
@@ -156,6 +184,16 @@ internal object NativeCourseRaster {
                         paint.textAlign = Paint.Align.CENTER
                         canvas.drawText("N", nx, ny + 14f, paint)
                     }
+                    if (background != null) {
+                        val label = if (includeBackground && mapPaths != null) "© OpenStreetMap" else "ROUTE ONLY"
+                        paint.style = Paint.Style.FILL
+                        paint.textSize = 8f
+                        paint.textAlign = Paint.Align.LEFT
+                        paint.color = Color.BLACK
+                        canvas.drawRect(0f, height - 11f, paint.measureText(label) + 6f, height.toFloat(), paint)
+                        paint.color = Color.WHITE
+                        canvas.drawText(label, 3f, height - 2f, paint)
+                    }
                     return ByteArrayOutputStream().use { output ->
                         check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
                         output.toByteArray()
@@ -163,7 +201,12 @@ internal object NativeCourseRaster {
                 }
                 // Dense routes can produce larger antialiased images. Remove only
                 // subpixel antialiasing if needed, not actual route segments.
-                return fitPng(upperBound, ::draw)
+                // Try the full real background within negotiated limits;
+                // then drop only that optional layer, never the actual route.
+                val pixels = if (mapPaths != null) runCatching {
+                    fitPng(upperBound) { draw(it, true) }
+                }.getOrNull() else null
+                return pixels ?: fitPng(upperBound) { draw(it, false) }
             } finally {
                 bitmap.recycle()
             }

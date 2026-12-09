@@ -160,7 +160,8 @@ internal class OfflineNativeRoute(
     // Each stateful engine is confined to its own worker. Rendering cannot
     // delay the next measured guidance update or route terminal decision.
     private val matcher by lazy(LazyThreadSafetyMode.NONE) { OfflineRouteProgress.Matcher(course) }
-    private val renderer by lazy(LazyThreadSafetyMode.NONE) { NativeCourseRaster.Renderer(course.course) }
+    private val background = runCatching { OfflineBasemap.selected(context, course.provider) }.getOrNull()
+    private val renderer by lazy(LazyThreadSafetyMode.NONE) { NativeCourseRaster.Renderer(course.course, background) }
     private class RenderTicket(val epoch: Long, val fix: OfflineRouteProgress.Fix)
     private class Rendered(val observedAtMs: Long, val mini: ByteArray?, val overview: ByteArray?)
     private var rasterLimits = initialRasterLimits
@@ -227,6 +228,7 @@ internal class OfflineNativeRoute(
                 }
             }
         } catch (error: Exception) {
+            background?.close()
             worker.shutdownNow()
             renderWorker.shutdownNow()
             throw error
@@ -403,6 +405,7 @@ internal class OfflineNativeRoute(
         progressAnchor = null
         runCatching { watch?.close() }
         watch = null
+        background?.close()
         worker.shutdownNow()
         renderWorker.shutdownNow()
     }
