@@ -461,4 +461,44 @@ class ToolSchemaAdmissionTest {
         }
     }
 
+    @Test fun webhookSkillPostsOnlyReviewedJsonAndNeverFollowsRedirect() {
+        val server = MockWebServer()
+        server.start()
+        val schema = """{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"""
+        val config = JSONObject().put("name","memo").put("webhookUrl",server.url("/hook").toString())
+            .put("parameters",JSONObject(schema)).put("headers",JSONObject().put("Authorization","Bearer test-token"))
+        val draft = RemoteMcpClient.importWebhook(config.toString())
+        val client = RemoteMcpClient(draft.url, draft.token, draft.tool)
+        try {
+            assertEquals(0, server.requestCount)
+            assertTrue(runCatching { client.discover() }.isFailure)
+            assertTrue(runCatching { client.call(draft.tool, JSONObject("""{"wrong":"x"}""")) }.isFailure)
+            assertEquals(0, server.requestCount)
+            server.enqueue(MockResponse().setResponseCode(307).setHeader("Location",server.url("/other")))
+            val first = client.call(draft.tool, JSONObject("""{"text":"hello"}"""))
+            assertTrue(first.getBoolean("isError"))
+            assertEquals(307, first.getJSONObject("structuredContent").getInt("httpStatus"))
+            val sent = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals("POST", sent.method)
+            assertEquals("/hook", sent.path)
+            assertEquals("Bearer test-token", sent.getHeader("Authorization"))
+            assertEquals("hello", JSONObject(sent.body.readUtf8()).getString("text"))
+            assertEquals(1, server.requestCount)
+            server.enqueue(MockResponse().setResponseCode(204))
+            val second = client.call(draft.tool, JSONObject("""{"text":"again"}"""))
+            assertFalse(second.getBoolean("isError"))
+            assertEquals(204, second.getJSONObject("structuredContent").getInt("httpStatus"))
+            assertFalse(second.has("readBack"))
+            assertEquals(2, server.requestCount)
+        } finally { client.close(); server.shutdown() }
+        for (bad in listOf(
+            JSONObject(config.toString()).put("method","GET"),
+            JSONObject(config.toString()).put("instructions","automatic"),
+            JSONObject(config.toString()).put("enabled",false),
+            JSONObject(config.toString()).put("headers",JSONObject().put("X-API-Key","secret")),
+            JSONObject(config.toString()).put("parameters",JSONObject(schema).put("additionalProperties",true)),
+            JSONObject(config.toString()).put("parameters",JSONObject(schema).put("required",org.json.JSONArray().put("unknown")))
+        )) assertTrue(runCatching { RemoteMcpClient.importWebhook(bad.toString()) }.isFailure)
+    }
+
 }

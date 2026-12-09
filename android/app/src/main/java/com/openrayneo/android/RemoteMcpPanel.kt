@@ -23,6 +23,8 @@ internal fun RemoteMcpPanel(model: AppModel) {
     var importJson by remember(state.id) { mutableStateOf("") }
     var imported by remember(state.id) { mutableStateOf(emptyList<RemoteMcpClient.ImportedServer>()) }
     var importMenu by remember(state.id) { mutableStateOf(false) }
+    var webhookImport by remember(state.id) { mutableStateOf(false) }
+    var webhookJson by remember(state.id) { mutableStateOf("") }
     var toolName by remember(state.id) { mutableStateOf("") }
     var arguments by remember(state.id, toolName) { mutableStateOf("{}") }
     var menu by remember(state.id) { mutableStateOf(false) }
@@ -36,7 +38,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalHeroPanel {
-            Text("외부 MCP 도구", style = MaterialTheme.typography.titleLarge,
+            Text("외부 도구 · MCP / 웹훅", style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.semantics { heading() })
             OpticalStateLine(state.status,
                 if (state.busy) OpticalStatusTone.WAITING else OpticalStatusTone.NEUTRAL)
@@ -48,6 +50,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
         if (state.id.isEmpty()) {
             ToolOutlinedButton(onClick = {
                 importing = !importing; importJson = ""; imported = emptyList(); importMenu = false
+                webhookImport = false; webhookJson = ""
             }, enabled = !taskRunning, modifier = Modifier.fillMaxWidth()) {
                 Text(if (importing) "설정 가져오기 닫기" else "MCP JSON 설정 가져오기")
             }
@@ -76,6 +79,24 @@ internal fun RemoteMcpPanel(model: AppModel) {
                     }
                 }
             }
+            ToolOutlinedButton(onClick = {
+                webhookImport = !webhookImport; webhookJson = ""
+                importing = false; importJson = ""; imported = emptyList(); importMenu = false
+            }, enabled = !taskRunning, modifier = Modifier.fillMaxWidth()) {
+                Text(if (webhookImport) "웹훅 설정 닫기" else "Webhook Skill 등록")
+            }
+            if (webhookImport) {
+                OutlinedTextField(webhookJson, { webhookJson = it.take(RemoteMcpClient.MAX_IMPORT_CHARS + 1) },
+                    label = { Text("웹훅 스킬 JSON (1개)") }, visualTransformation = PasswordVisualTransformation(),
+                    minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
+                Note("POST 전용 · 등록만으로 전송하지 않습니다. 서버 주소는 승인 화면에 표시되므로 주소에 비밀값을 넣지 마세요. Bearer 인증은 현재 연결에만 보관합니다.")
+                ToolButton(onClick = {
+                    model.attempt {
+                        workspace.registerWebhook(RemoteMcpClient.importWebhook(webhookJson))
+                        webhookJson = ""; webhookImport = false; token = ""
+                    }
+                }, enabled = webhookJson.isNotBlank() && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("검토용 등록") }
+            }
             OutlinedTextField(address, {
                 val next = it.take(2048)
                 if (next != address) token = ""
@@ -90,7 +111,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
                     workspace.connect(address, token)
                     token = ""; importJson = ""; imported = emptyList(); importing = false; importMenu = false
                 }
-            }, enabled = address.isNotBlank() && !taskRunning && !importing, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
+            }, enabled = address.isNotBlank() && !taskRunning && !importing && !webhookImport, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
         } else {
             if (state.tools.isNotEmpty()) {
                 Box {
@@ -107,6 +128,9 @@ internal fun RemoteMcpPanel(model: AppModel) {
             selected?.let { tool ->
                 if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall)
                 UiDetails("입력 규격", tool.schema)
+                if (state.webhook) {
+                    Note("POST · 직접 입력한 JSON만 전송합니다. 매번 승인 필요. AI 자동 호출은 지원하지 않습니다.")
+                } else {
                 val profile = AiModelSelection.direct(model.config)
                 val allowedTools = workspace.aiToolsFor(profile)
                 val enabledForAi = tool.name in allowedTools
@@ -116,20 +140,23 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 }
                 Note("대상 AI: ${profile?.let { it.label + " · " + it.model } ?: "모델 설정 필요"}")
                 Note("허용한 도구 ${allowedTools.size}/4개 · 현재 연결 및 선택 AI에만 유효. 명시 요청 \"외부 MCP로 …\" 시 도구 이름·설명·입력 규격을 선택 AI에 보냅니다. 매번 실행 승인 필요. 응답은 모델에 자동 전송하지 않습니다.")
-                OutlinedTextField(arguments, { arguments = it.take(8192) }, label = { Text("전송할 JSON 인자") },
+                }
+                OutlinedTextField(arguments, { arguments = it.take(8193) }, label = { Text("전송할 JSON 인자") },
                     enabled = !state.busy && !taskRunning, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
                 Note("외부 도구는 데이터를 보내거나 변경·결제할 수 있습니다. 전송 대상과 인자를 확인하고 승인해야 실행합니다.")
                 ToolButton(onClick = {
                     model.attempt { agent.submitRemoteMcp(state.id, tool.name, RemoteMcpClient.objectJson(arguments)) }
                 }, enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("업무 승인 요청") }
             }
+            if (!state.webhook) {
             ToolOutlinedButton(onClick = { model.attempt { agent.refreshRemoteMcp(state.id) } },
                 enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) {
                 Text("도구 목록 새로고침")
             }
             Note("새로고침하면 기존 AI 도구 허용과 입력이 초기화됩니다. 도구를 다시 선택하고 허용하세요.")
+            }
             ToolOutlinedButton(onClick = { model.attempt { agent.disconnectRemoteMcp() } }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (taskRunning) "연결 및 남은 작업 중지" else "외부 MCP 연결 종료")
+                Text(if (taskRunning) "연결 및 남은 작업 중지" else if (state.webhook) "웹훅 등록 해제" else "외부 MCP 연결 종료")
             }
         }
         }

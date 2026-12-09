@@ -119,7 +119,7 @@ internal object SelectedToolApproval {
         "timer_control" -> "휴대폰 타이머 제어"
         "teleprompter_start" -> "프롬프터 시작"
         "teleprompter_control" -> "프롬프터 제어"
-        RemoteMcpWorkspace.TASK -> "외부 MCP 도구 실행"
+        RemoteMcpWorkspace.TASK -> "외부 도구 실행 (MCP·웹훅)"
         PcDelegation.TASK -> "PC 업무 위임 · 별도 Codex 계정"
         else -> if (name == "외부 Agent 요청") name else "기기 도구 요청"
     }

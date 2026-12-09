@@ -14,7 +14,7 @@ import java.util.concurrent.Executors
 internal class RemoteMcpWorkspace(private val main: Handler, private val changed: () -> Unit) {
     companion object { const val TASK = "remote_mcp_call" }
     data class State(val id: String = "", val endpoint: String = "", val tools: List<RemoteMcpClient.Tool> = emptyList(),
-                     val busy: Boolean = false, val status: String = "외부 MCP 미연결")
+                     val busy: Boolean = false, val status: String = "외부 도구 미연결", val webhook: Boolean = false)
     var state by mutableStateOf(State()); private set
     private data class Grant(val id: String, val profile: AiModelSelection.Profile, val names: Set<String>)
     @Volatile private var grant: Grant? = null
@@ -29,7 +29,7 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
     }
 
     fun setAiTool(expectedId: String, name: String, enabled: Boolean, profile: AiModelSelection.Profile?) {
-        check(!state.busy && state.id == expectedId && owns(expectedId) && state.tools.any { it.name == name }) { "현재 MCP 도구를 확인하세요." }
+        check(!state.webhook && !state.busy && state.id == expectedId && owns(expectedId) && state.tools.any { it.name == name }) { "현재 MCP 도구를 확인하세요." }
         val selected = if (enabled) checkNotNull(profile) { "선택 AI 모델을 먼저 설정하세요." } else profile
         val previous = grant?.takeIf { it.profile == selected }?.names.orEmpty()
         val names = if (enabled) previous + name else previous - name
@@ -95,11 +95,21 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
             }
         }
     }
+    /** Register a local reviewed definition only. No network until the normal task approval. */
+    fun registerWebhook(draft: RemoteMcpClient.WebhookDraft) {
+        check(client == null && !state.busy) { "기존 외부 도구 연결을 먼저 종료하세요." }
+        val owner = RemoteMcpClient(draft.url, draft.token, draft.tool)
+        val id = UUID.randomUUID().toString()
+        client = owner; connectionId = id
+        state = State(id, owner.url, listOf(draft.tool), status = "웹훅 등록됨 · 아직 전송하지 않음", webhook = true)
+        changed()
+    }
+
     /** New catalog identity even if the server returns identical names. Previous
      * offers, consent and manual drafts cannot authorize a refreshed schema. */
     fun refreshCatalog(expectedId: String) {
         val owner = checkNotNull(client) { "MCP 서버를 먼저 연결하세요." }
-        check(!state.busy && state.id == expectedId && owns(expectedId)) { "현재 MCP 연결을 확인하세요." }
+        check(!state.webhook && !state.busy && state.id == expectedId && owns(expectedId)) { "현재 MCP 연결을 확인하세요." }
         val id = UUID.randomUUID().toString()
         connectionId = id
         grant = null; offers.clear(); aiTools = emptySet()
@@ -126,6 +136,7 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         owner.validate(tool, arguments)
         return JSONObject().put("connection_id", state.id).put("endpoint", state.endpoint)
             .put("tool", tool.name).put("arguments", JSONObject(arguments.toString()))
+            .apply { if (state.webhook) put("transport", "webhook-post") }
             .put("request_id", "remote-mcp:" + UUID.randomUUID())
     }
     fun rememberTask(id: String) { taskId = id }
@@ -133,7 +144,8 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         val owner = checkNotNull(client) { "MCP 연결 종료 · 실행하지 않음" }
         val id = args.getString("connection_id")
         check(allowed() && owns(id) && args.getString("endpoint") == state.endpoint && !state.busy) { "MCP 연결 또는 승인 변경 · 실행하지 않음" }
-        val tool = state.tools.singleOrNull { it.name == args.getString("tool") } ?: error("검토한 MCP 도구가 없습니다.")
+        check(owner.isWebhook == (args.optString("transport") == "webhook-post")) { "외부 도구 전송 방식이 변경되었습니다." }
+        val tool = state.tools.singleOrNull { it.name == args.getString("tool") } ?: error("검토한 외부 도구가 없습니다.")
         val arguments = JSONObject(args.getJSONObject("arguments").toString())
         owner.validate(tool, arguments)
         val requestId = args.getString("request_id")
