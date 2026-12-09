@@ -1122,11 +1122,14 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         config = committed
         // Persistent context was already confirmed empty, and old tickets
         // retired before the commit. Reset only transient session state here.
-        if (mobileChanged) bridge?.clearAgent(resetContext = false)
+        if (mobileChanged) {
+            bridge?.clearReplyCoachContext()
+            bridge?.clearAgent(resetContext = false)
+        }
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
         if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
         if (listOf("fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "answerLanguage", "answerMaxChars")
-                .any { old.optString(it) != updated.optString(it) }) bridge?.cancelRealtimeStream()
+                .any { old.optString(it) != updated.optString(it) }) bridge?.clearReplyCoachContext()
         if (listOf("audioRetention", "asrEngine").any { old.optString(it) != updated.optString(it) }) bridge?.cancelAlwaysOnRecovery()
         if (mobileChanged) phoneHistory = emptyList()
         if (computerChanged) {
