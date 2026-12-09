@@ -129,7 +129,7 @@ internal class ConversationController(private val context: Context, private val 
     private val asrWatchdog = object : Runnable {
         override fun run() {
             if (disposed) return
-            if (state.running && !closing && !deferredProcessing && state.mode != ConversationMode.ENROLL) {
+            if (state.running && !closing && !deferredProcessing && !captureIncomplete && state.mode != ConversationMode.ENROLL) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 val stalled = activeASR.entries.firstNotNullOfOrNull { (channel, round) ->
                     val meter = round.timing() ?: return@firstNotNullOfOrNull null
@@ -235,7 +235,7 @@ internal class ConversationController(private val context: Context, private val 
                     if (!deferredProcessing || liveBackfill) pauseLive(constraint)
                     resourcePauseReason = constraint
                     publish(state.copy(status = "$constraint. 원본 오디오의 모든 채널은 계속 저장되며 복구 후 채널별로 보충합니다"))
-                } else if (resourcePauseReason != null) { resourcePauseReason = null; nextBackfillAt = 0 }
+                } else if (resourcePauseReason != null) { resourcePauseReason = null; if (!watchdogRetryUsed) nextBackfillAt = 0 }
                 if (System.currentTimeMillis() - lastSummaryAt > 60_000 && SummaryDispatchPolicy.autoEnabled(settings.read().optString("memoryAutoSummary"))) {
                     record?.takeIf { it.segments.isNotEmpty() && !it.processingPending }?.let { lastSummaryAt = System.currentTimeMillis(); enqueueSummary(it.id, "rolling") }
                 }
@@ -392,7 +392,7 @@ internal class ConversationController(private val context: Context, private val 
                 if (queued > 240_000 && savingAudio) deferredProcessing = true
                 if (deferredProcessing || liveBackfill) {
                     queuedSamples.addAndGet(-pcm.frames)
-                    if (!liveBackfill && System.currentTimeMillis() - lastPublished > 1_000) worker.post { markPending("모든 채널의 원본 오디오를 저장했습니다. 나중에 채널별로 보충합니다") }
+                    if (!liveBackfill && System.currentTimeMillis() - lastPublished > 1_000) worker.post { if (!watchdogHold) markPending("모든 채널의 원본 오디오를 저장했습니다. 나중에 채널별로 보충합니다") }
                 } else worker.post {
                     try { if (token == generation && !deferredProcessing) process(live, start) }
                     catch (error: Exception) { if (savingAudio) pauseLive(error.message ?: "음성 처리 보충 대기") else fail(error.message ?: if (transcriptOnly) "기기 내장 전사 실패" else "등록 실패", token) }
@@ -611,7 +611,8 @@ internal class ConversationController(private val context: Context, private val 
                 val token = generation; val source = state.source
                 added.forEach { segment ->
                     if (!replaying) main.post { if (!disposed && token == generation && state.running && !rawWriteFailed) transcript(segment, source) }
-                    if (source != ConversationSource.NATIVE || segment.roundId == roundId) pendingAgent += segment
+                    if ((!watchdogRetryUsed || segment.processingMode != "backfill") &&
+                        (source != ConversationSource.NATIVE || segment.roundId == roundId)) pendingAgent += segment
                 }
             }
         }
@@ -1252,7 +1253,7 @@ internal class ConversationController(private val context: Context, private val 
         record?.let { active -> record = repository.records.firstOrNull { it.id == active.id } ?: active }
         publish(state.copy(records = repository.records, people = repository.people, activeRecord = if (state.running) record else null))
     } }
-    fun configurationChanged() { worker.post { nextBackfillAt = 0; if (!state.running) resumePending() } }
+    fun configurationChanged() { worker.post { if (!state.running || !watchdogRetryUsed) nextBackfillAt = 0; if (!state.running) resumePending() } }
     private fun resumePending() {
         if (disposed || !state.modelReady || state.running || closing || resourceConstraint() != null || System.currentTimeMillis() < nextBackfillAt || !SpeechRounds.ready(context, settings.read())) return
         repository.records.filter { !it.transcriptOnly && it.processingPending && !it.audioPending && it.audioSamples > 0 &&
