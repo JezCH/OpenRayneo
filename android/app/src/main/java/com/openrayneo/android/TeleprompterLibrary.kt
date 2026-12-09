@@ -36,10 +36,18 @@ internal class TeleprompterLibrary(private val context: Context, private val req
     private data class PlaybackSource(val id: String, val text: String)
     @Volatile private var playbackSource: PlaybackSource? = null
     private val main = Handler(Looper.getMainLooper())
-    private class TimedSession(val id: String, val timeline: TimedLyrics, val position: () -> Long?,
+    /** A missing clock on the exact reviewed track differs from losing that track.
+     * No old playback position is reused to synthesize a cue. */
+    data class TimedClock(val sameTrack: Boolean, val position: Long? = null) {
+        val usablePosition get() = position?.takeIf { sameTrack && it >= 0L }
+    }
+    private class TimedSession(val id: String, val timeline: TimedLyrics, val clock: () -> TimedClock,
                                val allowed: () -> Boolean, val generation: Long) {
         var lastOffset = -1
         var sending = false
+        var missingSince: Long? = null
+        var uncertainOffset: Int? = null
+        fun position() = clock().usablePosition
     }
     @Volatile private var timed: TimedSession? = null
     private fun timedCurrent(session: TimedSession) = timed === session && session.generation == followGeneration &&
@@ -53,12 +61,12 @@ internal class TeleprompterLibrary(private val context: Context, private val req
     }
 
     /** Manual scroll is the existing protocol's scroll=3, not a new display or ASR session. */
-    fun startTimed(title: String, timeline: TimedLyrics, position: () -> Long?, allowed: () -> Boolean,
+    fun startTimed(title: String, timeline: TimedLyrics, clock: () -> TimedClock, allowed: () -> Boolean,
                    completion: (Result<JSONObject>) -> Unit) {
         check(!state.busy && state.active == null && !state.smartFollow && !state.timedLyrics && allowed()) {
             "다른 화면 또는 프롬프터를 먼저 종료하세요."
         }
-        val current = checkNotNull(position()) { "선택 곡의 재생 시간을 확인할 수 없습니다." }
+        val current = checkNotNull(clock().usablePosition) { "선택 곡의 재생 시간을 확인할 수 없습니다." }
         // The audited iO implementation deliberately limits its renderer input to
         // BMP glyphs. Preserve the input in the editor, but fail closed before
         // storing or transferring unsupported sequences to the timed HUD.
@@ -74,14 +82,14 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         val cue = timeline.cueAt(current)
         val initial = TeleprompterReadingPosition(cue.byteOffset, cue.byteOffset)
         val token = ++followGeneration
-        val session = TimedSession(id, timeline, position, allowed, token)
+        val session = TimedSession(id, timeline, clock, allowed, token)
         timed = session
         state = state.copy(timedLyrics = true, followStatus = "가사 원고 전송 중", followOffset = initial.highlight,
             followTotal = timeline.text.toByteArray(Charsets.UTF_8).size)
         startingDocument = id
         // The worker may test permission, but only main is allowed to query MediaSession.
         val launchAllowed = { timed === session && session.generation == followGeneration && allowed() &&
-            (Looper.myLooper() != Looper.getMainLooper() || position() != null) }
+            (Looper.myLooper() != Looper.getMainLooper() || session.position() != null) }
         requests.withPermission(launchAllowed) {
             operation({ play(id, 1, false, timeline.text, initial, manual = true) }) { result ->
                 if (token == followGeneration) startingDocument = null
@@ -114,10 +122,22 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         }
         if (!timedCurrent(session)) { haltTimed("표시 권한 변경 · 동기화 중지, 프롬프터 상태 확인"); return }
         if (!state.busy && !session.sending) {
-            val current = session.position()
+            val sample = session.clock()
+            val current = sample.usablePosition
             if (current == null) {
+                // Briefly hold on the exact same track only. Never advance on guessed time.
+                // A changed/ended track, lost permission or session cannot use this grace.
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (sample.sameTrack) {
+                    val since = session.missingSince ?: now.also { session.missingSince = it }
+                    if (now - since < 3_000L) {
+                        timedNote("같은 곡의 재생 시간 대기 · 가사 위치 유지")
+                        main.postDelayed({ tickTimed(session) }, 350L)
+                        return
+                    }
+                }
                 // Only stop this owned document, under the existing display/transport fence.
-                haltTimed("선택 곡 또는 재생 정보 변경 · 가사 종료 요청")
+                haltTimed("선택 곡 종료·변경 또는 재생 시간 미확인 지속 · 가사 종료 요청")
                 runCatching {
                     requests.withPermission({ session.allowed() && session.generation == followGeneration && state.timedLyrics &&
                         (state.active == session.id || state.active == null) }) {
@@ -129,12 +149,18 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                 }.onFailure { timedNote("가사 종료 미확인 · 프롬프터 상태 확인") }
                 return
             }
+            val recovered = session.missingSince != null
+            session.missingSince = null
             if (state.paused) {
                 session.lastOffset = -1
                 timedNote("안경 프롬프터 일시 정지")
             } else {
                 val cue = session.timeline.cueAt(current)
-                if (cue.byteOffset != session.lastOffset) {
+                // Do not automatically resend a write whose outcome was uncertain
+                // merely because the clock recovered on the same cue.
+                if (cue.byteOffset == session.uncertainOffset) {
+                    timedNote("이전 가사 위치 미확인 · 다음 위치 대기")
+                } else if (cue.byteOffset != session.lastOffset) {
                     session.sending = true
                     val sendAllowed = { timedCurrent(session) && state.active == session.id && !state.paused && !state.busy &&
                         (Looper.myLooper() != Looper.getMainLooper() ||
@@ -148,6 +174,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                             if (timed !== session) return@perform
                             if (result.isSuccess) {
                                 session.lastOffset = cue.byteOffset
+                                session.uncertainOffset = null
                                 state = state.copy(followOffset = cue.byteOffset, followStatus = "가사 위치 전송 · 실제 렌즈 미확인")
                                 changed()
                             } else {
@@ -157,10 +184,12 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                                 when {
                                     !timedCurrent(session) -> haltTimed("표시 권한 변경 · 동기화 중지, 프롬프터 상태 확인")
                                     latest == null -> {
-                                        // The existing scheduled tick stops only our own document.
-                                        // Do not leave stale lyrics visible because a track ended
-                                        // while a progress write was in flight.
-                                        timedNote("선택 곡 변경 · 가사 종료 대기")
+                                        // A clock gap does not authorize an uncertain write retry.
+                                        // The next tick independently distinguishes a short gap
+                                        // on this track from a changed/ended track.
+                                        session.uncertainOffset = cue.byteOffset
+                                        session.lastOffset = cue.byteOffset
+                                        timedNote("재생 시간 미확인 · 가사 위치 전송 보류")
                                     }
                                     state.paused || state.busy -> {
                                         session.lastOffset = cue.byteOffset
@@ -175,6 +204,8 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                             }
                         }
                     }
+                } else if (recovered) {
+                    timedNote("같은 곡의 재생 시간 재확인 · 실제 렌즈 미확인")
                 }
             }
         }
@@ -436,7 +467,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                         timed = null
                         state = state.copy(timedLyrics = false, followStatus = "가사 동기화 종료")
                         changed()
-                    } else if (action == "resume") timed?.lastOffset = -1
+                    } else if (action == "resume") timed?.let { it.lastOffset = -1; it.uncertainOffset = null; it.missingSince = null }
                 } else haltTimed("프롬프터 제어 결과 미확인 · 동기화 중지")
             }
             completion(result)

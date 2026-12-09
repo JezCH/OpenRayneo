@@ -3436,17 +3436,17 @@ internal class BridgeService : Service() {
         check(track.title.isNotBlank() && (track.mediaId.isNotBlank() || track.artist.isNotBlank())) { "현재 곡을 식별할 정보가 부족합니다." }
         val inherited = requests.permission()
         val allowed = { timedLyricsDisplayAllowed(epoch) && inherited() }
-        val position = {
-            PhoneMediaSession.snapshot(this).current?.takeIf {
-                it.token == track.token && it.mediaId == track.mediaId && it.title == track.title &&
-                    it.artist == track.artist && it.duration == track.duration &&
-                    it.playback in setOf(android.media.session.PlaybackState.STATE_PLAYING,
-                        android.media.session.PlaybackState.STATE_PAUSED, android.media.session.PlaybackState.STATE_BUFFERING) &&
-                    it.position >= 0L && (it.duration < 0L || it.position < it.duration)
-            }?.position
+        val clock = {
+            val live = PhoneMediaSession.snapshot(this).current
+            val same = live != null && live.token == track.token && live.mediaId == track.mediaId &&
+                live.title == track.title && live.artist == track.artist && live.duration == track.duration &&
+                live.playback in setOf(android.media.session.PlaybackState.STATE_PLAYING,
+                    android.media.session.PlaybackState.STATE_PAUSED, android.media.session.PlaybackState.STATE_BUFFERING) &&
+                (live.duration < 0L || live.position < live.duration)
+            TeleprompterLibrary.TimedClock(same, live?.position?.takeIf { same && it >= 0L })
         }
-        check(position() != null) { "선택한 곡 또는 재생 시간이 변경되었습니다. 다시 확인하세요." }
-        teleprompter.startTimed("가사 · " + track.title, timeline, position, allowed, completion)
+        check(clock().usablePosition != null) { "선택한 곡 또는 재생 시간이 변경되었습니다. 다시 확인하세요." }
+        teleprompter.startTimed("가사 · " + track.title, timeline, clock, allowed, completion)
     }
 
     /** Explicit, current-session local ASR. No media session auto-selection,
