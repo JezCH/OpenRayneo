@@ -293,7 +293,8 @@ internal class DirectModelInference(
         check(limit == null || estimate <= limit) { "외부 MCP 도구 규격이 선택 AI의 문맥 한도를 넘습니다. 허용 도구를 줄이세요." }
         val response = callOnce(profile, messages, work, ::allowed)
         return when (val decision = RemoteMcpTurn.decode(response.text, offer)) {
-            is RemoteMcpTurn.Decision.Ask -> Answer(decision.text, response.reportedModel, usedTools = true, route = "remote-mcp clarification")
+            is RemoteMcpTurn.Decision.Ask -> Answer(decision.text, response.reportedModel, usedTools = true,
+                route = if (offer.transport == RemoteMcpTurn.Transport.WEBHOOK) "webhook clarification" else "remote-mcp clarification")
             is RemoteMcpTurn.Decision.Call -> {
                 val proposal = JSONObject().put("offer_id", offer.id).put("tool", decision.proposal.name)
                     .put("arguments", decision.proposal.arguments).put("transport", offer.transport.wire)

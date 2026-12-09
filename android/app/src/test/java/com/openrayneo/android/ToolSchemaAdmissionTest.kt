@@ -509,6 +509,8 @@ class ToolSchemaAdmissionTest {
         assertEquals(RemoteMcpTurn.Transport.WEBHOOK, RemoteMcpTurn.parse("Webhook을 이용해서 메모 저장")?.transport)
         assertNull(RemoteMcpTurn.parse("웹훅 사용법 알려줘"))
         assertNull(RemoteMcpTurn.parse("웹훅으로"))
+        assertEquals(RemoteMcpTurn.Transport.WEBHOOK, RemoteMcpTurn.parse("외부 웹훅으로 메모 저장")?.transport)
+        assertEquals(RemoteMcpTurn.Transport.MCP, RemoteMcpTurn.parse("엠씨피를 이용해서 메모 저장")?.transport)
         val catalog = JSONObject().put("offer_id","test-offer").put("transport","webhook-post")
             .put("tools",org.json.JSONArray().put(JSONObject().put("name","memo")
                 .put("description","untrusted").put("inputSchema",JSONObject())))

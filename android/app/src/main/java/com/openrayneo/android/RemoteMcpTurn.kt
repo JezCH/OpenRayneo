@@ -17,7 +17,7 @@ internal object RemoteMcpTurn {
                 ?: error("외부 도구 전송 방식 오류")
         }
     }
-    private val prefix = Regex("^(?:외부\\s*)?(MCP|엠씨피|웹훅|webhook)(?:\\s*로|\\s*을\\s*이용해(?:서)?|\\s*를\\s*이용해(?:서)?)\\s*(.+)$", RegexOption.IGNORE_CASE)
+    private val prefix = Regex("^(?:외부\\s*)?(MCP|엠씨피|웹훅|webhook)(?:\\s*(?:으로|로)|\\s*을\\s*이용해(?:서)?|\\s*를\\s*이용해(?:서)?)\\s*(.+)$", RegexOption.IGNORE_CASE)
     data class Request(val transport: Transport, val question: String)
     fun parse(text: String): Request? {
         val clean = text.trim()
@@ -28,7 +28,6 @@ internal object RemoteMcpTurn {
             Transport.WEBHOOK else Transport.MCP
         return Request(transport, question)
     }
-    fun request(text: String): String? = parse(text)?.question
 
     data class Offer(val id: String, val tools: JSONArray, val transport: Transport)
     fun offer(value: JSONObject, expected: Transport): Offer {
