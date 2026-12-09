@@ -102,7 +102,7 @@ internal data class ConversationRecord(
     val audioAnchors: List<AudioAnchor> = emptyList(), val audioChannels: Int = 1,
     val channelPolicy: String = "legacy_selected_mono", val processingCursors: Map<String, Long> = emptyMap(),
     val transcriptOnly: Boolean = false, val transcriptIncomplete: Boolean = false,
-    // A known audio write failure may leave a recoverable prefix, not the whole recording.
+    // A known input loss or audio write failure may leave only a partial recording.
     val audioIncomplete: Boolean = false,
     // The end of the last utterance the running summary covered ([SummaryCoverage]); 0 covers none,
     // so a first pass reads the whole record exactly as before.
