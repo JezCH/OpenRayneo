@@ -1740,13 +1740,17 @@ internal class BridgeService : Service() {
             val code = reply.opt("code")
             val actual = NativeNavigationCapabilities.parse(message, expected.requestId)
             nativeNavCapabilities = actual
-            diagnosticEvent("navigation-reply", "accepted envelope; supportedSchema=${actual != null} raster=${actual?.raster != null}")
+            val retryPartial = actual?.shouldRetryIncompleteRaster(nativeNavQueryAttempts) == true
+            nativeNavQuerySettled = !retryPartial
+            nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
+            diagnosticEvent("navigation-reply", "accepted envelope; supportedSchema=${actual != null} raster=${actual?.raster != null} retryPartial=$retryPartial")
             nativeNavCapabilityStatus = when {
                 code == 17 -> "순정 내비 조회 거부 · 지원하지 않는 프로토콜(17)"
                 code is Int && code != 0 -> "순정 내비 조회 거부 · 오류($code)"
                 actual == null -> "순정 내비 기능 회신 · 지원 범위 외 형식"
                 else -> "순정 내비 요청 일치 기능 회신 · " + actual.summary + " · 실제 시작/표시 미검증"
             }
+            if (retryPartial) nativeNavCapabilityStatus += " · 1회 재조회 대기"
             recordNavigationEvidence()
         }
         notifyUI()
@@ -3064,8 +3068,16 @@ internal class BridgeService : Service() {
                 else negotiateNativeNavigation()
                 "순정 내비 연결 규격 확인 필요 · " + nativeNavCapabilityStatus
             }
-            nativeNavCapabilities?.raster == null ->
-                "현재 연결에서 순정 PNG 내비 프로필을 확인하지 못했습니다."
+            nativeNavCapabilities?.raster == null -> {
+                // An accepted partial reply must not permanently strand explicit
+                // navigation requests. Re-query read-only; never invent limits.
+                if (nativeNavQuerySettled && pendingNavProbe == null && !nativeRouteWaiting &&
+                    preparedNativeRoute == null && SystemClock.elapsedRealtime() >= nativeNavRetryAt) {
+                    nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
+                    probeNativeNavigation()
+                } else negotiateNativeNavigation()
+                "순정 PNG 내비 프로필 확인 필요 · " + nativeNavCapabilityStatus
+            }
             nativeRouteWaiting -> {
                 if (nativePendingMatchesRequest(request)) nativeStartTestStatus
                 else "기존 길 안내 요청 처리 중입니다. 다른 목적지로 변경하려면 길찾기 취소 후 다시 요청하세요."
@@ -3665,7 +3677,10 @@ internal class BridgeService : Service() {
             nativeWakeStatus += " · 기존 화면 종료 확인 대기"; notifyUI(); return
         }
         if (state.link.phase != LinkPhase.FULL || state.disconnecting) { refuseWake(wake, "link-incomplete"); nativeWakeStatus += " · 연결 불완전"; notifyUI(); return }
-        if (conversations.state.stopping) {
+        if (conversations.state.stopping ||
+            (!conversations.state.running && voiceTransport.source == ConversationSource.NATIVE)) {
+            // The controller can publish idle before the queued old capture
+            // teardown runs on main. Keep this exact fresh wake until it drains.
             // A second wake while the old record is flushing must not overwrite the
             // suspended recording or install a second continuation. The user asked for
             // this turn, so it waits for our own flush (bounded) instead of being lost:
@@ -3740,7 +3755,7 @@ internal class BridgeService : Service() {
         val now = SystemClock.elapsedRealtime()
         // A normal page close need not produce a recording-stopped callback.
         // Only resume the page waiter here, not either dedicated handoff.
-        if (wakeOwnership.deferredReason(now) == "page-in-use" && resumeDeferredWake()) return
+        if (wakeOwnership.deferredReason(now) in setOf("page-in-use", "record-saving") && resumeDeferredWake()) return
         val expired = wakeOwnership.expire(now) ?: return
         diagnosticEvent("native-gate", wakeOwnership.line(now))
         if (voiceTransport.source != null) return
