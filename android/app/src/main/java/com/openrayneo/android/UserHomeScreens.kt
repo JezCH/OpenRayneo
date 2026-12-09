@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -26,48 +25,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
-/** Home-only optical instrument inspired by the approved concentric HUD reference.
- * Geometry is static artwork; all real readiness/active state remains in adjacent text.
- * It is deliberately not the global EDITH brand mark.
- */
-@Composable
-private fun OpticalHomeCommandCore(modifier: Modifier = Modifier, tone: OpticalStatusTone? = null) {
-    val ink = if (tone == null) MaterialTheme.colorScheme.primary else opticalStatusInk(tone)
-    val rail = MaterialTheme.colorScheme.outline
-    val face = MaterialTheme.colorScheme.surfaceContainerHigh
-    Canvas(modifier) {
-        val radius = size.minDimension * .43f
-        val line = OpticalMetrics.idleStroke.toPx()
-        val accent = OpticalMetrics.focusStroke.toPx()
-        drawCircle(rail, radius, style = Stroke(line, pathEffect =
-            PathEffect.dashPathEffect(floatArrayOf(radius * .08f, radius * .09f))))
-        drawCircle(rail, radius * .78f, style = Stroke(line))
-        drawCircle(rail, radius * .52f, style = Stroke(line))
-        val bounds = Size(radius * 1.9f, radius * 1.9f)
-        val corner = Offset(center.x - bounds.width / 2f, center.y - bounds.height / 2f)
-        listOf(-90f, 90f).forEach { start ->
-            drawArc(ink, start, 90f, false, topLeft = corner, size = bounds, style = Stroke(accent))
-        }
-        drawCircle(face, radius * .23f)
-        drawCircle(ink, radius * .23f, style = Stroke(line))
-        drawCircle(ink, radius * .065f)
-        val inner = radius * 1.18f
-        val outer = size.width / 2f - line
-        if (outer > inner) {
-            drawLine(rail, Offset(center.x - outer, center.y), Offset(center.x - inner, center.y), line)
-            drawLine(rail, Offset(center.x + inner, center.y), Offset(center.x + outer, center.y), line)
-        }
-    }
-}
 
 /** Equal-weight daily shortcuts at normal width; readable full-width controls
  * at narrow widths or expanded font scale. No query or device write on entry.
@@ -226,18 +186,26 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     if (idleCommand) {
                         val ai = selectedAiStatus(model)
                         val tone = statusTone(ai.phase)
-                        // Keep the optical instrument, but make it share the heading
-                        // row so the actual question and task controls remain above the fold.
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("질문하기", style = MaterialTheme.typography.titleLarge,
-                                    modifier = Modifier.semantics { heading() })
-                                // This is the selected AI's observed readiness, not
-                                // fabricated listening or thinking telemetry.
-                                OpticalStateLine("AI · " + ai.label, tone)
+                        // The expressive core is a spatial field, not a small logo.
+                        // Suppress it when space/IME/font scale would displace the actual controls.
+                        val immersive = wide && LocalConfiguration.current.screenHeightDp >= 720 &&
+                            WindowInsets.ime.getBottom(LocalDensity.current) == 0
+                        val artTone = if (tone == OpticalStatusTone.READY) tone else OpticalStatusTone.NEUTRAL
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("질문하기", style = MaterialTheme.typography.titleLarge,
+                                        modifier = Modifier.semantics { heading() })
+                                    // This is the selected AI's observed readiness, not
+                                    // fabricated listening or thinking telemetry.
+                                    OpticalStateLine("AI · " + ai.label, tone)
+                                }
+                                if (wide && !immersive) EdithSpatialCore(
+                                    Modifier.size(48.dp), artTone, expanded = false)
                             }
-                            if (wide) OpticalHomeCommandCore(Modifier.size(64.dp), tone)
+                            if (immersive) EdithSpatialCore(
+                                Modifier.fillMaxWidth().height(132.dp), artTone, expanded = true)
                         }
                     } else {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -249,7 +217,6 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                                 Text(activity, style = MaterialTheme.typography.headlineSmall,
                                     modifier = Modifier.semantics { heading() })
                             }
-                            if (wide) OpticalHomeCommandCore(Modifier.size(48.dp), OpticalStatusTone.NEUTRAL)
                         }
                     }
                 }
