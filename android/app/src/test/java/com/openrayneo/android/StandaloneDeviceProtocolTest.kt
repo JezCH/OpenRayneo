@@ -137,6 +137,34 @@ class StandaloneDeviceProtocolTest {
         assertFalse(p.acceptAudio(false, "wake2", null, "answer1", "answer1"))
         assertFalse(p.acceptAudio(true, null, null, null, null))
     }
+    @Test fun nativeReplyCompletionNeedsAllWritesAndOnePeerSignal() {
+        val reply = NativeReplyCompletion("wake-1")
+        assertFalse(reply.peerCompleted("old"))
+        assertFalse(reply.peerCompleted(""))
+        assertFalse(reply.peerCompleted("wake1"))
+        assertFalse(reply.allWritten)
+        for (type in listOf(2, 9, 32)) assertFalse(reply.written(type, true))
+        assertFalse(reply.allWritten)
+        assertTrue(reply.written(12, true))
+        assertTrue(reply.allWritten)
+        assertFalse(reply.peerCompleted("wake1"))
+        assertFalse(reply.written(12, true))
+        val legacy = NativeReplyCompletion("wake-2")
+        for (type in listOf(2, 9, 32, 12)) assertFalse(legacy.written(type, true))
+        assertTrue(legacy.peerCompleted(""))
+        assertFalse(legacy.peerCompleted(""))
+    }
+    @Test fun nativeReplyWriteFailureCannotAdvanceEvenWithCorrelatedCompletion() {
+        val reply = NativeReplyCompletion("wake-3")
+        assertFalse(reply.peerCompleted("wake3"))
+        assertFalse(reply.written(2, true))
+        assertFalse(reply.written(9, false))
+        assertTrue(reply.failed)
+        assertFalse(reply.allWritten)
+        assertFalse(reply.written(32, true))
+        assertFalse(reply.written(12, true))
+        assertFalse(reply.peerCompleted("wake3"))
+    }
     @Test fun explicitPeerPairingResultIsNotRegistrationOrMalformedTraffic() {
         assertEquals(true, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 1, 0)))
         assertEquals(true, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 2, 0, 1)))
