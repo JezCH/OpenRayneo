@@ -334,6 +334,19 @@ internal class ConnectionSupervisor(
             main.postDelayed(deadline, watchWindowMs)
         }
     }
+    /** Returning to the app can break Android's screen-off scan blind spot.
+     * No repeated background probe, no parallel scan/GATT, no new pairing. */
+    fun foregroundResumed() {
+        val expected = target ?: return
+        if (closed || !waiting || automatic || bleOnly || !adapterEnabled() ||
+            state.phase != LinkPhase.DISCONNECTED || !confirmedBond(expected)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastAutomaticAttemptAt < 300_000L || !scanFallback.rearmOnForeground()) return
+        if (watching) reportPresenceWindow("foreground-retry")
+        transport.stopPresenceWatch()
+        linkEvidenceEvent("link-lifecycle", "event=foreground-passive-recovery")
+        scheduleWatch(0L)
+    }
     fun permissionsChanged() {
         if (closed || !waiting || automatic || target == null) return
         if (!adapterEnabled()) {
