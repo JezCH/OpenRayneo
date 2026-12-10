@@ -180,7 +180,7 @@ internal class GlassesRequests(private val main: Handler,
     }
     fun receive(frame: ProtocolCodec.Frame, source: String = "unknown") {
         if (frame.protocol !in setOf(0x0f, 0x16, 0x14, 0x0e, 0x09)) return
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         val body = message.json?.let(::JSONObject) ?: return
         // Observe exact weather commands without assuming the direction/type of requests.
         // Do not log location, coordinates, city IDs or raw payload.

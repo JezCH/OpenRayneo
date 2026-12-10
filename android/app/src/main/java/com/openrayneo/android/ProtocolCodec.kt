@@ -8,6 +8,12 @@ internal object ProtocolCodec {
     data class Frame(val protocol: Int, val sequence: Int, val payload: ByteArray,
                      val flags: Int = 0, val acknowledgement: Boolean = false) {
         val requiresAcknowledgement: Boolean get() = !acknowledgement && (flags and 1 != 0)
+
+        // The received frame owns its payload. Diagnostics, request routing and
+        // audio/display consumers read the same immutable envelope; do not
+        // decode/copy the Opus field independently for each consumer.
+        // Raw non-Protobuf protocols never access this lazy value.
+        val decodedMessage: Message by lazy { message(payload) }
     }
 
     fun crc16(bytes: ByteArray): Int {
