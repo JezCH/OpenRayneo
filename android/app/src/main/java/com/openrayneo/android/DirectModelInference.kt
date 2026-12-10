@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
-import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,7 +24,10 @@ internal class DirectModelInference(
         .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
         .callTimeout(175, TimeUnit.SECONDS).build()
     private val workers = Executors.newFixedThreadPool(2)
-    private data class Work(@Volatile var cancelled: Boolean = false, @Volatile var call: Call? = null)
+    private class Work {
+        val resources = SelectedWorkAuthority.TurnResources()
+        val cancelled: Boolean get() = resources.cancelled
+    }
     private val active = ConcurrentHashMap<String, Work>()
 
     data class Answer(val text: String, val reportedModel: String?, val usedTools: Boolean = false, val navigationPending: Boolean = false,
@@ -250,48 +252,58 @@ internal class DirectModelInference(
         check(allowed()) { "모델 요청이 취소되었거나 기억 참조 범위가 변경되었습니다" }
         val request = SelectedModelTransport.request(profile, messages, SelectedModelTransport.DEFAULT_ANSWER_TOKENS,
             streamHint = preview != null)
-        val call = http.newCall(request); work.call = call
-        check(allowed()) { "모델 요청이 취소되었거나 기억 참조 범위가 변경되었습니다" }
-        return call.execute().use { response ->
-            SelectedModelTransport.readWithPreview(response, preview?.let { sink ->
-                { text -> if (allowed()) sink(text) }
-            })
+        val call = http.newCall(request)
+        val slot = work.resources.attach(call::cancel)
+        try {
+            check(allowed()) { "모델 요청이 취소되었거나 기억 참조 범위가 변경되었습니다" }
+            return call.execute().use { response ->
+                SelectedModelTransport.readWithPreview(response, preview?.let { sink ->
+                    { text -> if (allowed()) sink(text) }
+                })
+            }
+        } finally {
+            work.resources.release(slot)
+        }
+    }
+
+    /** One answer wait for every selected tool route. A callback may arrive
+     * after cancellation or more than once; only the first outcome is admitted.
+     * The server still owns approved work and its durable receipt. */
+    private fun awaitTool(name: String, args: JSONObject, work: Work, allowed: () -> Boolean,
+                          executor: SelectedToolExecutor, expiredMessage: String): Result<JSONObject> {
+        check(allowed()) { expiredMessage }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val result = java.util.concurrent.atomic.AtomicReference<Result<JSONObject>?>()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(125)
+        val cancel = executor(name, args, allowed) { value ->
+            if (result.compareAndSet(null, value)) latch.countDown()
+        }
+        val slot = work.resources.attach(cancel)
+        try {
+            while (true) {
+                check(allowed() && System.nanoTime() < deadline) { expiredMessage }
+                if (latch.await(200, TimeUnit.MILLISECONDS)) break
+            }
+            check(allowed() && System.nanoTime() < deadline) { expiredMessage }
+            return checkNotNull(result.get())
+        } finally {
+            work.resources.release(slot, withdraw = latch.count != 0L)
         }
     }
 
     private fun runPcDelegation(text: String, work: Work, valid: () -> Boolean, executor: SelectedToolExecutor): Answer {
         fun allowed() = !work.cancelled && valid()
-        check(allowed())
-        val latch = java.util.concurrent.CountDownLatch(1)
-        val result = java.util.concurrent.atomic.AtomicReference<Result<JSONObject>?>()
-        val cancel = executor(PcDelegation.TASK, JSONObject().put("text", text), ::allowed) { value -> result.set(value); latch.countDown() }
-        try {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(125)
-            while (!latch.await(200, TimeUnit.MILLISECONDS)) check(allowed() && System.nanoTime() < deadline) {
-                "PC 응답 대기 종료 · 승인된 업무의 결과는 작업 목록과 PC 실행기에서 확인하세요."
-            }
-            check(allowed())
-            return Answer(PcDelegation.answer(checkNotNull(result.get()).getOrThrow()), null, usedTools = true, route = "pc delegation reviewed")
-        } finally { if (latch.count != 0L) cancel() }
+        val value = awaitTool(PcDelegation.TASK, JSONObject().put("text", text), work, ::allowed, executor,
+            "PC 응답 대기 종료 · 승인된 업무의 결과는 작업 목록과 PC 실행기에서 확인하세요.").getOrThrow()
+        return Answer(PcDelegation.answer(value), null, usedTools = true, route = "pc delegation reviewed")
     }
 
     private fun runRemoteMcp(profile: AiModelSelection.Profile, request: RemoteMcpTurn.Request, work: Work,
                              valid: () -> Boolean, executor: SelectedToolExecutor): Answer {
         fun allowed() = !work.cancelled && valid()
-        fun local(name: String, args: JSONObject): JSONObject {
-            check(allowed()) { "외부 MCP 요청 취소 또는 만료" }
-            val latch = java.util.concurrent.CountDownLatch(1)
-            val result = java.util.concurrent.atomic.AtomicReference<Result<JSONObject>?>()
-            val cancel = executor(name, args, ::allowed) { value -> result.set(value); latch.countDown() }
-            try {
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(125)
-                while (!latch.await(200, TimeUnit.MILLISECONDS)) check(allowed() && System.nanoTime() < deadline) {
-                    "외부 MCP 요청 취소 또는 만료 · 업무 결과를 확인하세요."
-                }
-                check(allowed()) { "외부 MCP 요청 취소 · 업무 결과를 확인하세요." }
-                return checkNotNull(result.get()).getOrThrow()
-            } finally { if (latch.count != 0L) cancel() }
-        }
+        fun local(name: String, args: JSONObject): JSONObject =
+            awaitTool(name, args, work, ::allowed, executor,
+                "외부 MCP 요청 취소 또는 만료 · 업무 결과를 확인하세요.").getOrThrow()
         // No ordinary history, automatic memory, or alternate model receives the
         // explicitly shared external catalog. The existing selected transport
         // and free-budget admission handle the one inference.
@@ -580,20 +592,13 @@ internal class DirectModelInference(
                     "동일 작업 중복 요청 · 기존 실행 결과를 확인하세요"
                 }
                 if (CompanionTools.mutates(tool.name)) args.put("request_id", ToolOperationId.of(taskId, tool.name, args))
-                val latch = java.util.concurrent.CountDownLatch(1)
-                val result = java.util.concurrent.atomic.AtomicReference<Result<JSONObject>?>()
                 // Only the locally decoded current utterance can grant this narrow exception.
                 // The server strips the internal marker before storing/executing arguments.
                 val localArgs = SelectedToolApproval.authorizedArguments(tool.name, question, args)
                 OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
-                val cancel = executor(tool.name, localArgs, ::sendAllowed) { value -> result.set(value); latch.countDown() }
-                try {
-                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(125)
-                    while (!latch.await(200, TimeUnit.MILLISECONDS)) check(allowed() && System.nanoTime() < deadline) {
-                        "도구 요청 취소 또는 만료 · 실제 변경 여부를 확인하세요"
-                    }
-                    check(allowed()) { "AI 요청 취소 · 실제 변경 여부를 확인하세요" }
-                    val outcome = checkNotNull(result.get())
+                val outcome = awaitTool(tool.name, localArgs, work, ::sendAllowed, executor,
+                    "도구 요청 취소 또는 만료 · 실제 변경 여부를 확인하세요")
+                run {
                     val failure = outcome.exceptionOrNull()
                     val value = if (failure is SelectedLocationIntentMissing && tool.name == "location_current") {
                         failedReads.add(callKey)
@@ -647,7 +652,7 @@ internal class DirectModelInference(
                     }
                     messages.put(JSONObject().put("role", "assistant").put("content", modelAnswer.text))
                     messages.put(JSONObject().put("role", "user").put("content", resultContent(fittedResult.result)))
-                } finally { if (latch.count != 0L) cancel() }
+                }
             }
             error("도구 호출 한도 도달")
         } catch (error: Exception) {
@@ -671,6 +676,6 @@ internal class DirectModelInference(
         const val MAX_PROPOSAL_REJECTIONS = 2
     }
 
-    fun cancel(id: String) { active.remove(id)?.let { it.cancelled = true; it.call?.cancel() } }
+    fun cancel(id: String) { active.remove(id)?.resources?.retire() }
     fun close() { active.keys.toList().forEach(::cancel); workers.shutdownNow(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }
 }
