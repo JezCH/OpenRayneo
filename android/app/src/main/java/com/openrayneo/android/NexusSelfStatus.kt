@@ -7,6 +7,36 @@ import org.json.JSONObject
 /** Historical observations only. Reuse the existing allowlisted journal;
  * do not reinterpret observations as current failures, causes or recovery. */
 internal object NexusSelfStatus {
+    fun current(issues: List<NexusIssue>?): JSONObject {
+        val result = JSONObject().put("scope", "shared-service-conditions-only")
+            .put("uiOnlyConditions", "not-read").put("physicalHud", "unknown")
+        if (issues == null) return result.put("availability", "unavailable")
+        return result.put("availability", "available").put("count", issues.size)
+            .put("errors", issues.count { it.kind == NexusKind.ERROR })
+            .put("checks", issues.count { it.kind in setOf(NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION) })
+            .put("gaps", issues.count { it.kind == NexusKind.OBSERVATION_GAP })
+            .put("issues", JSONArray().also { rows ->
+                issues.sortedBy { it.kind.ordinal }.forEach { issue ->
+                    rows.put(JSONObject().put("id", issue.id).put("node", issue.nodeId)
+                        .put("kind", issue.kind.name).put("reason", issue.reason)
+                        .put("label", issue.label).put("facts", issue.facts))
+                }
+            })
+    }
+
+    fun currentAnswer(current: JSONObject): String {
+        if (current.optString("availability") != "available") return "공통 서비스 문제: 현재 읽기 미확인"
+        val rows = current.getJSONArray("issues")
+        val labels = (0 until minOf(3, rows.length())).map { rows.getJSONObject(it).getString("label") }
+        return buildString {
+            append("공통 서비스 문제: 오류 ").append(current.getInt("errors"))
+            append(" · 확인·제한 ").append(current.getInt("checks"))
+            append(" · 관측 공백 ").append(current.getInt("gaps"))
+            if (labels.isNotEmpty()) append(" · ").append(labels.joinToString(", "))
+            append(" · 앱 전용 상태는 별도")
+        }
+    }
+
     fun history(view: DiagnosticIncidentJournal.View?): JSONObject {
         val result = JSONObject().put("scope", "retained-allowlisted-observations")
             .put("recovery", "unknown").put("currentIssues", "not-inferred")
