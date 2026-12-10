@@ -529,9 +529,69 @@ class SelectedModelTransportTest {
                     assertTrue(runCatching { SelectedModelTransport.readWithPreview(it) {} }.isFailure)
                 }
             }
-            val chat = SelectedModelTransport.request(profile, messages, 512, streamHint = true)
+            val chat = SelectedModelTransport.request(profile, messages)
             assertEquals(false, JSONObject(bodyOf(chat)).getBoolean("stream"))
         } finally { server.shutdown() }
+    }
+
+    @Test fun chatFastHintUsesStrictSseTerminalAndExistingPreviewBoundary() {
+        val server = MockWebServer()
+        val http = OkHttpClient()
+        fun event(raw: String) = "data: " + raw + "\n\n"
+        val role = event("""{"id":"c1","model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"private"},"finish_reason":null}]}""")
+        val first = event("""{"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"첫 답변"},"finish_reason":null}]}""")
+        val second = event("""{"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":" 입니다"},"finish_reason":null}]}""")
+        val stop = event("""{"id":"c1","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""")
+        val usage = event("""{"id":"c1","model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4}}""")
+        val done = event("[DONE]")
+        fun enqueue(raw: String, type: String = "text/event-stream") {
+            server.enqueue(MockResponse().setHeader("Content-Type", type).setBody(raw))
+        }
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString())
+            val messages = JSONArray().put(JSONObject().put("role","user").put("content","hi"))
+            val ordinary = SelectedModelTransport.request(chosen, messages)
+            val request = SelectedModelTransport.request(chosen, messages, 512, streamHint = true)
+            val originalBody = JSONObject(bodyOf(ordinary))
+            val streamBody = JSONObject(bodyOf(request))
+            assertEquals(true, streamBody.getBoolean("stream"))
+            streamBody.put("stream", false)
+            assertEquals(originalBody.toString(), streamBody.toString())
+            assertEquals("text/event-stream", request.header("Accept"))
+            enqueue(role + first + second + stop + usage + done)
+            val previews = mutableListOf<String>()
+            http.newCall(request).execute().use {
+                val answer = SelectedModelTransport.readWithPreview(it) { text -> previews.add(text) }
+                assertEquals("첫 답변 입니다", answer.text)
+                assertEquals("m", answer.reportedModel)
+                assertEquals(14, answer.usage?.total)
+            }
+            assertEquals(listOf("첫 답변", "첫 답변 입니다"), previews)
+            val tool = event("""{"choices":[{"delta":{"tool_calls":[{"id":"t"}]},"finish_reason":null}]}""")
+            val refusal = event("""{"choices":[{"delta":{"refusal":"no"},"finish_reason":null}]}""")
+            for (bad in listOf(first, first + done, first + stop, first + stop + "data: [DONE]\n",
+                first + stop.replace("stop","length") + done,
+                first + second.replace("c1","c2") + stop + done,
+                first + second.replace("\"model\":\"m\"","\"model\":\"other\"") + stop + done,
+                first + stop + second + done, first + tool + stop + done, first + refusal + stop + done,
+                event("""{"choices":[{"delta":{"content":"a"}},{"delta":{"content":"b"}}]}""") + stop + done,
+                event("""{"choices":[{"delta":{"content":"a","content":"b"}}]}""") + stop + done,
+                stop + done)) {
+                enqueue(bad)
+                http.newCall(request).execute().use {
+                    assertTrue(runCatching { SelectedModelTransport.readWithPreview(it) {} }.isFailure)
+                }
+            }
+            enqueue(first + stop + done, "application/json")
+            http.newCall(request).execute().use {
+                assertTrue(runCatching { SelectedModelTransport.readWithPreview(it) {} }.isFailure)
+            }
+        } finally {
+            server.shutdown()
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+        }
     }
 
 }
