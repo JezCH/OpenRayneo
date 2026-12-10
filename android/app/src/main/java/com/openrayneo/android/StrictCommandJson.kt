@@ -2,6 +2,10 @@
 package com.openrayneo.android
 
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import okio.BufferedSource
 
 /**
  * Validate an untrusted command/RPC object before the platform JSON decoder can
@@ -11,6 +15,30 @@ import org.json.JSONObject
  */
 internal object StrictCommandJson {
     private const val MAX_DEPTH = 32
+
+    /** Decode wire bytes before JSON validation. A replacement character
+     * introduced by the decoder must never become a model ID or argument. */
+    fun decodeUtf8(bytes: ByteArray): String = try {
+        Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (_: CharacterCodingException) {
+        throw IllegalArgumentException("응답 UTF-8 형식 오류")
+    }
+
+    data class WireLine(val text: String, val bytes: Long)
+
+    /** A complete LF or CRLF line within the remaining *wire-byte* budget.
+     * Search only inside the bound, and never decode a partial line. */
+    fun readWireLine(source: BufferedSource, remaining: Long): WireLine {
+        require(remaining > 0) { "응답 스트림 길이 초과" }
+        val newline = source.indexOf('\n'.code.toByte(), 0L, remaining)
+        require(newline >= 0) { "응답 스트림 줄 미완료 또는 길이 초과" }
+        val text = decodeUtf8(source.readByteArray(newline)).removeSuffix("\r")
+        source.skip(1L)
+        return WireLine(text, newline + 1L)
+    }
+
     fun objectValue(text: String, maxChars: Int): JSONObject {
         require(text.length in 1..maxChars) { "JSON 길이 초과 또는 빈 응답" }
         Scanner(text).checkObject()

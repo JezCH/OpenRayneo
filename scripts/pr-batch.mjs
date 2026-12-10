@@ -28,21 +28,25 @@ function defaultDecision(p){
   return {action:"include",reason:"Open non-draft main candidate; independent review and CI still required"};
 }
 
-function makePlan(repo,main,prs){return {schema:1,repo,base:main,createdAt:new Date().toISOString(),approvedDeletions:[],rows:prs.map(p=>({...p,...defaultDecision(p)}))}}
+function makePlan(repo,main,prs){return {schema:1,repo,base:main,createdAt:new Date().toISOString(),approvedDeletions:[],approvedDraftHeads:[],rows:prs.map(p=>({...p,...defaultDecision(p)}))}}
 
 function validatePlan(plan){
   if(plan.schema!==1||!/^[-\w.]+\/[-\w.]+$/.test(plan.repo??"")||!/^[a-f0-9]{40}$/.test(plan.base??"")||!Array.isArray(plan.rows))fail("Invalid batch plan");
   const deletions=plan.approvedDeletions??[];
   if(!Array.isArray(deletions)||deletions.some(p=>typeof p!=="string"||!p.length||p.includes("\0"))||new Set(deletions).size!==deletions.length)fail("Invalid explicit deletion scope");
+  const drafts=plan.approvedDraftHeads??[];
+  if(!Array.isArray(drafts)||drafts.some(p=>!p||!Number.isSafeInteger(p.number)||p.number<1||!/^[a-f0-9]{40}$/.test(p.head??""))||new Set(drafts.map(p=>p.number)).size!==drafts.length)fail("Invalid explicit draft scope");
+  const draftHeads=new Map(drafts.map(p=>[p.number,p.head]));
   const ids=new Set();
   for(const p of plan.rows){
     if(!Number.isSafeInteger(p.number)||ids.has(p.number)||!/^[a-f0-9]{40}$/.test(p.head??""))fail("Invalid or duplicate plan row");
     ids.add(p.number);
     if(!["include","defer","merged","covered"].includes(p.action)||typeof p.reason!=="string"||!p.reason.trim())fail("Missing explicit disposition for #"+p.number);
     if((p.action==="merged")!==!!(p.mergedAt&&p.base==="main"))fail("Merged disposition does not match GitHub #"+p.number);
-    if(p.action==="include"&&(p.state!=="open"||p.draft||p.base!=="main"||p.batch))fail("Only open ready source PRs to main may be included: #"+p.number);
+    if(p.action==="include"&&(p.state!=="open"||p.base!=="main"||p.batch||(p.draft&&draftHeads.get(p.number)!==p.head)))fail("Only open main sources; draft inclusion needs its explicitly approved exact head: #"+p.number);
   }
   const chosen=plan.rows.filter(p=>p.action==="include");
+  for(const [number,head] of draftHeads)if(!chosen.some(p=>p.number===number&&p.draft&&p.head===head))fail("Stale or unused draft approval: #"+number);
   const selected=new Set(chosen.map(p=>p.number));
   for(const p of plan.rows.filter(p=>p.action==="covered"))if(!selected.has(p.coveredBy)||p.batch)fail("Covered PR needs an included source parent: #"+p.number);
   return chosen;

@@ -747,10 +747,11 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     if (!currentInShared) ConversationTurn(question, answer)
                     else Text("최근 휴대폰 답변 사용", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (mobile && s.phoneNavigationCandidateToken.isNotBlank() &&
+                    val candidateTurn = s.phoneNavigationCandidateTurn
+                    if (mobile && candidateTurn != null && s.phoneNavigationCandidateToken.isNotBlank() &&
                         s.phoneNavigationCandidateToken == s.kakaoCandidateToken && s.kakaoCandidates.isNotEmpty()) {
                         val token = s.phoneNavigationCandidateToken
-                        LaunchedEffect(token) { model.service().markPhoneNavigationCandidatePresented(token) }
+                        LaunchedEffect(candidateTurn, token) { model.service().markPhoneNavigationCandidatePresented(candidateTurn, token) }
                         val surface = EdithChoiceSurface(
                             surfaceId = token,
                             title = if (s.kakaoCandidates.size == 1) "이 목적지로 도보 안내할까요?" else "어느 목적지로 안내할까요?",
@@ -767,10 +768,10 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                                 when (event.action) {
                                     EdithChoiceAction.SELECT -> s.kakaoCandidates
                                         .singleOrNull { it.id == event.optionId }?.let { candidate ->
-                                            model.attempt { model.service().chooseKakaoCandidate(event.surfaceId, candidate.id) }
+                                            model.attempt { model.service().choosePhoneNavigationCandidate(candidateTurn, event.surfaceId, candidate.id) }
                                         }
                                     EdithChoiceAction.CANCEL ->
-                                        model.attempt { model.service().cancelPhoneNavigationChoice(event.surfaceId) }
+                                        model.attempt { model.service().cancelPhoneNavigationChoice(candidateTurn, event.surfaceId) }
                                 }
                             }
                         }
