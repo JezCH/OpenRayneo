@@ -812,6 +812,29 @@ def check_nexus(root, size, out, case):
             m = re.search(r"X (\d+)% Y (\d+)%",nexus_text(node))
             assert m, "minimap accessible position missing"
             return tuple(map(int,m.groups()))
+        root = nexus_tap(root,"nexus-trace-toggle",size,-1)
+        trace,root = nexus_seek(root,["nexus-trace-label"],size)
+        assert "B07 → U01" in nexus_text(trace), "first direct design edge not selected"
+        summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
+        assert "표시 설계선 1/" in nexus_text(summary) and "선택 범위 37개" in nexus_text(summary), "trace must isolate one edge without changing scope"
+        root = nexus_tap(root,"nexus-trace-next",size)
+        trace,root = nexus_seek(root,["nexus-trace-label"],size,-1)
+        assert "B07 → U02" in nexus_text(trace), "next trace did not move to the next registered edge"
+        root = nexus_tap(root,"nexus-trace-prev",size)
+        trace,root = nexus_seek(root,["nexus-trace-label"],size,-1)
+        assert "B07 → U01" in nexus_text(trace), "previous trace did not restore the edge"
+        root = nexus_tap(root,"nexus-trace-from",size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        trace_from = position(mini)
+        root = nexus_tap(root,"nexus-trace-to",size,-1)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        trace_to = position(mini)
+        assert trace_from != trace_to, "trace endpoint jump did not move viewport"
+        save_check(out,case+"-nexus-trace",tree()[0])
+        root = nexus_tap(root,"nexus-trace-toggle",size,-1)
+        summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
+        assert "표시 설계선 1/" not in nexus_text(summary), "full edge scope did not return"
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
         before = position(mini)
         x1,y1,x2,y2 = bounds(mini)
         # Pick the opposite end of the map, relative to its actual viewport.
@@ -852,6 +875,7 @@ def check_nexus(root, size, out, case):
         return {"selected_feature":"B07","downstream_count":37,"minimap_before":before,
                 "minimap_after":after,"zoom_transition":"100-125-150-125","upper_zoom_guard":True,
                 "boundary_detail":True,"resource_map":True,
+                "design_edge_trace":True,"trace_from":trace_from,"trace_to":trace_to,
                 "history_path":history,"hardware_verified":False}
     finally:
         back_to_root(out,case,"nexus")
