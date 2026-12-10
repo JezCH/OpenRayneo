@@ -38,7 +38,7 @@ internal class SubscriptionResponseException(val reason: SubscriptionResponseFai
 /** Single transport contract for all app-owned remote text inference.
  * The immutable profile belongs to the caller's selected model. No fallback. */
 internal object SelectedModelTransport : LlmPort {
-    private enum class Wire { CHAT, CHAT_STREAM, SUBSCRIPTION, RESPONSES, RESPONSES_STREAM }
+    private enum class Wire { CHAT, CHAT_STREAM, SUBSCRIPTION, RESPONSES, RESPONSES_SSE, RESPONSES_STREAM }
     private const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
     // Default answer size on an endpoint that declares no output parameter. It is reserved and,
     // where the provider publishes one (CapabilityRegistry.outputCap), sent as that parameter, so
@@ -118,7 +118,7 @@ internal object SelectedModelTransport : LlmPort {
         if (profile.usesResponses) {
             require(route.kind == FreeModelAdmission.Kind.UNMANAGED) { "현재 공급자의 Responses API 사용 조건을 확인하세요." }
             require(answerTokens >= 16) { "Responses 출력 한도를 확인하세요." }
-            return subscriptionBody(profile.model, messages).put("stream", false)
+            return subscriptionBody(profile.model, messages).put("stream", profile.streamsResponses)
                 .put("max_output_tokens", answerTokens)
                 .apply {
                     if (profile.reasoningEffort != AiModelSelection.ReasoningEffort.DEFAULT)
@@ -171,11 +171,13 @@ internal object SelectedModelTransport : LlmPort {
             .tag(Wire::class.java, when {
                 streaming && profile.usesResponses -> Wire.RESPONSES_STREAM
                 streaming -> Wire.CHAT_STREAM
+                profile.streamsResponses -> Wire.RESPONSES_SSE
                 profile.usesResponses -> Wire.RESPONSES
                 else -> Wire.CHAT
             })
             .apply {
                 if (streaming) header("Accept", "text/event-stream")
+                else if (profile.streamsResponses) header("Accept", "text/event-stream, application/json")
                 else if (profile.usesResponses) header("Accept", "application/json")
             }
             .apply { if (profile.key.isNotBlank()) header("Authorization", "Bearer ${profile.key}") }
@@ -188,11 +190,27 @@ internal object SelectedModelTransport : LlmPort {
 
     override fun read(response: Response): LlmPort.Answer = readWithPreview(response, null)
 
+    /** Observation only: true is a nonempty parsed text delta; false is a
+     * validated terminal answer. No provider text crosses this callback. */
+    fun read(response: Response, onOutput: (Boolean) -> Unit): LlmPort.Answer =
+        readWithPreview(response, null, onOutput)
+
     // The preview is transient, not a terminal answer or permission to use tools.
-    fun readWithPreview(response: Response, preview: ((String) -> Unit)?): LlmPort.Answer {
+    fun readWithPreview(response: Response, preview: ((String) -> Unit)?): LlmPort.Answer =
+        readWithPreview(response, preview, null)
+
+    fun readWithPreview(response: Response, preview: ((String) -> Unit)?,
+                        onOutput: ((Boolean) -> Unit)?): LlmPort.Answer {
+        val answer = readWire(response, preview, onOutput)
+        onOutput?.invoke(false)
+        return answer
+    }
+
+    private fun readWire(response: Response, preview: ((String) -> Unit)?,
+                         onOutput: ((Boolean) -> Unit)?): LlmPort.Answer {
         if (response.request.tag(Wire::class.java) == Wire.SUBSCRIPTION) {
             check(response.isSuccessful) { "ChatGPT 구독 응답 실패 (HTTP ${response.code})" }
-            return readResponsesStream(checkNotNull(response.body).source(), true, preview)
+            return readResponsesStream(checkNotNull(response.body).source(), true, preview, onOutput)
         }
         val route = response.request.tag(FreeModelAdmission.Route::class.java)
             ?: admission.routeForHost(response.request.url.host)
@@ -214,19 +232,25 @@ internal object SelectedModelTransport : LlmPort {
         }
         val source = checkNotNull(response.body).source()
         val wire = response.request.tag(Wire::class.java)
-        if (wire == Wire.RESPONSES_STREAM || wire == Wire.CHAT_STREAM) {
-            // No auto retry or JSON-to-SSE guessing after an opted-in stream.
-            val media = response.body?.contentType()
-            check(media?.type == "text" && media.subtype == "event-stream") { "AI 스트림 형식 오류" }
-            val answer = if (wire == Wire.CHAT_STREAM) readChatStream(source, preview)
-                else readResponsesStream(source, false, preview)
+        val eventStream = response.header("Content-Type")?.substringBefore(';')?.trim()
+            ?.equals("text/event-stream", ignoreCase = true) == true
+        val hintStream = wire == Wire.RESPONSES_STREAM || wire == Wire.CHAT_STREAM
+        if (hintStream) check(eventStream) { "AI 스트림 형식 오류" }
+        if (eventStream) {
+            check(hintStream || wire == Wire.RESPONSES_SSE) { "선택한 JSON API 형식과 응답 형식이 다릅니다" }
+            // Ordinary SSE uses the same parser but never publishes previews.
+            // Only the explicit ordinary mode accepts a complete JSON reply
+            // to the same request; no retry or format negotiation call.
+            val visible = preview.takeIf { hintStream }
+            val answer = if (wire == Wire.CHAT_STREAM) readChatStream(source, visible, onOutput)
+                else readResponsesStream(source, false, visible, onOutput)
             admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), answer.usage)
             admission.noteRateLimitHeaders(route, rateLimitHeaders(response))
             return answer
         }
         check(!source.request(MAX_RESPONSE_BYTES + 1)) { "AI 응답 길이 초과" }
         val body = StrictCommandJson.objectValue(StrictCommandJson.decodeUtf8(source.readByteArray()), MAX_RESPONSE_BYTES.toInt())
-        val responses = response.request.tag(Wire::class.java) == Wire.RESPONSES
+        val responses = wire == Wire.RESPONSES || wire == Wire.RESPONSES_SSE
         val usage = body.optJSONObject("usage")?.let { row ->
             FreeModelAdmission.Usage(tokenCount(row.opt(if (responses) "input_tokens" else "prompt_tokens")),
                 tokenCount(row.opt(if (responses) "output_tokens" else "completion_tokens")))
@@ -323,7 +347,8 @@ internal object SelectedModelTransport : LlmPort {
         readResponsesStream(source, true, null)
 
     private fun readResponsesStream(source: okio.BufferedSource, subscription: Boolean,
-                                    preview: ((String) -> Unit)?): LlmPort.Answer {
+                                    preview: ((String) -> Unit)?,
+                                    onOutput: ((Boolean) -> Unit)? = null): LlmPort.Answer {
         fun abort(reason: SubscriptionResponseFailure): Nothing {
             if (subscription) reason.abort()
             // Do not apply subscription billing/limit labels to an ordinary API.
@@ -385,6 +410,7 @@ internal object SelectedModelTransport : LlmPort {
                 "response.output_text.delta" -> {
                     val text = event.opt("delta") as? String ?: abort(SubscriptionResponseFailure.INVALID_TERMINAL)
                     delta.append(text); check(delta.length <= MAX_RESPONSE_BYTES)
+                    if (text.isNotEmpty()) onOutput?.invoke(true)
                     // Publish cumulative, bounded visible text only. Never reasoning or tool deltas.
                     // Once past the cap, avoid repeated copies/notifications.
                     if (preview != null && delta.length <= HintStreamPolicy.MAX_CHARS)
@@ -430,7 +456,8 @@ internal object SelectedModelTransport : LlmPort {
     /** Chat SSE is admitted only for opted-in, unmanaged realtime hints.
      * A stop choice and a complete [DONE] event are both required; partials
      * never acquire execution authority or become the saved final answer. */
-    private fun readChatStream(source: okio.BufferedSource, preview: ((String) -> Unit)?): LlmPort.Answer {
+    private fun readChatStream(source: okio.BufferedSource, preview: ((String) -> Unit)?,
+                               onOutput: ((Boolean) -> Unit)?): LlmPort.Answer {
         var remaining = MAX_RESPONSE_BYTES
         val data = StringBuilder()
         val visible = StringBuilder()
@@ -494,6 +521,7 @@ internal object SelectedModelTransport : LlmPort {
                 val content = delta.opt("content") as? String ?: incomplete()
                 visible.append(content)
                 check(visible.length <= MAX_RESPONSE_BYTES) { "AI 스트림 응답 길이 초과" }
+                if (content.isNotEmpty()) onOutput?.invoke(true)
                 if (content.isNotEmpty() && preview != null && visible.length <= HintStreamPolicy.MAX_CHARS)
                     HintStreamPolicy.preview(visible.toString())?.let(preview)
             }

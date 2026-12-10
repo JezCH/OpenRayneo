@@ -369,6 +369,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         }
                     }
                     if (candidate.usesResponses) Note("일반 API 연결이며 구독 인증과 별개입니다. 이용료가 발생할 수 있습니다. 기존 모델 전환·도구 승인 정책을 유지합니다.")
+                    if (candidate.streamsResponses) Note("일반 SSE는 완료된 답변만 표시합니다. 실시간 미리보기는 별도 동의한 힌트에서만 사용합니다.")
                     protocolError?.let { OpticalStateLine(it, OpticalStatusTone.ERROR) }
                     OpticalOutlinedField(name, {
                         if (it.trim() != name.trim()) { effort = AiModelSelection.ReasoningEffort.DEFAULT; coachModel = "" }

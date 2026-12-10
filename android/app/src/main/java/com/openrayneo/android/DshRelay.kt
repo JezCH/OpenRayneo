@@ -342,7 +342,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 }
             }) else null
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
-                alternates = alternates, preview = directPreview) { rawResult ->
+                alternates = alternates, preview = directPreview, timing = request.evidence.modelTiming) { rawResult ->
                 synchronized(lock) {
                     if (current() && requests[id] === request && request.state == "running")
                         request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_RETURN)
@@ -363,6 +363,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             val completed = result.getOrNull()
                             request.state = if (result.isSuccess) "completed" else "failed"
                             request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SETTLED)
+                            request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
                             result.exceptionOrNull()?.let(request.evidence::failed)
                             // Link the answer to the row exactly where the external-Agent branch
                             // keeps it. A direct row is never persisted, so this stays in memory
@@ -429,7 +430,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     } }
     // Call only under lock. Transient hints never survive a service restart.
     private fun cancelHint(request: Request, reason: String = "선제 힌트 만료 또는 대체") {
-        if (request.direct) directInference.cancel(request.id)
+        if (request.direct) {
+            request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
+            directInference.cancel(request.id)
+        }
         request.state = "cancelled"
         request.automaticContext = null
         request.memoryAllowed = null
@@ -449,7 +453,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val expired = requests.values.filter { it.kind == "task" && it.state == "queued" && remainingUnclaimed(it) == 0L }
         if (expired.isEmpty()) return
         expired.forEach { request ->
-            if (request.direct) directInference.cancel(request.id)
+            if (request.direct) {
+                request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
+                directInference.cancel(request.id)
+            }
             if (request.hintDeadline == 0L) receipts().ended(request.id, executed = false)
             request.state = "cancelled"; request.automaticContext = null
             main.post { request.complete(Result.failure(IllegalStateException("외부 Agent가 2분 안에 업무를 수신하지 않아 취소했습니다. 다시 요청하세요."))) }
@@ -735,8 +742,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         buildString {
             appendLine("[AI request evidence] retained=${requests.size} window=${rows.size} exported=${selected.size} " +
                 "outsideWindow=${requests.size - rows.size}; older pruned requests unavailable; " +
-                "tool callbacks and delivered do not prove device execution or physical HUD; live tool trace is not persisted; " +
-                "timings are local request offsets, tool elapsed includes approval/queue; not provider first-token latency")
+                "tool callbacks and delivered do not prove device execution or physical HUD; live tool and model timing traces are not persisted; " +
+                "timings are local observations, tool elapsed includes approval/queue; first output is parsed text, not provider first-token latency")
             selected.forEach { r ->
                 val metadata = r.diagnosticMetadata()
                 if (includeText) appendLine(RelayDiagnosticExport.turn(r.createdAt, r.kind, r.state, r.direct, r.delivered,
@@ -783,7 +790,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     // unknown outcome instead of being reported as cancelled.
     private fun stop(request: Request, failure: IllegalStateException) {
         val claimed = request.state == RelayOutboxPolicy.RUNNING
-        if (request.direct) directInference.cancel(request.id)
+        if (request.direct) {
+            request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
+            directInference.cancel(request.id)
+        }
         if (request.hintDeadline == 0L && request.kind == "task")
             receipts().ended(request.id, executed = claimed)
         // A transient hint has no durable task outcome to reconcile. Once stopped,

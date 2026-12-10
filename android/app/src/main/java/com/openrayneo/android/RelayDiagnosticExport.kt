@@ -62,6 +62,57 @@ internal object RelayDiagnosticExport {
         }
     }
 
+    /** Per admitted relay request; monotonic observations, never provider text.
+     * Worker updates and relay export can run concurrently. No reverse relay lock acquisition. */
+    class ModelTiming(private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
+        class Attempt internal constructor(internal val started: Long) {
+            internal var headers: Long? = null
+            internal var firstOutput: Long? = null
+            internal var outputKind = "none"
+            internal var total: Long? = null
+            internal var outcome = "pending"
+        }
+        private val attempts = mutableListOf<Attempt>()
+        private var omitted = 0
+        private var turnMs: Long? = null
+
+        @Synchronized fun begin(): Attempt? {
+            if (turnMs != null) return null
+            if (attempts.size >= 12) { omitted++; return null }
+            return Attempt(clockMs()).also { attempts.add(it) }
+        }
+        private fun elapsed(attempt: Attempt): Long = (clockMs() - attempt.started).coerceAtLeast(0L)
+        @Synchronized fun headers(attempt: Attempt?) {
+            if (attempt == null || attempt !in attempts || attempt.total != null || attempt.headers != null) return
+            attempt.headers = elapsed(attempt)
+        }
+        @Synchronized fun output(attempt: Attempt?, delta: Boolean) {
+            if (attempt == null || attempt !in attempts || attempt.total != null || attempt.firstOutput != null) return
+            attempt.firstOutput = elapsed(attempt)
+            attempt.outputKind = if (delta) "delta" else "validated-final"
+        }
+        @Synchronized fun end(attempt: Attempt?, success: Boolean, cancelled: Boolean) {
+            if (attempt == null || attempt !in attempts || attempt.total != null) return
+            attempt.total = elapsed(attempt)
+            attempt.outcome = if (cancelled) "cancelled" else if (success) "response-validated" else "failed"
+        }
+        @Synchronized fun endTurn(elapsedMs: Long) {
+            if (turnMs == null) turnMs = elapsedMs.coerceAtLeast(0L)
+        }
+        @Synchronized fun render(): String = buildString {
+            if (attempts.isEmpty() && omitted == 0 && turnMs == null) return@buildString
+            append(" modelCalls=").append(attempts.size).append(" modelCallsOmitted=").append(omitted)
+            append(" directTurnMs=").append(turnMs ?: "unobserved")
+            attempts.forEachIndexed { i, a ->
+                append(" modelCall").append(i + 1).append("=").append(a.outcome)
+                append("(headersMs=").append(a.headers ?: "unobserved")
+                append(",firstOutputMs=").append(a.firstOutput ?: "unobserved")
+                append(",outputKind=").append(a.outputKind)
+                append(",totalMs=").append(a.total ?: "unobserved").append(")")
+            }
+        }
+    }
+
     /** Per-request, live-memory metadata only. Owned by DshRelay's existing lock.
      * No request IDs, raw arguments/results, free-text errors or persistent new journal.
      * A returned callback is not proof of execution, readback or physical HUD output. */
@@ -69,6 +120,7 @@ internal object RelayDiagnosticExport {
                    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
         // Local monotonic offsets only. No wall-clock subtraction or fabricated
         // timings for a recovered prior-process row.
+        val modelTiming = ModelTiming(clockMs)
         private val origin = clockMs()
         private fun offset(): Long = (clockMs() - origin).coerceAtLeast(0L)
         enum class Boundary(val label: String) {
@@ -133,6 +185,7 @@ internal object RelayDiagnosticExport {
                 Boundary.entries.forEach { boundary ->
                     append(' ').append(boundary.label).append("Ms=").append(boundaries[boundary]?.toString() ?: "unobserved")
                 }
+                append(modelTiming.render())
             } else append(" timing=unavailable-after-restart")
             append(" toolSteps=").append(steps.size).append(" toolStepsOmitted=").append(omitted)
             steps.forEachIndexed { index, step ->

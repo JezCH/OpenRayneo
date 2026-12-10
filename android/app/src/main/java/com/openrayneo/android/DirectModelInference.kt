@@ -24,7 +24,7 @@ internal class DirectModelInference(
         .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
         .callTimeout(175, TimeUnit.SECONDS).build()
     private val workers = Executors.newFixedThreadPool(2)
-    private class Work {
+    private class Work(val timing: RelayDiagnosticExport.ModelTiming?) {
         val resources = SelectedWorkAuthority.TurnResources()
         val cancelled: Boolean get() = resources.cancelled
     }
@@ -54,12 +54,13 @@ internal class DirectModelInference(
                /** Other connections the user saved; only a free, configured one may take over. */
                alternates: List<AiModelSelection.Profile> = emptyList(),
                preview: ((String) -> Unit)? = null,
+               timing: RelayDiagnosticExport.ModelTiming? = null,
                complete: (Result<Answer>) -> Unit) {
         require(preview == null || (toolExecutor == null && context == null &&
             input?.optString("source") == "REALTIME" && input.optBoolean("realtimeHint") &&
             input.optBoolean("streamHint") && !input.optBoolean("replyCoach") &&
             !input.optBoolean("backfill") && !input.has("references")))
-        val work = Work()
+        val work = Work(timing)
         check(active.putIfAbsent(id, work) == null)
         workers.execute {
             val result = runCatching {
@@ -256,10 +257,20 @@ internal class DirectModelInference(
         val slot = work.resources.attach(call::cancel)
         try {
             check(allowed()) { "모델 요청이 취소되었거나 기억 참조 범위가 변경되었습니다" }
-            return call.execute().use { response ->
-                SelectedModelTransport.readWithPreview(response, preview?.let { sink ->
-                    { text -> if (allowed()) sink(text) }
-                })
+            val attempt = work.timing?.begin()
+            var success = false
+            try {
+                val answer = call.execute().use { response ->
+                    work.timing?.headers(attempt)
+                    SelectedModelTransport.readWithPreview(response, preview?.let { sink ->
+                        { text -> if (allowed()) sink(text) }
+                    }) { delta -> work.timing?.output(attempt, delta) }
+                }
+                success = true
+                return answer
+            } finally {
+                // HTTP timeout is not user cancellation.
+                work.timing?.end(attempt, success, work.cancelled)
             }
         } finally {
             work.resources.release(slot)

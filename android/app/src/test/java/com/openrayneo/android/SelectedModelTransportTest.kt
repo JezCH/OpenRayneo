@@ -59,6 +59,70 @@ class SelectedModelTransportTest {
         } finally { server.shutdown() }
     }
 
+    @Test fun ordinaryResponsesSseUsesTerminalOutputAndNeverReplaysTheRequest() {
+        val server = MockWebServer()
+        val complete = """{"status":"completed","model":"m","output":[{"type":"reasoning"},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"최종"}]}],"usage":{"input_tokens":11,"output_tokens":3}}"""
+        val partial = """{"type":"response.output_text.delta","delta":"discarded draft"}"""
+        val terminal = """{"type":"response.completed","response":$complete}"""
+        fun frame(event: String) = "data: $event\r\n\r\n"
+        fun sse(value: String) = MockResponse().setHeader("Content-Type", "text/event-stream; charset=utf-8").setBody(value)
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString(), apiProtocol = AiModelSelection.ApiProtocol.RESPONSES_SSE)
+            val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "hi"))
+            val client = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+            val request = SelectedModelTransport.request(chosen, messages)
+            assertEquals("/v1/responses", request.url.encodedPath)
+            assertEquals("text/event-stream, application/json", request.header("Accept"))
+            assertTrue(JSONObject(bodyOf(request)).getBoolean("stream"))
+            server.enqueue(sse(": heartbeat\r\n\r\n" + frame(partial) + "event: response.completed\r\n" + frame(terminal)))
+            client.newCall(request).execute().use {
+                val observed = mutableListOf<Boolean>()
+                val previews = mutableListOf<String>()
+                val answer = SelectedModelTransport.readWithPreview(it, { previews.add(it) }) { delta -> observed.add(delta) }
+                assertTrue(previews.isEmpty())
+                assertEquals(listOf(true, false), observed)
+                assertEquals("최종", answer.text)
+                assertEquals(14, answer.usage?.total)
+            }
+            // JSON fallback is a complete response to the same request, not another call.
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(complete))
+            client.newCall(SelectedModelTransport.request(chosen, messages)).execute().use {
+                val observed = mutableListOf<Boolean>()
+                assertEquals("최종", SelectedModelTransport.read(it) { delta -> observed.add(delta) }.text)
+                assertEquals(listOf(false), observed)
+            }
+            val rejected = listOf(
+                frame(partial),
+                frame(partial) + frame("""{"type":"response.completed","response":{"status":"completed"}}"""),
+                frame(partial) + frame("""{"type":"response.incomplete"}"""),
+                frame(partial) + frame("""{"type":"response.cancelled"}"""),
+                frame(partial) + frame("""{"type":"response.failed","response":{"error":{"message":"private-example"}}}"""),
+                frame(partial) + frame("""{"type":"response.output_item.added","item":{"type":"function_call"}}""") + frame(terminal),
+                frame(partial) + "event: response.failed\r\n" + frame(terminal),
+                frame("""{"type":"response.output_text.delta","delta":42}""") + frame(terminal),
+                frame(partial) + frame(terminal.replace("\"status\":\"completed\"", "\"status\":\"incomplete\"")),
+                frame(partial) + frame(terminal.replace("\"output\":[", "\"output\":null,\"output\":[")),
+                frame(partial) + "data: $terminal\r\n"
+            )
+            for (bad in rejected) {
+                server.enqueue(sse(bad))
+                client.newCall(SelectedModelTransport.request(chosen, messages)).execute().use {
+                    val failure = runCatching { SelectedModelTransport.read(it) }.exceptionOrNull()
+                    assertTrue(bad, failure != null)
+                    assertTrue(!failure?.message.orEmpty().contains("private-example"))
+                }
+            }
+            val invalidBytes = okio.Buffer().writeUtf8("data: {\"type\":\"response.output_text.delta\",\"delta\":\"")
+                .writeByte(0xc3).writeByte(0x28).writeUtf8("\"}\n\n" + frame(terminal))
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(invalidBytes))
+            client.newCall(SelectedModelTransport.request(chosen, messages)).execute().use {
+                assertTrue(runCatching { SelectedModelTransport.read(it) }.isFailure)
+            }
+            assertEquals(3 + rejected.size, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
     @Test fun unmanagedEndpointCarriesNoReservationAndReportsUsage() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody("""{"model":"m","choices":[{"finish_reason":"stop",""" +
@@ -562,7 +626,9 @@ class SelectedModelTransportTest {
             enqueue(role + first + second + stop + usage + done)
             val previews = mutableListOf<String>()
             http.newCall(request).execute().use {
-                val answer = SelectedModelTransport.readWithPreview(it) { text -> previews.add(text) }
+                val observed = mutableListOf<Boolean>()
+                val answer = SelectedModelTransport.readWithPreview(it, { text -> previews.add(text) }) { delta -> observed.add(delta) }
+                assertEquals(listOf(true, true, false), observed)
                 assertEquals("첫 답변 입니다", answer.text)
                 assertEquals("m", answer.reportedModel)
                 assertEquals(14, answer.usage?.total)

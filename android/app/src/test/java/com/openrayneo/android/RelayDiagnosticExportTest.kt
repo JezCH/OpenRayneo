@@ -91,6 +91,30 @@ class RelayDiagnosticExportTest {
         assertTrue(row.endsWith("A: ${RelayDiagnosticExport.UNKEPT} · 요청 실패"))
     }
 
+    @Test fun modelTimingSeparatesHeadersFirstDeltaFinalAndTurnCancellation() {
+        var now = 100L
+        val timing = RelayDiagnosticExport.ModelTiming { now }
+        val first = timing.begin()
+        now += 20L; timing.headers(first)
+        now += 30L; timing.output(first, true)
+        now += 40L; timing.output(first, false); timing.end(first, success = true, cancelled = false)
+        val second = timing.begin()
+        now += 15L; timing.headers(second)
+        timing.endTurn(150L)
+        now += 10L; timing.end(second, success = false, cancelled = true)
+        timing.end(first, success = false, cancelled = true)
+        timing.endTurn(500L)
+        assertTrue(timing.begin() == null)
+        val row = timing.render()
+        assertTrue(row.contains("modelCalls=2 modelCallsOmitted=0 directTurnMs=150"))
+        assertTrue(row.contains("modelCall1=response-validated(headersMs=20,firstOutputMs=50,outputKind=delta,totalMs=90)"))
+        assertTrue(row.contains("modelCall2=cancelled(headersMs=15,firstOutputMs=unobserved,outputKind=none,totalMs=25)"))
+        val other = RelayDiagnosticExport.ModelTiming { now }
+        repeat(15) { other.begin() }
+        assertTrue(other.render().contains("modelCalls=12 modelCallsOmitted=3"))
+        assertFalse(RelayDiagnosticExport.Evidence(true).render("other").contains("modelCalls="))
+    }
+
     @Test fun evidenceBoundAndUnknownToolDoNotExposeTextOrClaimExecution() {
         val evidence = RelayDiagnosticExport.Evidence()
         val step = evidence.startTool("private payload", false)
