@@ -1,9 +1,0 @@
-Mapsforge map reader/map/core 0.25.0 — Copyright Mapsforge contributors.
-LGPL v3 or later, with upstream waiver of LGPL v3 sections 4(d) and 4(e).
-Unmodified library source: https://github.com/mapsforge/mapsforge/tree/0.25.0
-Maven source archives: https://repo.maven.apache.org/maven2/org/mapsforge/
-License texts: COPYING and COPYING.LESSER in this directory.
-Reverse engineering for debugging modifications to the LGPL library is permitted.
-User-supplied OpenStreetMap-derived map data: © OpenStreetMap contributors, ODbL.
-https://www.openstreetmap.org/copyright
-No map data is bundled or downloaded by OpenRayneo.

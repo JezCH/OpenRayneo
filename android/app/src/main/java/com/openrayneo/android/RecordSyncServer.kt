@@ -137,9 +137,14 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
     }
 
     private fun open(exposure: RecordSyncExposure, port: Int): ServerSocket {
+        // Capture the original elapsedRealtime deadline for this listener. A delayed main
+        // Handler callback (including device sleep) must not extend network authorization.
+        val deadline = if (exposure == RecordSyncExposure.LAN) {
+            checkNotNull(lanGrant.expiresAt(now())).also { check(now() < it) }
+        } else null
         val server = RecordSyncListener.open(RecordSyncExposurePolicy.bindHost(exposure), port)
         socket = server; this.exposure = exposure
-        connections.start(server, ::handle) { error ->
+        connections.start(server, ::handle, authorized = { deadline == null || now() < deadline }) { error ->
             main.post {
                 if (socket === server) {
                     closeListener()
@@ -225,7 +230,11 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
                 val incoming = body.optJSONArray("derived")?.let { a -> List(a.length()) { RecordDerived.parse(a.getJSONObject(it)) } } ?: emptyList()
                 check(lease.isCurrent()) { "동기화 연결이 변경됨" }
                 operation = "exchange"
-                val result = repository.exchange(body.optLong("cursor"), body.optInt("limit", 100), incoming)
+                // Recheck after waiting for the repository monitor, immediately before mutation.
+                val result = synchronized(repository) {
+                    check(lease.isCurrent()) { "동기화 연결이 변경됨" }
+                    repository.exchange(body.optLong("cursor"), body.optInt("limit", 100), incoming)
+                }
                 json(200, result)
                 noteTransfer(exchange = true, failed = false)
                 // Capture the current listener before the worker closes the completed socket.

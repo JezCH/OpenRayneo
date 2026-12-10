@@ -26,7 +26,8 @@ internal class RecordSyncConnections(
     private val active = mutableSetOf<Lease>()
 
     internal class Lease(val socket: Socket, private val current: () -> Boolean,
-                         private val requestMillis: Long, private val idleResponseMillis: Long) {
+                         private val requestMillis: Long, private val idleResponseMillis: Long,
+                         private val authorized: () -> Boolean = { true }) {
         private val started = System.nanoTime()
         @Volatile private var lastWrite = started
         @Volatile private var received = false
@@ -34,7 +35,7 @@ internal class RecordSyncConnections(
         // The watchdog may close a socket before an admitted transfer reports failure.
         // Listener ownership is independent of socket liveness; never use it for admission.
         fun listenerCurrent(): Boolean = current()
-        fun isCurrent(): Boolean = !socket.isClosed && listenerCurrent()
+        fun isCurrent(): Boolean = !socket.isClosed && listenerCurrent() && authorized()
 
         fun requestRead() {
             check(isCurrent()) { "동기화 연결이 변경됨" }
@@ -51,15 +52,16 @@ internal class RecordSyncConnections(
         // Java Socket SO_TIMEOUT only limits reads. Close a stuck response from
         // the watchdog, but let long WAV transfers continue while bytes progress.
         fun output(): OutputStream = object : FilterOutputStream(socket.getOutputStream()) {
-            override fun write(b: Int) { out.write(b); lastWrite = System.nanoTime() }
+            override fun write(b: Int) { check(isCurrent()); out.write(b); lastWrite = System.nanoTime() }
             override fun write(b: ByteArray, off: Int, len: Int) {
-                out.write(b, off, len); lastWrite = System.nanoTime()
+                check(isCurrent()); out.write(b, off, len); lastWrite = System.nanoTime()
             }
-            override fun flush() { out.flush(); lastWrite = System.nanoTime() }
+            override fun flush() { check(isCurrent()); out.flush(); lastWrite = System.nanoTime() }
         }
     }
 
-    fun start(server: ServerSocket, handle: (Lease) -> Unit, failed: (Exception) -> Unit) {
+    fun start(server: ServerSocket, handle: (Lease) -> Unit,
+              authorized: () -> Boolean = { true }, failed: (Exception) -> Unit) {
         synchronized(lock) {
             check(owner == null && !pool.isShutdown)
             owner = server
@@ -70,11 +72,11 @@ internal class RecordSyncConnections(
                 while (!server.isClosed) {
                     val client = server.accept()
                     synchronized(lock) {
-                        if (owner !== server || server.isClosed) {
+                        if (owner !== server || server.isClosed || !authorized()) {
                             closeSocket(client)
                         } else {
                             val lease = Lease(client, { synchronized(lock) { owner === server } },
-                                requestMillis, idleResponseMillis)
+                                requestMillis, idleResponseMillis, authorized)
                             active.add(lease)
                             try {
                                 // No application-side waiting queue: excess sockets
