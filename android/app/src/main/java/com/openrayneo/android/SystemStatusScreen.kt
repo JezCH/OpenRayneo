@@ -432,8 +432,8 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
         phoneInput = when (phoneInput) { null -> "NONE"; "마이크 입력 중" -> "CAPTURING"; else -> "PROCESSING" },
         recordRunning = c.running, recordStopping = c.stopping, recordReplay = c.reprocessing,
         recordResume = s.alwaysOnResumePending, translator = s.translationActive,
-        media = media.busy, wake = s.wakeActive || s.wakePending, mobileAi = s.phoneRunning,
-        voiceAi = s.voiceAiPending || s.assistantQuestion != null, computerAi = s.computerRunning,
+        media = media.busy, wake = s.wakeActive, wakePending = s.wakePending, mobileAi = s.phoneRunning,
+        voiceAi = s.voiceAiPending || s.assistantQuestion?.fromVoice == true, computerAi = s.computerRunning,
         tts = s.speechPlaying, yielded = g.ownership == DisplayOwnership.YIELDED,
         hudIntent = when (g.intent) {
             DisplayIntent.Idle -> "Idle"

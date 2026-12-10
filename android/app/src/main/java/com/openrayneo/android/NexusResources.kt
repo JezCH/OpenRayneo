@@ -26,7 +26,7 @@ internal object NexusResources {
         val recorder: String, val recorderOccupied: Boolean,
         val phoneInput: String, val recordRunning: Boolean, val recordStopping: Boolean,
         val recordReplay: Boolean, val recordResume: Boolean,
-        val translator: Boolean, val media: Boolean, val wake: Boolean,
+        val translator: Boolean, val media: Boolean, val wake: Boolean, val wakePending: Boolean,
         val mobileAi: Boolean, val voiceAi: Boolean, val computerAi: Boolean,
         val tts: Boolean, val yielded: Boolean, val hudIntent: String, val hudError: Boolean,
         val recordConflict: String?, val uiModelSwitch: Boolean, val serviceModelSwitch: Boolean?
@@ -42,7 +42,7 @@ internal object NexusResources {
         val switchFacts = "uiAllows=${i.uiModelSwitch} serviceAllows=${i.serviceModelSwitch ?: "unknown"}"
         val switch = when {
             !i.uiModelSwitch -> o(Kind.MODEL_SWITCH, State.RESTRICTED, "UI_SWITCH_GUARD", switchFacts)
-            i.serviceModelSwitch == false -> o(Kind.MODEL_SWITCH, State.RESTRICTED, "SERVICE_SWITCH_GUARD", switchFacts)
+            i.available && i.serviceModelSwitch == false -> o(Kind.MODEL_SWITCH, State.RESTRICTED, "SERVICE_SWITCH_GUARD", switchFacts)
             i.available && i.serviceModelSwitch == true -> o(Kind.MODEL_SWITCH, State.PASS, "SWITCH_PREDICATES_PASS", switchFacts)
             else -> o(Kind.MODEL_SWITCH, State.UNKNOWN, "SERVICE_SWITCH_UNKNOWN", switchFacts)
         }
@@ -63,6 +63,7 @@ internal object NexusResources {
                 else if (i.wake) add("wake")
                 else add("translation-caption")
             }
+            if (i.wakePending) add("wake-pending")
             if (i.phoneInput != "NONE") add("phone-input")
         }
         val hudFacts = "intent=${i.hudIntent} page=${i.pagePresent} paused=${i.pagePaused} closing=${i.pageClosing} error=${i.hudError} physicalHud=unknown"
@@ -90,7 +91,11 @@ internal object NexusResources {
                 else -> o(Kind.RECORDER, State.UNKNOWN, "DEVICE_RECORDER_UNCONFIRMED", "reported=${i.recorder}")
             },
             phone,
-            o(Kind.ASR_WORKLOAD, if (workloads.isEmpty()) State.NO_ACTIVITY else State.ACTIVE,
+            o(Kind.ASR_WORKLOAD, when {
+                workloads.isEmpty() -> State.NO_ACTIVITY
+                (i.recordRunning && !i.recordStopping) || i.translator || i.media || i.wake || i.phoneInput == "CAPTURING" -> State.ACTIVE
+                else -> State.WAITING
+            },
                 if (workloads.isEmpty()) "NO_ASR_WORKLOAD_REPORTED" else "ASR_RELATED_WORKLOAD",
                 "workloads=${workloads.joinToString(",").ifEmpty { "none" }} exactEngineLease=unknown"),
             o(Kind.MOBILE_AI, if (i.mobileAi) State.ACTIVE else if (i.voiceAi) State.WAITING else State.NO_ACTIVITY,
