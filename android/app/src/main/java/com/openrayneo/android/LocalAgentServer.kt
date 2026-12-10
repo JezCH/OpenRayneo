@@ -571,14 +571,16 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     return@post
                 }
                 if (name == RemoteMcpTurn.OFFER) {
-                    require(origin != null && cleanArgs.length() == 0)
-                    completion(Result.success(remoteMcp.aiOffer(AiModelSelection.direct(settings.read()), origin)))
+                    require(origin != null && cleanArgs.keys().asSequence().toSet() == setOf("transport"))
+                    val transport = RemoteMcpTurn.Transport.decode(cleanArgs.opt("transport"))
+                    completion(Result.success(remoteMcp.aiOffer(AiModelSelection.direct(settings.read()), origin, transport)))
                     return@post
                 }
                 if (name == RemoteMcpTurn.CALL) {
-                    require(origin != null && cleanArgs.keys().asSequence().toSet() == setOf("offer_id", "tool", "arguments"))
+                    require(origin != null && cleanArgs.keys().asSequence().toSet() == setOf("offer_id", "tool", "arguments", "transport"))
                     check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
-                    val proposal = remoteMcp.aiProposal(cleanArgs, AiModelSelection.direct(settings.read()), origin)
+                    val transport = RemoteMcpTurn.Transport.decode(cleanArgs.opt("transport"))
+                    val proposal = remoteMcp.aiProposal(cleanArgs, AiModelSelection.direct(settings.read()), origin, transport)
                     val owner = { allowed() && remoteMcp.ownsGrant(proposal, AiModelSelection.direct(settings.read())) }
                     taskId = submitTool(RemoteMcpWorkspace.TASK, proposal, owner, completion,
                         ToolTaskReceipts.Channel.SELECTED_MODEL, origin = origin).getString("id")

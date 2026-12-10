@@ -167,16 +167,15 @@ internal fun RemoteMcpPanel(model: AppModel) {
             selected?.let { tool ->
                 if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall)
                 UiDetails("입력 규격", tool.schema)
-                if (!state.webhook) {
                 val allowedTools = workspace.aiToolsFor(profile)
                 val enabledForAi = tool.name in allowedTools
                 OpticalSwitchRow(checked = enabledForAi, enabled = !state.busy && !taskRunning && (profile != null || enabledForAi),
                     onCheckedChange = { value -> model.attempt { workspace.setAiTool(state.id, tool.name, value, profile) } }) {
-                    Text("선택 AI에 이 도구 허용")
+                    Text(if (state.webhook) "선택 AI에 이 웹훅 제안 허용" else "선택 AI에 이 도구 허용")
                 }
                 Note("대상 AI: ${profile?.let { it.label + " · " + it.model } ?: "모델 설정 필요"}")
-                Note("현재 서버 ${allowedTools.size}개 · 전체 ${workspace.approvedCount(profile)}/4개. 명시 요청 \"외부 MCP로 …\"에만 도구 이름·설명·입력 규격을 선택 AI에 보냅니다. 매번 실행 승인 필요. 응답은 모델에 자동 전송하지 않습니다.")
-                } else Note("POST 웹훅 · 수동 승인 전용. AI 도구 목록에 노출하지 않습니다.")
+                Note(if (state.webhook) "POST 웹훅 · \"웹훅으로 …\" 명시 요청에만 이름·설명·입력 규격을 선택 AI에 보냅니다. 다른 서버를 선택하면 이 허용은 해제됩니다. 매번 실행 승인 필요."
+                    else "현재 서버 ${allowedTools.size}개 · 전체 ${workspace.approvedCount(profile)}/4개. 명시 요청 \"외부 MCP로 …\"에만 도구 이름·설명·입력 규격을 선택 AI에 보냅니다. 매번 실행 승인 필요. 응답은 모델에 자동 전송하지 않습니다.")
                 OutlinedTextField(arguments, { arguments = it.take(8192) }, label = { Text("전송할 JSON 인자") },
                     enabled = !state.busy && !taskRunning, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
                 Note("외부 도구는 데이터를 보내거나 변경·결제할 수 있습니다. 전송 대상과 인자를 확인하고 승인해야 실행합니다.")
