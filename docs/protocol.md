@@ -278,6 +278,7 @@ FileInfoSync 含 uuid/filename/filesize(uint64)/md5/bus_id；chunk 含 uuid/chun
 实现：[FileTransferController.swift](../Sources/OpenRayneoBridge/FileTransferController.swift)。
 
 提词器 `0x14` 的 action 1 请求/2 响应，type 1列表、2选稿、3开始读、4暂停、5继续、6停止、7设置、8进度、9音频、10状态、11toast。
+官方 SDK y0.l 的 type9 直接读取二进制 getData；Android 不要求音频携带 JSON，仍仅允许已占用的 smart-follow 文档在活动、非暂停、非 busy 状态接收。显式 did 必须为匹配字符串或空字符串；非空非法 JSON 不取得收音所有权，但真实外部音频活动仍触发既有 HUD 让出。
 列表 type 为 fullSync1/batchTop2/batchAdd3/batchDelete4/updateContent5；删除单稿不发清空整个列表。
 稿件 did、UTF-8 字节 total、checksum 与 UI UTF-16 光标不是同一单位。
 眼镜选稿后先解析本机稿件，以实际正文长度为准，回复 type2/action2/code1 或缺稿 code5，再经 `0x11` 传正文。

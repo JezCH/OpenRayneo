@@ -154,10 +154,16 @@ internal class GlassesDisplay(
 
     fun receive(frame: ProtocolCodec.Frame, source: String) {
         if (frame.protocol == 0x14) {
+            if (frame.acknowledgement) return
             val message = frame.decodedMessage
-            val json = message.json?.let(::JSONObject)
-            val activity = message.type == 9 && message.audio?.isNotEmpty() == true ||
-                (message.type in setOf(2, 3, 5, 8) && !json?.optString("did").isNullOrBlank() && json?.optInt("code", 1) == 1)
+            // Audio activity is independent of optional document metadata.
+            // BridgeService filters already owned audio before reaching here.
+            val activity = if (message.type == 9) TeleprompterAudioIngress.hasAudio(frame)
+                else {
+                    val json = message.json?.let(::JSONObject)
+                    message.type in setOf(2, 3, 5, 8) && !json?.optString("did").isNullOrBlank() &&
+                        json?.optInt("code", 1) == 1
+                }
             if (activity) externalPage("안경 프롬프터 활동이 감지되어 표시를 양보함")
             return
         }

@@ -371,6 +371,46 @@ class StandaloneDeviceProtocolTest {
         }
     }
 
+    @Test fun stockPrompterAudioDoesNotRequireJsonOrAuthorizeAnUnownedDocument() {
+        val owned = TeleprompterState(active = "script-a", smartFollow = true)
+        val packet = byteArrayOf(1, 2, 3)
+        fun frame(json: String, data: ByteArray = packet) = ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x14, 1, 9, json, data)).single()
+        val absent = ProtocolCodec.StreamDecoder().append(ProtocolCodec.frame(0x14, 1,
+            WireFields.integer(1, 1) + WireFields.integer(2, 9) + WireFields.bytes(4, packet))).single()
+        val valid = listOf(absent, frame(""), frame("{}"), frame("""{"did":""}"""), frame("""{"did":"script-a"}"""))
+        val invalid = listOf(frame("opaque"), frame(" "), frame("""{"did":"script-b"}"""),
+            frame("""{"did":null}"""), frame("""{"did":5}"""), frame("""{"did":true}"""))
+        val inactive = listOf(owned.copy(active = null), owned.copy(smartFollow = false),
+            owned.copy(paused = true), owned.copy(busy = true))
+        for (f in valid) {
+            assertTrue(TeleprompterAudioIngress.hasAudio(f))
+            assertTrue(TeleprompterAudioIngress.owns(f, owned, true))
+            assertFalse(TeleprompterAudioIngress.owns(f, owned, false))
+            inactive.forEach { assertFalse(TeleprompterAudioIngress.owns(f, it, true)) }
+        }
+        invalid.forEach {
+            assertTrue(TeleprompterAudioIngress.hasAudio(it))
+            assertFalse(TeleprompterAudioIngress.owns(it, owned, true))
+        }
+        val empty = frame("", byteArrayOf())
+        val ack = frame("").copy(acknowledgement = true)
+        listOf(empty, ack, frame("").copy(protocol = 0x13)).forEach {
+            assertFalse(TeleprompterAudioIngress.hasAudio(it))
+            assertFalse(TeleprompterAudioIngress.owns(it, owned, true))
+        }
+        // The unowned audio activity must still reach the existing HUD-yield
+        // boundary, even if metadata is empty or not valid JSON.
+        val external = mutableListOf<String>()
+        val display = GlassesDisplay({ _, _, _ -> fail("unexpected write") },
+            { _, _ -> }, {}, {}, { _, _ -> }, { _, _ -> }, { external.add(it) })
+        (valid + invalid).forEach { display.receive(it, "SPP") }
+        assertEquals(valid.size + invalid.size, external.size)
+        display.receive(empty, "SPP")
+        display.receive(ack, "SPP")
+        assertEquals(valid.size + invalid.size, external.size)
+    }
+
     @Test fun nativeMicSubtitlePauseDropsQueuedContentAndResumesSameSid() {
         data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
         val writes = java.util.ArrayDeque<Pending>()
