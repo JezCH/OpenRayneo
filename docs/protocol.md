@@ -148,7 +148,7 @@ GUI 根据 `NSApp.isActive` 同步，而不是仅看窗口可见；headless 默�
 | 5 | 主机 ASR `{text,final}` |
 | 6/9 | TTS 状态 / SpeechStatus：LISTENING 1、RESPONDING 2、THINKING 3 |
 | 7/8 | 主机退出 / 眼镜退出；未明 rc 不自行扩展 |
-| 11 | 手动下一轮，沿用上一回答 sid |
+| 11 | 眼镜下一轮回调；官方 listener 无 payload 参数，Android 兼容 absent/empty message 或无 sid 的 JSON 对象；若提供 sid 则须为精确匹配的字符串（空字符串为 legacy）；答复 type32 已准入且所有本地写成功后才允许一次下一轮。无 SID 时无法证明迟到事件的归属 |
 | 12/32 | 工作流完成 / SkillPayload 回答；Android 保留既有 2→9→32→12 兼容顺序，但仅在前一帧本地写成功后准入下一帧；不以本地写成功推断 HUD 显示，不推断所有官方 LinkType 都要求 type12 |
 
 回答 payload 含 `answer:{text,isFinal}`，以及 domain/intent/offline/query/round/sid/sub/timestamp/uuid/vendor 等字段。

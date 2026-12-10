@@ -145,8 +145,9 @@ class StandaloneDeviceProtocolTest {
         assertFalse(reply.allWritten)
         for (type in listOf(2, 9, 32)) assertFalse(reply.written(type, true))
         assertFalse(reply.allWritten)
-        assertTrue(reply.written(12, true))
+        assertFalse(reply.written(12, true)) // premature same-SID signal was not latched
         assertTrue(reply.allWritten)
+        assertTrue(reply.peerCompleted("wake1"))
         assertFalse(reply.peerCompleted("wake1"))
         assertFalse(reply.written(12, true))
         val legacy = NativeReplyCompletion("wake-2")
@@ -331,7 +332,7 @@ class StandaloneDeviceProtocolTest {
         take(9).done(Result.success(Unit))
         val payload = take(32) // serial writer starts answer; callback not yet posted
         assertTrue(writes.isEmpty()) // finish is not yet admitted
-        peer(11)
+        peer(11, "") // real empty protobuf message field, not a JSON object
         assertEquals(1, wakes)
         payload.done(Result.success(Unit))
         assertEquals(1, wakes)
@@ -342,6 +343,34 @@ class StandaloneDeviceProtocolTest {
         assertEquals(2, wakes)
         assertTrue(writes.isEmpty())
     }
+    @Test fun nativeCompletionAcceptsOnlyAbsentOrValidOptionalSidAfterAnswerAdmission() {
+        val valid = listOf<String?>(null, "", "{}", """{"sid":""}""")
+        val invalid = listOf("opaque", " ", """{"sid":null}""", """{"sid":7}""",
+            """{"sid":true}""", """{"sid":" "}""", """{"sid":"old"}""")
+        for (legacy in valid + listOf("exact")) {
+            var wakes = 0
+            val transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+                { wakes++ }, {}, {}, {}, {}, { fail(it) })
+            fun peer(json: String?) {
+                val bytes = if (json == null) ProtocolCodec.frame(0x0d, 1, byteArrayOf(8, 1, 16, 11))
+                    else ProtocolCodec.display(0x0d, 1, 11, json)
+                transport.receive(ProtocolCodec.StreamDecoder().append(bytes).single())
+            }
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+            val wake = checkNotNull(transport.wakeId)
+            val exact = org.json.JSONObject().put("sid", wake.replace("-", "").lowercase()).toString()
+            peer(exact)
+            assertEquals(1, wakes)
+            assertTrue(transport.reply("answer", "question", wake))
+            invalid.forEach { peer(it); assertEquals(1, wakes) }
+            peer(if (legacy == "exact") exact else legacy)
+            assertEquals(2, wakes)
+            peer(if (legacy == "exact") exact else legacy)
+            assertEquals(2, wakes)
+        }
+    }
+
     @Test fun nativeReplyTailWaitsForSuccessAndNeverCrossesWakeBoundary() {
         data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
         for (failedType in listOf(2, 9, 32, 12)) {

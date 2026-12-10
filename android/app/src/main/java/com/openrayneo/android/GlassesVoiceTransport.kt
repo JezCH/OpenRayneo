@@ -199,8 +199,32 @@ internal class GlassesVoiceTransport(
                 message.audio?.takeIf { it.isNotEmpty() }?.let(audio)
             return
         }
+        // Stock type11 calls the next-round listener without a payload argument.
+        // A missing or zero-length message is the legacy no-SID form. A
+        // malformed nonempty message must not acquire that same permission.
+        if (message.type == 11) {
+            val completion = replyCompletion ?: return
+            if (!nativeActive || !peerVoiceOpen || wakeId != completion.wake) return
+            val raw = message.json
+            val sid = if (raw.isNullOrEmpty()) "" else {
+                val body = runCatching { JSONObject(raw) }.getOrNull()
+                if (body == null) {
+                    diagnostic("native next turn: invalid completion message")
+                    return
+                }
+                if (!body.has("sid")) "" else body.opt("sid") as? String
+            }
+            if (sid == null) {
+                diagnostic("native next turn: invalid completion sid type")
+                return
+            }
+            diagnostic("rx 0x0d type=11")
+            if (completion.peerCompleted(sid)) completeReply(completion)
+            else diagnostic("native next turn: completion not yet admitted")
+            return
+        }
         val body = message.json?.let(::JSONObject) ?: JSONObject()
-        if (message.type in setOf(1, 8, 11, 161, 165)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
+        if (message.type in setOf(1, 8, 161, 165)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
         when (message.type) {
             1 -> {
                 val request = StockAssistantWake.from(body)
@@ -227,13 +251,6 @@ internal class GlassesVoiceTransport(
                     if (source == ConversationSource.NATIVE) endRound(true)
                     else uncapturedPeerExit()
                 }
-            }
-            11 -> {
-                val completion = replyCompletion ?: return
-                if (!nativeActive || !peerVoiceOpen || wakeId != completion.wake) return
-                val sid = body.optString("sid")
-                if (completion.peerCompleted(sid)) completeReply(completion)
-                else diagnostic("native next turn: completion not yet admitted")
             }
             161 -> if (source == ConversationSource.ALWAYS_ON && lifeTask == null) {
                 lifeWrites.roundChanged()
@@ -442,11 +459,12 @@ internal class NativeReplyCompletion(val wake: String) {
     fun written(type: Int, success: Boolean): Boolean {
         if (failed || consumed || !pending.remove(type)) return false
         if (!success) { failed = true; return false }
+        if (type == 32) answerClaimed = true
         return settle()
     }
     fun peerCompleted(receivedSid: String): Boolean {
-        if (failed || consumed || (receivedSid.isNotBlank() && receivedSid != sid)) return false
-        if (receivedSid.isBlank() && !answerClaimed && pending.isNotEmpty()) return false
+        if (failed || consumed || !answerClaimed ||
+            (receivedSid.isNotEmpty() && receivedSid != sid)) return false
         peer = true
         return settle()
     }
