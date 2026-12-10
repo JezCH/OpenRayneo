@@ -2,6 +2,8 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -443,8 +445,10 @@ private fun nexusDesignLayers(features: List<NexusFeatureCatalog.Feature>): List
 @Composable
 private fun NexusDesignGraph(
     selectedId: String,
+    snapshot: NexusSnapshot,
     flag: (NexusFeatureCatalog.Feature) -> Pair<String, OpticalStatusTone>,
-    select: (String) -> Unit
+    select: (String) -> Unit,
+    openEvidence: (String) -> Unit
 ) {
     val catalog = NexusFeatureCatalog
     val layers = remember { nexusDesignLayers(catalog.features) }
@@ -454,7 +458,7 @@ private fun NexusDesignGraph(
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
     var zoomIndex by rememberSaveable { mutableIntStateOf(1) }
-    var allEdges by rememberSaveable { mutableStateOf(false) }
+    var edgeMode by rememberSaveable { mutableStateOf("direct") }
     val levels = listOf(0.8f, 1f, 1.25f, 1.5f)
     val zoom = levels[zoomIndex.coerceIn(0, levels.lastIndex)]
     // Keep the node hit target and text readable even at the smallest zoom and large font.
@@ -471,7 +475,43 @@ private fun NexusDesignGraph(
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     val selected = catalog.byId[selectedId]
-    val related = (selected?.prerequisites.orEmpty() + catalog.downstream(selectedId).map { it.id }).toSet()
+    val direct = (selected?.prerequisites.orEmpty() + catalog.downstream(selectedId).map { it.id }).toSet()
+    val ancestors = remember(selectedId) {
+        val seen = linkedSetOf(selectedId)
+        val queue = ArrayDeque<String>()
+        queue.add(selectedId)
+        while (queue.isNotEmpty()) {
+            catalog.upstream(queue.removeFirst()).forEach { if (seen.add(it.id)) queue.add(it.id) }
+        }
+        seen - selectedId
+    }
+    val descendants = remember(selectedId) { catalog.descendants(selectedId) }
+    val related = when (edgeMode) {
+        "upstream" -> ancestors
+        "downstream" -> descendants
+        "all" -> catalog.byId.keys - selectedId
+        else -> direct
+    }
+    val edges = remember { catalog.features.flatMap { f -> f.prerequisites.map { it to f.id } } }
+    val visibleEdges = when (edgeMode) {
+        "all" -> edges
+        "upstream", "downstream" -> edges.filter { (a,b) ->
+            (a == selectedId || a in related) && (b == selectedId || b in related)
+        }
+        else -> edges.filter { (a,b) -> a == selectedId || b == selectedId }
+    }
+    val flags = catalog.features.associate { it.id to flag(it) }
+    val issueNodes = catalog.features.filter { f ->
+        flags.getValue(f.id).second in setOf(OpticalStatusTone.ERROR, OpticalStatusTone.ACTION)
+    }.sortedBy { if (flags.getValue(it.id).second == OpticalStatusTone.ERROR) 0 else 1 }
+    val issueIndex = issueNodes.indexOfFirst { it.id == selectedId }
+    fun nodeInk(tone: OpticalStatusTone) = when (tone) {
+        OpticalStatusTone.ERROR -> colors.error
+        OpticalStatusTone.ACTION -> colors.tertiary
+        OpticalStatusTone.ACTIVE -> colors.primary
+        OpticalStatusTone.WAITING -> colors.secondary
+        else -> colors.onSurfaceVariant
+    }
     suspend fun centerSelection() {
         val (x, y) = positions[selectedId] ?: return
         if (viewport.width == 0 || viewport.height == 0) return
@@ -491,15 +531,94 @@ private fun NexusDesignGraph(
         val (label, tone) = flag(it)
         OpticalStateLine(label, tone)
         Note("직접 선행 ${it.prerequisites.size}개 · 직접 후속 ${catalog.downstream(it.id).size}개")
+        val ids = it.statusIds.toSet()
+        val boundary = snapshot.boundaries.filter { e -> e.kind.related.any { id -> id in ids } }
+        val resources = snapshot.resources.filter { e -> e.kind.related.any { id -> id in ids } }
+        val observed = boundary.count { e -> e.outcome == NexusBoundaries.Outcome.OBSERVED }
+        val restricted = boundary.count { e -> e.outcome in setOf(NexusBoundaries.Outcome.ERROR, NexusBoundaries.Outcome.RESTRICTED) }
+        val limited = resources.count { e -> e.state == NexusResources.State.RESTRICTED }
+        if (boundary.isNotEmpty() || resources.isNotEmpty()) {
+            OpticalStateLine("관련 관측 경계 $observed/${boundary.size} · 오류·제한 $restricted · 자원 제한 $limited/${resources.size}",
+                if (restricted + limited > 0) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
+            ToolOutlinedButton(onClick = { openEvidence(it.id) }, modifier = Modifier.fillMaxWidth()) { Text("관측 근거 열기") }
+        } else Note("연결된 전달 경계·자원 관측 없음")
     }
-    Note("왼쪽 선행 → 오른쪽 후속 · 점선은 설계 관계입니다.")
+    Note("왼쪽 선행 → 오른쪽 후속 · 모든 연결선은 설계 관계입니다. 색은 노드 관련 상태만 표시합니다.")
+    if (issueNodes.isNotEmpty()) {
+        Note("확인 필요 기능 ${issueNodes.size}개 · 공유 상태 중복 가능" +
+            if (issueIndex >= 0) " · ${issueIndex+1}/${issueNodes.size}" else "")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ToolOutlinedButton(onClick = {
+                select(issueNodes[if (issueIndex <= 0) issueNodes.lastIndex else issueIndex-1].id)
+            }) { Text("이전 문제 기능") }
+            ToolOutlinedButton(onClick = {
+                select(issueNodes[(issueIndex+1) % issueNodes.size].id)
+            }) { Text("다음 문제 기능") }
+        }
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ToolOutlinedButton(onClick = { if (zoomIndex > 0) zoomIndex-- }) { Text("축소") }
         Text("${(zoom * 100).toInt()}%", modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.labelLarge)
         ToolOutlinedButton(onClick = { if (zoomIndex < levels.lastIndex) zoomIndex++ }) { Text("확대") }
-        ToolOutlinedButton(onClick = { allEdges = !allEdges }) { Text(if (allEdges) "연결선: 전체" else "연결선: 선택 기능") }
         ToolOutlinedButton(onClick = { scope.launch { centerSelection() } }) { Text("선택 위치") }
     }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf("direct" to "직접", "upstream" to "전체 선행", "downstream" to "전체 후속", "all" to "전체 지도").forEach { (id,label) ->
+            ToolOutlinedButton(onClick = { edgeMode = id }) { Text(if (edgeMode == id) "✓ $label" else label) }
+        }
+    }
+    Note("선택 범위 ${related.size+1}개 · 표시 설계선 ${visibleEdges.size}개 · 전체 노드 위치 유지")
+    val canvasWidth = with(density) { width.toPx() }
+    val canvasHeight = with(density) { height.toPx() }
+    // Independent axes preserve scroll fractions in the compressed overview.
+    // A tap moves the viewport; it never selects or runs a feature.
+    Text("전체 위치 · 탭하여 이동", style = MaterialTheme.typography.labelMedium)
+    Box(Modifier.fillMaxWidth().height(116.dp).clip(OpticalControlShape)
+        .background(colors.surface).border(1.dp, colors.outlineVariant, OpticalControlShape)
+        .semantics { contentDescription = "전체 기능 지도 위치 요약. 선택 위치 버튼과 기능 검색으로도 이동할 수 있습니다." }
+        .testTag("nexus-graph-minimap")
+        .pointerInput(canvasWidth, canvasHeight, viewport) {
+            detectTapGestures { point ->
+                if (size.width > 0 && size.height > 0 && viewport.width > 0 && viewport.height > 0 &&
+                    horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) {
+                    val targetX = (point.x / size.width * canvasWidth - viewport.width / 2f).toInt()
+                    val targetY = (point.y / size.height * canvasHeight - viewport.height / 2f).toInt()
+                    scope.launch {
+                        horizontal.scrollTo(targetX.coerceIn(0,horizontal.maxValue))
+                        vertical.scrollTo(targetY.coerceIn(0,vertical.maxValue))
+                    }
+                }
+            }
+        }.drawBehind {
+            val sx = size.width / canvasWidth.coerceAtLeast(1f)
+            val sy = size.height / canvasHeight.coerceAtLeast(1f)
+            fun center(id: String): Offset {
+                val (x,y) = positions.getValue(id)
+                return Offset((inset+stepX*x+nodeWidth/2).toPx()*sx,(inset+stepY*y+nodeHeight/2).toPx()*sy)
+            }
+            visibleEdges.forEach { (a,b) ->
+                drawLine(colors.outline.copy(alpha=0.5f),center(a),center(b),strokeWidth=0.7.dp.toPx())
+            }
+            catalog.features.forEach { f ->
+                val (x,y) = positions.getValue(f.id)
+                val start = Offset((inset+stepX*x).toPx()*sx,(inset+stepY*y).toPx()*sy)
+                val extent = androidx.compose.ui.geometry.Size(nodeWidth.toPx()*sx,nodeHeight.toPx()*sy)
+                val tone = flags.getValue(f.id).second
+                val ink = if (f.id == selectedId) colors.primary else nodeInk(tone)
+                drawRect(ink.copy(alpha = if (f.id == selectedId || tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION) 0.9f
+                    else if (f.id in related) 0.55f else 0.18f),start,extent)
+                if (f.id == selectedId) drawRect(colors.primary,start,extent,
+                    style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.5.dp.toPx()))
+            }
+            if (viewport.width > 0 && viewport.height > 0 && horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) {
+                val left = (horizontal.value*sx).coerceIn(0f,size.width)
+                val top = (vertical.value*sy).coerceIn(0f,size.height)
+                val rect = androidx.compose.ui.geometry.Size((viewport.width*sx).coerceIn(0f,size.width-left),
+                    (viewport.height*sy).coerceIn(0f,size.height-top))
+                drawRect(colors.primary.copy(alpha=0.12f),Offset(left,top),rect)
+                drawRect(colors.primary,Offset(left,top),rect,style=androidx.compose.ui.graphics.drawscope.Stroke(width=2.dp.toPx()))
+            }
+        })
     Box(Modifier.fillMaxWidth().height(340.dp).clip(OpticalControlShape)
         .border(1.dp, colors.outlineVariant, OpticalControlShape)
         .onSizeChanged { viewport = it }
@@ -507,11 +626,9 @@ private fun NexusDesignGraph(
         Box(Modifier.size(width, height).drawBehind {
             val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
             val arrow = 5.dp.toPx()
-            val edges = catalog.features.flatMap { f -> f.prerequisites.map { it to f.id } }
             // Draw selected edges last so they stay legible where several design edges meet.
-            edges.sortedBy { (a, b) -> if (a == selectedId || b == selectedId) 1 else 0 }.forEach { (a, b) ->
+            visibleEdges.sortedBy { (a, b) -> if (a == selectedId || b == selectedId) 1 else 0 }.forEach { (a, b) ->
                 val active = a == selectedId || b == selectedId
-                if (!allEdges && !active) return@forEach
                 val from = positions[a] ?: return@forEach
                 val to = positions[b] ?: return@forEach
                 val x1 = (inset + stepX * from.first + nodeWidth).toPx()
@@ -521,7 +638,7 @@ private fun NexusDesignGraph(
                 val exitX = x1 + (44f * zoom / 2).dp.toPx()
                 val entryX = x2 - (44f * zoom / 2).dp.toPx()
                 val corridorY = (inset + stepY * from.second + nodeHeight + (12f * zoom).dp).toPx()
-                val ink = if (active) colors.primary else colors.outline
+                val ink = if (active || edgeMode == "upstream" || edgeMode == "downstream") colors.primary else colors.outline
                 val stroke = (if (active) 2.dp else 1.dp).toPx()
                 val line = androidx.compose.ui.graphics.Path().apply {
                     moveTo(x1, y1)
@@ -538,22 +655,18 @@ private fun NexusDesignGraph(
                     }
                     lineTo(x2, y2)
                 }
-                val edgeInk = if (active) ink else ink.copy(alpha = 0.48f)
+                val edgeInk = if (active) ink else ink.copy(alpha = if (edgeMode == "all") 0.48f else 0.78f)
                 drawPath(line, edgeInk, style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke, pathEffect = dash))
                 val tail = if (x2 >= x1) x2 - arrow else x2 + arrow
-                drawLine(ink, Offset(tail, y2 - arrow), Offset(x2, y2), strokeWidth = stroke)
-                drawLine(ink, Offset(tail, y2 + arrow), Offset(x2, y2), strokeWidth = stroke)
+                drawLine(edgeInk, Offset(tail, y2 - arrow), Offset(x2, y2), strokeWidth = stroke)
+                drawLine(edgeInk, Offset(tail, y2 + arrow), Offset(x2, y2), strokeWidth = stroke)
             }
         }) {
             catalog.features.forEach { f ->
                 val (x, y) = positions.getValue(f.id)
-                val (label, tone) = flag(f)
+                val (label, tone) = flags.getValue(f.id)
                 val chosen = f.id == selectedId
-                val ink = when (tone) {
-                    OpticalStatusTone.ERROR -> colors.error
-                    OpticalStatusTone.ACTION -> colors.tertiary
-                    else -> colors.onSurfaceVariant
-                }
+                val ink = nodeInk(tone)
                 Column(Modifier.offset(x = inset + stepX * x, y = inset + stepY * y)
                     .size(nodeWidth, nodeHeight)
                     .clip(OpticalControlShape)
@@ -564,8 +677,11 @@ private fun NexusDesignGraph(
                     .semantics { contentDescription = "${f.id} ${f.title} · $label" }
                     .testTag("nexus-graph-node-${f.id}")
                     .padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(f.id, style = MaterialTheme.typography.labelMedium,
-                        color = if (chosen) colors.primary else colors.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.size(7.dp).background(ink, androidx.compose.foundation.shape.CircleShape))
+                        Text(f.id, style = MaterialTheme.typography.labelMedium,
+                            color = if (chosen) colors.primary else colors.onSurfaceVariant)
+                    }
                     Text(f.title, style = MaterialTheme.typography.labelLarge,
                         color = colors.onSurface,
                         maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -604,6 +720,10 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
             observed.isEmpty() -> "현재 상태 행 없음" to OpticalStatusTone.NEUTRAL
             found.any { it.kind == NexusKind.OBSERVATION_GAP } || observed.any { it.status.phase == Phase.UNKNOWN } ->
                 "관측 공백 있음" to OpticalStatusTone.NEUTRAL
+            observed.any { it.status.phase == Phase.ACTIVE || it.status.phase == Phase.BUSY } ->
+                "관련 작동 ${observed.count { it.status.phase == Phase.ACTIVE || it.status.phase == Phase.BUSY }}건" to OpticalStatusTone.ACTIVE
+            observed.any { it.status.phase == Phase.WAITING } ->
+                "관련 대기 ${observed.count { it.status.phase == Phase.WAITING }}건" to OpticalStatusTone.WAITING
             observed.size < f.statusIds.distinct().size -> "상태 행 ${observed.size}/${f.statusIds.distinct().size}개" to OpticalStatusTone.NEUTRAL
             else -> "상태 ${observed.size}개 연결" to OpticalStatusTone.NEUTRAL
         }
@@ -661,7 +781,7 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
         if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
     }
     if (graphOpen) {
-        NexusDesignGraph(current.id, ::flag) { id -> catalogOpen = false; select(id) }
+        NexusDesignGraph(current.id, snapshot, ::flag, { id -> catalogOpen = false; select(id) }, openEvidence)
         ToolOutlinedButton(onClick = {
             graphOpen = false
             catalogOpen = false
