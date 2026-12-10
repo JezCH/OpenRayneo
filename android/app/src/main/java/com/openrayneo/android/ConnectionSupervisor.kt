@@ -323,7 +323,9 @@ internal class ConnectionSupervisor(
             transport.watchPresence(expected, { device ->
                 if (!closed && waiting && target === expected && !automatic) {
                     clearWatchDeadline()
-                    reportPresenceWindow("match")
+                    // A real matching advertisement disproves the earlier
+                    // silence even if the following connection attempt fails.
+                    scanFallback.observe(reportPresenceWindow("match"))
                     watching = false; waiting = false; automatic = true
                     target = device // Preserve the latest observed BLE address for future recovery.
                     beginAutomaticAttempt()

@@ -673,11 +673,13 @@ internal class BridgeService : Service() {
         if (hostVisible && configuredNativeProvider()) runCatching { enableLocationWhileVisible() }
             .onFailure { diagnosticFailure("navigation-location-service", it) }
         if (kakaoChoice?.let { !validKakaoChoice(it) } == true) cancelKakaoChoice()
-        if (requery && !nativeStartTestPending && pendingNavProbe == null) probeNativeNavigation()
-        // Force an explicit registry resync only on a user request; normal
-        // settings/permission changes use the existing value-change check.
+        // Resend the actual host registry before requesting the peer's
+        // navigation profile. A provider change must not query behind the
+        // previous registration and then invalidate an accepted candidate.
         if (requery) nativeHostCapabilityDirty = true
         syncNativeHostCapability()
+        if (requery && !nativeStartTestPending && pendingNavProbe == null &&
+            kakaoChoice == null) probeNativeNavigation()
         notifyUI()
     }
 
@@ -1630,26 +1632,38 @@ internal class BridgeService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (nativeNavQuerySettled || nativeNavQueryAttempts >= 2 ||
             now < nativeNavRetryAt || !canQueryNativeNavigation()) return
-        // The first probe remains early. If it fails, do not spend the only
-        // automatic retry while the same initialization traffic is still pending.
-        // Core fact absence must not block a read-only retry forever.
-        if (nativeNavQueryAttempts == 1 && now < nativeNavRetryAt + 8_000L &&
-            (nativeHostCapabilityPending ||
-                initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).state == ReadinessState.WAITING)) return
+        // The initial connection probe stays early. Explicit re-queries and
+        // the one retry wait briefly for a pending/dirty host registration.
+        // A missing registry response cannot indefinitely block a read-only probe.
+        if (nativeNavRetryAt > 0L && now < nativeNavRetryAt + 8_000L &&
+            (nativeHostCapabilityPending || nativeHostCapabilityDirty ||
+                (nativeNavQueryAttempts == 1 &&
+                    initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).state == ReadinessState.WAITING))) return
         sendNativeNavigationProbe()
     }
     fun probeNativeNavigation() {
-        if (!canQueryNativeNavigation() || preparedNativeRoute != null || nativeRouteWaiting) {
+        if (!canQueryNativeNavigation() || preparedNativeRoute != null || nativeRouteWaiting ||
+            kakaoChoice != null || phoneNavigationHandoff != null || realtimeNavigationHandoff != null) {
             nativeNavCapabilityStatus = if (pendingNavProbe != null || nativeNavCapabilities != null) nativeNavCapabilityStatus
                 else "순정 내비 조회 보류 · 연결/진행 중인 순정 세션 확인"
             notifyUI()
             return
         }
-        // Only a new explicit UI retry reopens a terminal response.
+        // Repeated taps while a deferred read is waiting do not extend its
+        // grace period. Invalidate mutation authority immediately, even if
+        // the read itself has not yet reached the socket queue.
+        if (nativeNavQueryAttempts == 0 && !nativeNavQuerySettled && nativeNavRetryAt > 0L) {
+            negotiateNativeNavigation()
+            return
+        }
+        nativeNavReceipt.beginQuery()
         nativeNavQueryAttempts = 0
         nativeNavQuerySettled = false
-        nativeNavRetryAt = 0
-        sendNativeNavigationProbe()
+        nativeNavRetryAt = SystemClock.elapsedRealtime()
+        nativeNavCapabilityStatus = "순정 내비 규격 조회 대기 · 휴대폰 기능 등록 확인 중"
+        syncNativeHostCapability()
+        negotiateNativeNavigation()
+        notifyUI()
     }
     private fun sendNativeNavigationProbe() {
         ++nativeNavQueryAttempts
@@ -1749,7 +1763,7 @@ internal class BridgeService : Service() {
     private fun receiveNativeNavigation(frame: ProtocolCodec.Frame, source: String) {
         if (frame.acknowledgement || frame.payload.size !in 1..65531 ||
             destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL) return
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         if (message.version != 1) {
             noteNativeMenu(0x20, "지원 범위 외 PbMsg version")
             return
@@ -2383,7 +2397,7 @@ internal class BridgeService : Service() {
                     return@runCatching
                 }
                 if (frame.protocol == 0x0d) {
-                    val message = ProtocolCodec.message(frame.payload)
+                    val message = frame.decodedMessage
                     if (message.type == 1) clearEarlyNativeMenu("new assistant wake")
                     // A detached answer no longer has a capture source. Terminal control
                     // frames must invalidate it even before FULL or any new capture.
@@ -2408,7 +2422,7 @@ internal class BridgeService : Service() {
                 teleprompter.observe(frame)
                 requests.receive(frame, source)
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
-                if (frame.protocol == 0x0d) ProtocolCodec.message(frame.payload).let { m ->
+                if (frame.protocol == 0x0d) frame.decodedMessage.let { m ->
                     if (m.type !in setOf(3, 163, 164)) onLog("음성 이벤트 수신 type=${m.type} · binary=${m.audio?.size ?: 0}")
                 }
                 voiceTransport.receive(frame)
@@ -2417,7 +2431,7 @@ internal class BridgeService : Service() {
                 // Its local releaseUnclaimedWake/timeout paths cannot reach here.
                 if (frame.protocol == 0x0d && !frame.acknowledgement &&
                     state.link.phase == LinkPhase.FULL && !state.disconnecting &&
-                    ProtocolCodec.message(frame.payload).type == 8) {
+                    frame.decodedMessage.type == 8) {
                     releaseConfirmedNativeClose()
                 }
             }.onFailure { onLog("안경 메시지 파싱 실패: $source") } }, ::onLog,
@@ -3739,7 +3753,7 @@ internal class BridgeService : Service() {
         // RayneoConnection forwards BLE business frames only after authentication.
         if (source != "BLE" || state.link.phase != LinkPhase.CONNECTING ||
             destroyed || state.disconnecting || !foreground) return true
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         if (message.type == 8) {
             initialAssistantWake = null
         } else if (message.type == 1) {
@@ -5254,7 +5268,7 @@ internal class BridgeService : Service() {
     /** A native menu request is a bounded foreground feature session, never an automatic reconnect recording. */
     private fun handleNativeMenuFrame(frame: ProtocolCodec.Frame, source: String): Boolean {
         if (frame.protocol !in setOf(0x13, 0x17) || frame.acknowledgement) return false
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         // A device exit before the deferred request is admitted invalidates
         // that SID. Use the same terminal reasons as GlassesDisplay.
         if (message.type == 3) {
@@ -7329,7 +7343,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("wire-capability", "rx=$source " + DiagnosticCapabilityShape.describe(frame.payload), true)
             return
         }
-        val message = runCatching { ProtocolCodec.message(frame.payload) }.getOrElse {
+        val message = runCatching { frame.decodedMessage }.getOrElse {
             diagnosticEvent("wire-parse", "protocol=0x${frame.protocol.toString(16)} rx=$source bytes=${frame.payload.size} result=malformed-envelope")
             return
         }

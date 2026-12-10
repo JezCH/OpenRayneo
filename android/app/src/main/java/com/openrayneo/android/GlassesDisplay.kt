@@ -153,7 +153,7 @@ internal class GlassesDisplay(
 
     fun receive(frame: ProtocolCodec.Frame, source: String) {
         if (frame.protocol == 0x14) {
-            val message = ProtocolCodec.message(frame.payload)
+            val message = frame.decodedMessage
             val json = message.json?.let(::JSONObject)
             val activity = message.type == 9 && message.audio?.isNotEmpty() == true ||
                 (message.type in setOf(2, 3, 5, 8) && !json?.optString("did").isNullOrBlank() && json?.optInt("code", 1) == 1)
@@ -163,7 +163,7 @@ internal class GlassesDisplay(
         val active = session ?: return
         val receivingGeneration = generation
         if (frame.protocol != protocol(active) || sid == null || (failed && !closingNativePage)) return
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         val json = message.json?.let(::JSONObject) ?: return
         if (json.optString("sid") != sid) {
             if (message.type == 3) diagnostic("peer-control ignored: session mismatch source=$source")
