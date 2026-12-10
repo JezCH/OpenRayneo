@@ -83,6 +83,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         return submitTool(RemoteMcpWorkspace.TASK, args, ownerAllowed = { remoteMcp.owns(connection) })
             .also { remoteMcp.rememberTask(it.getString("id")) }
     }
+    fun trackedPickleTasks(): List<ToolTaskReceipts.TrackedPickle> =
+        if (remoteMcp.state.id.isEmpty()) emptyList() else taskReceipts.trackedPickleTasks(remoteMcp.state.endpoint)
+
     fun remoteMcpTask(): JSONObject? {
         val id = remoteMcp.taskId
         if (id.isBlank()) return null
@@ -379,6 +382,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 SystemClock.elapsedRealtime() - task.startedAt, taskMs)
         }
         val originalContentTarget = if (ContentReceiptIdentity.type(task.name) != null) contentTarget() else null
+        val pickleSubmit = task.name == RemoteMcpWorkspace.TASK && PickleBridgeProtocol.isSubmission(task.args)
         fun finish(result: Result<JSONObject>) {
             if (task.state != "running") return
             val maySettle = if (task.name == PcDelegation.TASK && task.pcSubmittedAt != null)
@@ -390,12 +394,18 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             }
             // A returned tool value is not a committed receipt. If settlement
             // fails, stop this turn without reporting success or running the tool again.
-            val settlementError = if (result.isSuccess)
-                task.receiptId?.let { id ->
-                    val ref = if (originalContentTarget != null) ToolTaskReceipts.contentReference(
-                        id, task.name, originalContentTarget, contentTarget(), result.getOrNull()) else null
-                    taskReceipts.completed(id, result.getOrNull(), ref)
-                } else null
+            val settlementError = if (result.isSuccess) {
+                if (pickleSubmit && task.receiptId == null) "receipt-required"
+                else task.receiptId?.let { id ->
+                    if (pickleSubmit && !taskReceipts.bindPickleSubmission(id, task.args, result.getOrNull()))
+                        "result-reference"
+                    else {
+                        val ref = if (originalContentTarget != null) ToolTaskReceipts.contentReference(
+                            id, task.name, originalContentTarget, contentTarget(), result.getOrNull()) else null
+                        taskReceipts.completed(id, result.getOrNull(), ref)
+                    }
+                }
+            } else null
             if (settlementError != null) {
                 task.state = "failed"; task.phase = "outcome_unknown"; task.result = null
                 val message = "실행 영수증 저장 미확인 · 이미 변경되었을 수 있습니다 · 재조회하세요 · 자동 재실행 금지"
@@ -427,6 +437,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         if (!allowed()) { end(task, "요청 시간 만료 또는 취소"); return }
         // The durable receipt decides whether this call may still run: an approval that expired
         // while the phone slept, or a receipt that already finished, stops here.
+        if (pickleSubmit && (task.receiptId == null || !taskReceipts.pickleTrackingReady())) {
+            task.phase = "not_executed"
+            end(task, "피클 업무 영수증을 저장할 수 없어 실행하지 않습니다.")
+            return
+        }
         val refused = task.receiptId?.let { taskReceipts.started(it) }
         if (refused != null) { task.phase = "not_executed"; end(task, "승인이 만료되었거나 이미 종료된 요청"); return }
         changed() // Running is observable even when no separate review was needed.

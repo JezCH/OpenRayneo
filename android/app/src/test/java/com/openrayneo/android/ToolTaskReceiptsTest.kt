@@ -36,6 +36,48 @@ class ToolTaskReceiptsTest {
         target.admit(id, ToolTaskReceipts.Channel.EXTERNAL_AGENT, name, arguments,
             approvalMs?.let { now + it })
 
+    @Test fun pickleSubmissionReferenceSurvivesRestartAndRejectsOtherTaskOrEndpoint() {
+        val endpoint = "https://script.google.com/macros/s/fixture-a/exec"
+        val otherEndpoint = "https://script.google.com/macros/s/fixture-b/exec"
+        val taskText = "fixture private task"
+        val proposal = JSONObject().put("request_id", requestId).put("endpoint", endpoint)
+            .put("connection_id", "fixture-session").put("tool", "pickle_submit")
+            .put("arguments", JSONObject().put("task", taskText))
+        val response = JSONObject().put("ok", true).put("row",
+            JSONObject().put("id", "a1b2c3d4").put("task", taskText).put("status", "pending"))
+        val result = JSONObject().put("readBack", false).put("remoteToolError", false)
+            .put("remoteResponse", PickleBridgeProtocol.result("pickle_submit", proposal.getJSONObject("arguments"), response))
+        val store = MemoryStore()
+        val first = runner(store)
+        assertTrue(admitted(first, name = RemoteMcpWorkspace.TASK, arguments = proposal, approvalMs = 40_000)
+            is ToolTaskReceipts.Admission.New)
+        assertNull(first.started(requestId))
+        assertFalse(first.bindPickleSubmission(requestId, JSONObject(proposal.toString()).put("endpoint", otherEndpoint), result))
+        store.failWrite = true
+        assertFalse(first.bindPickleSubmission(requestId, proposal, result))
+        store.failWrite = false
+        assertTrue(first.bindPickleSubmission(requestId, proposal, result))
+        val restarted = runner(store)
+        assertEquals(1, restarted.reconcileAfterRestart())
+        val reference = restarted.trackedPickleTasks(endpoint).single().reference
+        assertEquals("a1b2c3d4", reference.id)
+        assertTrue(reference.matchesTask(taskText))
+        assertFalse(reference.matchesTask("other task"))
+        assertTrue(restarted.trackedPickleTasks(otherEndpoint).isEmpty())
+        val statusArgs = reference.statusArguments()
+        assertTrue(runCatching { PickleBridgeProtocol.validateEndpoint("pickle_status", statusArgs, otherEndpoint) }.isFailure)
+        assertTrue(runCatching {
+            PickleBridgeProtocol.result("pickle_status", statusArgs,
+                JSONObject().put("ok", true).put("row", JSONObject().put("id", reference.id)
+                    .put("task", "other task").put("status", "done")))
+        }.isFailure)
+        assertFalse(checkNotNull(store.payload).contains(taskText))
+        assertFalse(checkNotNull(store.payload).contains(endpoint))
+        assertTrue(admitted(restarted, name = RemoteMcpWorkspace.TASK, arguments = proposal, approvalMs = 40_000)
+            is ToolTaskReceipts.Admission.Existing)
+        assertEquals("order", restarted.started(requestId))
+    }
+
     @Test fun theSameRequestIsAdmittedOnceAndAnsweredFromTheReceipt() {
         val receipts = runner()
         assertTrue(admitted(receipts) is ToolTaskReceipts.Admission.New)
