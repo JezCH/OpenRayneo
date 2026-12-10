@@ -254,7 +254,8 @@ private val nexusPaths = listOf(
     NexusPath("pc", "PC 작업", listOf("pc-link", "pc-task"))
 )
 private data class NexusSnapshot(val rows: List<SystemRow>, val issues: List<NexusIssue>,
-                                 val available: Boolean, val capturedAt: Long, val boundaries: List<NexusBoundaries.Observation>) {
+                                 val available: Boolean, val capturedAt: Long, val boundaries: List<NexusBoundaries.Observation>,
+                                 val resources: List<NexusResources.Observation>) {
     fun row(id: String) = rows.firstOrNull { it.id == id }
     fun export(): String = buildString {
         appendLine("[Nexus current issues v1]")
@@ -274,6 +275,7 @@ private data class NexusSnapshot(val rows: List<SystemRow>, val issues: List<Nex
         appendLine("Nexus issue index end: issues=${issues.size} rows=${rows.size}")
         append(NexusFeatureCatalog.export(rows.map { it.id }.toSet()))
         append(NexusBoundaries.export(boundaries, capturedAt))
+        append(NexusResources.export(resources, capturedAt))
     }
 }
 private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
@@ -415,7 +417,39 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
         listenerConnected = s.notificationConnected,
         instructionPresent = s.navigationEntries.firstOrNull { it.key == g.navigation.key }?.safeInstruction != null
     )
-    return NexusSnapshot(data, issues, s.available, System.currentTimeMillis(), NexusBoundaries.evaluate(boundaryFacts))
+    // Only existing read-only service getters and admission predicates. Never
+    // call start/stop, refreshRecorder, or claim the private audioOwner lease.
+    val service = if (s.available) runCatching { model.service() }.getOrNull() else null
+    val voice = runCatching { service?.voiceTransport }.getOrNull()
+    val recorder = s.deviceSettings.initialization.recorder
+    val c = s.conversation
+    val resourceFacts = NexusResources.Input(
+        available = s.available, linked = s.hasFullLink && model.bluetoothAllowed,
+        voiceSource = voice?.source?.name, nativeActive = voice?.nativeActive, peerOpen = voice?.peerVoiceOpen,
+        pagePresent = page != null, pageAudio = page?.receivesGlassesAudio == true,
+        pagePaused = page?.nativePaused == true, pageClosing = page?.phase == PagePhase.CLOSING,
+        decoderActive = audio.active, recorder = recorder.name, recorderOccupied = recorder.occupied,
+        phoneInput = when (phoneInput) { null -> "NONE"; "마이크 입력 중" -> "CAPTURING"; else -> "PROCESSING" },
+        recordRunning = c.running, recordStopping = c.stopping, recordReplay = c.reprocessing,
+        recordResume = s.alwaysOnResumePending, translator = s.translationActive,
+        media = media.busy, wake = s.wakeActive || s.wakePending, mobileAi = s.phoneRunning,
+        voiceAi = s.voiceAiPending || s.assistantQuestion != null, computerAi = s.computerRunning,
+        tts = s.speechPlaying, yielded = g.ownership == DisplayOwnership.YIELDED,
+        hudIntent = when (g.intent) {
+            DisplayIntent.Idle -> "Idle"
+            DisplayIntent.PromptStandby -> "PromptStandby"
+            DisplayIntent.BlankPrompt -> "BlankPrompt"
+            DisplayIntent.Navigation -> "Navigation"
+            DisplayIntent.NativeNavigation -> "NativeNavigation"
+            DisplayIntent.Translation -> "Translation"
+            is DisplayIntent.Answer -> "Answer"
+        }, hudError = g.error != null,
+        recordConflict = s.recordingConflictRoute,
+        uiModelSwitch = model.aiSwitchAllowed,
+        serviceModelSwitch = runCatching { service?.canSwitchAiModel() }.getOrNull()
+    )
+    return NexusSnapshot(data, issues, s.available, System.currentTimeMillis(),
+        NexusBoundaries.evaluate(boundaryFacts), NexusResources.evaluate(resourceFacts))
 }
 
 
@@ -563,7 +597,11 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit) {
             }
         }
     }
-    if (current.statusIds.isNotEmpty()) NexusBoundaryMonitor(snapshot, current.statusIds.toSet())
+    if (current.statusIds.isNotEmpty()) {
+        NexusBoundaryMonitor(snapshot, current.statusIds.toSet())
+        if (snapshot.resources.any { e -> e.kind.related.any { it in current.statusIds } })
+            NexusResourceMonitor(snapshot, go, current.statusIds.toSet())
+    }
     if (after.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
         Text("↓", color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
     }
@@ -663,6 +701,78 @@ private fun NexusBoundaryMonitor(snapshot: NexusSnapshot, related: Set<String>? 
     }
 }
 
+
+@Composable
+private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, related: Set<String>? = null) {
+    val rows = snapshot.resources.filter { e -> related == null || e.kind.related.any { it in related } }
+    val colors = MaterialTheme.colorScheme
+    Text("자원·전환 상태", style = MaterialTheme.typography.titleSmall)
+    Note("앱 활동과 실제 전환 조건 기준 · ASR 엔진·안경 마이크의 독점 소유권은 별도")
+    rows.forEach { e ->
+        val (label, tone) = when (e.state) {
+            NexusResources.State.ACTIVE -> "활동 관측" to OpticalStatusTone.NEUTRAL
+            NexusResources.State.WAITING -> "요청·대기" to OpticalStatusTone.NEUTRAL
+            NexusResources.State.RESTRICTED -> "제한" to OpticalStatusTone.ACTION
+            NexusResources.State.NO_ACTIVITY -> "활동 보고 없음" to OpticalStatusTone.NEUTRAL
+            NexusResources.State.UNKNOWN -> "미확인" to OpticalStatusTone.NEUTRAL
+            NexusResources.State.PASS -> "현재 검사 통과" to OpticalStatusTone.NEUTRAL
+        }
+        val reason = when (e.reason) {
+            "SERVICE_UNAVAILABLE" -> "서비스 미연결"
+            "LINK_NOT_CURRENT" -> "현재 전체 연결 확인 필요"
+            "VOICE_SOURCE_PRESENT" -> "음성 전송 소스 활성"
+            "NATIVE_WAKE_ACTIVE" -> "안경 자체 호출 활성"
+            "PEER_EXIT_UNCONFIRMED" -> "안경 음성 페이지 종료 응답 대기"
+            "NO_TRANSPORT_SOURCE" -> "전송 소스·호출·열린 음성 페이지 없음"
+            "TRANSPORT_NOT_READ" -> "전송 상태 읽기 불가"
+            "PAGE_CLOSING" -> "페이지 종료 중"
+            "PAGE_PAUSED" -> "페이지 일시정지"
+            "PAGE_AUDIO_REQUESTED" -> "페이지 오디오 요청 · 실제 소유권 미확인"
+            "DECODER_OWNER_UNKNOWN" -> "디코더 작동 · 페이지 소유권 미확인"
+            "NO_PAGE_AUDIO_REQUEST" -> "페이지 오디오 요청 없음"
+            "DEVICE_RECORDER_OCCUPIED" -> "안경 자체 녹음 중·일시정지 상태"
+            "DEVICE_RECORDER_IDLE_REPORTED" -> "안경 자체 녹음 유휴 응답"
+            "DEVICE_RECORDER_UNCONFIRMED" -> "안경 자체 녹음 상태 미확인"
+            "PHONE_INPUT_ACTIVE" -> "휴대폰 음성 입력 중"
+            "PHONE_INPUT_PROCESSING" -> "음성 입력 처리 중"
+            "NO_PHONE_INPUT_REPORTED" -> "휴대폰 질문 입력 없음"
+            "ASR_RELATED_WORKLOAD" -> "관련 작업 관측 · 엔진 점유 미확인"
+            "NO_ASR_WORKLOAD_REPORTED" -> "등록된 음성 인식 관련 작업 없음"
+            "MOBILE_AI_RUNNING" -> "휴대폰 AI 작업 진행"
+            "VOICE_AI_PENDING" -> "음성 질문·응답 대기"
+            "NO_MOBILE_AI_ACTIVITY" -> "휴대폰 AI 활동 없음"
+            "PC_RUNNING" -> "PC 작업 진행"
+            "NO_PC_ACTIVITY" -> "PC 작업 활동 없음"
+            "TTS_PLAYING" -> "음성 출력 작동"
+            "NO_TTS_ACTIVITY" -> "음성 출력 활동 없음"
+            "HUD_YIELDED" -> "안경 표시 소유권 양보"
+            "HUD_ERROR_REPORTED" -> "안경 화면 오류 정보 있음"
+            "APP_DISPLAY_INTENT" -> "앱 화면 의도·세션 존재"
+            "NO_APP_DISPLAY_INTENT" -> "앱 관리 화면 의도 없음"
+            "LINK_REQUIRED" -> "안경 전체 연결 필요"
+            "HOME_CONFLICT_ROUTE" -> "홈 기록 진입 제한 · 관련 기능 확인"
+            "NO_HOME_CONFLICT_REPORTED" -> "홈 충돌 표시 없음 · 서비스 실행 허가는 별도"
+            "UI_SWITCH_GUARD" -> "앱의 모델 전환 조건 미충족"
+            "SERVICE_SWITCH_GUARD" -> "서비스의 모델 전환 조건 미충족"
+            "SWITCH_PREDICATES_PASS" -> "앱·서비스의 현재 검사 통과"
+            "SERVICE_SWITCH_UNKNOWN" -> "서비스 모델 전환 조건 미확인"
+            else -> "상태 미확인"
+        }
+        Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+            .border(1.dp, colors.outlineVariant, OpticalControlShape).padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(e.kind.label, style = MaterialTheme.typography.titleSmall)
+            OpticalStateLine("$label · $reason", tone)
+            if (e.facts.isNotBlank()) Note(e.facts)
+            if (e.kind == NexusResources.Kind.RECORD_ENTRY && e.reason == "HOME_CONFLICT_ROUTE") {
+                val route = e.facts.substringAfter(" route=", "")
+                if (route in setOf("records","korean-wake","caption-media-start","captions","teleprompter","navigation","ai","record-migration","display-controls"))
+                    ToolOutlinedButton(onClick = { go(route) }) { Text("관련 기능 열기") }
+            }
+        }
+    }
+}
+
 @Composable
 private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHistory: () -> DiagnosticIncidentJournal.View?) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -694,9 +804,11 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
                 ToolOutlinedButton(onClick = { viewMode = "catalog" }) { Text(if (viewMode == "catalog") "✓ 전체 기능 지도" else "전체 기능 지도") }
                 ToolOutlinedButton(onClick = { viewMode = "paths" }) { Text(if (viewMode == "paths") "✓ 실행 참고 경로" else "실행 참고 경로") }
                 ToolOutlinedButton(onClick = { viewMode = "boundaries" }) { Text(if (viewMode == "boundaries") "✓ 실제 관측" else "실제 관측") }
+                ToolOutlinedButton(onClick = { viewMode = "resources" }) { Text(if (viewMode == "resources") "✓ 자원·전환" else "자원·전환") }
             }
             if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go)
             else if (viewMode == "boundaries") NexusBoundaryMonitor(snapshot)
+            else if (viewMode == "resources") NexusResourceMonitor(snapshot, go)
             else {
             val path = nexusPaths.firstOrNull { it.id == pathId } ?: nexusPaths.first()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
