@@ -207,7 +207,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                                         modifier = Modifier.semantics { heading() })
                                     OpticalStateLine("AI · " + ai.label, tone)
                                 }
-                                if (wide && !expanded) EdithPrecisionCore(Modifier.size(64.dp), tone, coreVisible)
+                                if (wide && !expanded) EdithPrecisionCore(Modifier.size(64.dp), tone, coreVisible, compact = true)
                             }
                             if (expanded) EdithPrecisionCore(Modifier.fillMaxWidth().height(112.dp), tone, coreVisible)
                         }
@@ -232,7 +232,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                                     else -> OpticalStatusTone.NEUTRAL
                                 }
                                 EdithPrecisionCore(Modifier.size(64.dp), coreTone, coreVisible,
-                                    compact = blocked, requesting = requesting, audioModel = source,
+                                    compact = true, motionAllowed = !blocked,
+                                    requesting = requesting, audioModel = source,
                                     audioSession = if (source == null) 0L else s.audioLevels.startedAt)
                             }
                         }
