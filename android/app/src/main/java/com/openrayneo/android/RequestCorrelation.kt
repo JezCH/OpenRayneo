@@ -62,6 +62,16 @@ internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
     }
 
     private val classes = HashMap<Key, RequestClass>()
+    private var authenticatedGeneration: Int? = null
+
+    /** Operation cancellation and BLE identity loss are different boundaries.
+     * Only the same still-authenticated BLE generation can retain reply debt. */
+    fun enterScope(generation: Int?): Boolean {
+        val same = generation != null && generation == authenticatedGeneration
+        if (!same) classes.clear()
+        authenticatedGeneration = generation
+        return same
+    }
 
     /** A new attempt of [key] starts waiting; it does not inherit a previous attempt's held value. */
     fun begin(key: Key) {
@@ -133,7 +143,7 @@ internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
     }
 
     /** A new connection has no unanswered attempt of the previous one. */
-    fun clear() { classes.clear() }
+    fun clear() { classes.clear(); authenticatedGeneration = null }
 
     companion object {
         /** One more request window: the reply window waiters already allow, so no later reply is expected. */
@@ -178,9 +188,10 @@ internal class InitialLauncherProbe(
         return true
     }
 
-    /** Called before normal FULL-link requests. Re-import the same bounded
-     * uncertainty after SPP-only recovery; never extend it or send the probe again. */
+    /** Transfer once into the BLE-generation ledger. SPP-only recovery retains
+     * that ledger, so a settled probe must never be imported a second time. */
     fun handoff(now: Long): Long? {
+        if (handedOff) return null
         handedOff = true
         val end = submitBefore ?: return null
         val expiry = end + lateLeaseMs

@@ -93,6 +93,7 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var bleWriteTimeout: Runnable? = null
     private val busyDelays = longArrayOf(80, 160, 320, 640)
     @Volatile private var generation = 0
+    val authenticatedBleGeneration: Int? get() = generation.takeIf { authenticationHandled && gatt != null && !bleOnly }
     private var bondReceiver: BroadcastReceiver? = null
     private var connectionStage = "연결 대기 중"
     private val timeout = Runnable { fail("연결 시간 초과: $connectionStage", "connection-timeout") }

@@ -209,7 +209,7 @@ class RequestCorrelationTest {
         assertEquals(7_600L, probe.handoff(500L))
         assertFalse(probe.claim(600L))
         assertFalse(probe.observeBeforeHandoff(700L))
-        assertEquals(7_600L, probe.handoff(1_800L))
+        assertNull(probe.handoff(1_800L))
         assertNull(probe.handoff(7_600L))
         probe.clear()
         assertNull(probe.handoff(2_000L))
@@ -227,6 +227,30 @@ class RequestCorrelationTest {
         correlation.begin(status)
         assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(status, 700L, "old"))
         assertEquals(RequestCorrelation.Decision.CONFLICTED, correlation.onReply(status, 800L, "new"))
+    }
+
+    @Test fun sameAuthenticatedBleScopePreservesDebtAcrossRepeatedSppLoss() {
+        val correlation = ledger()
+        assertFalse(correlation.enterScope(7))
+        correlation.unanswered(key, 100L)
+        assertTrue(correlation.enterScope(7))
+        assertTrue(correlation.enterScope(7))
+        assertEquals(1, correlation.unansweredCount(key, 200L))
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 300L, "old"))
+        assertEquals(RequestCorrelation.Decision.CONFLICTED, correlation.onReply(key, 400L, "new"))
+    }
+
+    @Test fun fullBleLossAndDifferentGenerationDiscardDebt() {
+        val correlation = ledger()
+        correlation.enterScope(7)
+        correlation.unanswered(key, 100L)
+        assertFalse(correlation.enterScope(null))
+        assertFalse(correlation.enterScope(7))
+        assertEquals(0, correlation.unansweredCount(key, 200L))
+        correlation.unanswered(key, 300L)
+        assertFalse(correlation.enterScope(8))
+        assertEquals(0, correlation.unansweredCount(key, 400L))
     }
 
     @Test fun importedProbeDoesNotExtendAnExistingExpiry() {
