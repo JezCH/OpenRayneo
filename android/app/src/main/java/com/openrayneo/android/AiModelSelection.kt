@@ -14,11 +14,27 @@ internal object AiModelSelection {
     const val RAYNEO = "rayneo"
     const val GPT_URL = "https://api.openai.com/v1"
     const val GPT_DEFAULT = "gpt-6.1-terra"
-    data class Profile(val id: String, val label: String, val url: String, val model: String, val key: String) {
-        val configured get() = if (id == CHATGPT_PLAN) url == GPT_URL && key.isEmpty() && ChatGptSubscription.hasModel(model)
-            else runCatching { model.isNotBlank() && MobileModelEndpoint.resolve(url, key).isNotBlank() }.getOrDefault(false)
+    enum class ApiProtocol(val wire: String, val label: String) {
+        CHAT("chat", "Chat Completions"), RESPONSES("responses", "Responses API · JSON"),
+        RESPONSES_SSE("responses-sse", "Responses API · SSE");
+        companion object {
+            fun parse(value: Any?): ApiProtocol = entries.singleOrNull { it.wire == value }
+                ?: error("지원하지 않는 API 형식")
+        }
+    }
+    data class Profile(val id: String, val label: String, val url: String, val model: String, val key: String,
+                       val apiProtocol: ApiProtocol = ApiProtocol.CHAT) {
+        val usesResponses get() = apiProtocol != ApiProtocol.CHAT
+        val streamsResponses get() = apiProtocol == ApiProtocol.RESPONSES_SSE
+        fun requestUrl(): String = if (usesResponses) {
+            require(id == GPT || id.startsWith("custom-")) { "일반 API 프로필에서만 Responses를 선택하세요." }
+            MobileModelEndpoint.resolveResponses(url, key)
+        } else MobileModelEndpoint.resolve(url, key)
+        val configured get() = if (id == CHATGPT_PLAN) !usesResponses && url == GPT_URL && key.isEmpty() && ChatGptSubscription.hasModel(model)
+            else runCatching { model.isNotBlank() && requestUrl().isNotBlank() }.getOrDefault(false)
         override fun toString() = "Profile($id, $label, $model)"
         fun json() = JSONObject().put("id", id).put("label", label).put("url", url).put("model", model).put("key", key)
+            .put("apiProtocol", apiProtocol.wire)
     }
     fun selected(config: JSONObject): String = config.optString(KEY).ifBlank { LEGACY }
     fun legacy(config: JSONObject) = selected(config) == LEGACY
@@ -33,7 +49,9 @@ internal object AiModelSelection {
                 val url = if (id == GPT || id == CHATGPT_PLAN) GPT_URL else row.getString("url").trim()
                 val model = row.getString("model").trim().take(256)
                 require(label.isNotBlank() && url.length <= 2048)
-                Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"))
+                val protocol = if (row.has("apiProtocol")) ApiProtocol.parse(row.opt("apiProtocol")) else ApiProtocol.CHAT
+                require(id != CHATGPT_PLAN || protocol == ApiProtocol.CHAT)
+                Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"), protocol)
             }.getOrNull()
         }.distinctBy { it.id }
     }

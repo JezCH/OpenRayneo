@@ -10,7 +10,6 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.log10
 import kotlin.math.sqrt
 
@@ -74,7 +73,10 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     }
     private val thread = HandlerThread("glasses-opus").apply { start() }
     private val worker = Handler(thread.looper)
-    private val queued = AtomicInteger()
+    private var budget = DecoderQueueBudget()
+    /** Called only once for the current generation, before stop can reset the state.
+     * Consumers may latch loss, but must not do I/O or restart the decoder here. */
+    var onLoss: ((String) -> Unit)? = null
     @Volatile private var generation = 0
     @Volatile var state = State(); private set
     private var codec: MediaCodec? = null
@@ -87,6 +89,8 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
 
     @Synchronized fun start(channels: Int = 2) {
         val current = ++generation
+        worker.removeCallbacksAndMessages(budget)
+        budget = DecoderQueueBudget()
         state = State(active = true, channels = channels, startedAt = SystemClock.elapsedRealtime())
         worker.post {
             release()
@@ -108,13 +112,13 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                 timestamp = 0; outputChannels = channels; outputRate = 48_000; outputEncoding = AudioFormat.ENCODING_PCM_16BIT
             } catch (error: Exception) {
                 release()
-                publish(current) { it.copy(error = "디코더 시작 실패: ${error.message}") }
+                signalLoss(current, "디코더 시작 실패: ${error.message}", dropped = false)
             }
         }
     }
 
     @Synchronized fun accept(packet: ByteArray) {
-        if (!state.active || packet.isEmpty()) return
+        if (!state.active || packet.isEmpty() || state.error != null) return
         val current = generation
         val now = SystemClock.elapsedRealtime()
         state = state.copy(receivedPackets = state.receivedPackets + 1,
@@ -122,32 +126,54 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
             lastPacketAt = now, maxPacketGapMs = if (state.lastPacketAt == 0L) 0L else
                 maxOf(state.maxPacketGapMs, now - state.lastPacketAt),
             packetRunStartedAt = if (state.lastPacketAt == 0L || now - state.lastPacketAt > 3_000L) now else state.packetRunStartedAt)
-        if (queued.incrementAndGet() > 256) { queued.decrementAndGet(); noteDrop(current); return }
-        worker.post {
+        val duration = try { packetDurationUs(packet).also { require(it in 2500L..120000L) } } catch (_: Exception) {
+            signalLoss(current, "잘못된 Opus 패킷 · 음성 누락 가능"); return
+        }
+        val reservation = budget
+        if (!reservation.reserve(duration)) {
+            signalLoss(current, "오디오 디코더 대기 한도 초과 · 음성 누락"); return
+        }
+        val copy = packet.copyOf()
+        val submitted = worker.postAtTime({
             try {
-                if (current != generation) return@post
-                val decoder = codec ?: run { noteDrop(current); return@post }
+                if (current != generation || state.error != null) return@postAtTime
+                val decoder = codec ?: run { signalLoss(current, "오디오 디코더 없음 · 음성 누락"); return@postAtTime }
                 // RFC 6716 §2.1.2 permits mono-coded frames inside a stereo input stream.
-                // Do not drop or infer physical channel roles from the packet's TOC stereo bit.
-                val duration = packetDurationUs(packet)
-                drain(decoder, current)
-                val index = decoder.dequeueInputBuffer(5_000)
-                if (index < 0) { noteDrop(current); return@post }
-                decoder.getInputBuffer(index)!!.apply { clear(); put(packet) }
-                decoder.queueInputBuffer(index, 0, packet.size, timestamp, 0)
+                // Do not infer physical channel roles from the packet's TOC stereo bit.
+                // A single MediaCodec TRY_AGAIN_LATER is backpressure, not
+                // lost audio. Give the same not-yet-submitted packet a bounded
+                // chance to acquire an input buffer without replaying a write.
+                val deadline = SystemClock.elapsedRealtime() + 100L
+                var index = -1
+                do {
+                    if (current != generation || state.error != null) return@postAtTime
+                    // Before input, drain immediately available output only.
+                    // Waiting for output that needs this very packet adds latency.
+                    drain(decoder, current, outputWaitUs = 0L)
+                    if (current != generation || state.error != null) return@postAtTime
+                    index = decoder.dequeueInputBuffer(5_000)
+                } while (index < 0 && SystemClock.elapsedRealtime() < deadline)
+                if (index < 0) { signalLoss(current, "디코더 입력 지연 · 음성 누락"); return@postAtTime }
+                if (current != generation || state.error != null) return@postAtTime
+                decoder.getInputBuffer(index)!!.apply { clear(); put(copy) }
+                decoder.queueInputBuffer(index, 0, copy.size, timestamp, 0)
                 timestamp += duration
                 publish(current) { it.copy(packets = it.packets + 1) }
                 drain(decoder, current)
             } catch (error: Exception) {
                 release()
-                publish(current) { it.copy(error = "오디오 디코딩 실패, 오디오 디코딩을 다시 시작하세요: ${error.message}") }
-            } finally { queued.decrementAndGet() }
+                signalLoss(current, "오디오 디코딩 실패 · 음성 누락: ${error.message}")
+            } finally { reservation.release(duration) }
+        }, reservation, SystemClock.uptimeMillis())
+        if (!submitted) {
+            reservation.release(duration)
+            signalLoss(current, "오디오 처리 작업 등록 실패 · 음성 누락")
         }
     }
 
-    private fun drain(decoder: MediaCodec, current: Int) {
-        while (current == generation) {
-            val index = decoder.dequeueOutputBuffer(info, 1_000)
+    private fun drain(decoder: MediaCodec, current: Int, outputWaitUs: Long = 1_000L) {
+        while (current == generation && state.error == null) {
+            val index = decoder.dequeueOutputBuffer(info, outputWaitUs)
             if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 val format = decoder.outputFormat
@@ -174,6 +200,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                     }
                     if (current != generation || count == 0) continue
                     publish(current) {
+                        if (it.error != null) return@publish it
                         val now = SystemClock.elapsedRealtime()
                         consume(left, right)
                         it.copy(channels = actualChannels, samples = it.samples + count, left = sqrt(leftPower / count) / 32768,
@@ -188,13 +215,23 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
 
     @Synchronized fun stop() {
         ++generation
+        worker.removeCallbacksAndMessages(budget)
+        budget = DecoderQueueBudget()
         state = State()
         worker.post { release() }
     }
     fun close() { stop(); thread.quitSafely() }
-    // Publish a drop even if no later packet produces PCM, and never charge
-    // an in-flight packet from an old decoder generation to the new one.
-    private fun noteDrop(current: Int) = publish(current) { it.copy(dropped = it.dropped + 1) }
+    // Never silently compress a lost audio interval into later PCM. Halt
+    // this generation and expose the loss before its consumer finalizes.
+    @Synchronized private fun signalLoss(current: Int, message: String, dropped: Boolean = true) {
+        if (current != generation || !state.active || state.error != null) return
+        state = state.copy(error = message, dropped = state.dropped + if (dropped) 1 else 0)
+        worker.removeCallbacksAndMessages(budget)
+        // Release on the decoder's serial worker, never from the ingress
+        // callback. A later generation owns its own start/release sequence.
+        worker.post { if (current == generation) release() }
+        onLoss?.invoke(message)
+    }
     @Synchronized private fun publish(current: Int, update: (State) -> State) {
         if (current == generation) state = update(state)
     }

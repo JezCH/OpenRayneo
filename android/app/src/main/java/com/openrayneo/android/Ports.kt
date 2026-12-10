@@ -54,6 +54,11 @@ internal interface TranslationPort {
 internal interface StreamingAsrPort {
     fun start()
     fun canAcceptAudio(): Boolean
+    /** An active local worker has hit its live PCM budget. Unlike a terminal
+     * or not-yet-open round this is a discontinuity in an admitted stream. */
+    fun liveInputOverloaded(): Boolean = false
+    /** Stored audio can wait without loss; never fill a live startup buffer by fast replay. */
+    fun canAcceptReplayAudio(): Boolean = canAcceptAudio()
     fun append(samples: FloatArray)
     fun finish()
     fun cancel()

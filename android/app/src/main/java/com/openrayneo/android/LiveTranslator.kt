@@ -180,6 +180,10 @@ internal class LiveTranslator(
     val activityGeneration get() = generation
     @Volatile private var roundEpoch = 0
     private var asr: SpeechRound? = null
+    // Audio ingress and round replacement share this monitor. Latch a local
+    // PCM gap once, rather than enqueue one error callback per rejected chunk
+    // or resume feeding the old recognizer after the queue drains.
+    private var inputGapRound: SpeechRound? = null
     private var resampler = ConversationAudio()
     // Main-thread display state.
     private val history = ArrayDeque<Pair<String, String>>()
@@ -364,7 +368,11 @@ internal class LiveTranslator(
             mediaSessionId = mediaId
             captionOnly = captions
             offlineMode = local && !captions
-            config = speech
+            // These ephemeral live subtitle/translation rounds can keep
+            // feeding PCM during a SenseVoice hypothesis/final decode.
+            // Wake and playback already have their own admission policies.
+            config = JSONObject(speech.toString()).put("liveCaptionAsyncInterim",
+                mediaId == null && wakeOptions == null && !keywordWake)
             generation++
             active = true
             resampler = ConversationAudio()
@@ -407,6 +415,7 @@ internal class LiveTranslator(
             mediaCallbackDispatch = null
             generation++; roundEpoch++
             asr?.cancel(); asr = null
+            inputGapRound = null
         }
         restartTask?.let(main::removeCallbacks); restartTask = null
         translation.cancel()
@@ -426,6 +435,23 @@ internal class LiveTranslator(
         if (wasActive || reason != null) { status = reason ?: if (captionOnly) "실시간 자막 꺼짐" else OFF; changed() }
     }
 
+    // Must run under the same monitor as accept()/acceptMedia().
+    // Preserve the existing bounded restart/error policy, never synthesize
+    // silence or join speech across missing PCM within the old round.
+    private fun admitLiveInput(target: SpeechRound): Boolean {
+        if (inputGapRound === target) return false
+        // Read overload before acceptance: a worker draining the queue between
+        // checks must not turn an observed rejected interval into silent loss.
+        if (target.liveInputOverloaded()) {
+            inputGapRound = target
+            val token = generation
+            val epoch = roundEpoch
+            main.post { asrEnded(token, epoch, "기기 음성 인식 처리 지연 · 입력 누락으로 세션 재연결") }
+            return false
+        }
+        return target.canAcceptAudio()
+    }
+
     /** Called on the audio worker with 48 kHz PCM from the glasses prompt page. */
     @Synchronized fun accept(left: ShortArray, right: ShortArray) {
         if (!active || mediaSessionId != null) return
@@ -433,8 +459,9 @@ internal class LiveTranslator(
         val mixed = if (right.size == left.size) ShortArray(left.size) { ((left[it].toInt() + right[it].toInt()) / 2).toShort() } else left
         val samples = resampler.convert(mixed)
         val target = asr ?: return
-        // Stay live: drop audio rather than queueing behind a slow or reconnecting ASR socket.
-        if (!target.canAcceptAudio()) return
+        // Stay live: the remote round admits only a bounded, current-session
+        // startup buffer and fails explicitly on overflow; local ASR may refuse.
+        if (!admitLiveInput(target)) return
         try { target.append(samples) } catch (error: Exception) {
             val token = generation; val epoch = roundEpoch
             main.post { asrEnded(token, epoch, error.message ?: "ASR 오디오 전송 실패") }
@@ -445,7 +472,7 @@ internal class LiveTranslator(
     @Synchronized fun acceptMedia(id: String, pcm: ShortArray, count: Int, nonzero: Boolean = false): Boolean {
         if (!active || mediaSessionId != id || count !in 1..pcm.size) return false
         val target = asr ?: return false
-        if (!target.canAcceptAudio()) return false
+        if (!admitLiveInput(target)) return false
         val first = nonzero && firstMediaSignalAt < 0
         if (first) firstMediaSignalAt = android.os.SystemClock.elapsedRealtime()
         return try { target.append(FloatArray(count) { pcm[it] / 32768f }); true }
@@ -468,16 +495,14 @@ internal class LiveTranslator(
             val round = synchronized(this) {
                 if (!active || token != generation) return
                 resampler = ConversationAudio()
-                val mediaDispatch = if (mediaSessionId != null)
-                    MediaCaptionCallbackDispatch({ action -> main.post { action() } }) else null
-                mediaCallbackDispatch = mediaDispatch
-                // The draft agreement algorithm needs every actual foreign-language
-                // hypothesis. Only plain text / Korean display-only partials collapse.
-                val plainMedia = mediaDispatch != null && !mediaTranslate && autoKoreanSession == null
+                // All display-only captions use the same latest-partial mailbox.
+                // Keep final, error and draft-agreement callbacks as ordered barriers.
+                val callbackDispatch = MediaCaptionCallbackDispatch({ action -> main.post { action() } })
+                mediaCallbackDispatch = callbackDispatch
+                val plainCaption = captionOnly && !wakeActive && !mediaTranslate && autoKoreanSession == null
                 fun deliver(partial: Boolean = false, action: () -> Unit) {
-                    if (mediaDispatch == null) main.post { action() }
-                    else if (partial) mediaDispatch.partial(action)
-                    else mediaDispatch.ordered(action)
+                    if (partial) callbackDispatch.partial(action)
+                    else callbackDispatch.ordered(action)
                 }
                 val keyword = keywordWakeOptions
                 val next = if (keyword != null) KoreanKeywordRound(context, config, keyword,
@@ -488,7 +513,7 @@ internal class LiveTranslator(
                     { text, _, _, _, _ -> deliver { if (epoch == roundEpoch) finished(token, text) } },
                     { message -> deliver { asrEnded(token, epoch, message) } },
                     { deliver { asrEnded(token, epoch, null) } },
-                    { text -> deliver(partial = plainMedia) { if (epoch == roundEpoch) interim(token, text) } })
+                    { text -> deliver(partial = plainCaption) { if (epoch == roundEpoch) interim(token, text) } })
                 if (next is LocalASR && autoKoreanSession != null) {
                     next.detectedSentence = { text, lang ->
                         deliver { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
@@ -511,6 +536,7 @@ internal class LiveTranslator(
                         }; Unit
                     }
                 }
+                inputGapRound = null
                 asr = next
                 next
             }
@@ -526,6 +552,7 @@ internal class LiveTranslator(
             roundEpoch++ // Invalidate duplicate terminal and late transcript callbacks before cancel().
             resetAutoDraft()
             asr?.cancel(); asr = null
+            inputGapRound = null
         }
         if (keywordWakeOptions != null) {
             stop(message ?: "경량 호출 종료"); gaveUp(); return

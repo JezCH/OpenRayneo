@@ -154,6 +154,251 @@ class StandaloneDeviceProtocolTest {
         assertTrue(legacy.peerCompleted(""))
         assertFalse(legacy.peerCompleted(""))
     }
+    @Test fun nativePeerExitBeforeCaptureClosesWakeWithoutStoppingOtherAudio() {
+        val ledger = NativeWakeOwnership()
+        var uncaptured = 0
+        var nativeEnds = 0
+        lateinit var transport: GlassesVoiceTransport
+        transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            { ledger.arrive(transport.wakeId!!, 100L) }, {}, { if (it) nativeEnds++ }, {}, {}, { fail(it) },
+            uncapturedPeerExit = { uncaptured++; ledger.peerExit() })
+        fun peer(type: Int, json: String = "{}") {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        peer(1, """{"rc":1}""")
+        val first = transport.wakeId!!
+        assertTrue(ledger.beginOpening(first, 110L))
+        peer(8)
+        assertEquals(1, uncaptured)
+        assertFalse(ledger.capture(first, 120L))
+        assertFalse(transport.peerVoiceOpen)
+        peer(8)
+        assertEquals(1, uncaptured)
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(1, """{"rc":1}""")
+        peer(8)
+        assertEquals(2, uncaptured)
+        assertEquals(0, nativeEnds)
+        assertEquals(ConversationSource.ALWAYS_ON, transport.source)
+    }
+    @Test fun refusedNewWakeCanReleaseClaimWhileOldNativeCaptureDrains() {
+        val writes = mutableListOf<Pair<Int, Int>>()
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                writes += m.type to org.json.JSONObject(m.json!!).optInt("rc", -1)
+                done(Result.success(Unit))
+            }
+        }, {}, {}, {}, {}, {}, { fail(it) })
+        fun wake() {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+        }
+        wake()
+        val old = transport.wakeId!!
+        transport.start(ConversationSource.NATIVE)
+        assertFalse(transport.releaseUnclaimedWake(old))
+        wake()
+        val refused = transport.wakeId!!
+        assertFalse(transport.releaseUnclaimedWake(old))
+        assertTrue(transport.releaseUnclaimedWake(refused))
+        assertFalse(transport.nativeActive)
+        assertTrue(transport.peerVoiceOpen) // local refusal is not physical exit
+        assertNull(transport.wakeId)
+        val before = writes.toList()
+        transport.stop()
+        assertEquals(before, writes) // retired local teardown sends no stop to peer
+        assertNull(transport.source)
+        wake()
+        val current = transport.wakeId!!
+        transport.start(ConversationSource.NATIVE)
+        assertFalse(transport.releaseUnclaimedWake(refused))
+        assertTrue(transport.ownsCurrentNativeCapture())
+        assertEquals(current, transport.wakeId)
+    }
+    @Test fun nativeTransportReplayOldExitThenNewWakeBeforeCaptureStop() {
+        val writes = mutableListOf<Pair<Int, Int>>()
+        var exits = 0
+        var packets = 0
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                writes += m.type to org.json.JSONObject(m.json!!).optInt("rc", -1)
+                done(Result.success(Unit))
+            }
+        }, {}, {}, { if (it) exits++ }, { packets++ }, {}, { fail(it) })
+        fun peer(type: Int, json: String = "{}", audio: ByteArray? = null) {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json, audio)).single())
+        }
+        peer(1, """{"rc":1}""")
+        val oldWake = transport.wakeId
+        transport.start(ConversationSource.NATIVE)
+        peer(8)
+        assertEquals(1, exits)
+        peer(1, """{"rc":1}""")
+        val newWake = transport.wakeId
+        assertNotEquals(oldWake, newWake)
+        peer(3, audio = byteArrayOf(1))
+        assertEquals("new wake cannot feed the old decoder", 0, packets)
+        val before = writes.toList()
+        transport.stop() // deferred teardown of the old capture
+        assertEquals(before, writes)
+        assertEquals(newWake, transport.wakeId)
+        assertTrue(transport.nativeActive)
+        assertTrue(transport.peerVoiceOpen)
+        assertNull(transport.source)
+        transport.start(ConversationSource.NATIVE)
+        assertTrue(transport.ownsCurrentNativeCapture())
+        peer(3, audio = byteArrayOf(1))
+        assertEquals(1, packets)
+        transport.stop()
+        assertEquals(2 to 2, writes.last()) // actual current owner can still stop
+    }
+    @Test fun nativeTransportReplayEarlyLegacyCompletionBeforeWriteCallback() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val writes = java.util.ArrayDeque<Pending>()
+        var wakes = 0
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+            writes.addLast(Pending(m.type, claim, done))
+        }, { wakes++ }, {}, {}, {}, {}, { fail(it) })
+        fun peer(type: Int, json: String = "{}") {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        fun take(type: Int): Pending {
+            val pending = writes.removeFirst()
+            assertEquals(type, pending.type)
+            assertTrue(pending.claim())
+            return pending
+        }
+        peer(1, """{"rc":1}""")
+        val wake = transport.wakeId!!
+        transport.start(ConversationSource.NATIVE)
+        take(2).done(Result.success(Unit))
+        take(9).done(Result.success(Unit))
+        assertTrue(transport.reply("answer", "question", wake))
+        take(2).done(Result.success(Unit))
+        take(9).done(Result.success(Unit))
+        val payload = take(32) // serial writer starts answer; callback not yet posted
+        peer(11)
+        assertEquals(1, wakes)
+        payload.done(Result.success(Unit))
+        assertEquals(1, wakes)
+        take(12).done(Result.success(Unit))
+        assertEquals(2, wakes)
+        assertNotEquals(wake, transport.wakeId)
+        peer(11)
+        assertEquals(2, wakes)
+        assertTrue(writes.isEmpty())
+    }
+    @Test fun acceptedPlaybackReasonThreeIsPeerInterruptionNotLocalCaptureFailure() {
+        val subtitle = NativeSubtitleStart.phone("ko-KR")
+        val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("media", ""),
+            receivesGlassesAudio = false, nativeSubtitle = subtitle)
+        val events = mutableListOf<PageSignal>()
+        val display = GlassesDisplay({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            { _, _ -> }, {}, {}, { _, signal -> events += signal }, { _, _ -> }, {})
+        fun peer(type: Int, sid: String, field: String) {
+            val json = """{"sid":"$sid",$field}"""
+            display.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x13, 1, type, json)).single(), "SPP")
+        }
+        display.start(page)
+        peer(2, subtitle.sid, """"code":1""")
+        val count = events.size
+        peer(3, "old-sid", """"reason_code":3""")
+        assertEquals(count, events.size)
+        peer(3, subtitle.sid, """"reason_code":3""")
+        val ended = events.last() as PageSignal.Ended
+        assertEquals(3, ended.mediaPeerEndReason)
+        assertNull(ended.message)
+        val previous = GlassesState(intent = DisplayIntent.Translation, link = LinkState(LinkPhase.FULL),
+            session = page.copy(phase = PagePhase.READY), mediaCaptionMode = true)
+        val reduced = GlassesCoordinator.reduce(previous, GlassesEvent.SessionSignal(page.id, ended)).state
+        assertEquals(DisplayOwnership.YIELDED, reduced.ownership)
+        assertEquals(DisplayIntent.Idle, reduced.intent)
+        assertNull(reduced.session)
+        assertNull(reduced.error)
+        assertFalse(reduced.mediaCaptionMode)
+        assertTrue(reduced.canReselectMediaSubtitle)
+        assertTrue(reduced.canSelectPhoneCaption(false))
+        assertFalse(reduced.canSelectPhoneCaption(true))
+        val nextSubtitle = NativeSubtitleStart.phone("ko-KR", "en-US")
+        val switched = GlassesCoordinator.reduce(reduced, GlassesEvent.StartNativeSubtitle(nextSubtitle))
+        assertEquals(DisplayOwnership.APP, switched.state.ownership)
+        assertFalse(switched.state.mediaCaptionMode)
+        assertEquals(nextSubtitle, switched.state.session?.nativeSubtitle)
+        assertTrue(switched.effects.any { it is GlassesEffect.StartPage })
+        assertFalse(switched.state.canSelectPhoneCaption(false))
+        val reselected = GlassesCoordinator.reduce(reduced, GlassesEvent.ReselectAfterMediaSubtitle).state
+        assertEquals(DisplayOwnership.APP, reselected.ownership)
+        assertFalse(reselected.mediaSubtitleInterrupted)
+        assertNull(reselected.session) // no page started by reselect
+        val external = GlassesCoordinator.reduce(reduced, GlassesEvent.ExternalPage("new external page")).state
+        assertFalse(external.canReselectMediaSubtitle)
+        assertFalse(external.canSelectPhoneCaption(false))
+        assertFalse(reduced.copy(nativeNavigationClosePending = true).canSelectPhoneCaption(false))
+        assertFalse(reduced.copy(link = LinkState(LinkPhase.CONNECTING)).canSelectPhoneCaption(false))
+        assertEquals(DisplayOwnership.YIELDED,
+            GlassesCoordinator.reduce(external, GlassesEvent.ReselectAfterMediaSubtitle).state.ownership)
+        val lost = GlassesCoordinator.reduce(reduced, GlassesEvent.LinkChanged(LinkState(LinkPhase.DISCONNECTED))).state
+        assertFalse(lost.mediaSubtitleInterrupted)
+        // Rejection before start acceptance must still be treated as failure.
+        display.start(page)
+        peer(3, subtitle.sid, """"reason_code":3""")
+        val rejected = events.last() as PageSignal.Ended
+        assertNull(rejected.mediaPeerEndReason)
+        assertNotNull(rejected.message)
+    }
+    @Test fun staleCaptureStopCannotCloseFreshPeerWake() {
+        assertTrue(NativeAnswerTurnPolicy.sameWake("old", "old"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake("old", "new"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake(null, "new"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake(null, null))
+    }
+    @Test fun nativeLegacyCompletionCanRaceMainThreadWriteCallbacks() {
+        val reply = NativeReplyCompletion("wake-race")
+        assertFalse(reply.peerCompleted(""))
+        reply.answerWriteClaimed()
+        // Real type11 can arrive before the type32 or type12 callback.
+        assertFalse(reply.peerCompleted(""))
+        assertFalse(reply.written(2, true))
+        assertFalse(reply.written(9, true))
+        assertFalse(reply.written(32, true))
+        assertTrue(reply.written(12, true))
+        assertFalse(reply.peerCompleted(""))
+        val failed = NativeReplyCompletion("wake-failure")
+        failed.answerWriteClaimed()
+        assertFalse(failed.peerCompleted(""))
+        assertFalse(failed.written(32, false))
+        assertFalse(failed.written(12, true))
+        assertFalse(failed.allWritten)
+    }
+    @Test fun automaticReconnectRetiresOldYieldWithoutRestartingOldPage() {
+        val prior = GlassesState(link = LinkState(LinkPhase.FULL), ownership = DisplayOwnership.YIELDED,
+            nativeNavigationClosePending = true, error = "old link close timeout")
+        val lost = GlassesCoordinator.reduce(prior, GlassesEvent.LinkChanged(LinkState(LinkPhase.CONNECTING)))
+        assertEquals(DisplayOwnership.APP, lost.state.ownership)
+        assertFalse(lost.state.nativeNavigationClosePending)
+        assertNull(lost.state.error)
+        assertNull(lost.state.session)
+        val full = GlassesCoordinator.reduce(lost.state, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL)))
+        assertEquals(DisplayIntent.Idle, full.state.intent)
+        assertFalse(full.effects.any { it is GlassesEffect.StartPage })
+        val requested = GlassesCoordinator.reduce(full.state, GlassesEvent.ReserveNativeNavigation)
+        assertEquals(DisplayIntent.NativeNavigation, requested.state.intent)
+        val newPeer = GlassesCoordinator.reduce(lost.state, GlassesEvent.ExternalPage("new peer page")).state
+        val newFull = GlassesCoordinator.reduce(newPeer, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL))).state
+        assertEquals(DisplayOwnership.YIELDED, newFull.ownership)
+        assertEquals(DisplayIntent.Idle, GlassesCoordinator.reduce(newFull, GlassesEvent.ReserveNativeNavigation).state.intent)
+    }
+    @Test fun partialNavigationCapabilityRetriesOnlyOnceWithoutInventingRaster() {
+        val partial = NativeNavigationCapabilities(true, false, true, true)
+        assertTrue(partial.shouldRetryIncompleteRaster(1))
+        assertFalse(partial.shouldRetryIncompleteRaster(2))
+        assertFalse(partial.copy(maps = false).shouldRetryIncompleteRaster(1))
+        assertFalse(partial.copy(phoneGuidance = false).shouldRetryIncompleteRaster(1))
+        assertNull(partial.raster)
+    }
     @Test fun nativeReplyWriteFailureCannotAdvanceEvenWithCorrelatedCompletion() {
         val reply = NativeReplyCompletion("wake-3")
         assertFalse(reply.peerCompleted("wake3"))

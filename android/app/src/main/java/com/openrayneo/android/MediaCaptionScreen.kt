@@ -205,6 +205,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 if (capture.phase == MediaCapturePhase.ERROR) Text("최근 미디어 종료: " + capture.detail,
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                else if (capture.peerInterruptedReason != null) Note(capture.detail + " · 다시 시작할 수 있는지 확인하세요.")
                 problem?.let { Text("시작 조건: " + it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium) }
                 if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
                 if (!ambient) {
