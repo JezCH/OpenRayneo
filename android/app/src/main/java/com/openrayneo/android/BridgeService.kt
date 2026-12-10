@@ -229,7 +229,10 @@ internal class BridgeService : Service() {
         val oldSession: NativeNavigationStartup.Session, val deadline: Long)
     private var nativeReconnectRoute: NativeReconnectRoute? = null
     var nativeStartTestStatus = "순정 시작·종료 시험 미실행"; private set
-    val nativeStartTestPending get() = nativeStartProbe != null || nativeRouteWaiting || realtimeNavigationHandoff != null || phoneNavigationHandoff != null
+    private data class PhoneCapabilityWait(val request: NaverVoiceCommand.Request, val link: Long,
+        val provider: String, val deadline: Long, val settingsCurrent: () -> Boolean)
+    private var phoneCapabilityWait: PhoneCapabilityWait? = null
+    val nativeStartTestPending get() = nativeStartProbe != null || nativeRouteWaiting || realtimeNavigationHandoff != null || phoneNavigationHandoff != null || phoneCapabilityWait != null
     private val nativeSessionCanStart get() = nativePresetCanSync &&
         verifiedNativeNavCapabilities?.raster != null && nativeStartProbe == null &&
         state.error == null && pendingNativeHint == null && audioOwner == null &&
@@ -692,7 +695,45 @@ internal class BridgeService : Service() {
             }
         }
         if (hostVisible) enableLocationWhileVisible()
-        val result = startPhoneNativeNavigation(NaverVoiceCommand.Request(target, NaverVoiceCommand.Mode.WALK))
+        val request = NaverVoiceCommand.Request(target, NaverVoiceCommand.Mode.WALK)
+        if (phoneCapabilityWait != null) {
+            nativeStartTestStatus = "기존 길 안내 규격 확인 대기 · 취소 후 다른 목적지를 요청하세요."
+            notifyUI(); return
+        }
+        // The explicit UI request used to disappear while the read-only probe
+        // was running. Retain only this local, short-lived user selection.
+        if (state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            verifiedNativeNavCapabilities?.raster == null &&
+            state.intent == DisplayIntent.Idle && state.session == null &&
+            !conversations.state.running && !conversations.state.stopping && !translator.active &&
+            !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen && !prompterReserved &&
+            !deviceSettings.state.initialization.recorder.occupied &&
+            !nativeRouteWaiting && nativeStartProbe == null && phoneNavigationHandoff == null &&
+            kakaoChoice == null && !mediaCaptionState.busy && !migration.state.busy &&
+            !state.nativeNavigationClosePending && state.ownership == DisplayOwnership.APP &&
+            audioOwner == null && voiceTransport.source == null && !agent.running && !codex.running &&
+            !wakePending && !speechOutput.speaking && offlineProviderAvailable(provider)) {
+            val acceptedSettings: Any = when (provider) {
+                "tmap" -> TmapNativeRouteSettings.read(this)
+                "kakao" -> KakaoNativeRouteSettings.read(this)
+                else -> OfflineNativeRouteSettings.read(this)
+            }
+            val preset = if (target in setOf("집", "회사")) NativeNavigationPresets.read(this).resolve(target) else null
+            phoneCapabilityWait = PhoneCapabilityWait(request, linkEpoch, provider,
+                SystemClock.elapsedRealtime() + 45_000L) {
+                runCatching {
+                    selectedNativeProvider() == provider && acceptedSettings == when (provider) {
+                        "tmap" -> TmapNativeRouteSettings.read(this)
+                        "kakao" -> KakaoNativeRouteSettings.read(this)
+                        else -> OfflineNativeRouteSettings.read(this)
+                    } && (target !in setOf("집", "회사") || NativeNavigationPresets.read(this).resolve(target) == preset)
+                }.getOrDefault(false)
+            }
+            if (nativeNavQuerySettled) probeNativeNavigation() else negotiateNativeNavigation()
+            nativeStartTestStatus = "순정 내비 규격 확인 후 요청한 길 안내 계속"
+            notifyUI(); return
+        }
+        val result = startPhoneNativeNavigation(request)
         if (!nativeStartTestPending) { nativeStartTestStatus = result; notifyUI() }
     }
     private fun requestOfflineNativeRoute(destination: String, mode: NaverVoiceCommand.Mode, peerSid: String? = null,
@@ -1070,7 +1111,34 @@ internal class BridgeService : Service() {
         }
     }
 
+    private fun pollPhoneCapabilityWait() {
+        val ticket = phoneCapabilityWait ?: return
+        val invalid = destroyed || !foreground || state.disconnecting || state.link.phase != LinkPhase.FULL ||
+            linkEpoch != ticket.link || !ticket.settingsCurrent() || !offlineProviderAvailable(ticket.provider) ||
+            state.ownership != DisplayOwnership.APP || state.error != null || state.intent != DisplayIntent.Idle ||
+            state.session != null || state.nativeNavigationClosePending || navigation.enabled ||
+            navigation.activeNavigationCount != 0 || conversations.state.running || conversations.state.stopping ||
+            translator.active || mediaCaptionState.busy || voiceTransport.nativeActive || voiceTransport.peerVoiceOpen ||
+            voiceTransport.source != null || audioOwner != null || prompterReserved || migration.state.busy ||
+            wakePending || speechOutput.speaking || agent.running || codex.running ||
+            nativeRouteWaiting || nativeStartProbe != null || kakaoChoice != null || phoneNavigationHandoff != null ||
+            pendingNativePreset != null || pendingPresetHandoff != null ||
+            deviceSettings.state.initialization.recorder.occupied
+        if (invalid || SystemClock.elapsedRealtime() >= ticket.deadline ||
+            (nativeNavQuerySettled && verifiedNativeNavCapabilities?.raster == null)) {
+            phoneCapabilityWait = null
+            nativeStartTestStatus = if (invalid) "길 안내 대기 취소 · 연결, 설정 또는 다른 기능 상태 변경"
+                else "길 안내 규격 확인 실패 · $nativeNavCapabilityStatus"
+            notifyUI(); return
+        }
+        if (verifiedNativeNavCapabilities?.raster == null || !nativeRouteCanPrepare) return
+        phoneCapabilityWait = null
+        val result = startPhoneNativeNavigation(ticket.request)
+        if (!nativeStartTestPending) { nativeStartTestStatus = result; notifyUI() }
+    }
+
     private fun pumpNativeNavigation() {
+        pollPhoneCapabilityWait()
         pollNativeReconnectRoute()
         pollPhoneNavigationHandoff()
         val pending = offlinePreparation
@@ -1281,6 +1349,11 @@ internal class BridgeService : Service() {
         main.postDelayed({ checkTimeout() }, NativeNavigationStartup.WriteDeadline.WRITE_MS)
     }
     fun cancelNativeStartTest() {
+        if (phoneCapabilityWait != null) {
+            phoneCapabilityWait = null
+            nativeStartTestStatus = "길 안내 규격 확인 대기 취소"
+            notifyUI()
+        }
         revokePhoneNavigationRetry()
         nativeRouteRecordDrain = null
         clearNativeRouteCorrection()
@@ -1476,6 +1549,7 @@ internal class BridgeService : Service() {
         diagnosticEvent("navigation-action", "retired navigation peer END released local reservation")
     }
     private fun resetNativeNavigationProbe() {
+        phoneCapabilityWait = null
         nativeCloseTicket = null
         cancelPhoneNavigationHandoff()
         realtimeNavigationHandoff = null
@@ -2509,7 +2583,7 @@ internal class BridgeService : Service() {
                     currentEvent == GlassesEvent.Disconnect ||
                     (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL))
                     nativeCloseTicket = null
-                if (phoneNavigationHandoff != null && (currentEvent == GlassesEvent.StopNavigation ||
+                if ((phoneNavigationHandoff != null || phoneCapabilityWait != null) && (currentEvent == GlassesEvent.StopNavigation ||
                     currentEvent == GlassesEvent.Disconnect || currentEvent == GlassesEvent.BeginConnection ||
                     currentEvent is GlassesEvent.ExternalPage || currentEvent is GlassesEvent.StartNativeHint ||
                     currentEvent is GlassesEvent.StartNativeSubtitle || currentEvent == GlassesEvent.StartCaption ||
@@ -2517,6 +2591,7 @@ internal class BridgeService : Service() {
                     currentEvent == GlassesEvent.OpenStandby || currentEvent == GlassesEvent.PreparePrompter ||
                     currentEvent is GlassesEvent.SelectNavigation || currentEvent is GlassesEvent.RevealAnswer || currentEvent is GlassesEvent.AnswerRequested ||
                     (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL))) {
+                    phoneCapabilityWait = null
                     cancelPhoneNavigationHandoff()
                     nativeStartTestStatus = "길 안내 화면 전환 취소 · 화면 또는 연결 변경"
                 }
@@ -2907,7 +2982,8 @@ internal class BridgeService : Service() {
         NaverVoiceCommand.Control.STOP_NATIVE -> {
             revokePhoneNavigationRetry()
             val active = nativeStartProbe != null
-            val queued = nativeRouteWaiting || kakaoChoice != null || realtimeNavigationHandoff != null || phoneNavigationHandoff != null
+            val queued = nativeRouteWaiting || kakaoChoice != null || realtimeNavigationHandoff != null || phoneNavigationHandoff != null || phoneCapabilityWait != null
+            phoneCapabilityWait = null
             cancelPhoneNavigationHandoff()
             realtimeNavigationHandoff = null
             val sid = offlinePreparation?.peerSid ?: queuedNativePeerSid
@@ -2977,7 +3053,7 @@ internal class BridgeService : Service() {
         revokePhoneNavigationRetry()
         nativeStartProbe?.reroute = null
         clearVoiceNavigation()
-        if (nativeRouteWaiting || kakaoChoice != null || phoneNavigationHandoff != null) cancelNativeStartTest()
+        if (nativeRouteWaiting || kakaoChoice != null || phoneNavigationHandoff != null || phoneCapabilityWait != null) cancelNativeStartTest()
         nativeRouteVoiceEpoch = null
         nativeRouteFailureNotice = null
         notifyUI()
@@ -3069,6 +3145,7 @@ internal class BridgeService : Service() {
 
     private fun requestNativeNavigation(request: NaverVoiceCommand.Request?, requireCorrectedChoice: Boolean = false): String {
         if (phoneNavigationContext?.request != request) revokePhoneNavigationRetry()
+        if (phoneCapabilityWait != null) return "기존 길 안내 규격 확인 대기 · 완료 또는 취소 후 다시 요청하세요."
         if (phoneNavigationHandoff != null) return "기존 길 안내 화면 전환 중 · 완료 또는 취소 후 다시 요청하세요."
         realtimeNavigationHandoff = null
         diagnosticEvent("navigation-action", "explicit start; destinationSpecified=${request != null}")
