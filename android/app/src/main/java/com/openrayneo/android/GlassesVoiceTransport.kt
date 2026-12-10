@@ -22,6 +22,7 @@ internal class GlassesVoiceTransport(
     /** A real peer exit before local capture is admitted must still close
      * the wake ledger; it must not stop an unrelated always-on recording. */
     private val uncapturedPeerExit: () -> Unit = {},
+    private val lifeClock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) {
     var source: ConversationSource? = null; private set
     var wakeId: String? = null; private set
@@ -190,14 +191,39 @@ internal class GlassesVoiceTransport(
         return true
     }
     fun disconnected() { clearLifeEvidence(); lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null; replyCompletion = null }
-    fun receive(frame: ProtocolCodec.Frame) {
+    fun receive(frame: ProtocolCodec.Frame) = receive(frame, null)
+
+    /** A real A1 retained during reconnect has a finite reply window.
+     * Do not extend that window when the record or the SPP queue becomes ready. */
+    fun receiveReconnectWake(frame: ProtocolCodec.Frame, writeDeadline: Long) {
+        if (frame.acknowledgement || frame.protocol != 0x0d ||
+            ProtocolCodec.message(frame.payload).type != 161 || lifeClock() >= writeDeadline) return
+        receive(frame, writeDeadline)
+    }
+
+    private fun receive(frame: ProtocolCodec.Frame, resumeWriteDeadline: Long?) {
         if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
             val message = ProtocolCodec.message(frame.payload); val body = message.json?.let(::JSONObject) ?: return
             if (message.type == 21 && source == ConversationSource.ALWAYS_ON && body.optString("cmd") == "life_log_switch_result") {
-                val code = body.optJSONObject("payload")?.optInt("value", -1) ?: -1
-                diagnostic("rx life_log_switch_result code=$code")
-                if (code != 0) failure("안경이 종일 기록을 거부함: " + when (code) { 1 -> "마이크 권한 꺼짐"; 2 -> "안경 접힘"; 3 -> "배터리 부족"; else -> "기기 코드 $code" })
+                // AP 1.0.7.15 DeviceStatusManager 0x105dffc8 returns the
+                // public result, not its separate internal telemetry reason.
+                // No numeric-string coercion or missing value may imply success.
+                val code = body.optJSONObject("payload")?.opt("value")
+                val exact = when (code) {
+                    is Int -> code
+                    is Long -> code.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
+                    else -> null
+                }
+                diagnostic("rx life_log_switch_result code=${exact ?: "invalid"}")
+                if (exact != 0) failure("안경이 종일 기록을 거부함: " + when (exact) {
+                    1 -> "마이크 권한 꺼짐"
+                    2 -> "안경 접힘"
+                    3 -> "기기 코드 3 · 배터리 상태 등 확인 필요"
+                    4 -> "기기 내부 조건 또는 설정 적용 실패 (코드 4)"
+                    null -> "응답 형식 미확인"
+                    else -> "기기 코드 $exact"
+                })
             }
             return
         }
@@ -244,8 +270,29 @@ internal class GlassesVoiceTransport(
                 val round = lifeWrites.round()
                 beginRound()
                 if (!round.current()) return
-                send(0x0d, 162, JSONObject().put("taskId", id).put("idleTimeoutSec", 300))
-                if (round.current()) send(0x0d, 168, JSONObject().put("inRealtimePage", false))
+                val a2 = JSONObject().put("taskId", id).put("idleTimeoutSec", 300)
+                val a8 = JSONObject().put("inRealtimePage", false)
+                if (resumeWriteDeadline == null) {
+                    send(0x0d, 162, a2)
+                    if (round.current()) send(0x0d, 168, a8)
+                } else {
+                    // The firmware waits 30s for cache resume A2. The original
+                    // shorter host deadline must hold at SPP write admission,
+                    // not only at the earlier main-thread delivery.
+                    send(0x0d, 162, a2,
+                        writeAllowed = { lifeClock() < resumeWriteDeadline },
+                        notSubmitted = {
+                            if (round.current() && lifeTask == id) {
+                                noteLifeBoundary("resume_a2_not_submitted")
+                                lifeWrites.roundChanged()
+                                retireLifeTask()
+                                endRound(false)
+                            }
+                        }) { success ->
+                        // No A8 for an A2 that never entered the socket.
+                        if (success && round.current()) send(0x0d, 168, a8)
+                    }
+                }
             }
             163 -> if (source == ConversationSource.ALWAYS_ON) {
                 val bytes = message.audio ?: return
@@ -411,7 +458,9 @@ internal class GlassesVoiceTransport(
         return !completion.failed
     }
     private fun send(protocol: Int, type: Int, body: JSONObject,
-                     onWriteClaim: (() -> Unit)? = null, completed: ((Boolean) -> Unit)? = null) {
+                     onWriteClaim: (() -> Unit)? = null,
+                     writeAllowed: () -> Boolean = { true }, notSubmitted: (() -> Unit)? = null,
+                     completed: ((Boolean) -> Unit)? = null) {
         val control = !(protocol == 0x0d && type == 5 && !body.optBoolean("final"))
         val life = when {
             protocol == 0x0f && type == 20 && body.optString("cmd") == "life_log_switch" ->
@@ -430,8 +479,8 @@ internal class GlassesVoiceTransport(
         } else current
         val meta = "0x${protocol.toString(16)} type=$type rc=${body.optInt("rc", -1)}"
         if (control) { trace("음성 이벤트 송신 $meta"); diagnostic("tx $meta") }
-        val claim: () -> Boolean = if (onWriteClaim == null) beforeWrite else {
-            { if (beforeWrite()) { onWriteClaim.invoke(); true } else false }
+        val claim: () -> Boolean = {
+            if (writeAllowed() && beforeWrite()) { onWriteClaim?.invoke(); true } else false
         }
         try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, body.toString()), claim) { result ->
             if (!current()) {
@@ -442,7 +491,8 @@ internal class GlassesVoiceTransport(
             completed?.invoke(result.isSuccess)
             result.onFailure {
                 if (exitAttempt?.cancelBeforeWrite() == true) resetNavigationExit()
-                if (!routeExit || it !is RayneoConnection.WriteNotSubmitted)
+                if (it is RayneoConnection.WriteNotSubmitted && notSubmitted != null) notSubmitted()
+                else if (!routeExit || it !is RayneoConnection.WriteNotSubmitted)
                     failure("안경 음성 제어 전송 실패: ${it.message}")
             }
         } } catch (error: Exception) {

@@ -301,6 +301,67 @@ class StandaloneDeviceProtocolTest {
         hold.offer(8L, 60_001L, "duplicate during opening")
         assertNull(hold.take(8L, 60_002L))
     }
+    @Test fun reconnectA2DeadlineAppliesAtSocketAdmissionAndA8RequiresWrite() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val pending = java.util.ArrayDeque<Pending>()
+        val events = mutableListOf<String>()
+        var now = 19_999L
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            val message = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+            pending.addLast(Pending(message.type, claim, done))
+        }, {}, { events += "begin" }, { events += "end" }, {}, { _, _ -> }, { fail(it) },
+            unverifiedLifeContinuity = { events += "uncertain" }, lifeClock = { now })
+        fun wake() = ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, 161, "{}")).single()
+        fun deliver(type: Int, success: Boolean) {
+            val next = pending.removeFirst()
+            assertEquals(type, next.type)
+            assertEquals(success, next.claim())
+            next.done(if (success) Result.success(Unit) else Result.failure(RayneoConnection.WriteNotSubmitted()))
+        }
+        transport.start(ConversationSource.ALWAYS_ON)
+        deliver(20, true)
+        transport.receiveReconnectWake(wake(), 20_000L)
+        assertEquals(1, pending.size) // no A8 until A2 write success
+        now = 20_000L
+        deliver(162, false)
+        assertTrue(pending.isEmpty())
+        assertFalse(transport.hasActiveLifeRound())
+        assertEquals(ConversationSource.ALWAYS_ON, transport.source)
+        assertEquals(listOf("begin", "uncertain", "end"), events)
+        transport.receiveReconnectWake(wake(), 20_000L)
+        assertTrue(pending.isEmpty())
+        now = 21_000L
+        transport.receiveReconnectWake(wake(), 22_000L)
+        deliver(162, true)
+        deliver(168, true)
+        assertTrue(transport.hasActiveLifeRound())
+        transport.stop()
+        deliver(20, true)
+    }
+    @Test fun lifeLogSwitchResultRequiresExactNumericSuccess() {
+        val failures = mutableListOf<String>()
+        val transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            {}, {}, {}, {}, { _, _ -> }, { failures += it })
+        transport.start(ConversationSource.ALWAYS_ON)
+        fun result(payload: String) {
+            val frame = ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0f, 1, 21,
+                """{"cmd":"life_log_switch_result","payload":$payload}""")).single()
+            transport.receive(frame)
+        }
+        result("""{"value":0}""")
+        assertTrue(failures.isEmpty())
+        result("""{"value":"0"}""")
+        result("""{"value":0.5}""")
+        result("""{}""")
+        assertEquals(3, failures.size)
+        assertTrue(failures.all { it.contains("응답 형식 미확인") })
+        result("""{"value":1}""")
+        result("""{"value":2}""")
+        result("""{"value":4}""")
+        assertTrue(failures[3].contains("마이크 권한"))
+        assertTrue(failures[4].contains("안경 접힘"))
+        assertTrue(failures[5].contains("설정 적용 실패"))
+    }
     @Test fun lifeLogTailWatermarkCannotSettleLaterRoundOrUnfinishedStop() {
         val tail = LifeLogTailFence()
         assertFalse(tail.pending()) // armed but no admitted audio

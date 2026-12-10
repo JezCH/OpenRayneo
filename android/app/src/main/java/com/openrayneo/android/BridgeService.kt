@@ -4181,7 +4181,7 @@ internal class BridgeService : Service() {
                             reconnectCapture.armed && foreground && supervisor.recoveryPermissions() &&
                             state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                             diagnosticEvent("voice-wire", "life_log_resume_wake delivered", true)
-                            voiceTransport.receive(held.control)
+                            voiceTransport.receiveReconnectWake(held.control, held.writeDeadline)
                         }
                     }
                 }

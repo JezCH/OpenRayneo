@@ -39,7 +39,10 @@ internal class AlwaysOnReconnectPolicy {
 // The 20s host deadline is intentionally shorter than the 30s A2 wait in
 // AP 1.0.7.15. It does not assert that a peer cache actually exists.
 internal class LifeReconnectWake<T> {
-    data class Observation<T>(val link: Long, val at: Long, val control: T)
+    data class Observation<T>(val link: Long, val at: Long, val control: T) {
+        val writeDeadline: Long get() = at + 20_000L
+        fun fresh(now: Long): Boolean = now >= at && now < writeDeadline
+    }
     private var held: Observation<T>? = null
     fun offer(link: Long, now: Long, control: T) {
         // A duplicate must not refresh the original observation's deadline.
@@ -51,7 +54,7 @@ internal class LifeReconnectWake<T> {
     // during that opening; only final delivery consumes the deadline.
     fun detach(): Observation<T>? = held.also { held = null }
     fun take(link: Long, now: Long): Observation<T>? =
-        detach()?.takeIf { it.link == link && now >= it.at && now - it.at < 20_000L }
+        detach()?.takeIf { it.link == link && it.fresh(now) }
     fun restore(item: Observation<T>?) { held = item }
     fun clear() { held = null }
 }
