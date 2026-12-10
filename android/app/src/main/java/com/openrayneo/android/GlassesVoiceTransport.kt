@@ -309,37 +309,49 @@ internal class GlassesVoiceTransport(
         val completion = NativeReplyCompletion(expectedWake)
         replyCompletion = completion
         lastReply = completion.sid
-        fun sendReply(type: Int, body: JSONObject) {
-            // A synchronous transport failure must not enqueue the tail of a
-            // reply after its own session was retired.
-            if (replyCompletion !== completion || completion.failed) return
-            send(0x0d, type, body, onWriteClaim = if (type == 32) completion::answerWriteClaimed else null) { success ->
-                if (replyCompletion !== completion || wakeId != expectedWake) return@send
+        val body = JSONObject().put("sub", "workflow").put("vendor", "OpenRayneo").put("uuid", client)
+            .put("sid", expectedWake.replace("-", "").lowercase()).put("round", -1).put("timestamp", System.currentTimeMillis() / 1000)
+            .put("query", query).put("domain", "chat").put("intent", "chat").put("offline", false)
+            .put("answer", JSONObject().put("text", text).put("isFinal", true))
+        // Keep the existing compatibility sequence, but its next stage must
+        // be admitted by the preceding successful local write callback.
+        // The socket worker can otherwise drain queued tail frames before
+        // the main thread observes a preceding write failure.
+        val frames = listOf(
+            2 to JSONObject().put("rc", 2),
+            9 to JSONObject().put("rc", 3),
+            32 to body,
+            12 to JSONObject()
+        )
+        var nextIndex = 0
+        fun sendReply(index: Int) {
+            if (index != nextIndex || index !in frames.indices ||
+                replyCompletion !== completion || completion.failed ||
+                !nativeActive || !peerVoiceOpen || wakeId != expectedWake ||
+                navigationExit.sent(expectedWake)) return
+            val (type, payload) = frames[index]
+            send(0x0d, type, payload, onWriteClaim = if (type == 32) completion::answerWriteClaimed else null) { success ->
+                if (replyCompletion !== completion || wakeId != expectedWake || index != nextIndex) return@send
+                nextIndex++
                 val advance = completion.written(type, success)
-                if (!success && completion.failed) {
-                    // Retire unsent native frames immediately. Already-written
-                    // bytes cannot be revoked; navigation exit has its own gate.
+                if (!success) {
                     nativeWrites.invalidateSession()
                     diagnostic("native reply: write failed; next turn blocked")
+                    return@send
                 }
-                if (answerWrites?.completed(type, success) == true &&
+                if (answerWrites?.completed(type, true) == true &&
                     nativeActive && navigationExit.current(exitAttempt) &&
                     !navigationExit.sent(expectedWake)) {
                     diagnostic("navigation handoff: answer writes completed; exit fallback armed")
                     main.postDelayed({ if (navigationExit.current(exitAttempt)) exitForNavigation(expectedWake) }, 4_000L)
                 }
                 if (advance) completeReply(completion)
+                else sendReply(index + 1)
             }
         }
-        // A queued live hypothesis must not follow a final answer.
+        // A queued live hypothesis must not follow the final answer.
         nativeWrites.invalidateContent()
-        // Exactly as upstream: close capture before presenting the answer.
-        sendReply(2, JSONObject().put("rc", 2))
-        val body = JSONObject().put("sub", "workflow").put("vendor", "OpenRayneo").put("uuid", client)
-            .put("sid", expectedWake.replace("-", "").lowercase()).put("round", -1).put("timestamp", System.currentTimeMillis() / 1000)
-            .put("query", query).put("domain", "chat").put("intent", "chat").put("offline", false)
-            .put("answer", JSONObject().put("text", text).put("isFinal", true))
-        sendReply(9, JSONObject().put("rc", 3)); sendReply(32, body); sendReply(12, JSONObject())
+        sendReply(0)
         return !completion.failed
     }
     private fun send(protocol: Int, type: Int, body: JSONObject,

@@ -325,9 +325,12 @@ class StandaloneDeviceProtocolTest {
         take(2).done(Result.success(Unit))
         take(9).done(Result.success(Unit))
         assertTrue(transport.reply("answer", "question", wake))
+        assertEquals(1, writes.size)
         take(2).done(Result.success(Unit))
+        assertEquals(1, writes.size)
         take(9).done(Result.success(Unit))
         val payload = take(32) // serial writer starts answer; callback not yet posted
+        assertTrue(writes.isEmpty()) // finish is not yet admitted
         peer(11)
         assertEquals(1, wakes)
         payload.done(Result.success(Unit))
@@ -339,6 +342,59 @@ class StandaloneDeviceProtocolTest {
         assertEquals(2, wakes)
         assertTrue(writes.isEmpty())
     }
+    @Test fun nativeReplyTailWaitsForSuccessAndNeverCrossesWakeBoundary() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        for (failedType in listOf(2, 9, 32, 12)) {
+            val writes = java.util.ArrayDeque<Pending>()
+            var wakes = 0
+            var failures = 0
+            val transport = GlassesVoiceTransport({ bytes, claim, done ->
+                val m = ProtocolCodec.StreamDecoder().append(bytes).single().decodedMessage
+                writes.addLast(Pending(m.type, claim, done))
+            }, { wakes++ }, {}, {}, {}, {}, { failures++ })
+            fun peer(type: Int, json: String = "{}") {
+                transport.receive(ProtocolCodec.StreamDecoder().append(
+                    ProtocolCodec.display(0x0d, 1, type, json)).single())
+            }
+            peer(1, """{"rc":1}""")
+            val wake = checkNotNull(transport.wakeId)
+            assertTrue(transport.reply("answer", "question", wake))
+            for (type in listOf(2, 9, 32, 12)) {
+                assertEquals(1, writes.size)
+                val pending = writes.removeFirst()
+                assertEquals(type, pending.type)
+                assertTrue(pending.claim())
+                assertTrue(writes.isEmpty())
+                if (type == failedType) {
+                    pending.done(Result.failure(IllegalStateException("write failed")))
+                    peer(11)
+                    assertTrue(writes.isEmpty())
+                    assertEquals(1, failures)
+                    assertEquals(1, wakes)
+                    break
+                }
+                pending.done(Result.success(Unit))
+            }
+        }
+
+        val writes = java.util.ArrayDeque<Pending>()
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            val m = ProtocolCodec.StreamDecoder().append(bytes).single().decodedMessage
+            writes.addLast(Pending(m.type, claim, done))
+        }, {}, {}, {}, {}, {}, { fail(it) })
+        fun wake() = transport.receive(ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+        wake()
+        val old = checkNotNull(transport.wakeId)
+        assertTrue(transport.reply("old", "question", old))
+        val pending = writes.removeFirst()
+        assertTrue(pending.claim())
+        wake()
+        assertNotEquals(old, transport.wakeId)
+        pending.done(Result.success(Unit))
+        assertTrue(writes.isEmpty())
+    }
+
     @Test fun acceptedPlaybackReasonThreeIsPeerInterruptionNotLocalCaptureFailure() {
         val subtitle = NativeSubtitleStart.phone("ko-KR")
         val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("media", ""),
