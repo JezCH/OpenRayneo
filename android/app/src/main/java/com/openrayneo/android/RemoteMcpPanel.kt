@@ -35,10 +35,11 @@ internal fun RemoteMcpPanel(model: AppModel) {
     val taskRunning = task?.optString("state") == "running"
     val approval = task?.optString("phase") == SelectedWorkAuthority.AWAITING_APPROVAL
     val selected = state.tools.firstOrNull { it.name == toolName }
+    val pickle = !state.webhook && PickleBridgeProtocol.matches(if (state.id.isEmpty()) address else state.endpoint)
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalHeroPanel {
-            Text("외부 도구 · MCP / 웹훅", style = MaterialTheme.typography.titleLarge,
+            Text(if (pickle) "피클 작업함" else "외부 도구 · MCP / 웹훅", style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.semantics { heading() })
             OpticalStateLine(state.status,
                 if (state.busy) OpticalStatusTone.WAITING else OpticalStatusTone.NEUTRAL)
@@ -101,17 +102,18 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 val next = it.take(2048)
                 if (next != address) token = ""
                 address = next
-            }, label = { Text("MCP 서버 전체 주소") },
+            }, label = { Text("MCP 또는 피클 브리지 주소") },
                 placeholder = { Text("https://server.example/mcp") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(token, { token = it.take(4096) }, label = { Text("Bearer 토큰 (필요할 때)") },
+            OutlinedTextField(token, { token = it.take(4096) }, label = { Text(if (pickle) "피클 브리지 토큰" else "Bearer 토큰 (필요할 때)") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
             Note("지정한 서버에 인증 정보와 도구 목록 요청을 보냅니다. 주소를 수정하면 토큰을 지우며, 설정은 저장하지 않습니다. 비용과 외부 변경은 서버 정책을 따릅니다.")
+            if (pickle) Note("피클 Apps Script /exec 주소와 토큰이 필요합니다. 접수·명시 조회만 지원하며 요청과 답변은 Google Sheets에 남습니다.")
             ToolButton(onClick = {
                 model.attempt {
                     workspace.connect(address, token)
                     token = ""; importJson = ""; imported = emptyList(); importing = false; importMenu = false
                 }
-            }, enabled = address.isNotBlank() && !taskRunning && !importing && !webhookImport, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
+            }, enabled = address.isNotBlank() && !taskRunning && !importing && !webhookImport && (!pickle || token.isNotBlank()), modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
         } else {
             if (state.tools.isNotEmpty()) {
                 Box {
@@ -127,6 +129,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
             }
             selected?.let { tool ->
                 if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall)
+                if (pickle) Note("접수 후 ID를 보관하세요. 오류나 시간 초과 시 상태를 명시 조회하세요. 자동 재접수하지 않습니다.")
                 UiDetails("입력 규격", tool.schema)
                 if (state.webhook) Note("POST · 등록된 주소에 JSON을 전송합니다.")
                 val profile = AiModelSelection.direct(model.config)

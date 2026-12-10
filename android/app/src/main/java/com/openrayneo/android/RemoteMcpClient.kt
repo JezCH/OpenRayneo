@@ -186,6 +186,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
     data class Tool(val name: String, val description: String, val schema: String)
     val isWebhook: Boolean get() = webhook != null
     val url = endpoint(address)
+    private val pickleBridge = !isWebhook && PickleBridgeProtocol.matches(url)
     init { validateBearer(bearer) }
     private val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(8, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
@@ -215,6 +216,38 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
         return http.newCall(request).also { active = it }
     }
     @Synchronized private fun finished(call: Call) { if (active === call) active = null }
+
+    /** Pickle bridge uses POST JSON rather than credentials in the URL. Follow only
+     * the Google ContentService result redirect, with a fresh credential-free GET. */
+    private fun pickleRpc(name: String, args: JSONObject): JSONObject {
+        val payload = PickleBridgeProtocol.request(name, args, bearer)
+        var request = Request.Builder().url(url).header("Accept", "application/json")
+            .tag(AtomicBoolean::class.java, AtomicBoolean(false))
+            .post(payload.toString().toRequestBody(JSON)).build()
+        repeat(2) { index ->
+            val call = begin(request)
+            try {
+                call.execute().use { response ->
+                    if (response.code == 302 || response.code == 303) {
+                        check(index == 0) { "피클 응답 리디렉션 반복" }
+                        val location = response.header("Location") ?: error("피클 응답 위치 없음")
+                        val target = response.request.url.resolve(location) ?: error("피클 응답 위치 오류")
+                        check(PickleBridgeProtocol.resultRedirect(target)) { "피클 응답 위치 허용 범위 밖" }
+                        request = Request.Builder().url(target).header("Accept", "application/json")
+                            .tag(AtomicBoolean::class.java, AtomicBoolean(false)).get().build()
+                    } else {
+                        check(response.isSuccessful) { "피클 HTTP 오류 · 자동 재전송하지 않습니다." }
+                        check(response.header("Content-Type").orEmpty().substringBefore(';').trim()
+                            .equals("application/json", ignoreCase = true)) { "피클 JSON 응답 미확인" }
+                        val source = checkNotNull(response.body).source()
+                        check(!source.request(MAX_BYTES + 1)) { "피클 응답 길이 초과" }
+                        return StrictCommandJson.objectValue(StrictCommandJson.decodeUtf8(source.readByteArray()), MAX_BYTES.toInt())
+                    }
+                }
+            } finally { finished(call) }
+        }
+        error("피클 응답 미확인 · 자동 재전송하지 않습니다.")
+    }
 
     private fun rpc(method: String, params: JSONObject, notification: Boolean = false): JSONObject? {
         val id = UUID.randomUUID().toString()
@@ -280,7 +313,8 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
 
     /** Handshake then bounded pagination; reject a changed/ambiguous name rather than overwrite it. */
     fun discover(): List<Tool> {
-        check(protocol == null && !isWebhook)
+        check(protocol == null && !isWebhook && !closed)
+        if (pickleBridge) return refreshCatalog()
         val init = checkNotNull(rpc("initialize", JSONObject().put("protocolVersion", VERSION)
             .put("capabilities", JSONObject()).put("clientInfo", JSONObject().put("name", "EDITH").put("version", "1.0"))))
         val negotiated = init.getString("protocolVersion")
@@ -294,8 +328,12 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
     /** Explicit refresh of this negotiated session. Retire the previous catalog
      * before I/O; publish only a complete, validated replacement. Never retry a call. */
     fun refreshCatalog(): List<Tool> {
-        check(protocol != null && !closed && !isWebhook) { "MCP 연결을 먼저 확인하세요." }
+        check((protocol != null || pickleBridge) && !closed && !isWebhook) { "MCP 연결을 먼저 확인하세요." }
         catalog = emptyMap()
+        if (pickleBridge) {
+            PickleBridgeProtocol.verifyPing(pickleRpc("ping", JSONObject()))
+            return PickleBridgeProtocol.tools().also { catalog = it.associateBy { tool -> tool.name } }
+        }
         val found = linkedMapOf<String, Tool>()
         var cursor: String? = null
         val seen = mutableSetOf<String>()
@@ -325,6 +363,10 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
     /** Reject unknown fields and missing required fields for the reviewed schema. The server
      * still validates its full JSON Schema; no assertion that this is a general schema engine. */
     fun validate(tool: Tool, args: JSONObject) {
+        if (pickleBridge) {
+            PickleBridgeProtocol.validate(tool.name, args)
+            return
+        }
         val schema = JSONObject(tool.schema)
         val properties = schema.optJSONObject("properties")
         val required = schema.optJSONArray("required") ?: JSONArray()
@@ -355,6 +397,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
     fun call(tool: Tool, arguments: JSONObject): JSONObject {
         check(catalog[tool.name] == tool) { "MCP 도구 목록이 변경되었습니다." }
         validate(tool, arguments)
+        if (pickleBridge) return PickleBridgeProtocol.result(tool.name, arguments, pickleRpc(tool.name, arguments))
         return if (isWebhook) callWebhook(arguments)
             else checkNotNull(rpc("tools/call", JSONObject().put("name", tool.name).put("arguments", arguments)))
     }
