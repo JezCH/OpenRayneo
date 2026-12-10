@@ -17,8 +17,8 @@ internal fun RemoteMcpPanel(model: AppModel) {
     val agent = model.service().agentServer
     val workspace = agent.remoteMcp
     val state = workspace.state
-    var address by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
+    var address by remember(state.id) { mutableStateOf("") }
+    var token by remember(state.id) { mutableStateOf("") }
     var importing by remember(state.id) { mutableStateOf(false) }
     var importJson by remember(state.id) { mutableStateOf("") }
     var imported by remember(state.id) { mutableStateOf(emptyList<RemoteMcpClient.ImportedServer>()) }
@@ -45,6 +45,25 @@ internal fun RemoteMcpPanel(model: AppModel) {
             }
         }
         OpticalPanel {
+            val connections = workspace.connections
+            Text("연결된 서버 ${connections.size}/${RemoteMcpWorkspace.MAX_CONNECTIONS}", style = MaterialTheme.typography.titleMedium)
+            connections.forEach { connection ->
+                val current = connection.key == workspace.selectedKey
+                ToolOutlinedButton(onClick = {
+                    model.attempt { agent.selectRemoteMcp(state.id, connection.key, connection.state.id) }
+                }, enabled = !current && !state.busy && !connection.state.busy && !taskRunning,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Column {
+                        Text(connection.state.endpoint)
+                        Text(if (current) "현재 선택" else "연결 유지 · 선택 가능", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            if (state.id.isNotEmpty() && connections.size < RemoteMcpWorkspace.MAX_CONNECTIONS) {
+                ToolOutlinedButton(onClick = { model.attempt { agent.selectRemoteMcp(state.id, null) } },
+                    enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("새 서버 연결") }
+            }
+            Note("서버를 전환하면 이전 AI 허용과 제안을 해제합니다. AI는 현재 선택한 서버만 사용합니다.")
         if (state.id.isEmpty()) {
             ToolOutlinedButton(onClick = {
                 importing = !importing; importJson = ""; imported = emptyList(); importMenu = false
@@ -97,7 +116,8 @@ internal fun RemoteMcpPanel(model: AppModel) {
                     workspace.connect(address, token)
                     token = ""; importJson = ""; imported = emptyList(); importing = false; importMenu = false
                 }
-            }, enabled = address.isNotBlank() && !taskRunning && !importing, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
+            }, enabled = address.isNotBlank() && !taskRunning && !importing &&
+                connections.size < RemoteMcpWorkspace.MAX_CONNECTIONS, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
         } else {
             if (state.tools.isNotEmpty()) {
                 Box {
@@ -135,8 +155,8 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 Text("도구 목록 새로고침")
             }
             Note("새로고침하면 기존 AI 도구 허용과 입력이 초기화됩니다. 도구를 다시 선택하고 허용하세요.")
-            ToolOutlinedButton(onClick = { model.attempt { agent.disconnectRemoteMcp() } }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (taskRunning) "연결 및 남은 작업 중지" else "외부 MCP 연결 종료")
+            ToolOutlinedButton(onClick = { model.attempt { agent.disconnectRemoteMcp(state.id) } }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (taskRunning) "연결 및 남은 작업 중지" else "선택 서버 연결 종료")
             }
         }
         }

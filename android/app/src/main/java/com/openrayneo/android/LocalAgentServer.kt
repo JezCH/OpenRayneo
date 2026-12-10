@@ -93,10 +93,16 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
         remoteMcp.refreshCatalog(expectedId)
     }
-    fun disconnectRemoteMcp() {
+    fun selectRemoteMcp(expectedId: String, key: String?, targetId: String? = null) {
+        check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
+        remoteMcp.select(expectedId, key, targetId)
+    }
+    fun disconnectRemoteMcp(expectedId: String) {
+        check(remoteMcp.owns(expectedId)) { "현재 MCP 연결이 변경되었습니다." }
         tasks.values.filter { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }
             .forEach { end(it, "외부 MCP 연결 종료") }
-        remoteMcp.disconnect()
+        // Ending an executing task may already have disconnected this connection.
+        if (remoteMcp.owns(expectedId)) remoteMcp.disconnect(expectedId)
     }
     private val reviewMs = 40_000L
     private val taskMs = 120_000L
@@ -653,7 +659,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         main.removeCallbacks(pollExpiry)
         clients.forEach { it.close() }; clients.clear()
         cancelOutstanding("Agent 연결 종료 또는 토큰 변경"); tasks.clear()
-        remoteMcp.disconnect()
+        remoteMcp.disconnectAll()
         state = AgentServerState(); changed()
     }
     fun rotate() { stop(); settings.editStored { it.remove("localAgentToken") }; start() }
