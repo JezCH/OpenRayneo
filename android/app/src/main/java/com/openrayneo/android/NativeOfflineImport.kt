@@ -9,7 +9,6 @@ import android.os.Handler
 import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
-import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.BitSet
 import java.util.UUID
@@ -190,15 +189,7 @@ internal class NativeOfflineImport(
     /** Offline MediaCodec drain with EOS. The live decoder's dropping queue is
      * deliberately not used for an archive. Preserve independent channel filters. */
     private fun decode(bytes: ByteArray, running: () -> Boolean, consume: (ConversationPCM) -> Unit): Long {
-        val header = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
-            .put("OpusHead".toByteArray(Charsets.US_ASCII)).put(1).put(2).putShort(0)
-            .putInt(48_000).putShort(0).put(0).array()
-        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, 2).apply {
-            setByteBuffer("csd-0", ByteBuffer.wrap(header))
-            setByteBuffer("csd-1", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(0).apply { flip() })
-            setByteBuffer("csd-2", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(80_000_000).apply { flip() })
-            setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-        }
+        val format = glassesOpusFormat(2)
         val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
         try {
             decoder.configure(format, null, null, 0); decoder.start()
@@ -221,6 +212,7 @@ internal class NativeOfflineImport(
                             decoder.queueInputBuffer(index, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             eosIn = true
                         } else {
+                            check(opusPacketDurationUs(bytes, offset, 240) == 20_000L) { "녹음 Opus 패킷 길이 불일치" }
                             decoder.getInputBuffer(index)!!.apply { clear(); put(bytes, offset, 240) }
                             decoder.queueInputBuffer(index, 0, 240, pts, 0)
                             offset += 240
