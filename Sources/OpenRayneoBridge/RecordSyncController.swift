@@ -10,6 +10,23 @@ final class RecordSyncController {
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("OpenRayneo/MemoryLibrary/PhoneReplica")
     }
+    // A reviewed sync peer must not redirect a record upload or audio request elsewhere.
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+    private let syncHTTP: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+    }()
     private let queue = DispatchQueue(label: "openrayneo.record-sync")
     private let folder: URL
     private var state: [String: Any] = ["cursor": 0, "records": [:], "people": [:], "derived": [:], "pending": [:], "audioPaths": [:], "enabled": false]
@@ -34,6 +51,11 @@ final class RecordSyncController {
         timer.schedule(deadline: .now() + 1, repeating: 15)
         timer.setEventHandler { [weak self] in self?.attemptSync() }
         timer.resume(); self.timer = timer
+    }
+
+    deinit {
+        timer?.cancel()
+        syncHTTP.invalidateAndCancel()
     }
 
     private var records: [String: [String: Any]] { state["records"] as? [String: [String: Any]] ?? [:] }
@@ -153,7 +175,7 @@ final class RecordSyncController {
         if let body { request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.httpBody = try JSONSerialization.data(withJSONObject: body) }
         let completed = DispatchSemaphore(value: 0)
         var result: Result<Data, Error>!
-        let task = URLSession.shared.dataTask(with: request) { data, response, error in
+        let task = syncHTTP.dataTask(with: request) { data, response, error in
             defer { completed.signal() }
             if let error { result = .failure(error); return }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
