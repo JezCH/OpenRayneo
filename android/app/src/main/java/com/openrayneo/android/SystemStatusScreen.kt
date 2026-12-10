@@ -773,8 +773,59 @@ private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, 
     }
 }
 
+
 @Composable
-private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHistory: () -> DiagnosticIncidentJournal.View?) {
+private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?) {
+    var view by remember { mutableStateOf<NexusTimeline.View?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf("ALL") }
+    var limit by rememberSaveable { mutableStateOf(12) }
+    val colors = MaterialTheme.colorScheme
+    Text("관측 시간축", style = MaterialTheme.typography.titleSmall)
+    Note("보존된 기록 순서 · 실제 실행 ID 연결 및 복구 확인은 별도. 오류 뒤 정상 상태가 기록돼도 동일 작업 복구를 의미하지 않습니다.")
+    ToolOutlinedButton(onClick = { view = read(); loaded = true; limit = 12 }, modifier = Modifier.fillMaxWidth()) {
+        Text(if (loaded) "시간축 새로 읽기" else "시간축 읽기")
+    }
+    val data = view
+    if (loaded && data == null) Note("보존 기록의 범위 또는 형식을 확인할 수 없습니다.")
+    if (data != null) {
+        Note("원본 ${data.retained}행 · 원장 제외 ${data.dropped}행 · 상태 변화·종료 관측 ${data.transitions}건")
+        Note("표시 후보 ${data.events.size}건 · 요약 제외 ${data.transitions-data.events.size}건 · 기타 ${data.ignored}행 · 반복 상태 ${data.duplicates}행 · 형식 미지원 ${data.malformed}행")
+        if (data.clockBackwards > 0) OpticalStateLine("시각 역행 ${data.clockBackwards}회 · 기록 순서 유지", OpticalStatusTone.ACTION)
+        if (data.dropped > 0 || data.malformed > 0) Note("누락 가능 · 상태 변화의 정확한 시작·종료 시각은 알 수 없음")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ToolOutlinedButton(onClick = { filter = "ALL"; limit = 12 }) { Text(if (filter == "ALL") "✓ 전체" else "전체") }
+            NexusTimeline.Lane.entries.filter { lane -> data.events.any { it.lane == lane } }.forEach { lane ->
+                ToolOutlinedButton(onClick = { filter = lane.name; limit = 12 }) {
+                    Text(if (filter == lane.name) "✓ ${lane.label}" else lane.label)
+                }
+            }
+        }
+        val matches = data.events.filter { filter == "ALL" || it.lane.name == filter }.asReversed()
+        if (matches.isEmpty()) Note("선택한 범위의 보존 관측 없음")
+        matches.take(limit).forEach { e ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(18.dp).drawBehind {
+                    drawLine(colors.outlineVariant, Offset(size.width/2,0f),Offset(size.width/2,size.height),strokeWidth=1.dp.toPx())
+                    drawCircle(colors.primary, radius=3.dp.toPx(), center=Offset(size.width/2,size.height/2))
+                })
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(e.lane.label + " · " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(e.at)), style = MaterialTheme.typography.titleSmall)
+                    Note(if (e.lane == NexusTimeline.Lane.MEDIA_END) "종료 관측" else if (e.previous == null) "첫 보존 상태 · 시작 여부 미확인" else "이전 보존 상태와 다름")
+                    if (e.previous != null) {
+                        val prior = e.previous.split(' ').associateBy { it.substringBefore('=') }
+                        val changed = e.facts.split(' ').filter { prior[it.substringBefore('=')] != it }
+                        Text(changed.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+                    } else Text(e.facts, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        if (matches.size > limit) ToolOutlinedButton(onClick = { limit += 12 }, modifier = Modifier.fillMaxWidth()) { Text("이전 관측 더 보기") }
+    }
+}
+
+@Composable
+private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readTimeline: () -> NexusTimeline.View?, readHistory: () -> DiagnosticIncidentJournal.View?) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var viewMode by rememberSaveable { mutableStateOf("catalog") }
     var pathId by rememberSaveable { mutableStateOf("voice-ai") }
@@ -805,10 +856,12 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
                 ToolOutlinedButton(onClick = { viewMode = "paths" }) { Text(if (viewMode == "paths") "✓ 실행 참고 경로" else "실행 참고 경로") }
                 ToolOutlinedButton(onClick = { viewMode = "boundaries" }) { Text(if (viewMode == "boundaries") "✓ 실제 관측" else "실제 관측") }
                 ToolOutlinedButton(onClick = { viewMode = "resources" }) { Text(if (viewMode == "resources") "✓ 자원·전환" else "자원·전환") }
+                ToolOutlinedButton(onClick = { viewMode = "timeline" }) { Text(if (viewMode == "timeline") "✓ 시간축" else "시간축") }
             }
             if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go)
             else if (viewMode == "boundaries") NexusBoundaryMonitor(snapshot)
             else if (viewMode == "resources") NexusResourceMonitor(snapshot, go)
+            else if (viewMode == "timeline") NexusTimelineMonitor(readTimeline)
             else {
             val path = nexusPaths.firstOrNull { it.id == pathId } ?: nexusPaths.first()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -971,7 +1024,7 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
     }
     val evidence = model.diagnosticReport(includeDetails, includeAi)
     val history = DiagnosticIncidentJournal.readReport(evidence)
-    val protected = prefix + when {
+    val protected = prefix + NexusTimeline.export(NexusTimeline.read(evidence)) + when {
         compact && history != null -> history.block
         history == null -> "[Nexus retained problem observations unavailable or incomplete]\n"
         else -> ""
@@ -1162,7 +1215,10 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
                 UiDetails("상태 표시 기준", "켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
             }
         }
-        item(key = "nexus-monitor") { NexusMonitor(nexus, ::go) { runCatching { DiagnosticIncidentJournal.readReport(model.diagnosticReport(false, false)) }.getOrNull() } }
+        item(key = "nexus-monitor") { NexusMonitor(nexus, ::go,
+            readTimeline = { runCatching { NexusTimeline.read(model.diagnosticReport(false, false)) }.getOrNull() }) {
+            runCatching { DiagnosticIncidentJournal.readReport(model.diagnosticReport(false, false)) }.getOrNull()
+        } }
         sections.forEach { (group, entries) ->
             item(key = "group:"+group) { SectionLabel(group) }
             items(entries, key = { it.id }) { row ->
