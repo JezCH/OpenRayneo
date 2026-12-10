@@ -457,6 +457,84 @@ class StandaloneDeviceProtocolTest {
         assertEquals(beforeStop, events)
         transport.stop()
     }
+    @Test fun lifeAudioRequiresCurrentA2AdmissionNotLocalCompletion() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val writes = java.util.ArrayDeque<Pending>()
+        val events = mutableListOf<String>()
+        var task = ""
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+            if (m.type == 162) task = org.json.JSONObject(m.json!!).getString("taskId")
+            writes.addLast(Pending(m.type, claim, done))
+        }, {}, {}, {}, {}, { _, _ -> events += "audio" }, { fail(it) },
+            unverifiedLifeContinuity = { events += "uncertain" })
+        fun peer(type: Int, body: org.json.JSONObject = org.json.JSONObject(), bytes: ByteArray? = null) =
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, type, body.toString(), bytes)).single())
+        fun audio(owned: Boolean = true) = peer(163,
+            org.json.JSONObject().apply { if (owned) put("taskId", task).put("mode", 0).put("frameCount", 1) },
+            ByteArray(240).apply { this[0] = 0x08 })
+        fun pop(type: Int): Pending = writes.removeFirst().also { assertEquals(type, it.type) }
+        fun finish(type: Int) { val item = pop(type); assertTrue(item.claim()); item.done(Result.success(Unit)) }
+        transport.start(ConversationSource.ALWAYS_ON)
+        finish(20)
+        peer(161)
+        val a2 = pop(162)
+        audio(); audio(false)
+        assertEquals(listOf("uncertain", "uncertain"), events)
+        assertTrue(a2.claim())
+        audio() // legitimate peer response before local callback
+        assertEquals("audio", events.last())
+        a2.done(Result.success(Unit)); finish(168)
+        peer(165, org.json.JSONObject().put("rc", 0))
+        peer(161)
+        val retired = pop(162)
+        peer(165, org.json.JSONObject().put("rc", 0))
+        peer(161)
+        assertFalse(retired.claim())
+        retired.done(Result.failure(RayneoConnection.WriteNotSubmitted()))
+        val oldA8 = pop(168)
+        assertFalse(oldA8.claim())
+        oldA8.done(Result.failure(RayneoConnection.WriteNotSubmitted()))
+        audio()
+        assertEquals("uncertain", events.last())
+        finish(162); audio(); finish(168)
+        assertEquals(listOf("uncertain", "uncertain", "audio", "uncertain", "audio"), events)
+    }
+    @Test fun lifeAudioRequiresExactSuppliedFrameCountAndBinaryPayload() {
+        for (invalid in listOf<Any>("1", 1.5, org.json.JSONObject.NULL, 0, 32)) {
+            val events = mutableListOf<String>()
+            var task = ""
+            val transport = GlassesVoiceTransport({ bytes, claim, done ->
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                if (m.type == 162) task = org.json.JSONObject(m.json!!).getString("taskId")
+                if (claim()) done(Result.success(Unit))
+            }, {}, {}, {}, {}, { _, _ -> events += "audio" }, { events += "failure" },
+                unverifiedLifeContinuity = { events += "uncertain" })
+            fun peer(type: Int, body: org.json.JSONObject, audio: ByteArray? = null) =
+                transport.receive(ProtocolCodec.StreamDecoder().append(
+                    ProtocolCodec.display(0x0d, 1, type, body.toString(), audio)).single())
+            transport.start(ConversationSource.ALWAYS_ON)
+            peer(161, org.json.JSONObject())
+            peer(163, org.json.JSONObject().put("taskId", task).put("frameCount", invalid), ByteArray(240))
+            assertEquals(listOf("uncertain", "failure"), events)
+        }
+        val events = mutableListOf<String>()
+        var task = ""
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+            if (m.type == 162) task = org.json.JSONObject(m.json!!).getString("taskId")
+            if (claim()) done(Result.success(Unit))
+        }, {}, {}, {}, {}, { _, _ -> events += "audio" }, { events += "failure" },
+            unverifiedLifeContinuity = { events += "uncertain" })
+        transport.start(ConversationSource.ALWAYS_ON)
+        transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, 161, "{}")).single())
+        // Absent legacy count still infers a complete 240-byte packet.
+        transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, 163, "{}", ByteArray(240))).single())
+        transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, 163,
+            org.json.JSONObject().put("taskId", task).put("frameCount", 1).toString())).single())
+        assertEquals(listOf("audio", "uncertain", "failure"), events)
+    }
     @Test fun invalidLifeLogFrameMarksContinuityBeforeTerminalFailure() {
         var task = ""
         val events = mutableListOf<String>()

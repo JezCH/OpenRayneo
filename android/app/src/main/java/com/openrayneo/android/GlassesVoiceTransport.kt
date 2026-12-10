@@ -45,6 +45,12 @@ internal class GlassesVoiceTransport(
     private var nativeCode = 0
     private var sequence = 0x7100
     private var lifeTask: String? = null
+    // This object belongs to exactly one local A2. A late I/O claim can
+    // mutate only its own retired object, not authorize a newer round.
+    private class LifeRoundAdmission {
+        @Volatile var a2Admitted = false
+    }
+    private var lifeAdmission: LifeRoundAdmission? = null
     // AP1.0.7.15 can bind disconnected buffered frames to the new A2 ID.
     // Conservatively label the first nonempty round of a consented reconnect
     // record; an expired/empty round does not consume the uncertainty.
@@ -60,6 +66,7 @@ internal class GlassesVoiceTransport(
         retiredLifeTasks.clear()
         lifeBoundaryReasons.clear()
         firstReconnectAudioPending = false
+        lifeAdmission = null
     }
     private fun noteLifeBoundary(reason: String) {
         unverifiedLifeContinuity()
@@ -87,6 +94,7 @@ internal class GlassesVoiceTransport(
             if (retiredLifeTasks.size > 64) retiredLifeTasks.remove(retiredLifeTasks.first())
         }
         lifeTask = null
+        lifeAdmission = null
     }
     private var lastReply: String? = null
     private var advancedReply: String? = null
@@ -292,19 +300,21 @@ internal class GlassesVoiceTransport(
             161 -> if (source == ConversationSource.ALWAYS_ON && lifeTask == null) {
                 lifeWrites.roundChanged()
                 val id = UUID.randomUUID().toString().lowercase(); lifeTask = id
+                val admission = LifeRoundAdmission().also { lifeAdmission = it }
                 val round = lifeWrites.round()
                 if (firstReconnectAudioPending) beginReconnectRound() else beginRound()
                 if (!round.current()) return
                 val a2 = JSONObject().put("taskId", id).put("idleTimeoutSec", 300)
                 val a8 = JSONObject().put("inRealtimePage", false)
                 if (resumeWriteDeadline == null) {
-                    send(0x0d, 162, a2)
+                    send(0x0d, 162, a2, onWriteClaim = { admission.a2Admitted = true })
                     if (round.current()) send(0x0d, 168, a8)
                 } else {
                     // The firmware waits 30s for cache resume A2. The original
                     // shorter host deadline must hold at SPP write admission,
                     // not only at the earlier main-thread delivery.
                     send(0x0d, 162, a2,
+                        onWriteClaim = { admission.a2Admitted = true },
                         writeAllowed = { lifeClock() < resumeWriteDeadline },
                         notSubmitted = {
                             if (round.current() && lifeTask == id) {
@@ -320,7 +330,7 @@ internal class GlassesVoiceTransport(
                 }
             }
             163 -> if (source == ConversationSource.ALWAYS_ON) {
-                val bytes = message.audio ?: return
+                val bytes = message.audio ?: byteArrayOf()
                 val task = body.opt("taskId")
                 // A3 and A4 share locally issued round ownership, not framing.
                 // A delayed A3 is not new-round PCM, even in buffered mode.
@@ -340,8 +350,20 @@ internal class GlassesVoiceTransport(
                         return
                     }
                 }
-                val count = body.optInt("frameCount", bytes.size / 240)
-                if (count !in 1..31 || bytes.size != count * 240) {
+                // The peer can respond before the local write callback
+                // returns, but not legitimately use a fresh task before A2
+                // enters the transport. Accept at the actual claim, not at
+                // enqueue or completion. This is not a peer receipt.
+                if (lifeAdmission?.a2Admitted != true) {
+                    if (bytes.isNotEmpty()) noteLifeBoundary("audio_before_a2_admission")
+                    return
+                }
+                // Stock sends an integral frameCount. Retain only the
+                // genuinely absent legacy count inference, never coercion
+                // of a supplied malformed value or missing binary payload.
+                val count = if (body.has("frameCount")) exactLifeCode(body.opt("frameCount"))
+                    else bytes.size / 240
+                if (count == null || count !in 1..31 || bytes.size != count * 240) {
                     // Stock A6 separates abnormal termination from normal A5.
                     // Until the peer's A6 contract is verified, use the existing
                     // owned stop path and never declare malformed audio complete.
