@@ -279,7 +279,13 @@ internal class GlassesVoiceTransport(
             11 -> {
                 val completion = replyCompletion ?: return
                 if (!nativeActive || !peerVoiceOpen || wakeId != completion.wake) return
-                val sid = body.optString("sid")
+                // Only an absent or empty string SID is the legacy completion form.
+                // Non-string values must not become permission to reopen capture.
+                val sid = if (!body.has("sid")) "" else body.opt("sid") as? String
+                if (sid == null) {
+                    diagnostic("native next turn: invalid completion sid type")
+                    return
+                }
                 if (completion.peerCompleted(sid)) completeReply(completion)
                 else diagnostic("native next turn: completion not yet admitted")
             }
@@ -546,7 +552,7 @@ internal object NativeAnswerTurnPolicy {
         active && wake != null && final != wake && (answer == null || advanced == answer)
 
     fun advance(active: Boolean, answer: String?, advanced: String?, receivedSid: String) =
-        active && answer != null && advanced != answer && (receivedSid.isBlank() || receivedSid == answer)
+        active && answer != null && advanced != answer && (receivedSid.isEmpty() || receivedSid == answer)
 }
 
 /** Single-use barrier for one correlated reply. A successful local write is
@@ -562,9 +568,10 @@ internal class NativeNavigationAnswerWrites {
 }
 
 /** One local reply's ordered write evidence plus a real peer completion.
- * A legacy SID-less completion may race the main-thread write callbacks:
- * latch it only after the serial writer admitted the answer payload, then
- * wait for every write to succeed. Never advance on a failed write. */
+ * Correlated and legacy SID-less completions may race the write callbacks.
+ * Latch either only after the writer admitted this answer payload, then
+ * wait for every write to succeed. A SID-less event cannot identify physical
+ * playback. Never advance on a failed write. */
 internal class NativeReplyCompletion(val wake: String) {
     val sid = wake.replace("-", "").lowercase()
     private val pending = mutableSetOf(2, 9, 32, 12)
@@ -578,11 +585,12 @@ internal class NativeReplyCompletion(val wake: String) {
     fun written(type: Int, success: Boolean): Boolean {
         if (failed || consumed || !pending.remove(type)) return false
         if (!success) { failed = true; return false }
+        if (type == 32) answerClaimed = true
         return settle()
     }
     fun peerCompleted(receivedSid: String): Boolean {
-        if (failed || consumed || (receivedSid.isNotBlank() && receivedSid != sid)) return false
-        if (receivedSid.isBlank() && !answerClaimed && pending.isNotEmpty()) return false
+        if (failed || consumed || !answerClaimed ||
+            (receivedSid.isNotEmpty() && receivedSid != sid)) return false
         peer = true
         return settle()
     }

@@ -498,6 +498,7 @@ class StandaloneDeviceProtocolTest {
         assertFalse(p.advance(true, "answer1", null, "old-answer"))
         assertTrue(p.advance(true, "answer1", null, "answer1"))
         assertTrue(p.advance(true, "answer1", null, ""))
+        assertFalse(p.advance(true, "answer1", null, " "))
         assertFalse(p.advance(true, "answer1", "answer1", "answer1"))
         assertFalse(p.advance(false, "answer1", null, ""))
         assertTrue(p.acceptAudio(true, "wake2", null, "answer1", "answer1"))
@@ -510,7 +511,10 @@ class StandaloneDeviceProtocolTest {
         assertFalse(reply.peerCompleted(""))
         assertFalse(reply.peerCompleted("wake1"))
         assertFalse(reply.allWritten)
-        for (type in listOf(2, 9, 32)) assertFalse(reply.written(type, true))
+        for (type in listOf(2, 9)) assertFalse(reply.written(type, true))
+        reply.answerWriteClaimed()
+        assertFalse(reply.peerCompleted("wake1"))
+        assertFalse(reply.written(32, true))
         assertFalse(reply.allWritten)
         assertTrue(reply.written(12, true))
         assertTrue(reply.allWritten)
@@ -1001,4 +1005,44 @@ class StandaloneDeviceProtocolTest {
         assertNull(LocalDeviceQuery.parse("베터리 얼마야", ConversationSource.ALWAYS_ON, false))
         assertNull(LocalDeviceQuery.parse("베터리 얼마야", ConversationSource.NATIVE, true))
     }
+    @Test fun nativeCompletionDoesNotReusePrematureOrMalformedPeerEvent() {
+        val writes = java.util.ArrayDeque<Pair<() -> Boolean, (Result<Unit>) -> Unit>>()
+        var wakes = 0
+        val transport = GlassesVoiceTransport({ _, claim, done -> writes.addLast(claim to done) },
+            { wakes++ }, {}, {}, {}, { _, _ -> }, { fail(it) })
+        fun peer(type: Int, json: String) {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        fun drain() {
+            while (writes.isNotEmpty()) {
+                val (claim, done) = writes.removeFirst()
+                assertTrue(claim())
+                done(Result.success(Unit))
+            }
+        }
+        peer(1, """{"rc":1}""")
+        val wake = transport.wakeId!!
+        val sid = wake.replace("-", "").lowercase()
+        transport.start(ConversationSource.NATIVE)
+        drain()
+        assertTrue(transport.reply("answer", "question", wake))
+        val correlated = org.json.JSONObject().put("sid", sid).toString()
+        peer(11, correlated)
+        drain()
+        assertEquals(1, wakes)
+        assertEquals(wake, transport.wakeId)
+        for (bad in listOf("""{"sid":" "}""", """{"sid":null}""", """{"sid":true}""",
+            """{"sid":17}""", """{"sid":[]}""", """{"sid":{}}""", """{"sid":"other"}""")) {
+            peer(11, bad)
+            assertEquals(1, wakes)
+            assertEquals(wake, transport.wakeId)
+        }
+        peer(11, correlated)
+        assertEquals(2, wakes)
+        assertNotEquals(wake, transport.wakeId)
+        peer(11, correlated)
+        assertEquals(2, wakes)
+        assertTrue(writes.isEmpty())
+    }
+
 }
