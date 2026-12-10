@@ -32,6 +32,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.testTag
@@ -464,6 +465,8 @@ private fun NexusDesignGraph(
     val zoom = levels[zoomIndex.coerceIn(0, levels.lastIndex)]
     // Keep the node hit target and text readable even at the smallest zoom and large font.
     val fontScale = density.fontScale.coerceIn(1f, 2f)
+    val screenHeight = LocalConfiguration.current.screenHeightDp
+    val mapHeight = (screenHeight * 0.48f).coerceIn(220f, 460f).dp
     val nodeWidth = (176f * zoom * minOf(fontScale, 1.4f)).dp
     val nodeHeight = (100f * zoom * fontScale).dp
     val stepX = nodeWidth + (44f * zoom).dp
@@ -533,47 +536,22 @@ private fun NexusDesignGraph(
             modifier = Modifier.testTag("nexus-graph-selection"))
         val (label, tone) = flag(it)
         OpticalStateLine(label, tone)
-        Note("직접 선행 ${it.prerequisites.size}개 · 직접 후속 ${catalog.downstream(it.id).size}개")
-        // Never insert a live boundary/resource summary into a historical map.
-        if (snapshot != null && historicalIds == null) {
-            val ids = it.statusIds.toSet()
-            val boundary = snapshot.boundaries.filter { e -> e.kind.related.any { id -> id in ids } }
-            val resources = snapshot.resources.filter { e -> e.kind.related.any { id -> id in ids } }
-            val observed = boundary.count { e -> e.outcome == NexusBoundaries.Outcome.OBSERVED }
-            val restricted = boundary.count { e -> e.outcome in setOf(NexusBoundaries.Outcome.ERROR, NexusBoundaries.Outcome.RESTRICTED) }
-            val limited = resources.count { e -> e.state == NexusResources.State.RESTRICTED }
-            if (boundary.isNotEmpty() || resources.isNotEmpty()) {
-                OpticalStateLine("관련 관측 경계 $observed/${boundary.size} · 오류·제한 $restricted · 자원 제한 $limited/${resources.size}",
-                    if (restricted + limited > 0) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
-                ToolOutlinedButton(onClick = { openEvidence(it.id) }, modifier = Modifier.fillMaxWidth()) { Text("관측 근거 열기") }
-            } else Note("연결된 전달 경계·자원 관측 없음")
-        } else if (historicalIds != null) Note("선택한 과거 표본의 연관 표시만 · 당시 경계·자원 상태는 복원하지 않음")
-    }
-    Note("왼쪽 선행 → 오른쪽 후속 · 모든 연결선은 설계 관계입니다. 색은 노드 관련 상태만 표시합니다.")
-    if (issueNodes.isNotEmpty()) {
-        Note((if (historicalIds == null) "확인 필요 기능" else "표본의 문제 표식 관련 기능") +
-            " ${issueNodes.size}개 · 공유 상태 중복 가능" +
-            if (issueIndex >= 0) " · ${issueIndex+1}/${issueNodes.size}" else "")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ToolOutlinedButton(onClick = {
-                select(issueNodes[if (issueIndex <= 0) issueNodes.lastIndex else issueIndex-1].id)
-            }) { Text("이전 문제 기능") }
-            ToolOutlinedButton(onClick = {
-                select(issueNodes[(issueIndex+1) % issueNodes.size].id)
-            }) { Text("다음 문제 기능") }
-        }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ToolOutlinedButton(onClick = { if (zoomIndex > 0) zoomIndex-- }) { Text("축소") }
-        Text("${(zoom * 100).toInt()}%", modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.labelLarge)
-        ToolOutlinedButton(onClick = { if (zoomIndex < levels.lastIndex) zoomIndex++ },
+        ToolOutlinedButton(onClick = { zoomIndex-- }, enabled = zoomIndex > 0,
+            modifier = Modifier.testTag("nexus-graph-zoom-out")) { Text("축소") }
+        Text("${(zoom * 100).toInt()}%", modifier = Modifier.padding(10.dp).testTag("nexus-graph-zoom-level"),
+            style = MaterialTheme.typography.labelLarge)
+        ToolOutlinedButton(onClick = { zoomIndex++ }, enabled = zoomIndex < levels.lastIndex,
             modifier = Modifier.testTag("nexus-graph-zoom-in")) { Text("확대") }
         ToolOutlinedButton(onClick = { scope.launch { centerSelection() } },
             modifier = Modifier.testTag("nexus-graph-center")) { Text("선택 위치") }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf("direct" to "직접", "upstream" to "전체 선행", "downstream" to "전체 후속", "all" to "전체 지도").forEach { (id,label) ->
-            ToolOutlinedButton(onClick = { edgeMode = id }, modifier = Modifier.testTag("nexus-graph-mode-$id")) {
+            ToolOutlinedButton(onClick = { edgeMode = id }, modifier = Modifier
+                .semantics { stateDescription = if (edgeMode == id) "선택됨" else "선택 안 됨" }
+                .testTag("nexus-graph-mode-$id")) {
                 Text(if (edgeMode == id) "✓ $label" else label)
             }
         }
@@ -586,6 +564,7 @@ private fun NexusDesignGraph(
     // Independent axes preserve scroll fractions in the compressed overview.
     // A tap moves the viewport; it never selects or runs a feature.
     Text("전체 위치 · 탭하여 이동", style = MaterialTheme.typography.labelMedium)
+    Note("점선: 설계 관계 · 노드 색: 관련 상태")
     Box(Modifier.fillMaxWidth().height(116.dp).clip(OpticalControlShape)
         .background(colors.surface).border(1.dp, colors.outlineVariant, OpticalControlShape)
         .semantics {
@@ -643,7 +622,7 @@ private fun NexusDesignGraph(
                 drawRect(colors.primary,Offset(left,top),rect,style=androidx.compose.ui.graphics.drawscope.Stroke(width=2.dp.toPx()))
             }
         })
-    Box(Modifier.fillMaxWidth().height(340.dp).clip(OpticalControlShape)
+    Box(Modifier.fillMaxWidth().height(mapHeight).clip(OpticalControlShape)
         .border(1.dp, colors.outlineVariant, OpticalControlShape)
         .onSizeChanged { viewport = it }
         .horizontalScroll(horizontal).verticalScroll(vertical).testTag("nexus-design-graph")) {
@@ -715,6 +694,39 @@ private fun NexusDesignGraph(
                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
+        }
+    }
+    // Keep the map ahead of the longer selected-node explanation on compact
+    // screens. No status or evidence is removed; the details remain below it.
+    selected?.let {
+        Note("직접 선행 ${it.prerequisites.size}개 · 직접 후속 ${catalog.downstream(it.id).size}개")
+        // Never insert a live boundary/resource summary into a historical map.
+        if (snapshot != null && historicalIds == null) {
+            val ids = it.statusIds.toSet()
+            val boundary = snapshot.boundaries.filter { e -> e.kind.related.any { id -> id in ids } }
+            val resources = snapshot.resources.filter { e -> e.kind.related.any { id -> id in ids } }
+            val observed = boundary.count { e -> e.outcome == NexusBoundaries.Outcome.OBSERVED }
+            val restricted = boundary.count { e -> e.outcome in setOf(NexusBoundaries.Outcome.ERROR, NexusBoundaries.Outcome.RESTRICTED) }
+            val limited = resources.count { e -> e.state == NexusResources.State.RESTRICTED }
+            if (boundary.isNotEmpty() || resources.isNotEmpty()) {
+                OpticalStateLine("관련 관측 경계 $observed/${boundary.size} · 오류·제한 $restricted · 자원 제한 $limited/${resources.size}",
+                    if (restricted + limited > 0) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
+                ToolOutlinedButton(onClick = { openEvidence(it.id) }, modifier = Modifier.fillMaxWidth()) { Text("관측 근거 열기") }
+            } else Note("연결된 전달 경계·자원 관측 없음")
+        } else if (historicalIds != null) Note("선택한 과거 표본의 연관 표시만 · 당시 경계·자원 상태는 복원하지 않음")
+    }
+    Note("왼쪽 선행 → 오른쪽 후속 · 모든 연결선은 설계 관계입니다. 색은 노드 관련 상태만 표시합니다.")
+    if (issueNodes.isNotEmpty()) {
+        Note((if (historicalIds == null) "확인 필요 기능" else "표본의 문제 표식 관련 기능") +
+            " ${issueNodes.size}개 · 공유 상태 중복 가능" +
+            if (issueIndex >= 0) " · ${issueIndex+1}/${issueNodes.size}" else "")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ToolOutlinedButton(onClick = {
+                select(issueNodes[if (issueIndex <= 0) issueNodes.lastIndex else issueIndex-1].id)
+            }) { Text("이전 문제 기능") }
+            ToolOutlinedButton(onClick = {
+                select(issueNodes[(issueIndex+1) % issueNodes.size].id)
+            }) { Text("다음 문제 기능") }
         }
     }
     Note("오류 표시는 관련 상태의 관측이며 장애 전파 판정이 아닙니다.")

@@ -794,7 +794,19 @@ def check_nexus(root, size, out, case):
         summary,root = nexus_seek(root,["nexus-graph-summary"],size)
         assert "선택 범위 37개" in nexus_text(summary), "B07 downstream closure not shown"
         save_check(out,case+"-nexus-downstream",tree()[0])
+        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size,-1)
+        assert "100%" in nexus_text(zoom_node), "initial graph zoom not 100%"
         root = nexus_tap(root,"nexus-graph-zoom-in",size,-1)
+        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
+        assert "125%" in nexus_text(zoom_node), "zoom action did not increase scale"
+        root = nexus_tap(root,"nexus-graph-zoom-in",size,-1)
+        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
+        assert "150%" in nexus_text(zoom_node), "upper graph zoom not reached"
+        limit,root = nexus_seek(root,["nexus-graph-zoom-in"],size,-1)
+        assert limit.get("enabled") == "false", "zoom limit not disabled"
+        root = nexus_tap(root,"nexus-graph-zoom-out",size,-1)
+        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
+        assert "125%" in nexus_text(zoom_node), "zoom out did not change scale"
         mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
         def position(node):
             m = re.search(r"X (\d+)% Y (\d+)%",nexus_text(node))
@@ -838,7 +850,8 @@ def check_nexus(root, size, out, case):
             history = "empty" if rid.endswith("-empty") else "unavailable"
             save_check(out,case+"-nexus-history-"+history,tree()[0])
         return {"selected_feature":"B07","downstream_count":37,"minimap_before":before,
-                "minimap_after":after,"boundary_detail":True,"resource_map":True,
+                "minimap_after":after,"zoom_transition":"100-125-150-125","upper_zoom_guard":True,
+                "boundary_detail":True,"resource_map":True,
                 "history_path":history,"hardware_verified":False}
     finally:
         back_to_root(out,case,"nexus")
