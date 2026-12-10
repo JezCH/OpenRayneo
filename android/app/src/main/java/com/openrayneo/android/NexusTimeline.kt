@@ -18,7 +18,32 @@ internal object NexusTimeline {
         AGENT("agent-endpoint", "Agent 연결"),
         MIGRATION("record-migration", "기록 이전")
     }
-    data class Event(val ordinal: Int, val at: Long, val lane: Lane, val facts: String, val previous: String?)
+    /** Local capture epoch and transport attempt, never a device/request ID or a feature run ID. */
+    data class Scope(val epoch: String, val generation: Int, val spp: Int) {
+        fun token() = "$epoch.$generation.$spp"
+    }
+    private val capturePattern = Regex("""serviceEpoch=[0-9]+ g=([0-9]+) spp=([0-9]+) auth=(?:true|false) ready=(?:true|false)""")
+    private val scopePattern = Regex("""([0-9a-f]{32})\.([0-9]+)\.([0-9]+)""")
+    private val epochPattern = Regex("[0-9a-f]{32}")
+    private val snapshotCategories = Lane.entries.filter { it != Lane.MEDIA_END }.map { it.category }.toSet()
+    /** Only synchronous state samples get the scope at capture time; never relabel delayed callbacks. */
+    fun scopedSnapshot(category: String, detail: String, snapshot: Boolean, epoch: String?, linkScope: String): String {
+        if (!snapshot || category !in snapshotCategories || epoch == null || !epochPattern.matches(epoch)) return detail
+        if (detail.split(' ').any { it.startsWith("nexusScope=") }) return detail
+        val link = capturePattern.matchEntire(linkScope) ?: return detail
+        val generation = link.groupValues[1].toIntOrNull() ?: return detail
+        val spp = link.groupValues[2].toIntOrNull() ?: return detail
+        val scoped = detail.trimEnd() + " nexusScope=" + Scope(epoch, generation, spp).token()
+        return if (scoped.length <= 600) scoped else detail
+    }
+    private fun parseScope(value: String): Scope? {
+        val match = scopePattern.matchEntire(value) ?: return null
+        return Scope(match.groupValues[1], match.groupValues[2].toIntOrNull() ?: return null,
+            match.groupValues[3].toIntOrNull() ?: return null)
+    }
+    data class Event(val ordinal: Int, val at: Long, val lane: Lane, val facts: String, val previous: String?,
+                     val scope: Scope? = null, val scopeChanged: Boolean = false)
+    private data class Sample(val facts: String, val scope: Scope?)
     data class View(val retained: Int, val dropped: Int, val transitions: Int, val ignored: Int,
                     val duplicates: Int, val malformed: Int, val clockBackwards: Int, val events: List<Event>)
     private val header = Regex("""\[Diagnostic window] limit=\d+ perCategory=\d+ retained=(\d+) oldest=(?:none|\d+) dropped=(\d+)(?: \([^;\r\n]*\))?; a missing event may have been dropped by this bound, not never emitted""")
@@ -83,7 +108,7 @@ internal object NexusTimeline {
         if (end <= at+1 || lines.count { it == "[Nexus retained problem observations end]" } != 1) return null
         val source = lines.drop(end+1).takeWhile { row.matches(it) }
         if (source.size != retained) return null
-        val previous = mutableMapOf<Lane,String>()
+        val previous = mutableMapOf<Lane,Sample>()
         val all = mutableListOf<Event>()
         var ignored = 0; var duplicates = 0; var malformed = 0; var backwards = 0
         var lastAt: Long? = null
@@ -92,13 +117,23 @@ internal object NexusTimeline {
             val time = v[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
             if (lastAt?.let { time < it } == true) { backwards++; previous.clear() }
             lastAt = time
+            // Legacy rows can still be compared as unscoped samples, but never across
+            // an observed service start or a scoped/unscoped or transport attempt boundary.
+            if (v[2] == "service" && v[3].startsWith("start version=")) previous.clear()
             val lane = Lane.entries.firstOrNull { it.category == v[2] }
             if (lane == null) { ignored++; continue }
+            val tokens = v[3].split(' ').filter { it.startsWith("nexusScope=") }
+            val scope = tokens.singleOrNull()?.substringAfter('=')?.let(::parseScope)
+            if (tokens.isNotEmpty() && (tokens.size != 1 || scope == null || lane == Lane.MEDIA_END)) {
+                malformed++; previous.remove(lane); continue
+            }
             val f = facts(lane,v[3])
             if (f == null) { malformed++; previous.remove(lane); continue }
-            val prior = if (lane == Lane.MEDIA_END) null else previous.put(lane,f)
-            if (prior == f) { duplicates++; continue }
-            all.add(Event(index+1,time,lane,f,prior))
+            val prior = if (lane == Lane.MEDIA_END) null else previous.put(lane,Sample(f,scope))
+            val changed = prior != null && prior.scope != scope
+            val comparable = prior?.takeIf { !changed }?.facts
+            if (comparable == f) { duplicates++; continue }
+            all.add(Event(index+1,time,lane,f,comparable,scope,changed))
         }
         // Retain a recent sample in every lane, then newest remaining changes.
         // Chronology follows journal order, not possibly adjusted wall clock.
@@ -111,8 +146,13 @@ internal object NexusTimeline {
         if (view == null) appendLine("coverage=unavailable-or-invalid")
         else {
             appendLine("coverage=retained-service-window order=journal clock=wall-ms sameRun=unknown recovery=unverified retained=${view.retained} windowDropped=${view.dropped} transitions=${view.transitions} shown=${view.events.size} omittedTransitions=${view.transitions-view.events.size} ignored=${view.ignored} duplicateStates=${view.duplicates} malformed=${view.malformed} clockBackwards=${view.clockBackwards}")
+            // Compact local aliases preserve equality without repeating the random epoch
+            // token for every protected summary row.
+            val epochs = view.events.mapNotNull { it.scope?.epoch }.distinct()
+            appendLine("scopedSamples=${view.events.count { it.scope != null }} scopeChanges=${view.events.count { it.scopeChanged }} scope=local-capture-epoch-and-link-attempt sameFeatureRun=unknown")
             view.events.forEach { e ->
-                appendLine("ordinal=${e.ordinal} at=${e.at} lane=${e.lane.name} kind=${if(e.lane == Lane.MEDIA_END) "terminal-observation" else if(e.previous == null) "baseline-observation" else "state-change"} ${e.facts}")
+                val scope = e.scope?.let { "${epochs.indexOf(it.epoch) + 1}.${it.generation}.${it.spp}" } ?: "unknown"
+                appendLine("ordinal=${e.ordinal} at=${e.at} lane=${e.lane.name} kind=${if(e.lane == Lane.MEDIA_END) "terminal-observation" else if(e.previous == null) "baseline-observation" else "state-change"} captureScope=$scope scopeChanged=${e.scopeChanged} ${e.facts}")
             }
         }
         appendLine("[Nexus retained transitions end]")
