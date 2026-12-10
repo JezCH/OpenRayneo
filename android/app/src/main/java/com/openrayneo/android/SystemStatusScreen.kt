@@ -587,7 +587,7 @@ private fun NexusDesignGraph(
 @Composable
 private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, selectedId: String,
                                 select: (String) -> Unit, returnToMonitor: () -> Unit,
-                                openEvidence: (String) -> Unit) {
+                                openEvidence: (String) -> Unit, openTimeline: (String) -> Unit) {
     val catalog = NexusFeatureCatalog
     val titles = snapshot.rows.associate { it.id to it.title }
     val issuesByNode = snapshot.issues.groupBy { it.nodeId }
@@ -720,6 +720,8 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
         Note("직접 후속 ${after.size}개 · 설계상 전체 후속 후보 ${catalog.descendants(current.id).size}개")
         if (current.statusIds.isNotEmpty()) ToolOutlinedButton(onClick = { openEvidence(current.id) },
             modifier = Modifier.fillMaxWidth()) { Text("이 기능의 관측 연결망") }
+        if (NexusTimeline.Lane.entries.any { lane -> nexusTimelineStatusIds(lane).any { it in current.statusIds } })
+            ToolOutlinedButton(onClick = { openTimeline(current.id) }, modifier = Modifier.fillMaxWidth()) { Text("이 기능의 관측 이력") }
         if (current.statusIds.isEmpty()) Note("이 기능의 진단 상태는 아직 연결되지 않았습니다.")
         current.statusIds.forEach { id ->
             val row = snapshot.row(id)
@@ -928,7 +930,8 @@ private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, 
  * into measured transport edges, or shared status into a root-cause verdict. */
 @Composable
 private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
-                                 focusId: String?, clearFocus: () -> Unit, selectFeature: (String) -> Unit) {
+                                 focusId: String?, clearFocus: () -> Unit, selectFeature: (String) -> Unit,
+                                 openTimeline: (String?) -> Unit) {
     val catalog = NexusFeatureCatalog
     val focus = focusId?.let(catalog.byId::get)
     val scope = focus?.statusIds?.toSet()
@@ -1012,6 +1015,7 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
         ToolOutlinedButton(onClick = { chosen = null; clearFocus() }) { Text("전체 관측 보기") }
     }
     Note("전달 경계 ${boundaries.size}개 · 자원 ${resources.size}개 · 공유 문제 상태 ${shared.size}개")
+    ToolOutlinedButton(onClick = { openTimeline(focusId) }, modifier = Modifier.fillMaxWidth()) { Text("관련 관측 이력") }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf("boundary" to "전달 경계", "resource" to "자원 연결", "shared" to "공유 문제").forEach { (id, label) ->
             ToolOutlinedButton(onClick = { section = id; chosen = null }) { Text(if (section == id) "✓ $label" else label) }
@@ -1165,15 +1169,71 @@ private fun timelineFact(token: String): String {
     return "$label: $state"
 }
 
+/** Lane associations describe logged fields, not proof a particular feature ran. */
+private fun nexusTimelineStatusIds(lane: NexusTimeline.Lane): Set<String> = when (lane) {
+    NexusTimeline.Lane.LINK -> setOf("link", "glasses-mic", "foreground-service")
+    NexusTimeline.Lane.AUDIO -> setOf("glasses-audio")
+    NexusTimeline.Lane.HUD -> setOf("hud")
+    NexusTimeline.Lane.CAPTION, NexusTimeline.Lane.MEDIA_END -> setOf("caption")
+    NexusTimeline.Lane.RECORD -> setOf("recording", "speaker-engine")
+    NexusTimeline.Lane.NAV -> setOf("navigation")
+    NexusTimeline.Lane.AI -> setOf("ai-task", "pc-task", "realtime-hint")
+    NexusTimeline.Lane.SYNC -> setOf("record-sync")
+    NexusTimeline.Lane.AGENT -> setOf("ai-provider")
+    NexusTimeline.Lane.MIGRATION -> setOf("migration")
+}
+
+/** Reuse the journal's typed condition classifier. The timeline compresses retry counts
+ * to presence/absence; restore only that predicate, never an original numeric count.
+ * A condition absent from the next sample does not prove the operation recovered. */
+private fun nexusTimelineConditions(lane: NexusTimeline.Lane, facts: String): Set<DiagnosticIncidentKind>? {
+    val normalized = if (lane == NexusTimeline.Lane.CAPTION) facts.split(' ').joinToString(" ") {
+        when (it) { "retries=present" -> "retries=1"; "retries=none" -> "retries=0"; else -> it }
+    } else facts
+    return DiagnosticIncidentKind.stateKinds(lane.category, normalized)
+}
+
+private data class NexusTimelineChange(
+    val present: Set<DiagnosticIncidentKind>,
+    val entered: Set<DiagnosticIncidentKind>,
+    val noLongerReported: Set<DiagnosticIncidentKind>,
+    val terminal: DiagnosticIncidentKind?
+) {
+    val relevant get() = present.isNotEmpty() || noLongerReported.isNotEmpty() || terminal != null
+}
+
+private fun nexusTimelineChange(event: NexusTimeline.Event): NexusTimelineChange {
+    val current = nexusTimelineConditions(event.lane, event.facts)
+    val previous = event.previous?.let { nexusTimelineConditions(event.lane, it) }
+    return NexusTimelineChange(
+        present = current.orEmpty(),
+        entered = if (current != null && previous != null) current - previous else emptySet(),
+        noLongerReported = if (current != null && previous != null) previous - current else emptySet(),
+        terminal = if (event.lane == NexusTimeline.Lane.MEDIA_END)
+            DiagnosticIncidentKind.classify(event.lane.category, event.facts) else null
+    )
+}
+
 @Composable
-private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?) {
+private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: String?, clearFocus: () -> Unit,
+                                 selectFeature: (String) -> Unit) {
     var view by remember { mutableStateOf<NexusTimeline.View?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf("ALL") }
     var limit by rememberSaveable { mutableStateOf(12) }
+    var problemsOnly by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    val focus = focusId?.let(NexusFeatureCatalog.byId::get)
+    val lanes = NexusTimeline.Lane.entries.filter { lane ->
+        focus == null || nexusTimelineStatusIds(lane).any { it in focus.statusIds }
+    }
     Text("관측 시간축", style = MaterialTheme.typography.titleSmall)
     Note("보존된 기록 순서 · 실제 실행 ID 연결 및 복구 확인은 별도. 오류 뒤 정상 상태가 기록돼도 동일 작업 복구를 의미하지 않습니다.")
+    if (focus != null) {
+        Text("범위: ${focus.id} ${focus.title}", style = MaterialTheme.typography.titleSmall)
+        Note("연결된 기록 유형 ${lanes.size}개 · 다른 기능의 공유 관측이 포함될 수 있습니다.")
+        ToolOutlinedButton(onClick = clearFocus) { Text("전체 시간축") }
+    }
     ToolOutlinedButton(onClick = { view = read(); loaded = true; limit = 12 }, modifier = Modifier.fillMaxWidth()) {
         Text(if (loaded) "시간축 새로 읽기" else "시간축 읽기")
     }
@@ -1184,25 +1244,46 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?) {
         Note("표시 후보 ${data.events.size}건 · 요약 제외 ${data.transitions-data.events.size}건 · 기타 ${data.ignored}행 · 반복 상태 ${data.duplicates}행 · 형식 미지원 ${data.malformed}행")
         if (data.clockBackwards > 0) OpticalStateLine("시각 역행 ${data.clockBackwards}회 · 기록 순서 유지", OpticalStatusTone.ACTION)
         if (data.dropped > 0 || data.malformed > 0) Note("누락 가능 · 상태 변화의 정확한 시작·종료 시각은 알 수 없음")
+        val scoped = data.events.filter { it.lane in lanes }
+        val changes = scoped.associate { it.ordinal to nexusTimelineChange(it) }
+        Note("범위 내 보존 관측 ${scoped.size}건 · 문제 상태·종료·조건 변화 관측 ${changes.values.count { it.relevant }}건")
+        Note("누적 장애 건수와 별개 · 요약된 상태 표본 기준이며 종료나 재설정으로도 문제 표식이 사라질 수 있습니다.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             ToolOutlinedButton(onClick = { filter = "ALL"; limit = 12 }) { Text(if (filter == "ALL") "✓ 전체" else "전체") }
-            NexusTimeline.Lane.entries.filter { lane -> data.events.any { it.lane == lane } }.forEach { lane ->
+            ToolOutlinedButton(onClick = { problemsOnly = !problemsOnly; limit = 12 }) {
+                Text(if (problemsOnly) "✓ 문제·변화" else "문제·변화만")
+            }
+            lanes.filter { lane -> scoped.any { it.lane == lane } }.forEach { lane ->
                 ToolOutlinedButton(onClick = { filter = lane.name; limit = 12 }) {
                     Text(if (filter == lane.name) "✓ ${lane.label}" else lane.label)
                 }
             }
         }
-        val matches = data.events.filter { filter == "ALL" || it.lane.name == filter }.asReversed()
-        if (matches.isEmpty()) Note("선택한 범위의 보존 관측 없음")
+        val effectiveFilter = filter.takeIf { candidate -> lanes.any { it.name == candidate } } ?: "ALL"
+        val matches = scoped.filter { (effectiveFilter == "ALL" || it.lane.name == effectiveFilter) &&
+            (!problemsOnly || changes.getValue(it.ordinal).relevant) }.asReversed()
+        if (matches.isEmpty()) Note("선택한 범위의 보존 관측 없음 · 미발생을 의미하지 않습니다.")
         matches.take(limit).forEach { e ->
+            val change = changes.getValue(e.ordinal)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.size(18.dp).drawBehind {
                     drawLine(colors.outlineVariant, Offset(size.width/2,0f),Offset(size.width/2,size.height),strokeWidth=1.dp.toPx())
-                    drawCircle(colors.primary, radius=3.dp.toPx(), center=Offset(size.width/2,size.height/2))
+                    drawCircle(if (change.present.isNotEmpty() || change.terminal != null) colors.error
+                        else if (change.noLongerReported.isNotEmpty()) colors.tertiary else colors.primary,
+                        radius=3.dp.toPx(), center=Offset(size.width/2,size.height/2))
                 })
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(e.lane.label + " · " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(e.at)), style = MaterialTheme.typography.titleSmall)
                     Note(if (e.lane == NexusTimeline.Lane.MEDIA_END) "종료 관측" else if (e.previous == null) "기준 관측 · 시작 여부 미확인" else "이전 보존 상태와 다름")
+                    change.present.forEach { kind ->
+                        OpticalStateLine((if (kind in change.entered) "이전 표본 대비 새 관측 · " else "문제 표식 관측 · ") + kind.label,
+                            OpticalStatusTone.ACTION)
+                    }
+                    change.noLongerReported.forEach { kind ->
+                        OpticalStateLine("이번 표본에서 미분류 · " + kind.label, OpticalStatusTone.NEUTRAL)
+                    }
+                    if (change.noLongerReported.isNotEmpty()) Note("동일 작업 복구 여부 미확인")
+                    change.terminal?.let { OpticalStateLine("종료 사유 관측 · " + it.label, OpticalStatusTone.ACTION) }
                     if (e.previous != null) {
                         val prior = e.previous.split(' ').associateBy { it.substringBefore('=') }
                         val changed = e.facts.split(' ').filter { prior[it.substringBefore('=')] != it }
@@ -1212,6 +1293,18 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?) {
                         }, style = MaterialTheme.typography.bodyMedium)
                         Note("현재 관측: " + e.facts.split(' ').joinToString(" · ", transform = ::timelineFact))
                     } else Text(e.facts.split(' ').joinToString(" · ", transform = ::timelineFact), style = MaterialTheme.typography.bodyMedium)
+                    val related = nexusTimelineStatusIds(e.lane).flatMap(NexusFeatureCatalog::forStatus).distinctBy { it.id }
+                    if (related.isNotEmpty()) {
+                        var linksOpen by remember(e.ordinal, e.at, e.lane) { mutableStateOf(false) }
+                        ToolOutlinedButton(onClick = { linksOpen = !linksOpen }) {
+                            Text(if (linksOpen) "관련 기능 접기" else "관련 기능 ${related.size}개")
+                        }
+                        if (linksOpen) related.forEach { feature ->
+                            ToolOutlinedButton(onClick = { selectFeature(feature.id) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("지도 · ${feature.id} ${feature.title}")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1225,12 +1318,14 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
     var viewMode by rememberSaveable { mutableStateOf("issues") }
     var featureId by rememberSaveable { mutableStateOf("B01") }
     var evidenceFocus by rememberSaveable { mutableStateOf<String?>(null) }
+    var timelineFocus by rememberSaveable { mutableStateOf<String?>(null) }
     var pathId by rememberSaveable { mutableStateOf("voice-ai") }
     var selectedNode by rememberSaveable { mutableStateOf<String?>(null) }
     var history by remember { mutableStateOf<DiagnosticIncidentJournal.View?>(null) }
     var historyRead by remember { mutableStateOf(false) }
     fun selectMode(mode: String) { viewMode = mode; returnToMonitor() }
     fun openEvidence(id: String?) { evidenceFocus = id; selectMode("boundaries") }
+    fun openTimeline(id: String?) { timelineFocus = id; selectMode("timeline") }
     fun selectFeature(id: String) {
         featureId = id
         if (viewMode != "catalog") selectMode("catalog")
@@ -1256,15 +1351,17 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
         if (expanded) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("issues" to "현재 문제", "catalog" to "전체 기능 지도", "paths" to "실행 참고 경로", "boundaries" to "관측 연결망", "resources" to "자원·전환", "timeline" to "시간축", "history" to "누적 문제").forEach { (mode, label) ->
-                    ToolOutlinedButton(onClick = { if (mode == "boundaries") openEvidence(null) else selectMode(mode) }) { Text(if (viewMode == mode) "✓ $label" else label) }
+                    ToolOutlinedButton(onClick = { when (mode) { "boundaries" -> openEvidence(null); "timeline" -> openTimeline(null); else -> selectMode(mode) } }) { Text(if (viewMode == mode) "✓ $label" else label) }
                 }
             }
-            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence)
+            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence, ::openTimeline)
             else if (viewMode == "boundaries") key(evidenceFocus) {
-                NexusEvidenceNetwork(snapshot, go, evidenceFocus, { evidenceFocus = null }, ::selectFeature)
+                NexusEvidenceNetwork(snapshot, go, evidenceFocus, { evidenceFocus = null }, ::selectFeature, ::openTimeline)
             }
             else if (viewMode == "resources") NexusResourceMonitor(snapshot, go)
-            else if (viewMode == "timeline") NexusTimelineMonitor(readTimeline)
+            else if (viewMode == "timeline") key(timelineFocus) {
+                NexusTimelineMonitor(readTimeline, timelineFocus, { timelineFocus = null }, ::selectFeature)
+            }
             else if (viewMode == "paths") {
             val path = nexusPaths.firstOrNull { it.id == pathId } ?: nexusPaths.first()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
