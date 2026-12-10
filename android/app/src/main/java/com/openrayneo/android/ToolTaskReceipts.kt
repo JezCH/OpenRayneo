@@ -36,6 +36,17 @@ internal class ToolTaskReceipts(
         SELECTED_MODEL("model")
     }
 
+    /** Fixed local report: no remote text, task ID or fingerprint enters the common queue. */
+    data class PickleReport(val status: PickleBridgeProtocol.ReportedStatus, val latest: Boolean,
+                            val settled: Boolean) {
+        val label: String get() = if (settled) "피클 서버 보고 · ${status.label}"
+            else "피클 중간 조회 기록 · ${status.label}"
+        val detail: String get() = if (settled) "실제 업무 효과는 별도 확인 · 외부 도구 화면에서 조회"
+            else "마지막 저장 관측 · 추적 전체 결과와 실제 업무 효과는 미확인"
+        val needsAttention: Boolean get() = latest && status !in setOf(
+            PickleBridgeProtocol.ReportedStatus.PENDING, PickleBridgeProtocol.ReportedStatus.RUNNING)
+    }
+
     /** One line for the phone's receipt list, whether it comes from a live task or from a file. */
     data class Row(
         val id: String,
@@ -50,10 +61,21 @@ internal class ToolTaskReceipts(
         /** Fixed wording for [expiresAt], or empty when the row has no end to state. */
         val retention: String = "",
         val pcTurnBound: Boolean = false,
-        val contentResultRef: String? = null
+        val contentResultRef: String? = null,
+        val pickleReport: PickleReport? = null,
+        val hasLaterPickleObservation: Boolean = false
     ) {
         val needsAttention: Boolean get() = verification == TaskReceiptBook.Verification.UNKNOWN ||
             verification == TaskReceiptBook.Verification.FAILED || delivery == TaskReceiptBook.Delivery.FAILED
+
+        /** Only settled reads can leave attention in favor of the latest report.
+         * Unresolved execution, failed verification or delivery retain the existing policy. */
+        fun queueAttention(default: Boolean): Boolean {
+            if (screen != TaskReceiptBook.Screen.COMPLETED ||
+                verification == TaskReceiptBook.Verification.FAILED ||
+                delivery == TaskReceiptBook.Delivery.FAILED) return default
+            return pickleReport?.needsAttention ?: if (hasLaterPickleObservation) false else default
+        }
 
         /**
          * Fixed guidance per screen word: never a copied server message.
@@ -219,30 +241,44 @@ internal class ToolTaskReceipts(
         return book.bindResultRef(id, observation.encoded)
     }
 
-    // Local phone UI only. Old one-shot observations require completed settlement.
-    // An o2 checkpoint is evidence of a received, validated read, even if the enclosing
-    // watch is interrupted. Neither kind is evidence of the remote task's actual effect.
+    private data class StoredPickleObservation(val receiptId: String,
+        val observation: PickleBridgeProtocol.Observation, val at: Long, val settled: Boolean)
+
+    private fun storedPickleObservation(row: TaskReceiptBook.Receipt): StoredPickleObservation? {
+        if (!isRemoteReceipt(row)) return null
+        val observation = PickleBridgeProtocol.parseObservation(row.resultRef) ?: return null
+        val settled = row.execution == TaskReceiptBook.Execution.COMPLETED
+        if (!settled && (observation.observedAt == null ||
+            row.execution !in setOf(TaskReceiptBook.Execution.RUNNING, TaskReceiptBook.Execution.OUTCOME_UNKNOWN))) return null
+        val at = observation.observedAt ?: row.finishedAt ?: return null
+        return StoredPickleObservation(row.taskId, observation, at, settled)
+    }
+
+    // Common queue and remote workspace share the same latest-observation projection.
+    // A committed checkpoint proves a read, never the remote task's actual effect.
+    private fun latestPickleObservations(rows: List<TaskReceiptBook.Receipt>): Map<String, StoredPickleObservation> {
+        if (!pickleTrackingReady()) return emptyMap()
+        val observations = linkedMapOf<String, StoredPickleObservation>()
+        for (row in rows.asReversed()) {
+            val stored = storedPickleObservation(row) ?: continue
+            val key = stored.observation.reference.encoded
+            val previous = observations[key]
+            if (previous == null || stored.at > previous.at) observations[key] = stored
+        }
+        return observations
+    }
+
     fun trackedPickleTasks(endpoint: String): List<TrackedPickle> {
         if (!pickleTrackingReady() || !PickleBridgeProtocol.matches(endpoint)) return emptyList()
         val rows = book.receipts().filter(::isRemoteReceipt)
-        val observations = linkedMapOf<String, Triple<PickleBridgeProtocol.ReportedStatus, Long, Boolean>>()
-        for (row in rows.asReversed()) {
-            val observation = PickleBridgeProtocol.parseObservation(row.resultRef) ?: continue
-            val settled = row.execution == TaskReceiptBook.Execution.COMPLETED
-            if (!settled && (observation.observedAt == null ||
-                row.execution !in setOf(TaskReceiptBook.Execution.RUNNING, TaskReceiptBook.Execution.OUTCOME_UNKNOWN))) continue
-            val at = observation.observedAt ?: row.finishedAt ?: continue
-            val key = observation.reference.encoded
-            val previous = observations[key]
-            if (previous == null || at > previous.second) observations[key] = Triple(observation.status, at, !settled)
-        }
+        val observations = latestPickleObservations(rows)
         return rows.asSequence().filter {
             it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
         }.sortedByDescending { it.createdAt }.mapNotNull { receipt ->
             val reference = PickleBridgeProtocol.parseReference(receipt.resultRef) ?: return@mapNotNull null
             if (!reference.matchesEndpoint(endpoint)) return@mapNotNull null
             val observed = observations[reference.encoded]
-            TrackedPickle(reference, receipt.createdAt, observed?.first, observed?.second, observed?.third == true)
+            TrackedPickle(reference, receipt.createdAt, observed?.observation?.status, observed?.at, observed?.settled == false)
         }.distinctBy { it.reference.encoded }.toList()
     }
 
@@ -315,14 +351,27 @@ internal class ToolTaskReceipts(
         return changed
     }
 
-    fun row(id: String): Row? = book.receipt(id)?.let { row(it) }
+    fun row(id: String): Row? {
+        val rows = book.receipts()
+        val receipt = rows.firstOrNull { it.taskId == id } ?: return null
+        return row(receipt, latestPickleObservations(rows))
+    }
 
-    fun rows(limit: Int = 12): List<Row> =
-        book.receipts().sortedByDescending { it.createdAt }.take(limit).map { row(it) }
+    fun rows(limit: Int = 12): List<Row> {
+        val rows = book.receipts()
+        val observations = latestPickleObservations(rows)
+        return rows.sortedByDescending { it.createdAt }.take(limit).map { row(it, observations) }
+    }
 
-    private fun row(receipt: TaskReceiptBook.Receipt): Row {
+    private fun row(receipt: TaskReceiptBook.Receipt,
+                    observations: Map<String, StoredPickleObservation> = emptyMap()): Row {
         val now = clock()
         val expiresAt = TaskReceiptBook.expiresAt(receipt)
+        val stored = if (pickleTrackingReady()) storedPickleObservation(receipt) else null
+        val report = stored?.let {
+            PickleReport(it.observation.status, observations[it.observation.reference.encoded]?.receiptId == receipt.taskId, it.settled)
+        }
+        val submitted = if (isRemoteReceipt(receipt)) PickleBridgeProtocol.parseReference(receipt.resultRef) else null
         return Row(
             id = receipt.taskId,
             name = receipt.contextId.substringAfter(':', receipt.contextId),
@@ -340,7 +389,9 @@ internal class ToolTaskReceipts(
                         receipt.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)) ||
                         (receipt.execution == TaskReceiptBook.Execution.COMPLETED &&
                             receipt.verification == TaskReceiptBook.Verification.VERIFIED))
-            }
+            },
+            pickleReport = report,
+            hasLaterPickleObservation = submitted != null && submitted.encoded in observations
         )
     }
 

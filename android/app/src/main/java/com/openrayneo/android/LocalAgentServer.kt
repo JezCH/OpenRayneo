@@ -119,18 +119,25 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     // Live tasks answer from memory; a task that outlived its process answers from its durable
     // receipt, so a restart does not hide work that may already have happened.
     private fun receiptRows(): List<Receipt> {
+        // One durable snapshot for live and restored rows; reports cannot disagree by route.
+        val storedRows = taskReceipts.rows(Int.MAX_VALUE)
+        val storedById = storedRows.associateBy { it.id }
         val live = tasks.values.filter {
             // An ordinary read is visible while it runs, not retained as history.
             (it.state == "running" || it.approval || it.receiptId != null) &&
                 it.phase != SelectedWorkAuthority.AWAITING_APPROVAL
         }
             .map { task ->
+                val stored = task.receiptId?.let { storedById[it] }
+                val report = stored?.pickleReport
                 val result = task.result
                 val verification = ToolTaskReceipts.verificationOf(result, task.name)
                 val delivery = ToolTaskReceipts.deliveryOf(result)
                 val navigationAccepted = task.name == "native_navigation_start" && result != null &&
                     result.opt("acceptedNewRoute") == true && result.opt("started") != true && result.opt("pending") == true
                 val status = when {
+                    report != null -> report.label
+                    stored?.hasLaterPickleObservation == true && task.state == "completed" -> "피클 접수 기록 · 이후 조회 있음"
                     navigationAccepted -> "요청 접수 · 안내 시작 미확인"
                     task.phase == "executing" && task.name == PcDelegation.TASK ->
                         if (task.pcSubmittedAt != null) "PC 응답 대기 · 작업 결과 미확인" else "PC 실행 조건 확인 중"
@@ -155,10 +162,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 }
                 val executing = task.state == "running" && task.phase == "executing"
                 val cancel = canCancelRemaining(task)
-                val attention = !navigationAccepted && (task.phase == "outcome_unknown" || result?.opt("duplicate") == true ||
+                val baseAttention = !navigationAccepted && (task.phase == "outcome_unknown" || result?.opt("duplicate") == true ||
                     verification == TaskReceiptBook.Verification.UNKNOWN || verification == TaskReceiptBook.Verification.FAILED ||
                     delivery == TaskReceiptBook.Delivery.FAILED)
+                val attention = stored?.queueAttention(baseAttention) ?: baseAttention
                 val detail = when {
+                    report != null -> report.detail
+                    stored?.hasLaterPickleObservation == true && task.state == "completed" -> "이후 업무 상태는 조회 기록에서 확인 · 실제 효과 별도 확인"
                     task.name == PcDelegation.TASK && task.phase == "outcome_unknown" ->
                         "PC 실행기에서 결과 확인 · 자동 재실행하지 않습니다."
                     task.name == PcDelegation.TASK && task.phase == "not_executed" -> task.error.orEmpty()
@@ -166,7 +176,6 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     task.name == "native_navigation_start" -> result?.optString("status").orEmpty()
                     else -> ""
                 }
-                val stored = task.receiptId?.let { taskReceipts.row(it) }
                 Receipt(task.id, task.name, status, detail, stored?.createdAt ?: task.createdAt,
                     AiWorkQueuePolicy.liveKind(executing, attention), cancel,
                     origin = AgentTaskScope.label(task.name),
@@ -176,25 +185,31 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             }
         // The existing book is bounded. Do not discard an older unknown outcome
         // merely because more recent completed calls were made.
-        val durable = taskReceipts.rows(Int.MAX_VALUE).filter { row -> tasks.values.none { it.id == row.id || it.receiptId == row.id } }
+        val durable = storedRows.filter { row -> tasks.values.none { it.id == row.id || it.receiptId == row.id } }
             .map { row ->
                 val unresolved = AiReceiptKind.unresolved(row.screen)
                 // A completed start-call receipt cannot prove or track the later navigation session.
                 // Keep the receipt in history, not in the active/review queue indefinitely.
                 val navigationReceipt = row.name == "native_navigation_start" &&
                     row.screen == TaskReceiptBook.Screen.COMPLETED
-                val kind = AiReceiptKind.toolRow(row.screen, row.name, row.needsAttention)
+                val kind = AiReceiptKind.toolRow(row.screen, row.name, row.queueAttention(row.needsAttention))
                 val pcStatus = if (row.name == PcDelegation.TASK) when (row.screen) {
                     TaskReceiptBook.Screen.COMPLETED -> if (row.pcTurnBound) "PC 서버 완료 보고 · 실제 효과 별도 확인"
                         else "PC 응답 반환 · 종료 상태 및 효과 별도 확인"
                     TaskReceiptBook.Screen.FAILED -> "PC 서버 실패 또는 중지 보고 · 실제 효과 별도 확인"
                     else -> null
                 } else null
-                Receipt(row.id, row.name, pcStatus ?: if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인"
+                val pickleStatus = row.pickleReport?.label ?: if (row.hasLaterPickleObservation &&
+                    row.screen == TaskReceiptBook.Screen.COMPLETED) "피클 접수 기록 · 이후 조회 있음" else null
+                val pickleDetail = row.pickleReport?.detail ?: if (pickleStatus != null)
+                    "이후 업무 상태는 조회 기록에서 확인 · 실제 효과 별도 확인" else null
+                Receipt(row.id, row.name, pickleStatus ?: pcStatus ?: if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인"
                     else if (ContentReceiptIdentity.isScheduleObservation(row.contentResultRef) && row.verification == TaskReceiptBook.Verification.VERIFIED)
                         "현재 일정 요청값 재조회 일치" else statusOf(row.screen),
-                    if (unresolved) listOf(row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
-                    else row.detail, row.createdAt, kind, origin = AgentTaskScope.label(row.name), expiresAt = row.expiresAt,
+                    if (unresolved) listOf(pickleDetail ?: row.detail, "현재 실행 제어가 확인되지 않았습니다 · 작업 상태를 재조회하세요").filter { it.isNotBlank() }.joinToString(" · ")
+                    else if (pickleDetail != null && (row.delivery == TaskReceiptBook.Delivery.FAILED ||
+                        row.verification == TaskReceiptBook.Verification.FAILED)) listOf(pickleDetail, row.detail).filter { it.isNotBlank() }.joinToString(" · ")
+                    else pickleDetail ?: row.detail, row.createdAt, kind, origin = AgentTaskScope.label(row.name), expiresAt = row.expiresAt,
                     contentResultRef = row.contentResultRef,
                     canDismissAttention = kind == AiWorkQueuePolicy.Kind.ATTENTION && !unresolved)
             }
