@@ -4451,7 +4451,9 @@ internal class BridgeService : Service() {
                     armNativeNavigationExit(wake) else null
                 deliverExternalVoice(request.text, answer, input, handoff, nativeReplyResult = { accepted ->
                     if (!accepted && waiting != null && phoneCapabilityWait === waiting) {
-                        retirePhoneCapabilityWait(waiting)
+                        // The request never started and the answer asks for it again, so it
+                        // keeps the retry scope the user already had.
+                        retirePhoneCapabilityWait(waiting, preserveRetry = true)
                         nativeStartTestStatus = "안경 AI 종료 요청 준비 실패 · 길 안내를 다시 요청하세요."
                         notifyUI()
                     }
