@@ -912,6 +912,9 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-shared-feature-U03",size)
         node,root = nexus_seek(root,["nexus-graph-selection"],size)
         assert "U03" in nexus_text(node), "shared membership did not open the selected design feature"
+        root = nexus_tap(root,"nexus-feature-shared-caption",size)
+        summary,root = nexus_seek(root,["nexus-shared-summary"],size)
+        assert "직접 연결 기능 2개" in nexus_text(summary), "feature shortcut did not open focused shared topology"
         root = nexus_tap(root,"nexus-tab-timeline",size,-1)
         root = nexus_tap(root,"nexus-timeline-read",size)
         node,root = nexus_seek(root,["nexus-timeline-map-*","nexus-timeline-empty","nexus-timeline-unavailable"],size)
