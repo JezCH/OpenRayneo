@@ -43,7 +43,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty(), wakeEntry))
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
         val persistedRow: Boolean get() = hintDeadline == 0L && !direct
-        val interactiveQuestion: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("korean_wake", "explicit_question")
+        val interactiveQuestion: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("korean_wake", "explicit_question", "draft_rewrite")
         val fromVoice: Boolean get() = input?.optString("source") == "NATIVE" || input?.optString("purpose") == "korean_wake"
         val explicitHint: Boolean get() = interactiveQuestion || (kind == "hint" && input?.optString("purpose") in setOf("record_followup", "agent_probe", "navigation_recovery"))
         fun json() = JSONObject().put("id", id).put("text", text).put("context", context).put("kind", kind).put("input", input)
@@ -197,6 +197,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         check(!useDirect || (kind == "hint" && hintLifetimeMs > 0)) {
             "선택 모델은 현재 대화 기반 앱 도구를 지원합니다. 별도 외부 Agent 작업은 기존 연결 방식에서 실행하세요."
         }
+        require(input?.optString("purpose") != "draft_rewrite" ||
+            (useDirect && kind == "hint" && hintLifetimeMs > 0L && !diagnosticTextAllowed &&
+                toolPermission == null && automaticContext == null && memoryAllowed == null &&
+                input?.keys()?.asSequence()?.toSet() == setOf("purpose"))) {
+            "문장 편집은 선택 모델에만 원문을 전달하는 도구 없는 일회성 요청입니다."
+        }
         require(input?.optString("purpose") != "navigation_recovery" ||
             (useDirect && profile != null && (profile.id == AiModelSelection.CHATGPT_PLAN ||
                 SelectedModelTransport.routeOf(profile).kind == FreeModelAdmission.Kind.FREE) &&
@@ -296,7 +302,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             // Only connections the user saved can take over a free turn whose provider ran out of
             // quota. The selected profile itself is never replaced while it still has room.
-            val alternates = if (input?.optString("purpose") == "navigation_recovery") emptyList()
+            val alternates = if (input?.optString("purpose") in setOf("navigation_recovery", "draft_rewrite")) emptyList()
                 else runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
                     .getOrDefault(emptyList<AiModelSelection.Profile>())
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
