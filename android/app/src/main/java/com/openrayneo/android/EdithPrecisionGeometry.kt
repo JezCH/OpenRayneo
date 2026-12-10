@@ -71,13 +71,27 @@ internal object EdithPrecisionGeometry {
         panel("diagonal-left",-1,true,28,1,-205,-93,0,-210,0,-160,-153,-72,-153,26,-205,55),
         panel("lower-right",1,true,24,0,0,174,197,59,197,99,0,214))
     private fun lift(x:Double,y:Double,z:Double)=V(x*(F-z)/F,y*(F-z)/F,z)
-    private data class Tri(val a:V,val b:V,val c:V,val ca:C,val cb:C,val cc:C,val solid:Boolean) { val depth get()=(a.z+b.z+c.z)/3 }
+    // A continuous projected coating, independent of the panel triangulation.
+    private data class Coating(val x:Double,val y:Double,val dx:Double,val dy:Double,val front:Boolean) {
+        fun alpha(px:Double,py:Double):Double {
+            val t=((px-x)*dx+(py-y)*dy).coerceIn(0.0,1.0)
+            val start=if(front).27 else .12
+            val shoulder=if(front).11 else .06
+            return when {
+                t<.16 -> start+(shoulder-start)*t/.16
+                t<.68 -> shoulder+(.025-shoulder)*(t-.16)/.52
+                else -> .025+(.09-.025)*(t-.68)/.32
+            }
+        }
+    }
+    private data class Tri(val a:V,val b:V,val c:V,val ca:C,val cb:C,val cc:C,val solid:Boolean,
+                           val coating:Coating?=null) { val depth get()=(a.z+b.z+c.z)/3 }
     private fun scene(light:Boolean, request:Double, signal:Signal, compact:Boolean):List<Tri> {
         val q=request.takeIf{it.isFinite()}?.coerceIn(0.0,1.0)?:0.0
         val l=signal.left.takeIf{it.isFinite()}?.coerceIn(0.0,1.0)?:0.0
         val r=signal.right.takeIf{it.isFinite()}?.coerceIn(0.0,1.0)?:0.0
         val p=if(light)day else dark;val solid=ArrayList<Tri>();val translucent=ArrayList<Tri>()
-        fun tri(a:V,b:V,c:V,ca:C,cb:C=ca,cc:C=ca,opaque:Boolean=false){(if(opaque)solid else translucent).add(Tri(a,b,c,ca,cb,cc,opaque))}
+        fun tri(a:V,b:V,c:V,ca:C,cb:C=ca,cc:C=ca,opaque:Boolean=false,coating:Coating?=null){(if(opaque)solid else translucent).add(Tri(a,b,c,ca,cb,cc,opaque,coating))}
         fun quad(a:V,b:V,c:V,d:V,ca:C,cb:C=ca,cc:C=ca,cd:C=ca,opaque:Boolean=false){tri(a,b,c,ca,cb,cc,opaque);tri(a,c,d,ca,cc,cd,opaque)}
         fun strip(a:V,b:V,w:Double,c:C){val d=b-a;val h=hypot(d.x,d.y);if(h<1e-8)return;val off=V(-d.y*w/(2*h),d.x*w/(2*h),0.0);quad(a+off,a-off,b-off,b+off,c)}
         // Band-specific movement preserves the same idle geometry. Frequency
@@ -95,21 +109,41 @@ internal object EdithPrecisionGeometry {
             val start=(a.a+shift)*RAD;val end=(a.b+shift)*RAD;val z=depths[k]
             val w=if(compact)max(a.w,if(a.metal)14.0 else 5.0)else a.w
             val metal=a.metal&&!under;val bev=min(w*.16,1.35)
-            val section=if(metal)listOf(radius-w/2 to z-5,radius-w/2 to z-bev,radius-w/2+bev to z,radius+w/2-bev to z,radius+w/2 to z-bev,radius+w/2 to z-5)else listOf(radius-w/2 to z,radius+w/2 to z)
-            val n=max(3,ceil((end-start)/(if(compact).12 else .035)).toInt())
+            val section=if(metal)listOf(radius-w/2 to z-5,radius-w/2 to z-bev,radius-w/2+bev to z,radius+w/2-bev to z,radius+w/2 to z-bev,radius+w/2 to z-5)else if(under)listOf(0.0,.22,.80,1.0).map{radius-w/2+w*it to z}
+                else listOf(radius-w/2 to z,radius+w/2 to z)
+            val n=max(3,ceil((end-start)/(if(compact).12 else if(under).075 else .035)).toInt())
             fun vertices(t:Double)=section.map{(rr,zz)->lift(rr*cos(t),rr*sin(t),zz)}
-            fun base(t:Double)=if(metal){val f=(cos(t+2.1)+1)/2;if(light)p.deep.mix(p.edge,.18+.6*f)else p.glass.mix(p.high,.35+.65*f)}else if(under)p.deep else p.ink
+            // Directional metal reflection from the first optical reference.
+            val ax=cos(start);val ay=sin(start)
+            val bx=cos(end)-ax;val by=sin(end)-ay
+            val chord=(bx*bx+by*by).coerceAtLeast(1e-9)
+            fun base(t:Double):C {
+                if(!metal)return if(under)p.deep else p.ink
+                val f=(((cos(t)-ax)*bx+(sin(t)-ay)*by)/chord).coerceIn(0.0,1.0)
+                val c0=if(light)p.shadow else p.high
+                val c1=if(light)p.deep else p.high
+                val c2=if(light)p.edge else p.silver
+                val c3=if(light)p.shadow else p.glass
+                return when{
+                    f<.22 -> c0.mix(c1,f/.22)
+                    f<.70 -> c1.mix(c2,(f-.22)/.48)
+                    else -> c2.mix(c3,(f-.70)/.30)
+                }
+            }
+            val well=if(under)listOf(p.deep.alpha(a.alpha*.6),p.deep.alpha(a.alpha),
+                p.glass.alpha(.09),p.deep.alpha(.18))else emptyList()
             var before=vertices(start)
             for(i in 1..n){val t=start+(end-start)*i/n;val prev=start+(end-start)*(i-1)/n;val next=vertices(t)
                 for(j in 0 until section.lastIndex){val spec=abs((before[j+1]-before[j]).cross(next[j+1]-before[j]).unit().dot(half)).pow(16);val bevel=j==1||j==3
                     val fac=if(!metal||j==2)1.0 else if(bevel).83+.17*spec else .36+.20*spec
                     fun tint(t:Double)=base(t).mix(p.high,if(metal&&bevel).23+.25*spec else 0.0).shade(fac).alpha(if(metal)1.0 else a.alpha)
-                    quad(before[j],before[j+1],next[j+1],next[j],tint(prev),tint(prev),tint(t),tint(t),metal)
+                    if(under)quad(before[j],before[j+1],next[j+1],next[j],well[j],well[j+1],well[j+1],well[j])
+                    else quad(before[j],before[j+1],next[j+1],next[j],tint(prev),tint(prev),tint(t),tint(t),metal)
                 };before=next
             }
             if(metal&&!a.full)for(t in listOf(start,end)){val v=vertices(t);quad(v[0],v[5],v[4],v[1],p.shadow.alpha(.8),opaque=true)}
         }
-        if(!compact)listOf(r(149,56,0,360,.14),r(106,25,0,360,.17),r(72,19,0,360,.20)).forEach{ring(it,4,true)}
+        if(!compact)listOf(r(149,56,0,360,.28),r(106,25,0,360,.27),r(72,19,0,360,.34)).forEach{ring(it,4,true)}
         rings.forEachIndexed { k,a -> if(!compact||k in setOf(5,9,13,14,17))ring(a,k) }
         panels.forEach { b ->
             if(compact&&b.id !in setOf("left-slab","right-slab","top-right","lower-left"))return@forEach
@@ -120,11 +154,14 @@ internal object EdithPrecisionGeometry {
             val h=b.side*(.115*a+.05*q+.065*spectral)*(if(b.front)1.0 else .6);val cs=cos(h);val sn=sin(h);val offset=b.side*(9.5*a-5.2*q+2.5*spectral)
             val normal=V(-sx*cs+sn,-sy,sx*sn+cs).unit()
             val pts=b.pts.map { t -> val k=sx*t.x+sy*t.y;val z=(b.z+k)/(1+k/F);val v=lift(t.x,t.y,z);val dx=v.x-b.side*90;V(dx*cs+(z-b.z)*sn+b.side*90+offset,v.y*(1+.012*a-.008*q),-dx*sn+(z-b.z)*cs+b.z+15*a) }
-            val back=pts.map{it-normal*3.5};val fresnel=.04+.96*(1-abs(normal.z)).pow(5);val shine=max(0.0,normal.dot(half)).pow(20)
-            val A=pts[b.edge];val B=pts[(b.edge+1)%pts.size];val axis=B-A;val len=hypot(axis.x,axis.y).coerceAtLeast(1.0)
-            fun tint(v:V):C {val d=abs(axis.x*(v.y-A.y)-axis.y*(v.x-A.x))/len;return p.glass.alpha((if(b.front).034 else .018)+(if(b.front).17 else .075)*exp(-d/37)+fresnel*.16)}
-            b.faces.forEach{ val x=pts[it[0]];val y=pts[it[1]];val z=pts[it[2]];tri(x,y,z,tint(x),tint(y),tint(z)) }
-            pts.indices.forEach { j -> val k=(j+1)%pts.size;quad(pts[j],pts[k],back[k],back[j],(if(j==b.edge)p.silver else p.shadow).alpha(if(j==b.edge).22+.27*shine else .085));strip(pts[j],pts[k],if(compact)5.5 else if(b.front).85 else .65,p.edge.alpha(if(b.front).56 else .23));if(j==b.edge&&(b.front||b.id=="rear-top"))strip(pts[j]+V(0.0,0.0,.15),pts[k]+V(0.0,0.0,.15),if(compact)6.0 else 1.45,(if(light)p.edge else p.high).alpha(.65+.23*shine)) }
+            val back=pts.map{it-normal*3.5};val shine=max(0.0,normal.dot(half)).pow(20)
+            fun projected(v:V)=v*(1/(1-v.z/F))
+            val A=projected(pts[b.edge]);val B=projected(pts[(b.edge+1)%pts.size])
+            val E=projected(pts[(b.edge+2)%pts.size]);val M=(A+B)*.5
+            val dx=E.x-M.x;val dy=E.y-M.y;val length=(dx*dx+dy*dy).coerceAtLeast(1.0)
+            val coating=Coating(M.x,M.y,dx/length,dy/length,b.front)
+            b.faces.forEach{ val x=pts[it[0]];val y=pts[it[1]];val z=pts[it[2]];tri(x,y,z,p.glass,coating=coating) }
+            pts.indices.forEach { j -> val k=(j+1)%pts.size;quad(pts[j],pts[k],back[k],back[j],(if(j==b.edge)p.silver else p.shadow).alpha(if(j==b.edge).22+.27*shine else .085));strip(pts[j],pts[k],if(compact)5.5 else if(b.front).85 else .65,p.edge.alpha(if(b.front).63 else .26));if(j==b.edge&&(b.front||b.id=="rear-top"))strip(pts[j]+V(0.0,0.0,.15),pts[k]+V(0.0,0.0,.15),if(compact)6.0 else 1.45,(if(light)p.edge else p.high).alpha(.65+.23*shine)) }
         }
         ring(r(44.6,1.15,0,360,.84),0)
         if(!compact){ring(r(48.8,.8,12,174,.40),0);for(i in 0..71){if(i !in 5..20&&i !in 39..49&&i !in 57..68)continue;val a=i*5*RAD;val endRadius=167+(if(i%6==0)5.0 else 2.1);strip(lift(167*cos(a),167*sin(a),-31.0),lift(endRadius*cos(a),endRadius*sin(a),-31.0),.72,p.edge.alpha(.26))}}
@@ -142,7 +179,7 @@ internal object EdithPrecisionGeometry {
             val x0=max(0,floor(minOf(a.x,b.x,c.x)).toInt());val x1=min(size-1,ceil(maxOf(a.x,b.x,c.x)).toInt());val y0=max(0,floor(minOf(a.y,b.y,c.y)).toInt());val y1=min(size-1,ceil(maxOf(a.y,b.y,c.y)).toInt());val da=(b.y-c.y)/den;val db=(c.y-a.y)/den
             for(y in y0..y1){var l=((b.y-c.y)*(x0+.5-c.x)+(c.x-b.x)*(y+.5-c.y))/den;var m=((c.y-a.y)*(x0+.5-c.x)+(a.x-c.x)*(y+.5-c.y))/den
                 for(x in x0..x1){val n=1-l-m;val k=y*size+x;val z=l*a.z+m*b.z+n*c.z
-                    if(l>=0&&m>=0&&n>=0&&z>=depth[k]-1e-5){val inv=1/(l*a.inv+m*b.inv+n*c.inv);val A=l*a.inv*inv;val B=m*b.inv*inv;val C=n*c.inv*inv;val al=if(t.solid)1.0 else (A*t.ca.a+B*t.cb.a+C*t.cc.a).coerceIn(0.0,1.0);val j=k*4;val rem=(1-al).toFloat()
+                    if(l>=0&&m>=0&&n>=0&&z>=depth[k]-1e-5){val inv=1/(l*a.inv+m*b.inv+n*c.inv);val A=l*a.inv*inv;val B=m*b.inv*inv;val C=n*c.inv*inv;val al=if(t.solid)1.0 else (t.coating?.alpha((x+.5-size/2.0)/u,(y+.5-size/2.0)/u) ?: (A*t.ca.a+B*t.cb.a+C*t.cc.a).coerceIn(0.0,1.0));val j=k*4;val rem=(1-al).toFloat()
                         rgba[j]=((A*t.ca.r+B*t.cb.r+C*t.cc.r)*al).toFloat()+rgba[j]*rem;rgba[j+1]=((A*t.ca.g+B*t.cb.g+C*t.cc.g)*al).toFloat()+rgba[j+1]*rem;rgba[j+2]=((A*t.ca.b+B*t.cb.b+C*t.cc.b)*al).toFloat()+rgba[j+2]*rem;rgba[j+3]=al.toFloat()+rgba[j+3]*rem;if(t.solid)depth[k]=z.toFloat()
                     };l+=da;m+=db
                 }
