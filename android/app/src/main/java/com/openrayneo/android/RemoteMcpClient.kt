@@ -27,18 +27,99 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
         fun endpoint(address: String): String {
             val text = address.trim()
             require(text.length in 1..2048 && text.none { it.isWhitespace() || it.isISOControl() }) { "MCP 주소를 확인하세요." }
-            val uri = URI(text)
+            val uri = try { URI(text) } catch (_: Exception) { throw IllegalArgumentException("MCP 주소 형식을 확인하세요.") }
             require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null) { "전체 MCP 주소를 입력하세요. 주소에 토큰이나 쿼리를 넣지 마세요." }
             require(uri.scheme.equals("https", true) || (uri.scheme.equals("http", true) && uri.host.lowercase() in setOf("localhost", "127.0.0.1"))) {
                 "원격 MCP는 HTTPS만 허용합니다. HTTP는 휴대폰 로컬 주소만 가능합니다."
             }
-            return text.toHttpUrl().toString()
+            return try { text.toHttpUrl().toString() } catch (_: Exception) { throw IllegalArgumentException("MCP 주소 형식을 확인하세요.") }
         }
         fun objectJson(text: String): JSONObject = StrictCommandJson.objectValue(text, 16_384)
+
+        const val MAX_IMPORT_CHARS = 32_768
+        // Imported definitions are RAM-only connection drafts, not grants or executable skills.
+        // Never include credentials or a raw parse exception in a displayed error.
+        fun importServers(raw: String): List<ImportedServer> {
+            require(raw.length in 1..MAX_IMPORT_CHARS) { "MCP 설정 길이를 확인하세요." }
+            val root = try {
+                val trimmed = raw.trim()
+                if (trimmed.startsWith("[")) JSONObject().put("servers", StrictCommandJson.arrayValue(trimmed, MAX_IMPORT_CHARS))
+                else StrictCommandJson.objectValue(trimmed, MAX_IMPORT_CHARS)
+            } catch (_: Exception) { throw IllegalArgumentException("MCP 설정 JSON 형식 또는 중복 키 오류") }
+            val rows = mutableListOf<Pair<String, JSONObject>>()
+            if (raw.trimStart().startsWith("[")) {
+                val items = root.getJSONArray("servers")
+                require(items.length() in 1..16) { "MCP 서버 설정은 1~16개만 지원합니다." }
+                for (i in 0 until items.length()) {
+                    val row = items.optJSONObject(i) ?: error("MCP 서버 설정은 객체여야 합니다.")
+                    rows += "mcp${i + 1}" to row
+                }
+            } else {
+                val map = if (root.has("mcpServers")) {
+                    require(root.length() == 1) { "mcpServers 이외의 최상위 설정은 지원하지 않습니다." }
+                    root.optJSONObject("mcpServers") ?: error("mcpServers 형식을 확인하세요.")
+                } else root
+                require(map.length() in 1..16) { "MCP 서버 설정은 1~16개만 지원합니다." }
+                for (name in map.keys().asSequence().sorted()) {
+                    rows += name to (map.optJSONObject(name) ?: error("MCP 서버 설정은 객체여야 합니다."))
+                }
+            }
+            val names = mutableSetOf<String>()
+            return rows.mapIndexedNotNull { index, (defaultName, row) ->
+                try {
+                    fun field(key: String): String? = if (!row.has(key)) null else
+                        (row.opt(key) as? String ?: error("문자열 설정 필요"))
+                    fun flag(key: String): Boolean? = if (!row.has(key)) null else
+                        (row.opt(key) as? Boolean ?: error("참/거짓 설정 필요"))
+                    val enabled = flag("enabled") ?: true
+                    val disabled = flag("disabled") ?: false
+                    if (!enabled || disabled) return@mapIndexedNotNull null
+                    require(row.keys().asSequence().all { it in setOf("name", "url", "serverUrl", "enabled",
+                        "disabled", "token", "apiKey", "headers", "type", "transport") })
+                    val name = java.text.Normalizer.normalize(field("name") ?: defaultName, java.text.Normalizer.Form.NFC)
+                    require(name.length in 1..64 && name.isNotBlank() && name == name.trim() &&
+                        name.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() })
+                    require(names.add(name.lowercase(java.util.Locale.ROOT)))
+                    require(listOfNotNull(field("type"), field("transport")).all { it in setOf("http", "streamable-http", "streamable_http") })
+                    val addresses = listOfNotNull(field("url"), field("serverUrl"))
+                    require(addresses.size == 1)
+                    val url = endpoint(addresses.single())
+                    val credentials = mutableListOf<String>()
+                    listOfNotNull(field("token"), field("apiKey")).filter { it.isNotEmpty() }.forEach {
+                        val credential = it.removePrefix("Bearer ")
+                        require(credential.isNotEmpty())
+                        credentials += credential
+                    }
+                    if (row.has("headers")) {
+                        val headers = row.optJSONObject("headers") ?: error("헤더 형식 오류")
+                        for (key in headers.keys()) {
+                            require(key.equals("Authorization", ignoreCase = true))
+                            val value = headers.opt(key) as? String ?: error("인증 형식 오류")
+                            require(value.startsWith("Bearer ") && value.length > 7)
+                            credentials += value.removePrefix("Bearer ")
+                        }
+                    }
+                    require(credentials.size <= 1)
+                    val token = credentials.singleOrNull().orEmpty()
+                    validateBearer(token)
+                    require(!token.contains("$"+"{") && !token.contains("{{"))
+                    ImportedServer(name, url, token)
+                } catch (_: Exception) {
+                    throw IllegalArgumentException("MCP 설정 ${index + 1}번: 지원하는 HTTP 주소·Bearer 인증·이름 형식을 확인하세요. 임의 헤더, 명령 실행, 중복 설정은 지원하지 않습니다.")
+                }
+            }.also { require(it.isNotEmpty()) { "사용 가능한 활성 MCP 서버가 없습니다." } }
+        }
+
+        private fun validateBearer(value: String) {
+            require(value.length <= 4096 && value.all { it.code in 33..126 }) { "MCP 토큰 형식을 확인하세요." }
+        }
+    }
+    class ImportedServer(val name: String, val url: String, val token: String) {
+        override fun toString(): String = "Imported MCP connection draft"
     }
     data class Tool(val name: String, val description: String, val schema: String)
     val url = endpoint(address)
-    init { require(bearer.length <= 4096 && bearer.all { it.code in 33..126 }) { "MCP 토큰 형식을 확인하세요." } }
+    init { validateBearer(bearer) }
     private val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(8, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(25, TimeUnit.SECONDS)

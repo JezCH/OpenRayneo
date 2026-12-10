@@ -2,6 +2,7 @@
 package com.openrayneo.android
 
 import org.json.JSONObject
+import org.json.JSONArray
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -45,6 +46,13 @@ internal object StrictCommandJson {
         return JSONObject(text)
     }
 
+    /** Validate the original array grammar, including nested duplicate keys and trailing content. */
+    fun arrayValue(text: String, maxChars: Int): JSONArray {
+        require(text.length in 1..maxChars) { "JSON 길이 초과 또는 빈 응답" }
+        Scanner(text).checkArray()
+        return JSONArray(text)
+    }
+
     private class Scanner(private val text: String) {
         private var i = 0
         private fun invalid(): Nothing = throw IllegalArgumentException("JSON 형식 또는 중복 키 오류")
@@ -64,6 +72,12 @@ internal object StrictCommandJson {
         fun checkObject() {
             whitespace()
             objectBody(1)
+            whitespace()
+            if (i != text.length) invalid()
+        }
+        fun checkArray() {
+            whitespace()
+            arrayBody(1)
             whitespace()
             if (i != text.length) invalid()
         }
