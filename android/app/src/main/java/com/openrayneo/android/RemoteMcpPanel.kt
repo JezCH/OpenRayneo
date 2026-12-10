@@ -29,10 +29,11 @@ internal fun RemoteMcpPanel(model: AppModel) {
     val taskRunning = task?.optString("state") == "running"
     val approval = task?.optString("phase") == SelectedWorkAuthority.AWAITING_APPROVAL
     val selected = state.tools.firstOrNull { it.name == toolName }
+    val pickle = PickleBridgeProtocol.matches(if (state.id.isEmpty()) address else state.endpoint)
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalHeroPanel {
-            Text("외부 MCP 도구", style = MaterialTheme.typography.titleLarge,
+            Text(if (pickle) "피클 작업함" else "외부 MCP 도구", style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.semantics { heading() })
             OpticalStateLine(state.status,
                 if (state.busy) OpticalStatusTone.WAITING else OpticalStatusTone.NEUTRAL)
@@ -42,14 +43,19 @@ internal fun RemoteMcpPanel(model: AppModel) {
         }
         OpticalPanel {
         if (state.id.isEmpty()) {
-            OutlinedTextField(address, { address = it.take(2048) }, label = { Text("MCP 서버 전체 주소") },
+            OutlinedTextField(address, {
+                val next = it.take(2048)
+                if (next != address) token = ""
+                address = next
+            }, label = { Text("MCP 또는 피클 브리지 주소") },
                 placeholder = { Text("https://server.example/mcp") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(token, { token = it.take(4096) }, label = { Text("Bearer 토큰 (필요할 때)") },
+            OutlinedTextField(token, { token = it.take(4096) }, label = { Text(if (pickle) "피클 브리지 토큰" else "Bearer 토큰 (필요할 때)") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
             Note("연결 시 지정한 서버에 인증 정보와 도구 목록 요청을 보냅니다. 토큰은 연결 중에만 보관합니다. 비용과 외부 변경은 서버 정책을 따릅니다.")
+            if (pickle) Note("별도 피클 브리지 작업함의 Apps Script /exec 주소와 토큰이 필요합니다. 작업 접수·상태 조회만 지원하며 자동 조회하지 않습니다. 요청·답변은 Google Sheets에 남습니다.")
             ToolButton(onClick = {
                 model.attempt { workspace.connect(address, token); token = "" }
-            }, enabled = address.isNotBlank() && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
+            }, enabled = address.isNotBlank() && !taskRunning && (!pickle || token.isNotBlank()), modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
         } else {
             if (state.tools.isNotEmpty()) {
                 Box {
@@ -65,6 +71,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
             }
             selected?.let { tool ->
                 if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall)
+                if (pickle) Note("접수 후 ID를 보관하고 나중에 pickle_status로 확인하세요. 오류 또는 시간 초과 시 작업함을 먼저 확인하세요. 자동 재접수하지 않습니다.")
                 UiDetails("입력 규격", tool.schema)
                 val profile = AiModelSelection.direct(model.config)
                 val allowedTools = workspace.aiToolsFor(profile)
