@@ -2,6 +2,9 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.LocalIndication
@@ -38,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.openrayneo.android.SystemStatusPolicy.Phase
 import com.openrayneo.android.SystemStatusPolicy.Status
+import kotlinx.coroutines.launch
 
 private data class SystemRow(val id: String, val group: String, val title: String, val status: Status,
                              val detail: String, val route: String, val permitted: Boolean? = null, val needsAction: Boolean = false)
@@ -421,6 +425,137 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
 /** One-hop topology for the selected feature. Full catalog is searchable;
  * don't squeeze 51 nodes onto one phone screen. Use the same issue projection
  * as the report, never infer downstream failure from a design dependency. */
+/** Stable design-only layering; unresolvable future nodes remain visible in a final lane. */
+private fun nexusDesignLayers(features: List<NexusFeatureCatalog.Feature>): List<List<NexusFeatureCatalog.Feature>> {
+    val remaining = features.toMutableList()
+    val placed = mutableSetOf<String>()
+    return buildList {
+        while (remaining.isNotEmpty()) {
+            val ready = remaining.filter { feature -> feature.prerequisites.all { it in placed } }
+            if (ready.isEmpty()) {
+                add(remaining.toList())
+                break
+            }
+            add(ready)
+            placed.addAll(ready.map { it.id })
+            remaining.removeAll(ready.toSet())
+        }
+    }
+}
+
+/** The canvas shows only catalog design edges. Current state belongs to nodes, not edges. */
+@Composable
+private fun NexusDesignGraph(
+    selectedId: String,
+    flag: (NexusFeatureCatalog.Feature) -> Pair<String, OpticalStatusTone>,
+    select: (String) -> Unit
+) {
+    val catalog = NexusFeatureCatalog
+    val layers = remember { nexusDesignLayers(catalog.features) }
+    val positions = remember(layers) {
+        layers.flatMapIndexed { x, lane -> lane.mapIndexed { y, f -> f.id to (x to y) } }.toMap()
+    }
+    val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    var zoomIndex by rememberSaveable { mutableIntStateOf(1) }
+    var allEdges by rememberSaveable { mutableStateOf(true) }
+    val levels = listOf(0.8f, 1f, 1.25f, 1.5f)
+    val zoom = levels[zoomIndex.coerceIn(0, levels.lastIndex)]
+    // Keep the node hit target and text readable even at the smallest zoom and large font.
+    val fontScale = density.fontScale.coerceIn(1f, 2f)
+    val nodeWidth = (176f * zoom * minOf(fontScale, 1.4f)).dp
+    val nodeHeight = (100f * zoom * fontScale).dp
+    val stepX = nodeWidth + (44f * zoom).dp
+    val stepY = nodeHeight + (16f * zoom).dp
+    val inset = 12.dp
+    val width = inset * 2 + stepX * (layers.size - 1).coerceAtLeast(0) + nodeWidth
+    val height = inset * 2 + stepY * ((layers.maxOfOrNull { it.size } ?: 1) - 1).coerceAtLeast(0) + nodeHeight
+    val horizontal = rememberScrollState()
+    val vertical = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val selected = catalog.byId[selectedId]
+    val related = (selected?.prerequisites.orEmpty() + catalog.downstream(selectedId).map { it.id }).toSet()
+    Text("공간형 설계 지도", style = MaterialTheme.typography.titleSmall)
+    Note("왼쪽 선행 → 오른쪽 후속 · 점선은 설계 관계입니다. 화면을 이동하고 노드를 선택하세요.")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ToolOutlinedButton(onClick = { if (zoomIndex > 0) zoomIndex-- }) { Text("축소") }
+        Text("${(zoom * 100).toInt()}%", modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.labelLarge)
+        ToolOutlinedButton(onClick = { if (zoomIndex < levels.lastIndex) zoomIndex++ }) { Text("확대") }
+        ToolOutlinedButton(onClick = { allEdges = !allEdges }) { Text(if (allEdges) "전체 연결선" else "선택 연결선") }
+        ToolOutlinedButton(onClick = {
+            positions[selectedId]?.let { (x, y) ->
+                scope.launch {
+                    horizontal.scrollTo(with(density) { (stepX * x).roundToPx() })
+                    vertical.scrollTo(with(density) { (stepY * y).roundToPx() })
+                }
+            }
+        }) { Text("선택 위치") }
+    }
+    Box(Modifier.fillMaxWidth().height(340.dp).clip(OpticalControlShape)
+        .border(1.dp, colors.outlineVariant, OpticalControlShape)
+        .horizontalScroll(horizontal).verticalScroll(vertical).testTag("nexus-design-graph")) {
+        Box(Modifier.size(width, height).drawBehind {
+            val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
+            val arrow = 5.dp.toPx()
+            val edges = catalog.features.flatMap { f -> f.prerequisites.map { it to f.id } }
+            // Draw selected edges last so they stay legible where several design edges meet.
+            edges.sortedBy { (a, b) -> if (a == selectedId || b == selectedId) 1 else 0 }.forEach { (a, b) ->
+                val active = a == selectedId || b == selectedId
+                if (!allEdges && !active) return@forEach
+                val from = positions[a] ?: return@forEach
+                val to = positions[b] ?: return@forEach
+                val x1 = (inset + stepX * from.first + nodeWidth).toPx()
+                val y1 = (inset + stepY * from.second + nodeHeight / 2).toPx()
+                val x2 = (inset + stepX * to.first).toPx()
+                val y2 = (inset + stepY * to.second + nodeHeight / 2).toPx()
+                val bend = x1 + (x2 - x1) / 2f
+                val ink = if (active) colors.primary else colors.outlineVariant
+                val stroke = (if (active) 2.dp else 1.dp).toPx()
+                val line = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(x1, y1)
+                    lineTo(bend, y1)
+                    lineTo(bend, y2)
+                    lineTo(x2, y2)
+                }
+                drawPath(line, ink, style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke, pathEffect = dash))
+                val tail = if (x2 >= x1) x2 - arrow else x2 + arrow
+                drawLine(ink, Offset(tail, y2 - arrow), Offset(x2, y2), strokeWidth = stroke)
+                drawLine(ink, Offset(tail, y2 + arrow), Offset(x2, y2), strokeWidth = stroke)
+            }
+        }) {
+            catalog.features.forEach { f ->
+                val (x, y) = positions.getValue(f.id)
+                val (label, tone) = flag(f)
+                val chosen = f.id == selectedId
+                val ink = when (tone) {
+                    OpticalStatusTone.ERROR -> colors.error
+                    OpticalStatusTone.ACTION -> colors.tertiary
+                    else -> colors.onSurfaceVariant
+                }
+                Column(Modifier.offset(x = inset + stepX * x, y = inset + stepY * y)
+                    .size(nodeWidth, nodeHeight)
+                    .clip(OpticalControlShape)
+                    .background(if (chosen) colors.primaryContainer else colors.surface)
+                    .border(if (chosen) 2.dp else 1.dp,
+                        if (chosen || f.id in related) colors.primary else colors.outlineVariant, OpticalControlShape)
+                    .selectable(selected = chosen, role = Role.Button, onClick = { select(f.id) })
+                    .testTag("nexus-graph-node-${f.id}")
+                    .padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(f.id, style = MaterialTheme.typography.labelMedium,
+                        color = if (chosen) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                    Text(f.title, style = MaterialTheme.typography.labelLarge,
+                        color = if (chosen) colors.onPrimaryContainer else colors.onSurface,
+                        maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = ink,
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+    selected?.let { Text("선택: ${it.id} ${it.title}", style = MaterialTheme.typography.labelLarge) }
+    Note("선택 기능의 직접 연결선 강조 · 오류 표시는 관련 상태의 관측이며 장애 전파 판정이 아닙니다.")
+}
+
 @Composable
 private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, selectedId: String, select: (String) -> Unit) {
     val catalog = NexusFeatureCatalog
@@ -453,6 +588,11 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
     Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
     Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
     Note("설계 관계 · 실제 통신 및 장애 전파는 미확인. 여러 기능이 같은 상태를 공유할 수 있습니다.")
+    var graphOpen by rememberSaveable { mutableStateOf(true) }
+    ToolOutlinedButton(onClick = { graphOpen = !graphOpen }, modifier = Modifier.fillMaxWidth()) {
+        Text(if (graphOpen) "공간형 지도 접기" else "공간형 지도 열기")
+    }
+    if (graphOpen) NexusDesignGraph(current.id, ::flag) { id -> catalogOpen = false; select(id) }
     ToolOutlinedButton(onClick = { catalogOpen = !catalogOpen }, modifier = Modifier.fillMaxWidth()) {
         Text(if (catalogOpen) "기능 검색·목록 접기" else "51개 기능 검색·선택")
     }
