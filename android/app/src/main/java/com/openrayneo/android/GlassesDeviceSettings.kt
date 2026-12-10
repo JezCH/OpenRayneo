@@ -14,7 +14,9 @@ internal data class DeviceSettingsState(val status: JSONObject = JSONObject(), v
     val readback: DeviceReadback = DeviceReadback.NONE,
     val initialization: DeviceInitialization = DeviceInitialization(),
     val offlineRecordings: NativeOfflineRecordingList? = null,
-    val offlineRecordingNotice: String = "목록 미조회")
+    val offlineRecordingNotice: String = "목록 미조회",
+    val offlineImportBusy: Boolean = false,
+    val offlineImportNotice: String = "")
 
 /** Stock syncList is a read-only inventory, not a completed import manifest.
  * Never treat omitted items as empty; retain unknown lengths as unknown. */
@@ -223,10 +225,28 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }
     }
 
+    /** Freeze the current list revision for one explicitly selected transfer.
+     * Lifecycle hints and connection changes invalidate the permission at the
+     * actual transport submission, not only when the UI is refreshed. */
+    fun offlineImportPermission(item: NativeOfflineRecording): () -> Boolean {
+        check(!closed && !state.busy && !state.offlineImportBusy &&
+            state.offlineRecordings?.items?.contains(item) == true)
+        val inventory = offlineInventoryRevision
+        val parent = requests.permission()
+        return { parent() && !closed && inventory == offlineInventoryRevision &&
+            state.initialization.recorder == NativeRecorderState.IDLE }
+    }
+
+    fun publishOfflineImport(busy: Boolean, notice: String) {
+        if (closed) return
+        state = state.copy(offlineImportBusy = busy, offlineImportNotice = notice)
+        changed()
+    }
+
     /** Explicit user request only. First confirm recorder idle, then request
      * type12/action1. No action2, capture, storage or source deletion. */
     fun refreshOfflineRecordings() {
-        check(!closed && !state.busy) { "현재 기기 작업을 기다리세요" }
+        check(!closed && !state.busy && !state.offlineImportBusy) { "현재 기기 작업을 기다리세요" }
         val epoch = connectionEpoch
         val token = ++revision
         val inventory = ++offlineInventoryRevision
