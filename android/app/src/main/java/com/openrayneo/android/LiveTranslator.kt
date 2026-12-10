@@ -74,7 +74,7 @@ internal class MediaCaptionCallbackDispatch(
 internal class LiveTranslator(
     private val context: android.content.Context,
     private val main: Handler,
-    private val show: (source: String, target: String, final: Boolean) -> Unit,
+    private val show: (source: String, target: String, final: Boolean, segment: NativeCaptionSegment?, speakerLabel: String?) -> Unit,
     private val changed: () -> Unit,
     /** The translator gave up on its own (e.g. repeated ASR failures); the owner should close the window. */
     private val gaveUp: () -> Unit,
@@ -105,6 +105,10 @@ internal class LiveTranslator(
     private var nativeDual = false
     private var nativePreparing = false
     private var nativePendingFinal: Pair<Long, String>? = null
+    // Only the opted-in segmented local bilingual route preserves multiple
+    // independent finals. Legacy latest-wins routes remain unchanged.
+    private var nativeSegmentedTranslation = false
+    private val nativeTranslationFinals = linkedMapOf<NativeCaptionSegment, String>()
     private var autoKoreanSession: String? = null
     val automaticKoreanCaptions get() = active && autoKoreanSession != null
     private var autoKoreanPartial = false
@@ -147,9 +151,9 @@ internal class LiveTranslator(
     private fun markMediaPartial() { if (firstMediaPartialMs == null) firstMediaPartialMs = mediaElapsed() }
     private fun markMediaFinal() { if (firstMediaFinalMs == null) firstMediaFinalMs = mediaElapsed() }
     private fun markMediaTranslation() { if (firstMediaTranslationMs == null) firstMediaTranslationMs = mediaElapsed() }
-    private fun emit(source: String, target: String, final: Boolean) {
+    private fun emit(source: String, target: String, final: Boolean, segment: NativeCaptionSegment? = null) {
         if (target.isNotBlank() && target != "…" && firstMediaDisplayMs == null) firstMediaDisplayMs = mediaElapsed()
-        show(source, target, final)
+        show(source, target, final, segment, segment?.let(nativeSpeakerLabels::get))
     }
     var diagnosticPartialSeen = false; private set
     var diagnosticFinalSeen = false; private set
@@ -170,7 +174,7 @@ internal class LiveTranslator(
         if (diagnosticFirstFinalMs < 0) diagnosticFirstFinalMs = diagnosticElapsed()
     }
     val diagnosticCaptionTiming: String
-        get() = "engine=${SpeechRounds.engine(config)} nativeDual=$nativeDual firstPartialMs=$diagnosticFirstPartialMs firstFinalMs=$diagnosticFirstFinalMs firstNativeTranslationMs=$diagnosticFirstTranslationMs basis=session-start"
+        get() = "engine=${SpeechRounds.engine(config)} nativeDual=$nativeDual splitChannels=${nativeChannelInput?.channelCount ?: 0} firstPartialMs=$diagnosticFirstPartialMs firstFinalMs=$diagnosticFirstFinalMs firstNativeTranslationMs=$diagnosticFirstTranslationMs basis=session-start"
 
     private val translations = Executors.newSingleThreadExecutor()
     /** The translation adapter behind the port; the provider request is built there, not here. */
@@ -179,12 +183,31 @@ internal class LiveTranslator(
     @Volatile private var generation = 0
     val activityGeneration get() = generation
     @Volatile private var roundEpoch = 0
+    @Volatile private var nativeAudioPaused = false
+    @Volatile private var nativePauseEpoch = 0L
     private var asr: SpeechRound? = null
-    // Audio ingress and round replacement share this monitor. Latch a local
-    // PCM gap once, rather than enqueue one error callback per rejected chunk
-    // or resume feeding the old recognizer after the queue drains.
+    // Audio ingress and round replacement share this monitor. A local PCM
+    // gap retires the exact recognizer instead of joining discontinuous speech.
     private var inputGapRound: SpeechRound? = null
     private var resampler = ConversationAudio()
+    @Volatile private var nativeChannelInput: NativeCaptionInput? = null
+    private var secondaryASR: SpeechRound? = null
+    private var nativeChannelFaultPosted = false
+    // Main-thread display metadata, never added to the text sent for translation.
+    private val nativeSegments = NativeCaptionSegments()
+    private val nativeSpeakerLabels = linkedMapOf<NativeCaptionSegment, String>()
+    private var nativeSpeakerAnalysis: NativeCaptionSpeakerAnalysis? = null
+    private var nativeDisplaySegment: NativeCaptionSegment? = null
+    private fun retireNativeLanes() {
+        secondaryASR?.cancel(); secondaryASR = null
+        nativeChannelInput?.reset()
+        nativeSegments.retireRound()
+        nativeSpeakerLabels.clear()
+        nativeSpeakerAnalysis?.retire()
+        nativeTranslationFinals.clear()
+        if (nativeSegmentedTranslation) conversationTranslationId?.let(mediaTranslation::discardPending)
+        nativeChannelFaultPosted = false
+    }
     // Main-thread display state.
     private val history = ArrayDeque<Pair<String, String>>()
     @Volatile private var latestFinal = 0L
@@ -232,22 +255,33 @@ internal class LiveTranslator(
     }
 
     /** Must be called on the main thread. No cloud fallback in caption mode. */
-    fun start(settings: JSONObject, captions: Boolean = false, local: Boolean = false, bundled: Boolean = false) {
+    fun start(settings: JSONObject, captions: Boolean = false, local: Boolean = false, bundled: Boolean = false,
+              nativeChannels: Boolean = false, nativeSegmented: Boolean = false) {
         val speech = if (captions) captionConfig(settings) else {
             validate(settings, local, bundled)
             if (local || bundled) offlineSpeech(settings) else JSONObject(SpeechRounds.bilingual(context, settings).toString()).put("asrLanguage", "ko,en")
         }
-        startSpeech(speech, captions, local, bundledBilingual = bundled && !captions)
+        startSpeech(speech, captions, local, bundledBilingual = bundled && !captions, nativeChannels = nativeChannels,
+            nativeSegmented = nativeSegmented && bundled && !captions)
     }
+
+    private fun bundledBilingualReady(settings: JSONObject): Boolean =
+        mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL) &&
+            SpeechRounds.ready(context, offlineSpeech(settings))
+
+    fun canUseNativeSegmentedTranslation(settings: JSONObject, request: NativeSubtitleStart): Boolean =
+        request.localDualEngine != null || bundledBilingualReady(settings)
 
     /** On-glasses captions use installed ASR. Translation uses the selected model. */
     fun startNativeSubtitle(settings: JSONObject, request: NativeSubtitleStart) {
+        val separateChannels = settings.optBoolean("nativeSeparateChannels", false)
         request.localDualEngine?.let { engine ->
             val koreanStream = SpeechEnginePolicy.koreanOnly(engine)
             val speech = JSONObject().put("asrEngine", engine).put("asrLanguage", if (koreanStream) "ko" else "ko,en")
             require(SpeechRounds.ready(context, speech)) { SpeechRounds.missing(speech) }
             val ready = mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL)
-            startSpeech(speech, captions = false, local = false, bundledBilingual = ready, nativeDualMode = true)
+            startSpeech(speech, captions = false, local = false, bundledBilingual = ready,
+                nativeDualMode = true, nativeChannels = separateChannels, nativeSegmented = request.segmentedPresentation)
             if (!ready && active) {
                 val token = generation
                 nativePreparing = true
@@ -259,14 +293,23 @@ internal class LiveTranslator(
                                 val id = java.util.UUID.randomUUID().toString()
                                 mediaTranslation.begin(id, MediaTranslationRoute.BILINGUAL)
                                 conversationTranslationId = id
+                                if (nativeSegmentedTranslation) {
+                                    nativeTranslationFinals.toList().forEach { (segment, text) ->
+                                        submitNativeSegment(token, segment, text)
+                                    }
+                                }
                                 nativePendingFinal?.let { (sequence, text) -> submitNativeDual(token, sequence, text) }
-                            } else nativePendingFinal = null
+                            } else {
+                                nativePendingFinal = null
+                                nativeTranslationFinals.clear()
+                            }
                             status = listening(); changed()
                         }
                     }
                 } catch (_: Exception) {
                     nativePreparing = false
                     nativePendingFinal = null
+                    nativeTranslationFinals.clear()
                     status = listening(); changed()
                 }
             }
@@ -275,9 +318,8 @@ internal class LiveTranslator(
         if (!request.captions) {
             // Use the already prepared built-in bilingual engine where possible;
             // otherwise preserve the previously configured online model route.
-            val bundled = mediaTranslation.state.readyFor(MediaTranslationRoute.BILINGUAL) &&
-                SpeechRounds.ready(context, offlineSpeech(settings))
-            start(settings, bundled = bundled)
+            val bundled = bundledBilingualReady(settings)
+            start(settings, bundled = bundled, nativeChannels = separateChannels, nativeSegmented = request.segmentedPresentation)
             return
         }
         val language = request.languageHint?.takeUnless { it == "auto" }
@@ -293,7 +335,7 @@ internal class LiveTranslator(
                 else if (LocalModels.senseVoice.installed(context)) SpeechEnginePolicy.SENSEVOICE_LEGACY
                 else SpeechEnginePolicy.captionEngine(language, available)
             startSpeech(mediaCaptionConfig(language, credentials = settings).put("asrEngine", chosen).put("asrLanguage", language),
-                captions = true, local = false)
+                captions = true, local = false, nativeChannels = separateChannels)
             return
         }
         if (SpeechRounds.model(preferred) == null || !SpeechRounds.ready(context, preferred) ||
@@ -305,7 +347,7 @@ internal class LiveTranslator(
                 else -> SpeechEnginePolicy.captionEngine(language, available)
             })
         }
-        startSpeech(captionConfig(preferred), captions = true, local = false)
+        startSpeech(captionConfig(preferred), captions = true, local = false, nativeChannels = separateChannels)
     }
 
     /** Reuse the installed ASR; never change the user's everyday ASR settings or fall back to cloud. */
@@ -346,9 +388,11 @@ internal class LiveTranslator(
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",
                             wakeOptions: KoreanWakeOptions? = null, wakeCallback: ((String) -> Unit)? = null,
                             keywordWake: Boolean = false, bundledBilingual: Boolean = false, autoKorean: Boolean = false,
-                            nativeDualMode: Boolean = false) {
+                            nativeDualMode: Boolean = false, nativeChannels: Boolean = false,
+                            nativeSegmented: Boolean = false) {
         stop()
         nativeDual = nativeDualMode
+        nativeSegmentedTranslation = nativeSegmented
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
         autoKoreanSession = if (autoKorean) mediaId ?: java.util.UUID.randomUUID().toString() else null
         autoKoreanPartial = false
@@ -365,14 +409,21 @@ internal class LiveTranslator(
         diagnosticSessionStart = android.os.SystemClock.elapsedRealtime()
         diagnosticFirstPartialMs = -1L; diagnosticFirstFinalMs = -1L; diagnosticFirstTranslationMs = -1L
         synchronized(this) {
+            nativeAudioPaused = false
             mediaSessionId = mediaId
             captionOnly = captions
             offlineMode = local && !captions
-            // These ephemeral live subtitle/translation rounds can keep
-            // feeding PCM during a SenseVoice hypothesis/final decode.
-            // Wake and playback already have their own admission policies.
+            // Keep PCM/VAD moving during speculative local decoding in live
+            // captions; wake and playback retain their own admission policies.
             config = JSONObject(speech.toString()).put("liveCaptionAsyncInterim",
                 mediaId == null && wakeOptions == null && !keywordWake)
+            // Separate streams reuse the installed local model. Never create an extra cloud ASR
+            // or reinterpret a phone playback stream as glasses microphone channels.
+            nativeChannelInput = if (nativeChannels && mediaId == null && SpeechRounds.model(speech) != null)
+                NativeCaptionInput() else null
+            nativeSegments.resetSession()
+            nativeSpeakerLabels.clear()
+            nativeDisplaySegment = null
             generation++
             active = true
             resampler = ConversationAudio()
@@ -411,12 +462,15 @@ internal class LiveTranslator(
         synchronized(this) {
             wasActive = active
             active = false
+            nativeAudioPaused = false
             mediaSessionId = null
             mediaCallbackDispatch = null
             generation++; roundEpoch++
             asr?.cancel(); asr = null
             inputGapRound = null
+            retireNativeLanes(); nativeChannelInput = null
         }
+        nativeDisplaySegment = null
         restartTask?.let(main::removeCallbacks); restartTask = null
         translation.cancel()
         offline.cancel()
@@ -429,19 +483,50 @@ internal class LiveTranslator(
         conversationTranslationId = null
         if (nativePreparing) mediaTranslation.cancelPreparation()
         nativePreparing = false; nativeDual = false; nativePendingFinal = null
+        nativeSegmentedTranslation = false
         mediaTranslate = false; mediaFinalSource = ""; mediaFinalTarget = ""; mediaRenderedSequence = 0
         wakeWindow = null; wakeAction = null; keywordWakeOptions = null
         history.clear(); sourceLine = ""; targetLine = ""
         if (wasActive || reason != null) { status = reason ?: if (captionOnly) "실시간 자막 꺼짐" else OFF; changed() }
     }
 
+    /** Same owned native subtitle SID, new audio round after a peer pause.
+     * BridgeService calls this on main only for glasses-microphone subtitles.
+     * Keep the configured model and page lease; discard old hypotheses, not the SID. */
+    fun setNativeAudioPaused(paused: Boolean) {
+        synchronized(this) {
+            if (!active || mediaSessionId != null || nativeAudioPaused == paused) return
+            nativeAudioPaused = paused
+            if (paused) {
+                nativePauseEpoch++
+                roundEpoch++
+                latestFinal++
+                asr?.cancel()
+                asr = null
+                inputGapRound = null
+                retireNativeLanes()
+            }
+        }
+        if (paused) {
+            restartTask?.let(main::removeCallbacks); restartTask = null
+            translation.cancel()
+            offline.cancel()
+            nativePendingFinal = null
+            sourceFinal = false; sourceLine = ""; targetLine = ""; nativeDisplaySegment = null
+            resetAutoDraft()
+            status = listening()
+            changed()
+        } else {
+            failures = 0
+            status = listening()
+            openASR()
+        }
+    }
+
     // Must run under the same monitor as accept()/acceptMedia().
-    // Preserve the existing bounded restart/error policy, never synthesize
-    // silence or join speech across missing PCM within the old round.
+    // Do not resume a discontinuous local round when its queue drains.
     private fun admitLiveInput(target: SpeechRound): Boolean {
         if (inputGapRound === target) return false
-        // Read overload before acceptance: a worker draining the queue between
-        // checks must not turn an observed rejected interval into silent loss.
         if (target.liveInputOverloaded()) {
             inputGapRound = target
             val token = generation
@@ -454,8 +539,39 @@ internal class LiveTranslator(
 
     /** Called on the audio worker with 48 kHz PCM from the glasses prompt page. */
     @Synchronized fun accept(left: ShortArray, right: ShortArray) {
-        if (!active || mediaSessionId != null) return
-        // Bidirectional: either speaker may be on either microphone, so feed one mixed stream.
+        if (!active || nativeAudioPaused || mediaSessionId != null) return
+        val input = nativeChannelInput
+        if (input != null) {
+            val primary = asr ?: return
+            if (nativeChannelFaultPosted) return
+            val token = generation; val epoch = roundEpoch
+            try {
+                val lanes = input.convert(left, right)
+                if (lanes.size == 2 && secondaryASR == null) {
+                    val second = SpeechRounds.create(context, config,
+                        { text, begin, end, finalId, _ -> main.post {
+                            if (epoch == roundEpoch) finished(token, text, lane = 2, finalId = finalId,
+                                beginMS = begin, endMS = end)
+                        } },
+                        { message -> main.post { asrEnded(token, epoch, "채널 2: $message") } },
+                        { main.post { asrEnded(token, epoch, null) } },
+                        { text -> main.post { if (epoch == roundEpoch) interim(token, text, lane = 2) } })
+                    secondaryASR = second
+                    second.start()
+                }
+                val second = secondaryASR
+                check(primary.canAcceptAudio() && (second == null || second.canAcceptAudio())) {
+                    "채널별 인식 대기열이 가득 찼습니다"
+                }
+                primary.append(lanes[0])
+                if (lanes.size == 2) checkNotNull(second).append(lanes[1])
+            } catch (error: Exception) {
+                nativeChannelFaultPosted = true
+                main.post { asrEnded(token, epoch, error.message ?: "채널별 음성 입력 실패") }
+            }
+            return
+        }
+        // Legacy mode remains one mixed stream; separated mode never averages the inputs.
         val mixed = if (right.size == left.size) ShortArray(left.size) { ((left[it].toInt() + right[it].toInt()) / 2).toShort() } else left
         val samples = resampler.convert(mixed)
         val target = asr ?: return
@@ -485,21 +601,29 @@ internal class LiveTranslator(
     }
 
     /** Must be called on the main thread (service onDestroy). */
-    fun close() { stop(); mediaTranslation.close(); offline.close(); translations.shutdownNow(); translation.cancel() }
+    fun close() {
+        stop(); nativeSpeakerAnalysis?.close(); nativeSpeakerAnalysis = null
+        mediaTranslation.close(); offline.close(); translations.shutdownNow(); translation.cancel()
+    }
 
     private fun openASR() {
-        if (!active) return
+        if (!active || nativeAudioPaused) return
         val token = generation
         val epoch = ++roundEpoch
         try {
             val round = synchronized(this) {
-                if (!active || token != generation) return
+                if (!active || nativeAudioPaused || token != generation) return
                 resampler = ConversationAudio()
-                // All display-only captions use the same latest-partial mailbox.
-                // Keep final, error and draft-agreement callbacks as ordered barriers.
+                nativeChannelInput?.reset()
+                nativeChannelFaultPosted = false
+                val primaryLane = if (nativeChannelInput != null) 1 else 0
+                // Reuse the main caption mailbox for single-lane display-only
+                // partials. Separate native lanes retain ordered callbacks: a
+                // partial from one speaker must not replace another lane's work.
                 val callbackDispatch = MediaCaptionCallbackDispatch({ action -> main.post { action() } })
                 mediaCallbackDispatch = callbackDispatch
-                val plainCaption = captionOnly && !wakeActive && !mediaTranslate && autoKoreanSession == null
+                val plainCaption = nativeChannelInput == null && captionOnly &&
+                    !wakeActive && !mediaTranslate && autoKoreanSession == null
                 fun deliver(partial: Boolean = false, action: () -> Unit) {
                     if (partial) callbackDispatch.partial(action)
                     else callbackDispatch.ordered(action)
@@ -510,10 +634,13 @@ internal class LiveTranslator(
                     { message -> main.post { asrEnded(token, epoch, message) } },
                     { message -> main.post { if (epoch == roundEpoch && token == generation && wakeActive) { status = message; changed() } } })
                 else SpeechRounds.create(context, config,
-                    { text, _, _, _, _ -> deliver { if (epoch == roundEpoch) finished(token, text) } },
+                    { text, begin, end, finalId, _ -> deliver {
+                        if (epoch == roundEpoch) finished(token, text, lane = primaryLane, finalId = finalId,
+                            beginMS = begin, endMS = end)
+                    } },
                     { message -> deliver { asrEnded(token, epoch, message) } },
                     { deliver { asrEnded(token, epoch, null) } },
-                    { text -> deliver(partial = plainCaption) { if (epoch == roundEpoch) interim(token, text) } })
+                    { text -> deliver(partial = plainCaption) { if (epoch == roundEpoch) interim(token, text, lane = primaryLane) } })
                 if (next is LocalASR && autoKoreanSession != null) {
                     next.detectedSentence = { text, lang ->
                         deliver { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
@@ -553,6 +680,7 @@ internal class LiveTranslator(
             resetAutoDraft()
             asr?.cancel(); asr = null
             inputGapRound = null
+            retireNativeLanes()
         }
         if (keywordWakeOptions != null) {
             stop(message ?: "경량 호출 종료"); gaveUp(); return
@@ -576,6 +704,7 @@ internal class LiveTranslator(
     }
 
     private fun listening() = when {
+        nativeAudioPaused -> "안경에서 일시정지 · 음성 인식 중지"
         wakeActive -> "한국어 호출 대기"
         autoKoreanSession != null -> if (mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR) "내장 번역 오류 · 한국어 원문 인식 유지" else "언어 자동 감지 · 한국어 자막"
         mediaTranslate && mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR -> "내장 번역 오류 · 원문 표시"
@@ -587,6 +716,12 @@ internal class LiveTranslator(
         offlineMode -> "듣는 중 · 오프라인 한영 번역"
         else -> LISTENING
     }
+    private fun displaySource(limit: Int): String {
+        // Reserve space for the legacy HUD label, but keep the transcript raw.
+        val labelLength = nativeDisplaySegment?.let { "채널 ${it.channel} · ".length } ?: 0
+        return clip(sourceLine, limit - labelLength)
+    }
+
     private fun render() {
         if (mediaTranslate) {
             // Never pair a new ASR partial with an older translated sentence.
@@ -596,8 +731,8 @@ internal class LiveTranslator(
                 mediaFinalTarget.isNotBlank() -> emit(clip(mediaFinalSource, SOURCE_LIMIT), clip(mediaFinalTarget, TARGET_LIMIT), true)
                 else -> emit("한국어 번역 대기", clip(sourceLine, TARGET_LIMIT), false)
             }
-        } else if (captionOnly) emit(if (mediaSessionId != null) "미디어 원문 자막" else "실시간 자막", clip(sourceLine, TARGET_LIMIT), sourceFinal)
-        else emit(clip(sourceLine, SOURCE_LIMIT), targetLine, sourceFinal && targetLine != "…")
+        } else if (captionOnly) emit(if (mediaSessionId != null) "미디어 원문 자막" else "실시간 자막", displaySource(TARGET_LIMIT), sourceFinal, nativeDisplaySegment)
+        else emit(displaySource(SOURCE_LIMIT), targetLine, sourceFinal && targetLine != "…", nativeDisplaySegment)
     }
 
     /** SenseVoice already filters the configured language. The legacy
@@ -608,8 +743,11 @@ internal class LiveTranslator(
         return misheard(text)
     }
 
-    private fun interim(token: Int, text: String) {
-        if (token != generation || !active || wakeActive || autoKoreanSession != null || rejectSpeech(text)) return
+    private fun interim(token: Int, text: String, lane: Int = 0) {
+        if (token != generation || !active || wakeActive || autoKoreanSession != null || rejectSpeech(text) ||
+            (lane != 0 && text.isBlank())) return
+        nativeDisplaySegment = if (nativeChannelInput?.channelCount == 2 && lane in 1..2)
+            nativeSegments.partial(lane) else null
         if (text.isNotBlank()) markMediaPartial()
         markDiagnosticPartial()
         heard()
@@ -687,8 +825,14 @@ internal class LiveTranslator(
         }
     }
 
-    private fun finished(token: Int, text: String, detectedLanguage: String? = null) {
-        if (token != generation || !active) return
+    /** A completed translation belongs to its exact final utterance, not merely its ASR session.
+     * An accepted partial starts a new display hypothesis even before latestFinal advances. */
+    private fun ownsConversationFinal(token: Int, sequence: Long, text: String): Boolean =
+        conversationFinalOwnsDisplay(active, generation, token, latestFinal, sequence, sourceFinal, sourceLine, text)
+
+    private fun finished(token: Int, text: String, detectedLanguage: String? = null, lane: Int = 0,
+                         finalId: String = "", beginMS: Long = 0L, endMS: Long = 0L) {
+        if (token != generation || !active || (lane != 0 && text.isBlank())) return
         if (mediaSessionId != null && text.isNotBlank()) { markMediaFinal(); mediaFinalCount++; changed() }
         if (keywordWakeOptions == null) heard()
         // Automatic captions use the actual SenseVoice language tag, not the legacy ko/en filter.
@@ -778,10 +922,30 @@ internal class LiveTranslator(
             if (!accepted) showFixedResult(null)
             return
         }
-        sourceFinal = true
-        if (captionOnly) { sourceLine = text; render(); return }
+        nativeDisplaySegment = if (nativeChannelInput?.channelCount == 2 && lane in 1..2) {
+            nativeSegments.final(lane, finalId) ?: return
+        } else null
+        nativeDisplaySegment?.let { requestNativeSpeaker(token, it, beginMS, endMS) }
+        if (captionOnly) { sourceFinal = true; sourceLine = text; render(); return }
         if (text.isBlank()) return
+        sourceFinal = true
         val sequence = ++latestFinal
+        val segment = nativeDisplaySegment
+        if (nativeSegmentedTranslation && segment != null) {
+            sourceLine = text; targetLine = "…"
+            render() // ASR final is still a wire partial until translation completes.
+            if (nativeTranslationFinals.size >= 4) {
+                status = "다화자 번역 대기 한도 초과 · 원문만 표시"; changed()
+                return
+            }
+            nativeTranslationFinals[segment] = text
+            if (conversationTranslationId != null) submitNativeSegment(token, segment, text)
+            else if (!nativePreparing) {
+                nativeTranslationFinals.remove(segment)
+                status = "내장 번역 준비 안 됨 · 원문 표시"; changed()
+            }
+            return
+        }
         val from = if (isKorean(text)) "Korean" else "English"
         val to = if (from == "Korean") "English" else "Korean"
         sourceLine = text; targetLine = if (nativeDual) "" else "…"
@@ -793,7 +957,7 @@ internal class LiveTranslator(
         val localId = conversationTranslationId
         if (localId != null) {
             val accepted = mediaTranslation.submitBilingual(localId, isKorean(text), text) { result ->
-                if (token != generation || !active || conversationTranslationId != localId || sequence != latestFinal) return@submitBilingual
+                if (conversationTranslationId != localId || !ownsConversationFinal(token, sequence, text)) return@submitBilingual
                 sourceLine = text
                 targetLine = result.getOrNull()?.takeIf { it.isNotBlank() }?.let { clip(it, TARGET_LIMIT) } ?: "(내장 통역 실패)"
                 status = listening(); render(); changed()
@@ -803,7 +967,7 @@ internal class LiveTranslator(
         }
         if (offlineMode) {
             offline.translate(text, to) { result ->
-                if (token != generation || !active || sequence != latestFinal) return@translate
+                if (!ownsConversationFinal(token, sequence, text)) return@translate
                 sourceLine = text
                 result.fold({ translated -> targetLine = clip(translated, TARGET_LIMIT); render() },
                     { targetLine = "(로컬 번역 실패)"; render(); status = "로컬 번역 실패 · 모델 서버 확인"; changed() })
@@ -812,24 +976,25 @@ internal class LiveTranslator(
         }
         val context = history.toList()
         val snapshot = config
+        val pauseEpoch = nativePauseEpoch
         // A newer final supersedes the sentence still being translated: cancel it instead of
         // letting the glasses fall behind (blueprint §6.4 rule 2).
         translation.cancel()
         translations.execute {
             // Skip sentences already superseded by a newer final: only the latest translation is ever shown.
-            if (token != generation || sequence != latestFinal) return@execute
+            if (token != generation || nativeAudioPaused || pauseEpoch != nativePauseEpoch || sequence != latestFinal) return@execute
             val profile = runCatching { checkNotNull(AiModelSelection.endpoint(snapshot)) { "선택 모델 연결 필요" } }
             val result = profile.mapCatching { chosen ->
                 translation.translate(TranslationPort.Request(chosen, text, from, to, context))
             }
             main.post {
-                if (token != generation || !active) return@post
+                if (token != generation || !active || nativeAudioPaused || pauseEpoch != nativePauseEpoch) return@post
                 result.fold({ translated ->
                     history.addLast(text to translated); while (history.size > 3) history.removeFirst()
-                    if (sequence == latestFinal) { sourceFinal = true; sourceLine = text; targetLine = clip(translated, TARGET_LIMIT); status = listening(); render(); changed() }
+                    if (ownsConversationFinal(token, sequence, text)) { targetLine = clip(translated, TARGET_LIMIT); status = listening(); render(); changed() }
                 }, { error ->
-                    if (sequence == latestFinal) {
-                        sourceLine = text; targetLine = "(번역 실패)"; render()
+                    if (ownsConversationFinal(token, sequence, text)) {
+                        targetLine = "(번역 실패)"; render()
                         status = "번역 실패: ${error.message ?: error.javaClass.simpleName}"
                         changed()
                     }
@@ -838,19 +1003,69 @@ internal class LiveTranslator(
         }
     }
 
+    /** ASR timestamps belong to the same resampled round. Never substitute
+     * a recent window when the exact interval has been overwritten.
+     * Final captions are not held back while classification runs. */
+    private fun requestNativeSpeaker(token: Int, segment: NativeCaptionSegment, beginMS: Long, endMS: Long) {
+        val epoch = roundEpoch
+        val samples = synchronized(this) {
+            nativeChannelInput?.speakerClip(segment.channel, beginMS, endMS)
+        } ?: return
+        val analyzer = nativeSpeakerAnalysis ?: NativeCaptionSpeakerAnalysis(context, main)
+            .also { nativeSpeakerAnalysis = it }
+        analyzer.classify(samples) { label ->
+            if (!active || nativeAudioPaused || token != generation || epoch != roundEpoch || label == null) return@classify
+            nativeSpeakerLabels[segment] = label
+            while (nativeSpeakerLabels.size > 32) nativeSpeakerLabels.remove(nativeSpeakerLabels.keys.first())
+            if (nativeDisplaySegment == segment && sourceFinal) {
+                render()
+                changed()
+            }
+        }
+    }
+
+    /** Segment-owned local translation. Unlike the legacy latest-wins path,
+     * completing A after partial B updates A, never B's source/translation.
+     * All accepted waiting work is bounded; an unavailable translation is
+     * not a fabricated final. Session/round retirement clears the map. */
+    private fun submitNativeSegment(token: Int, segment: NativeCaptionSegment, text: String) {
+        if (nativeTranslationFinals[segment] != text) return
+        val id = conversationTranslationId ?: return
+        val accepted = mediaTranslation.submitSegmentBilingual(id, isKorean(text), text) { result ->
+            if (!active || token != generation || nativeAudioPaused || conversationTranslationId != id ||
+                nativeTranslationFinals[segment] != text) return@submitSegmentBilingual
+            nativeTranslationFinals.remove(segment)
+            val translated = result.getOrNull()?.takeIf { it.isNotBlank() }
+            if (translated == null) {
+                status = "내장 다화자 번역 실패 · 원문 표시"; changed()
+                return@submitSegmentBilingual
+            }
+            val target = clip(translated, TARGET_LIMIT)
+            if (diagnosticFirstTranslationMs < 0) diagnosticFirstTranslationMs = diagnosticElapsed()
+            // Do not mutate the latest ASR hypothesis when finishing another lane.
+            // Keep render state consistent if this is still the current utterance.
+            if (nativeDisplaySegment == segment) targetLine = target
+            emit(clip(text, SOURCE_LIMIT), target, true, segment)
+            status = listening(); changed()
+        }
+        if (!accepted) {
+            nativeTranslationFinals.remove(segment)
+            status = "내장 다화자 번역 대기 실패 · 원문 표시"; changed()
+        }
+    }
+
     /** Keep one final while loading. Do not replace a newer live hypothesis with an old translation. */
     private fun submitNativeDual(token: Int, sequence: Long, text: String) {
-        if (token != generation || !active || !nativeDual || sequence != latestFinal) return
+        if (!nativeDual || !ownsConversationFinal(token, sequence, text)) return
         val id = conversationTranslationId
         if (id == null) {
             nativePendingFinal = if (nativePreparing) sequence to text else null
             return
         }
         nativePendingFinal = null
-        if (!sourceFinal || sourceLine != text) return
         val accepted = mediaTranslation.submitBilingual(id, isKorean(text), text) { result ->
-            if (token != generation || !active || !nativeDual || conversationTranslationId != id ||
-                sequence != latestFinal || !sourceFinal || sourceLine != text) return@submitBilingual
+            if (!nativeDual || conversationTranslationId != id ||
+                !ownsConversationFinal(token, sequence, text)) return@submitBilingual
             targetLine = result.getOrNull()?.takeIf { it.isNotBlank() }?.let { clip(it, TARGET_LIMIT) }.orEmpty()
             if (targetLine.isNotBlank() && diagnosticFirstTranslationMs < 0) diagnosticFirstTranslationMs = diagnosticElapsed()
             status = if (targetLine.isBlank()) "내장 한영 번역 실패 · 원문 표시" else listening()
@@ -876,4 +1091,96 @@ internal class LiveTranslator(
             return hangul > 0 && hangul * 2 >= latin
         }
     }
+}
+
+/** Pure display-ownership contract shared by online, offline and native bilingual finals. */
+internal fun conversationFinalOwnsDisplay(active: Boolean, generation: Int, token: Int,
+                                          latestFinal: Long, sequence: Long, sourceFinal: Boolean,
+                                          sourceLine: String, text: String): Boolean =
+    active && generation == token && latestFinal == sequence && sourceFinal && sourceLine == text
+
+/** Actual decoder PCM shape owns the lane count; no inferred wearer identity.
+ * Separate filter histories reuse the recording engine's resampler. A shape
+ * change ends the round instead of silently relabelling or mixing speech. */
+internal class NativeCaptionInput {
+    @Volatile var channelCount = 0; private set
+    private var filters = List(2) { ConversationAudio() }
+    private var speakerAudio: List<NativeCaptionAudioWindow>? = null
+    fun reset() {
+        channelCount = 0
+        filters = List(2) { ConversationAudio() }
+        speakerAudio = null
+    }
+    fun convert(left: ShortArray, right: ShortArray): List<FloatArray> {
+        require(left.isNotEmpty() && (right.isEmpty() || right.size == left.size)) { "안경 PCM 채널 길이 불일치" }
+        val count = if (right.isEmpty()) 1 else 2
+        check(channelCount == 0 || channelCount == count) { "안경 음성 채널 수 변경 · 인식 라운드 재시작" }
+        channelCount = count
+        if (count == 1) return listOf(filters[0].convert(left))
+        val lanes = listOf(filters[0].convert(left), filters[1].convert(right))
+        val windows = speakerAudio ?: List(2) { NativeCaptionAudioWindow() }.also { speakerAudio = it }
+        lanes.forEachIndexed { index, samples -> windows[index].append(samples) }
+        return lanes
+    }
+
+    fun speakerClip(channel: Int, beginMS: Long, endMS: Long): FloatArray? =
+        speakerAudio?.getOrNull(channel - 1)?.clip(beginMS, endMS)
+}
+
+/** Bounded volatile PCM, indexed by the exact 16 kHz ASR sample clock. */
+internal class NativeCaptionAudioWindow {
+    private val samples = FloatArray(20 * 16000)
+    private var through = 0L
+    fun append(pcm: FloatArray) {
+        var first = 0
+        while (first < pcm.size) {
+            val index = (through % samples.size).toInt()
+            val count = minOf(pcm.size - first, samples.size - index)
+            pcm.copyInto(samples, index, first, first + count)
+            first += count; through += count
+        }
+    }
+    fun clip(beginMS: Long, endMS: Long): FloatArray? {
+        if (beginMS < 0 || endMS <= beginMS || endMS - beginMS !in 800L..15000L ||
+            endMS > through / 16) return null
+        val first = beginMS * 16
+        val last = endMS * 16
+        if (first < maxOf(0L, through - samples.size)) return null
+        val length = (last - first).toInt()
+        val result = FloatArray(length)
+        val index = (first % samples.size).toInt()
+        val prefix = minOf(length, samples.size - index)
+        samples.copyInto(result, 0, index, index + prefix)
+        if (prefix < length) samples.copyInto(result, prefix, 0, length - prefix)
+        return result
+    }
+}
+
+/** Per-lane hypothesis identity. ASR's opaque task:index identifies a final,
+ * not its text. Interleaved channels must not share the current hypothesis.
+ * IDs increase across ASR recovery/pause within the same phone session. */
+internal class NativeCaptionSegments {
+    private var next = 0L
+    private val open = arrayOfNulls<NativeCaptionSegment>(2)
+    private val completed = linkedSetOf<Pair<Int, String>>()
+    fun partial(channel: Int): NativeCaptionSegment {
+        require(channel in 1..2)
+        val index = channel - 1
+        return open[index] ?: NativeCaptionSegment(++next, channel).also { open[index] = it }
+    }
+    fun final(channel: Int, asrId: String): NativeCaptionSegment? {
+        require(channel in 1..2)
+        if (asrId.isNotBlank()) {
+            if (!completed.add(channel to asrId)) return null
+            if (completed.size > 128) completed.remove(completed.first())
+        }
+        val segment = partial(channel)
+        open[channel - 1] = null
+        return segment
+    }
+    fun retireRound() {
+        open.fill(null)
+        completed.clear()
+    }
+    fun resetSession() { retireRound(); next = 0 }
 }

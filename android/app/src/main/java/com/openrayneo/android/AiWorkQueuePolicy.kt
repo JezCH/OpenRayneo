@@ -43,9 +43,10 @@ internal object AiWorkQueuePolicy {
     }
 
     fun statusText(approvals: Int, active: Int, attention: Int,
-                   current: List<String>, latestHistory: String?): String = buildString {
+                   current: List<String>, latestHistory: String?, remoteSummary: String? = null): String = buildString {
         append("앱 도구 작업: 승인 대기 ").append(approvals).append("건, 실행 중 ").append(active)
             .append("건, 대기·재확인 ").append(attention).append("건.")
+        remoteSummary?.let { append("\n").append(it) }
         current.take(3).forEach { append("\n").append(it) }
         if (approvals + active + attention == 0) {
             append("\n현재 대기하거나 실행 중인 도구가 없습니다.")

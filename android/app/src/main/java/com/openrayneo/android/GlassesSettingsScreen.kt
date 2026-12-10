@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
@@ -52,6 +53,14 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
             if (snapshot.loaded && (!connected || snapshot.readback != DeviceReadback.VERIFIED))
                 OpticalStateLine("이전 보고값 · 현재 기기 상태 미확인", OpticalStatusTone.ACTION)
             if (snapshot.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (model.config.optBoolean(NativeLiveRewind.CONSENT_KEY)) {
+            SettingsSection("최근 음성 전사 허용") {
+                Note("다이얼로 다시 보기를 실행할 때 기존 음성을 휴대폰 내장 모델로 전사하도록 허용되어 있습니다. 연결 여부와 관계없이 철회할 수 있습니다.")
+                ToolOutlinedButton(onClick = {
+                    model.saveConfig(mapOf(NativeLiveRewind.CONSENT_KEY to "false"))
+                }, modifier = Modifier.fillMaxWidth()) { Text("최근 음성 전사 허용 철회") }
+            }
         }
         if (snapshot.loaded) {
             SettingsSection("기기 정보") {
@@ -113,8 +122,32 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                         SettingsToggle("고개 들면 화면 켜기", enabled, editable, reported = current) { enabled = it }
                         SettingsValue("고개 드는 각도", "$angle°", "$currentAngle°")
                         SettingsRange("고개 드는 각도", angle, 0, 90, 0, editable, unit = "°") { angle = it }
-                        SettingsChoice("다이얼 화면 끄기 애니메이션", crown, listOf(0 to "꺼짐", 1 to "자이로스코프", 2 to "콕 찌르기", 3 to "구슬"), editable, reported = currentCrown) { crown = it }
-                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(enabled, angle, crown) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("깨우기 설정 적용") }
+                        val firmware = snapshot.initialization.firmwareVersion
+                        val localContext = LocalContext.current
+                        val rewindAllowed = model.config.optBoolean(NativeLiveRewind.CONSENT_KEY)
+                        val localReady = NativeLiveRewind.localConfig(localContext, model.config) != null
+                        val rewindReady = rewindAllowed && localReady && firmware == "1.0.7.15"
+                        SettingsChoice("화면이 꺼졌을 때 다이얼 돌리기", crown,
+                            CrownWakePolicy.choices(currentCrown, firmware, rewindReady), editable, reported = currentCrown) { crown = it }
+                        UiDetails("다이얼 동작 지원 범위", "순정 1.0.7.15의 내장 프로그램 기준입니다. 최근 대화 다시 보기는 별도 허용·내장 음성 모델·종일 기록이 필요하며 실제 안경 표시와 다른 펌웨어는 미검증입니다.")
+                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(enabled, angle, crown) } },
+                            enabled = editable && CrownWakePolicy.canSelect(crown, currentCrown, firmware, rewindReady),
+                            modifier = Modifier.fillMaxWidth()) { Text("깨우기 설정 적용") }
+                        if (firmware == "1.0.7.15" || rewindAllowed || currentCrown == 6) {
+                            Note("최근 대화 다시 보기: 다이얼 실행 시 안경의 기존 음성 묶음을 휴대폰으로 받아 내장 모델로 전사합니다. 파일·기억 저장이나 외부 서버 전송은 하지 않습니다. 종일 기록을 자동으로 켜지 않습니다.")
+                            if (!rewindAllowed) {
+                                ToolOutlinedButton(onClick = {
+                                    model.saveConfig(mapOf(NativeLiveRewind.CONSENT_KEY to "true"))
+                                }, enabled = editable && firmware == "1.0.7.15",
+                                    modifier = Modifier.fillMaxWidth()) { Text("최근 음성 전사 허용 (실험)") }
+                            }
+                            Note(when {
+                                !rewindAllowed -> "휴대폰 처리 허용 안 됨"
+                                firmware != "1.0.7.15" -> "현재 펌웨어 지원 미확인"
+                                !localReady -> "내장 음성 모델 준비 필요"
+                                else -> "휴대폰 내장 전사 준비 · 안경 실행 미검증"
+                            })
+                        }
                     }
                 }
             }
@@ -124,8 +157,8 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                     var enabled by remember(enabledNow) { mutableStateOf(enabledNow) }; var mode by remember(modeNow) { mutableIntStateOf(modeNow) }
                     SettingsSection("머리 제스처 제어") {
                         SettingsToggle("머리 제스처 허용", enabled, editable, reported = enabledNow) { enabled = it }
-                        SettingsChoice("기기 모드", mode, listOf(0 to "모드 0", 1 to "모드 1"), editable, reported = modeNow) { mode = it }
-                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.headGestures(enabled, mode) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("머리 제스처 적용") }
+                        SettingsChoice("승인·거절 동작", mode, listOf(0 to "끄덕임 승인 · 좌우 흔들기 거절", 1 to "좌우 흔들기 승인 · 끄덕임 거절"), editable, reported = modeNow) { mode = it }
+                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.headGestures(enabled, mode) } }, enabled = editable && mode in 0..1, modifier = Modifier.fillMaxWidth()) { Text("머리 제스처 적용") }
                     }
                 }
             }

@@ -122,6 +122,9 @@ internal object ToolCatalogIndex {
         Entry("location_current", ToolSchemaScope.Group.CONTEXT, alwaysOn = true, aliases = listOf(
             "위치", "어디", "근처", "주변", "location", "whereami", "nearby"
         )),
+        Entry("get_phone_status", ToolSchemaScope.Group.DEVICE, aliases = listOf(
+            "휴대폰상태", "폰전체상태", "핸드폰상태", "스마트폰상태", "폰상태", "폰현황", "갤럭시상태", "갤럭시전체상태", "휴대폰배터리", "phonestatus", "phonebattery"
+        )),
         Entry("device_brightness", ToolSchemaScope.Group.DEVICE, aliases = listOf(
             "밝기", "밝게", "밝아", "어둡게", "어두워", "brightness", "dimmer", "brighter"
         ), subjects = listOf("밝기", "brightness"), verbs = listOf("올려", "높여", "낮춰", "내려", "up", "down")),
@@ -172,13 +175,23 @@ internal object ToolCatalogIndex {
         Entry("schedule_delete", ToolSchemaScope.Group.ORGANIZER, aliases = listOf(
             "일정삭제", "일정지워", "약속취소", "스케줄삭제", "deleteschedule", "cancelevent"
         ), subjects = SCHEDULE, verbs = listOf("삭제", "지워", "지우", "취소", "비워", "없애", "delete", "cancel")),
+        Entry("timer_status", ToolSchemaScope.Group.CLOCK, aliases = listOf(
+            "타이머상태", "타이머남은시간", "타이머얼마나", "타이머몇분", "timerstatus", "timerremaining"
+        ), subjects = listOf("타이머", "카운트다운", "timer"), verbs = listOf("남은", "남았", "얼마", "조회", "remaining")),
+        Entry("timer_start", ToolSchemaScope.Group.CLOCK, aliases = listOf(
+            "타이머시작", "타이머설정", "타이머맞춰", "포모도로", "집중타이머", "starttimer", "settimer", "pomodoro"
+        ), subjects = listOf("타이머", "카운트다운", "timer"), verbs = listOf("시작", "설정", "맞춰", "start", "set")),
+        Entry("timer_control", ToolSchemaScope.Group.CLOCK, aliases = listOf(
+            "타이머취소", "타이머중지", "타이머일시정지", "타이머재개", "타이머계속", "canceltimer", "pausetimer", "resumetimer"
+        ), subjects = listOf("타이머", "카운트다운", "timer"), verbs = listOf("취소", "중지", "정지", "재개", "계속", "cancel", "pause", "resume"),
+            companions = listOf("timer_status")),
         Entry("weather_search_cities", ToolSchemaScope.Group.CONTEXT, aliases = listOf(
             "도시검색", "도시찾", "도시이름", "어느도시", "지역검색", "citysearch", "searchcity", "findcity"
         ) + CITY_NAMES, subjects = listOf("도시", "지역", "city"), verbs = listOf("검색", "찾", "추가", "설정", "search", "find", "add"),
             companions = listOf("weather_get")),
         Entry("weather_get", ToolSchemaScope.Group.CONTEXT, aliases = listOf(
             "도시날씨", "지정도시", "그도시", "도시설정", "cityweather", "weatherforcity", "setcityweather"
-        )),
+        ), companions = listOf("weather_search_cities")),
         Entry("weather_push", ToolSchemaScope.Group.CONTEXT, aliases = listOf(
             "날씨동기화", "날씨새로", "홈날씨", "새로고침", "날씨업데이트", "pushweather", "syncweather", "refreshweather"
         ), subjects = listOf("날씨", "weather"), verbs = listOf("동기화", "새로", "업데이트", "refresh", "sync", "update")),
@@ -207,7 +220,10 @@ internal object ToolCatalogIndex {
             verbs = listOf("멈", "중지", "재생", "스크롤", "pause", "stop", "resume")),
         Entry("record_annotate", ToolSchemaScope.Group.DISPLAY, aliases = listOf(
             "녹음메모", "기록메모", "메모남", "태그달", "기록에", "annotate", "addnote", "tagrecord"
-        ), subjects = listOf("녹음", "기록", "recording"), verbs = listOf("메모", "태그", "남겨", "note", "tag", "annotate"))
+        ), subjects = listOf("녹음", "기록", "recording"), verbs = listOf("메모", "태그", "남겨", "note", "tag", "annotate"),
+            // A selected model needs a real record ID and source revision before proposing a write.
+            // Only the write admits its prerequisite; a memory lookup alone never admits the write.
+            companions = listOf("memory_reference"))
     )
 
     private val byName: Map<String, Entry> = entries.associateBy { it.name }

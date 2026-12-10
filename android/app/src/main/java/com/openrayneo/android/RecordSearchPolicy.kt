@@ -107,6 +107,16 @@ internal object RecordSearchPolicy {
                     val span = subject ?: find(memory.text, relaxed)?.let { Span(it.start + memory.subject.length + 3, it.end + memory.subject.length + 3) }
                     if (span != null) return Hit("기억 · " + if (record.summaryStale) "(갱신 필요) " else "", memory.subject + " · " + memory.text, span)
                 }
+                // Notes are authored separately from speech. Never present a follow-up's
+                // internal JSON or a memo as a person's original utterance.
+                for (note in record.derived) {
+                    if (note.kind != "note" || note.id.startsWith(FollowUpPolicy.PREFIX)) continue
+                    find(note.text, relaxed)?.let {
+                        val label = if (note.agent == "phone-user") "내 메모" else "연결된 메모"
+                        val status = if (note.stale || note.sourceRevision != record.revision) " (원본 변경)" else ""
+                        return Hit("$label$status · ", note.text, it)
+                    }
+                }
                 find(record.summary, relaxed)?.let { return Hit(if (record.summaryStale) "이전 요약 · " else "요약 · ", record.summary, it) }
                 for (summary in record.summaries) {
                     // A day-end summary can describe multiple record modes. Keep it out of type-scoped hits.

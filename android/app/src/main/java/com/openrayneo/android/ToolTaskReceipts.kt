@@ -36,6 +36,17 @@ internal class ToolTaskReceipts(
         SELECTED_MODEL("model")
     }
 
+    /** Fixed local report: no remote text, task ID or fingerprint enters the common queue. */
+    data class PickleReport(val status: PickleBridgeProtocol.ReportedStatus, val latest: Boolean,
+                            val settled: Boolean) {
+        val label: String get() = if (settled) "피클 서버 보고 · ${status.label}"
+            else "피클 중간 조회 기록 · ${status.label}"
+        val detail: String get() = if (settled) "실제 업무 효과는 별도 확인 · 외부 도구 화면에서 조회"
+            else "마지막 저장 관측 · 추적 전체 결과와 실제 업무 효과는 미확인"
+        val needsAttention: Boolean get() = latest && status !in setOf(
+            PickleBridgeProtocol.ReportedStatus.PENDING, PickleBridgeProtocol.ReportedStatus.RUNNING)
+    }
+
     /** One line for the phone's receipt list, whether it comes from a live task or from a file. */
     data class Row(
         val id: String,
@@ -50,10 +61,21 @@ internal class ToolTaskReceipts(
         /** Fixed wording for [expiresAt], or empty when the row has no end to state. */
         val retention: String = "",
         val pcTurnBound: Boolean = false,
-        val contentResultRef: String? = null
+        val contentResultRef: String? = null,
+        val pickleReport: PickleReport? = null,
+        val hasLaterPickleObservation: Boolean = false
     ) {
         val needsAttention: Boolean get() = verification == TaskReceiptBook.Verification.UNKNOWN ||
             verification == TaskReceiptBook.Verification.FAILED || delivery == TaskReceiptBook.Delivery.FAILED
+
+        /** Only settled reads can leave attention in favor of the latest report.
+         * Unresolved execution, failed verification or delivery retain the existing policy. */
+        fun queueAttention(default: Boolean): Boolean {
+            if (screen != TaskReceiptBook.Screen.COMPLETED ||
+                verification == TaskReceiptBook.Verification.FAILED ||
+                delivery == TaskReceiptBook.Delivery.FAILED) return default
+            return pickleReport?.needsAttention ?: if (hasLaterPickleObservation) false else default
+        }
 
         /**
          * Fixed guidance per screen word: never a copied server message.
@@ -162,11 +184,121 @@ internal class ToolTaskReceipts(
         check(book.bindContentIntent(id, name, reference)) { "작업의 대상 참조를 저장하지 못했습니다. 변경을 전송하지 않습니다." }
     }
 
+    data class TrackedPickle(val reference: PickleBridgeProtocol.TaskReference, val createdAt: Long,
+        val lastReported: PickleBridgeProtocol.ReportedStatus? = null, val reportedAt: Long? = null,
+        val observationUnsettled: Boolean = false)
+
+    fun pickleTrackingReady(): Boolean = book.durable && !book.broken
+
+    // Bind the verified submit response to the exact local admitted request before settlement.
+    // The existing book keeps this reference across a crash between binding and completion.
+    fun bindPickleSubmission(id: String, proposal: JSONObject, result: JSONObject?): Boolean {
+        if (!pickleTrackingReady()) return false
+        val current = book.receipt(id) ?: return false
+        if (current.executor != EXECUTOR ||
+            current.contextId !in setOf("agent:" + RemoteMcpWorkspace.TASK, "model:" + RemoteMcpWorkspace.TASK) ||
+            current.execution != TaskReceiptBook.Execution.RUNNING ||
+            current.fingerprint != TaskReceiptBook.fingerprint(RemoteMcpWorkspace.TASK, canonical(proposal))) return false
+        val reference = PickleBridgeProtocol.submittedReference(proposal, result) ?: return false
+        return book.bindResultRef(id, reference.encoded)
+    }
+
+    private fun isRemoteReceipt(receipt: TaskReceiptBook.Receipt): Boolean =
+        receipt.executor == EXECUTOR &&
+            receipt.contextId in setOf("agent:" + RemoteMcpWorkspace.TASK, "model:" + RemoteMcpWorkspace.TASK)
+
+    fun canObservePickle(proposal: JSONObject): Boolean {
+        if (!pickleTrackingReady()) return false
+        val reference = PickleBridgeProtocol.savedStatusReference(proposal) ?: return false
+        return book.receipts().any { isRemoteReceipt(it) && it.resultRef == reference.encoded &&
+            it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN) }
+    }
+
+    private fun runningPickleObservation(id: String, proposal: JSONObject): TaskReceiptBook.Receipt? {
+        if (!canObservePickle(proposal)) return null
+        val current = book.receipt(id) ?: return null
+        return current.takeIf { isRemoteReceipt(it) && it.execution == TaskReceiptBook.Execution.RUNNING &&
+            it.fingerprint == TaskReceiptBook.fingerprint(RemoteMcpWorkspace.TASK, canonical(proposal)) }
+    }
+
+    // Called by the existing serialized transport worker only after a validated read.
+    // The receipt book owns synchronization and atomic persistence; no UI or task map is touched here.
+    fun checkpointPickleObservation(id: String, proposal: JSONObject, result: JSONObject): Boolean {
+        if (proposal.opt("tool") != PickleBridgeProtocol.WATCH ||
+            runningPickleObservation(id, proposal) == null) return false
+        val observation = PickleBridgeProtocol.observedStatus(proposal, result) ?: return false
+        return book.checkpointPickleObservation(id, observation.copy(observedAt = clock()))
+    }
+
+    fun bindPickleObservation(id: String, proposal: JSONObject, result: JSONObject?): Boolean {
+        val current = runningPickleObservation(id, proposal) ?: return false
+        val observation = PickleBridgeProtocol.observedStatus(proposal, result) ?: return false
+        if (proposal.opt("tool") == PickleBridgeProtocol.WATCH) {
+            val saved = PickleBridgeProtocol.parseObservation(current.resultRef) ?: return false
+            // The final returned report must already have been saved by the same approved watch.
+            return saved.observedAt != null && saved.reference == observation.reference && saved.status == observation.status
+        }
+        return book.bindResultRef(id, observation.encoded)
+    }
+
+    private data class StoredPickleObservation(val receiptId: String,
+        val observation: PickleBridgeProtocol.Observation, val at: Long, val settled: Boolean)
+
+    private fun storedPickleObservation(row: TaskReceiptBook.Receipt): StoredPickleObservation? {
+        if (!isRemoteReceipt(row)) return null
+        val observation = PickleBridgeProtocol.parseObservation(row.resultRef) ?: return null
+        val settled = row.execution == TaskReceiptBook.Execution.COMPLETED
+        if (!settled && (observation.observedAt == null ||
+            row.execution !in setOf(TaskReceiptBook.Execution.RUNNING, TaskReceiptBook.Execution.OUTCOME_UNKNOWN))) return null
+        val at = observation.observedAt ?: row.finishedAt ?: return null
+        return StoredPickleObservation(row.taskId, observation, at, settled)
+    }
+
+    // Common queue and remote workspace share the same latest-observation projection.
+    // A committed checkpoint proves a read, never the remote task's actual effect.
+    private fun latestPickleObservations(rows: List<TaskReceiptBook.Receipt>): Map<String, StoredPickleObservation> {
+        if (!pickleTrackingReady()) return emptyMap()
+        val observations = linkedMapOf<String, StoredPickleObservation>()
+        for (row in rows.asReversed()) {
+            val stored = storedPickleObservation(row) ?: continue
+            val key = stored.observation.reference.encoded
+            val previous = observations[key]
+            if (previous == null || stored.at > previous.at) observations[key] = stored
+        }
+        return observations
+    }
+
+    fun trackedPickleTasks(endpoint: String): List<TrackedPickle> {
+        if (!pickleTrackingReady() || !PickleBridgeProtocol.matches(endpoint)) return emptyList()
+        return trackedPickleTasks(book.receipts(), endpoint)
+    }
+
+    private fun trackedPickleTasks(snapshot: List<TaskReceiptBook.Receipt>, endpoint: String?): List<TrackedPickle> {
+        val rows = snapshot.filter(::isRemoteReceipt)
+        val observations = latestPickleObservations(rows)
+        return rows.asSequence().filter {
+            it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
+        }.sortedByDescending { it.createdAt }.mapNotNull { receipt ->
+            val reference = PickleBridgeProtocol.parseReference(receipt.resultRef) ?: return@mapNotNull null
+            if (endpoint != null && !reference.matchesEndpoint(endpoint)) return@mapNotNull null
+            val observed = observations[reference.encoded]
+            TrackedPickle(reference, receipt.createdAt, observed?.observation?.status, observed?.at, observed?.settled == false)
+        }.distinctBy { it.reference.encoded }.toList()
+    }
+
+    // Explicit work-status reads include retained submissions across disconnected endpoints.
+    // Counts only, derived from the same distinct references as the remote workspace.
+    // The result is historical evidence, not a new remote call or a live job count.
+    fun pickleStatusSummary(): String? {
+        if (!pickleTrackingReady()) return null
+        return pickleStatusLine(trackedPickleTasks(book.receipts(), null).map { it.lastReported })
+    }
+
     /** The tool answered; null means the completion and its evidence were committed. */
     fun completed(id: String, result: JSONObject?, contentResultRef: String? = null): String? {
         val current = book.receipt(id) ?: return "unknown-task"
         val verification = if (current.verification == TaskReceiptBook.Verification.NOT_CHECKED)
-            verificationOf(result) else null
+            verificationOf(result, current.contextId.substringAfter(':')) else null
         val delivery = if (current.delivery == TaskReceiptBook.Delivery.PENDING) deliveryOf(result) else null
         val execution = if (current.contextId == "model:" + PcDelegation.TASK) when (result?.optString("pcStatus")) {
             "completed" -> TaskReceiptBook.Execution.COMPLETED
@@ -231,14 +363,27 @@ internal class ToolTaskReceipts(
         return changed
     }
 
-    fun row(id: String): Row? = book.receipt(id)?.let { row(it) }
+    fun row(id: String): Row? {
+        val rows = book.receipts()
+        val receipt = rows.firstOrNull { it.taskId == id } ?: return null
+        return row(receipt, latestPickleObservations(rows))
+    }
 
-    fun rows(limit: Int = 12): List<Row> =
-        book.receipts().sortedByDescending { it.createdAt }.take(limit).map { row(it) }
+    fun rows(limit: Int = 12): List<Row> {
+        val rows = book.receipts()
+        val observations = latestPickleObservations(rows)
+        return rows.sortedByDescending { it.createdAt }.take(limit).map { row(it, observations) }
+    }
 
-    private fun row(receipt: TaskReceiptBook.Receipt): Row {
+    private fun row(receipt: TaskReceiptBook.Receipt,
+                    observations: Map<String, StoredPickleObservation> = emptyMap()): Row {
         val now = clock()
         val expiresAt = TaskReceiptBook.expiresAt(receipt)
+        val stored = if (pickleTrackingReady()) storedPickleObservation(receipt) else null
+        val report = stored?.let {
+            PickleReport(it.observation.status, observations[it.observation.reference.encoded]?.receiptId == receipt.taskId, it.settled)
+        }
+        val submitted = if (isRemoteReceipt(receipt)) PickleBridgeProtocol.parseReference(receipt.resultRef) else null
         return Row(
             id = receipt.taskId,
             name = receipt.contextId.substringAfter(':', receipt.contextId),
@@ -256,12 +401,32 @@ internal class ToolTaskReceipts(
                         receipt.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)) ||
                         (receipt.execution == TaskReceiptBook.Execution.COMPLETED &&
                             receipt.verification == TaskReceiptBook.Verification.VERIFIED))
-            }
+            },
+            pickleReport = report,
+            hasLaterPickleObservation = submitted != null && submitted.encoded in observations
         )
     }
 
     companion object {
         private const val EXECUTOR = "phone-tools"
+
+        fun pickleStatusLine(states: List<PickleBridgeProtocol.ReportedStatus?>): String? {
+            if (states.isEmpty()) return null
+            val counts = states.groupingBy { it }.eachCount()
+            val categories = listOf(
+                null to "미조회",
+                PickleBridgeProtocol.ReportedStatus.PENDING to "대기",
+                PickleBridgeProtocol.ReportedStatus.RUNNING to "진행",
+                PickleBridgeProtocol.ReportedStatus.NEEDS_CONFIRMATION to "확인 필요",
+                PickleBridgeProtocol.ReportedStatus.DONE to "완료 보고",
+                PickleBridgeProtocol.ReportedStatus.FAILED to "실패 보고",
+                PickleBridgeProtocol.ReportedStatus.UNKNOWN to "미확인",
+                PickleBridgeProtocol.ReportedStatus.NOT_FOUND to "미발견")
+            val detail = categories.mapNotNull { (status, label) ->
+                counts[status]?.let { "$label $it" }
+            }.joinToString(" · ")
+            return "피클 보관 업무 ${states.size}건(마지막 기록): $detail · 실시간 상태 및 효과 미검증"
+        }
 
         private fun integer(value: Any?): Long? = when (value) {
             is Long -> value
@@ -315,8 +480,14 @@ internal class ToolTaskReceipts(
          * pending (`started`). Anything else stays unchecked; a re-read that did not confirm is
          * unknown rather than failed, because the device state was not established.
          */
-        fun verificationOf(result: JSONObject?): TaskReceiptBook.Verification? = when {
+        fun verificationOf(result: JSONObject?, name: String? = null): TaskReceiptBook.Verification? = when {
             result == null -> null
+            name in setOf("timer_start", "timer_control") -> when {
+                result.opt("scope") != "phone_process" -> TaskReceiptBook.Verification.UNKNOWN
+                result.opt("localApplied") == true -> TaskReceiptBook.Verification.VERIFIED
+                result.opt("localApplied") == false -> TaskReceiptBook.Verification.FAILED
+                else -> TaskReceiptBook.Verification.UNKNOWN
+            }
             result.has("queued") && result.opt("queued") != true ->
                 TaskReceiptBook.Verification.UNKNOWN
             result.has("readBack") ->

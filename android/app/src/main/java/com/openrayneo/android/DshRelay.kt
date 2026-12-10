@@ -38,7 +38,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var answerRetained: Boolean = true, private val restoredRow: Boolean = false,
         private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null,
         val diagnosticTextAllowed: Boolean = true) {
-        val evidence = RelayDiagnosticExport.Evidence(restoredRow)
+        val evidence = RelayDiagnosticExport.Evidence(restoredRow, SystemClock::elapsedRealtime)
         fun diagnosticMetadata() = evidence.render(RelayDiagnosticExport.source(kind, input != null,
             input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty(), wakeEntry))
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
@@ -173,6 +173,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                observeToolResult: ((String, Result<JSONObject>) -> Unit)? = null,
                diagnosticWakeEntry: RelayDiagnosticExport.WakeEntry? = null,
                diagnosticTextAllowed: Boolean = true,
+               replyCoachRecipientSnapshot: Pair<String, String>? = null,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
         // This exclusion is a live-only policy; never admit an excluded row to durable storage.
@@ -191,9 +192,38 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         if (input?.optString("recordId")?.isNotBlank() == true) input.put("derivedId", id)
         val config = selectedConfig()
         val useDirect = !AiModelSelection.legacy(config)
-        val profile = if (useDirect) checkNotNull(AiModelSelection.direct(config)) {
+        val hasCoachReference = ReplyCoachPolicy.REFERENCE_FIELDS.any { (field, _) -> input?.has(field) == true }
+        require(hasCoachReference == (replyCoachRecipientSnapshot != null)) { "대화 참고 정보의 수신 모델 확인이 필요합니다." }
+        check(replyCoachRecipientSnapshot == null || AiModelSelection.settingsSnapshot(config) == replyCoachRecipientSnapshot) {
+            "상황 메모의 수신 모델이 변경되었습니다."
+        }
+        if (input != null) for ((field, revision) in ReplyCoachPolicy.REFERENCE_FIELDS) {
+            if (!input.has(field)) continue
+            require(!diagnosticTextAllowed && input.optString("recordId").isNotBlank() &&
+                input.optString("purpose").isBlank() && !input.has("references") && !input.has("history") &&
+                !input.has("previousExplicitTurns") && !input.has("automaticContext") &&
+                useDirect && kind == "hint" && hintLifetimeMs > 0L &&
+                ReplyCoachPolicy.contextAdmitted(input.optBoolean("realtimeHint"), input.optBoolean("replyCoach"),
+                    input.optString("source"), input.optLong(revision), input.optBoolean("backfill"), toolPermission != null) &&
+                automaticContext == null && memoryAllowed == null) { "대화 참고 정보는 현재 선택 모델의 실시간 응답 제안에만 사용할 수 있습니다." }
+            val value = input.get(field) as? String ?: error("대화 참고 정보 형식 오류")
+            ReplyCoachPolicy.validateReference(field, value)
+        }
+        val selectedProfile = if (useDirect) checkNotNull(AiModelSelection.direct(config)) {
             "선택 모델 연결 설정이 필요합니다."
         } else null
+        val profile = selectedProfile?.let { primary ->
+            AiModelSelection.forReplyCoach(primary, input, kind == "hint" && hintLifetimeMs > 0,
+                tools = toolPermission != null, memory = automaticContext != null || memoryAllowed != null)
+        }
+        val coachOverride = profile != selectedProfile
+        if (coachOverride) {
+            val primaryRoute = SelectedModelTransport.routeOf(checkNotNull(selectedProfile))
+            val coachRoute = SelectedModelTransport.routeOf(checkNotNull(profile))
+            check(primaryRoute.kind != FreeModelAdmission.Kind.BLOCKED && coachRoute.kind == primaryRoute.kind) {
+                "응답 제안 모델의 이용 조건을 확인하세요."
+            }
+        }
         check(!useDirect || (kind == "hint" && hintLifetimeMs > 0)) {
             "선택 모델은 현재 대화 기반 앱 도구를 지원합니다. 별도 외부 Agent 작업은 기존 연결 방식에서 실행하세요."
         }
@@ -256,8 +286,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val valid = {
                 synchronized(lock) { current() && requests[id] === request && request.state == "running" &&
                     SystemClock.elapsedRealtime() < request.hintDeadline } &&
-                    runCatching { AiModelSelection.direct(selectedConfig()) == profile &&
-                        (memoryAllowed == null || memoryAllowed()) }.getOrDefault(false)
+                    runCatching {
+                        val currentConfig = selectedConfig()
+                        AiModelSelection.direct(currentConfig) == selectedProfile &&
+                            (replyCoachRecipientSnapshot == null || AiModelSelection.settingsSnapshot(currentConfig) == replyCoachRecipientSnapshot) &&
+                            (memoryAllowed == null || memoryAllowed())
+                    }.getOrDefault(false)
             }
             val executor: SelectedToolExecutor? = toolPermission?.let { owner ->
                 { name, args, allowed, completion ->
@@ -272,8 +306,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                     }
                     val returned = java.util.concurrent.atomic.AtomicBoolean(false)
                     selectedTool(name, origin.attach(args), { allowed() && owner() }, callback@{ result ->
-                        // A duplicate callback must not revive a result observer or replace
-                        // the first settled tool answer. The receipt owner settles separately.
+                        // Settle the observer only once; durable work owns its own receipt.
                         if (!returned.compareAndSet(false, true)) return@callback
                         synchronized(lock) {
                             if (current() && requests[id] === request) {
@@ -296,11 +329,36 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             // Only connections the user saved can take over a free turn whose provider ran out of
             // quota. The selected profile itself is never replaced while it still has room.
-            val alternates = if (input?.optString("purpose") == "navigation_recovery") emptyList()
+            val alternates = if (coachOverride || input?.optString("purpose") == "navigation_recovery" ||
+                input?.has(ReplyCoachPolicy.CONTEXT_FIELD) == true ||
+                input?.has(ReplyCoachPolicy.CHOICE_FIELD) == true) emptyList()
                 else runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
                     .getOrDefault(emptyList<AiModelSelection.Profile>())
+            synchronized(lock) {
+                if (current() && requests[id] === request && request.state == "running")
+                    request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SUBMIT)
+            }
+            // Use the already-consented fast realtime hint path only. No partial
+            // tool proposals, ordinary questions, memory replies or coach cards.
+            val directPreview: ((String) -> Unit)? = if (request.preview != null && executor == null &&
+                automaticContext == null && memoryAllowed == null && input?.optString("source") == "REALTIME" &&
+                input.optBoolean("realtimeHint") && input.optBoolean("streamHint") && !input.optBoolean("replyCoach") &&
+                !input.optBoolean("backfill") && !input.has("references")) ({ snapshot ->
+                val accepted = synchronized(lock) {
+                    if (current() && requests[id] === request && request.state == "running" &&
+                        SystemClock.elapsedRealtime() < request.hintDeadline)
+                        request.previewGate.accept(snapshot, SystemClock.elapsedRealtime()) else null
+                }
+                if (accepted != null) main.post {
+                    if (valid()) request.preview?.invoke(accepted)
+                }
+            }) else null
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
-                alternates = alternates, timing = request.evidence.modelTiming) { rawResult ->
+                alternates = alternates, preview = directPreview, timing = request.evidence.modelTiming) { rawResult ->
+                synchronized(lock) {
+                    if (current() && requests[id] === request && request.state == "running")
+                        request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_RETURN)
+                }
                 main.post {
                     // The repository/consent can change after the inference worker finishes
                     // but before this posted callback delivers a reply to the phone or HUD.
@@ -316,6 +374,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         else {
                             val completed = result.getOrNull()
                             request.state = if (result.isSuccess) "completed" else "failed"
+                            request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SETTLED)
                             request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
                             result.exceptionOrNull()?.let(request.evidence::failed)
                             // Link the answer to the row exactly where the external-Agent branch
@@ -351,8 +410,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         complete(result.map { it.text })
                         // Match the relay path: delivered means the completion callback
                         // returned, not that a physical HUD displayed the answer.
-                        if (result.isSuccess) synchronized(lock) {
-                            if (current()) { request.delivered = true; persist(writeOutbox = false) }
+                        synchronized(lock) {
+                            if (current() && requests[id] === request) {
+                                request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.CALLBACK_RETURN)
+                                if (result.isSuccess) { request.delivered = true; persist(writeOutbox = false) }
+                            }
                         }
                     }
                 }
@@ -366,6 +428,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         synchronized(lock) {
             if (!current()) return@synchronized
             request.delivered = true
+            request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.CALLBACK_RETURN)
             receipts().noteDelivered(request.id)
             // The callback already returned; do not crash the service or execute it again
             // in this process merely because the delivery marker could not be saved.
@@ -402,7 +465,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val expired = requests.values.filter { it.kind == "task" && it.state == "queued" && remainingUnclaimed(it) == 0L }
         if (expired.isEmpty()) return
         expired.forEach { request ->
-            if (request.direct) directInference.cancel(request.id)
+            if (request.direct) {
+                request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
+                directInference.cancel(request.id)
+            }
             if (request.hintDeadline == 0L) receipts().ended(request.id, executed = false)
             request.state = "cancelled"; request.automaticContext = null
             main.post { request.complete(Result.failure(IllegalStateException("외부 Agent가 2분 안에 업무를 수신하지 않아 취소했습니다. 다시 요청하세요."))) }
@@ -688,7 +754,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         buildString {
             appendLine("[AI request evidence] retained=${requests.size} window=${rows.size} exported=${selected.size} " +
                 "outsideWindow=${requests.size - rows.size}; older pruned requests unavailable; " +
-                "tool callbacks and delivered do not prove device execution or physical HUD; live tool and model timing traces are not persisted")
+                "tool callbacks and delivered do not prove device execution or physical HUD; live tool and model timing traces are not persisted; " +
+                "timings are local observations, tool elapsed includes approval/queue; first output is parsed text, not provider first-token latency")
             selected.forEach { r ->
                 val metadata = r.diagnosticMetadata()
                 if (includeText) appendLine(RelayDiagnosticExport.turn(r.createdAt, r.kind, r.state, r.direct, r.delivered,

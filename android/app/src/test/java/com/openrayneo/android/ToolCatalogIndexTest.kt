@@ -88,6 +88,9 @@ class ToolCatalogIndexTest {
             Triple("대본 띄워줘", listOf("teleprompter_start", "teleprompter_control"), listOf("show_notification", "display_clear")),
             Triple("화면 지워줘", listOf("display_clear"), listOf("teleprompter_start", "show_notification")),
             Triple("알림 보내줘", listOf("show_notification"), listOf("display_clear", "teleprompter_start")),
+            Triple("타이머 5분 시작해줘", listOf("timer_start"), listOf("todo_add", "timer_control")),
+            Triple("타이머 남은 시간 알려줘", listOf("timer_status"), listOf("timer_start", "timer_control")),
+            Triple("타이머 취소해줘", listOf("timer_control", "timer_status"), listOf("timer_start")),
             Triple("지난번 대화 기억나?", listOf("memory_reference"), listOf("about_you_read", "weather_push")),
             Triple("내 프로필 알려줘", listOf("about_you_read"), listOf("memory_reference")),
             Triple("녹음에 메모 남겨줘", listOf("record_annotate"), listOf("show_notification"))
@@ -118,6 +121,65 @@ class ToolCatalogIndexTest {
         assertTrue("weather_search_cities" in plan.admitted)
         assertTrue("weather_get" in plan.admitted)
         assertEquals(listOf("weather_search_cities", "weather_get"), plan.names.filter { it.startsWith("weather_") && it != "weather_current" })
+        // Selecting the second step must also carry the prerequisite: weather_get requires
+        // a city object returned by search, not coordinates guessed by the model.
+        for (question in listOf("도시 날씨", "그 도시 날씨 알려줘", "weather for city")) {
+            val direct = plan(question)
+            assertEquals(question, listOf("weather_search_cities", "weather_get"),
+                direct.names.filter { it.startsWith("weather_") && it != "weather_current" })
+        }
+    }
+
+    @Test fun phoneStatusIsExplicitLocalReadAndReviewedBoundedTool() {
+        for (q in listOf("휴대폰 상태 알려줘", "현재 내 스마트폰 전체 상태 확인해줘", "check my phone status")) {
+            assertEquals(q, NativeStatusQuestion.Kind.PHONE_STATUS, NativeStatusQuestion.parseExplicit(q))
+            assertTrue(q, "get_phone_status" in plan(q).admitted)
+            assertNull(NativeStatusQuestion.parse(q, ConversationSource.REALTIME, false))
+            assertNull(NativeStatusQuestion.parse(q, ConversationSource.NATIVE, true))
+        }
+        for (q in listOf("휴대폰 상태 알려주지 마", "휴대폰 상태 알려줘라고 말했어", "휴대폰 상태 초기화해줘", "안경 상태 알려줘"))
+            assertNotEquals(q, NativeStatusQuestion.Kind.PHONE_STATUS, NativeStatusQuestion.parseExplicit(q))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY, NativeStatusQuestion.parseExplicit("휴대폰 배터리 알려줘"))
+        assertFalse("get_phone_status" in ToolSchemaScope.CORE)
+        assertFalse(CompanionTools.mutates("get_phone_status"))
+        assertTrue(SelectedToolApproval.requiresReview("get_phone_status", true, true))
+        assertTrue(SelectedToolApproval.requiresReview("get_phone_status", false, false))
+        assertFalse(CompanionTools.allowsReadRecovery("get_phone_status"))
+        val schema = requireNotNull(ToolSchemaScope.schema("get_phone_status"))
+        assertEquals(0, schema.getJSONObject("parameters").getJSONObject("properties").length())
+        val b = NativeStatusQuestion.PhoneBattery(51, 100, NativeStatusQuestion.PhoneCharge.UNKNOWN)
+        val status = NativeStatusQuestion.PhoneStatus(123L, b, true, "선택 세션 연결", "재생 중", "비공개 곡명",
+            "앱 가사 동기화 활성", "FULL", "기록 중", true)
+        val json = status.toolResult()
+        assertEquals(51, json.getInt("phoneBatteryPercent"))
+        assertTrue(json.isNull("phoneCharging"))
+        assertFalse(json.getBoolean("physicalHudObserved"))
+        assertFalse(json.toString().contains("비공개 곡명"))
+        assertTrue(status.answer().contains("비공개 곡명"))
+        assertFalse(status.answer(false).contains("비공개 곡명"))
+        assertNull(NativeStatusQuestion.PhoneBattery(-1, 100, NativeStatusQuestion.PhoneCharge.UNKNOWN).percent)
+        assertNull(NativeStatusQuestion.PhoneBattery(101, 100, NativeStatusQuestion.PhoneCharge.FULL).percent)
+        assertNull(NativeStatusQuestion.PhoneBattery(100, 100, NativeStatusQuestion.PhoneCharge.FULL).charging)
+    }
+
+    @Test fun annotationProcedureAdmitsItsReadPrerequisiteWithoutAdmittingWritesForReadOnlyRequests() {
+        for (question in listOf("녹음에 메모 남겨줘", "기록에 태그 달아줘", "annotate recording")) {
+            val selected = plan(question)
+            assertTrue(question, "memory_reference" in selected.admitted)
+            assertTrue(question, "record_annotate" in selected.admitted)
+            assertFalse(question, "record_query" in selected.admitted)
+            assertTrue(question, selected.names.indexOf("memory_reference") < selected.names.indexOf("record_annotate"))
+        }
+        val unknown = plan("음 그거 있잖아")
+        val repaired = requireNotNull(ToolCatalogIndex.repair(unknown, "record_annotate"))
+        assertEquals(setOf("memory_reference", "record_annotate"), repaired.admitted - unknown.admitted)
+        assertFalse("record_annotate" in plan("지난번 대화 기억나?").admitted)
+        assertFalse("record_annotate" in requireNotNull(ToolCatalogIndex.repair(unknown, "memory_reference")).admitted)
+        val description = requireNotNull(ToolSchemaScope.schema("record_annotate")).getString("description")
+        assertTrue(description.contains("recordRevision"))
+        assertTrue(description.contains("persisted=true"))
+        assertTrue(SelectedToolApproval.requiresReview("memory_reference", true, false))
+        assertTrue(SelectedToolApproval.requiresReview("record_annotate", true, false))
     }
 
     @Test fun anUnplaceableButRecalledUtteranceKeepsTheWholeGroup() {
@@ -136,7 +198,7 @@ class ToolCatalogIndexTest {
         assertEquals(ToolSchemaScope.CORE, plan("음 그거 있잖아").names)
         assertEquals(ToolSchemaScope.CORE, plan("").names)
         assertEquals(ToolSchemaScope.CORE, plan("그거 삭제해").names)
-        assertEquals("core 5/29", plan("그거 삭제해").signature)
+        assertEquals("core 5/33", plan("그거 삭제해").signature)
         // A phrase that names no registered alias still sees the capability index.
         val indirect = plan("너무 눈부셔")
         assertEquals(ToolSchemaScope.CORE, indirect.names)
@@ -195,6 +257,11 @@ class ToolCatalogIndexTest {
         // A two-step tool brings its second step, so one widening completes the request.
         val cities = requireNotNull(ToolCatalogIndex.repair(plan("음 그거 있잖아"), "weather_search_cities"))
         assertEquals(setOf("weather_search_cities", "weather_get"), cities.admitted - ToolSchemaScope.CORE.toSet())
+        // The single repair is sufficient whichever half of the procedure the model requests.
+        val forecast = requireNotNull(ToolCatalogIndex.repair(plan("음 그거 있잖아"), "weather_get"))
+        assertEquals(cities.admitted, forecast.admitted)
+        assertEquals(cities.names, forecast.names)
+        assertNull(ToolCatalogIndex.repair(forecast, "weather_search_cities"))
         // Nothing outside the allowlist, nothing already admitted, nothing invented.
         assertNull(ToolCatalogIndex.repair(todo, "todo_add"))
         assertNull(ToolCatalogIndex.repair(todo, "record_query"))

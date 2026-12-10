@@ -24,6 +24,7 @@ internal object CompanionTools {
             "title" to field("string", "제목"), "body" to field("string", "본문")))
         put(definition("display_clear", "실시간 힌트의 답변을 지우고 진행 중인 음성 수신은 유지"))
         put(definition("device_read", "안경 상태와 설정을 직접 읽기"))
+        put(definition("get_phone_status", "사용자가 현재 휴대폰 상태를 명시적으로 요청할 때 승인 후 배터리·충전, 선택 미디어 재생 상태, 앱 가사·기록·안경 연결·AI 구성 상태를 조회. 곡명·앱명·위치·식별자·기록 원문은 반환하지 않음. 안경 배터리는 device_read, 물리 HUD와 AI 응답 성공은 미확인. null은 알 수 없음."))
         put(definition("device_brightness", "밝기를 변경하고 재조회. 전송 성공을 기기 변경 완료라고 말하지 말 것", listOf("value"), "value" to field("integer", "밝기 1~17")))
         put(definition("device_display", "화면 높이와 거리를 변경하고 재조회", listOf("height", "distance"),
             "height" to field("integer", "높이 1~6"), "distance" to field("integer", "거리 1~3")))
@@ -60,6 +61,11 @@ internal object CompanionTools {
             "from" to field("integer", "시작 Unix 밀리초. to와 함께 지정"), "to" to field("integer", "종료 Unix 밀리초. from과 함께 지정"),
             "recordIds" to field("array", "실제로 확인한 기록 ID 1~20개").put("items", field("string", "기록 ID")),
             "personId" to field("string", "실제로 확인한 인물 ID. 불확실한 화자 제외"), "limit" to field("integer", "1~6개, 기본 4개")))
+        put(definition("timer_status", "현재 휴대폰 타이머의 이름, ID, 상태, 남은 밀리초 조회. 안경 표시나 예약 알람은 확인하지 않음"))
+        put(definition("timer_start", "사용자가 요청한 휴대폰 타이머 시작. 1초~24시간, 기존 타이머 덮어쓰기 금지. 휴대폰 승인 필요", listOf("duration_seconds"),
+            "duration_seconds" to field("integer", "명시된 전체 초, 1~86400. 포모도로는 1500초"), "label" to field("string", "사용자가 지정한 이름, 최대 60자")))
+        put(definition("timer_control", "조회한 활성 휴대폰 타이머 취소·일시정지·재개. 먼저 timer_status로 현재 ID를 얻고 사용자 승인 후 실행", listOf("timer_id", "action"),
+            "timer_id" to field("string", "조회 결과의 실제 timerId"), "action" to field("string", "cancel, pause, resume 중 하나")))
         put(definition("teleprompter_start", "사용자가 표시를 요청한 원고를 안경으로 전송하고 자동 스크롤 시작", listOf("title", "text"),
             "title" to field("string", "원고 이름"), "text" to field("string", "전문"), "speed" to field("integer", "스크롤 속도 1~10, 기본값 2")))
         put(definition("teleprompter_control", "이 앱이 시작한 프롬프터 제어", listOf("action"), "action" to field("string", "pause、resume、stop")))
@@ -71,5 +77,5 @@ internal object CompanionTools {
     // Only reads inspected at the actual executor boundary. No sensitive read, write,
     // display operation or unknown future tool is eligible for automatic replanning.
     fun allowsReadRecovery(name: String) = name in setOf("navigation_status", "device_read", "dashboard_read", "weather_search_cities")
-    fun mutates(name: String) = name in setOf("todo_add", "todo_update", "todo_delete", "schedule_add", "schedule_update", "schedule_delete")
+    fun mutates(name: String) = name in setOf("todo_add", "todo_update", "todo_delete", "schedule_add", "schedule_update", "schedule_delete", "timer_start", "timer_control")
 }

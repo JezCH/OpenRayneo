@@ -150,24 +150,29 @@ def check_home(root, size, scale, out, case):
         assert any(label.startswith("AI · ") for label in labels(root)), "idle command instrument missing actual AI status"
     initial_ok = scale != 1.0 or (set(targets[:4]) <= seen and editable_node(root) is not None)
     trace = [{"initial": initial, "labels": sorted(labels(root))[:60]}]
+    completed = False
     try:
+        # Exercise the actual draft from the first viewport, before scrolling through shortcuts.
+        # A partially revealed label after reverse scrolling is not proof of a tappable field.
+        assert initial_ok, f"first four shortcuts not visible: {initial}"
+        if case == "dark-393dp":
+            _, root = seek_label(root, "질문 초안", size, direction=-1)
+            root = type_field(root, size, "질문 초안", "EdithHomeDraft")
+            root = action(root, "AI에서 이어서", size, direction=-1)
+            _, root = seek_label(root, "EdithHomeDraft", size)
+            assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
+                       if n.get("class", "").endswith("EditText")), "home draft not shared with AI"
+            save_check(out, case + "-home-draft-in-ai", tree()[0])
+            enter_tab("홈")
+            _, root = tree()
+            _, root = seek_label(root, "EdithHomeDraft", size, direction=-1)
+            assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
+                       if n.get("class", "").endswith("EditText")), "draft lost on return home"
+            save_check(out, case + "-home-draft-return", tree()[0])
         for step in range(18):
             if len(seen) == len(targets):
                 assert initial_ok, f"first four shortcuts not visible: {initial}"
-                if case == "dark-393dp":
-                    _, root = seek_label(root, "질문 초안", size, direction=-1)
-                    root = type_field(root, size, "질문 초안", "EdithHomeDraft")
-                    root = action(root, "AI에서 이어서", size, direction=-1)
-                    _, root = seek_label(root, "EdithHomeDraft", size)
-                    assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
-                               if n.get("class", "").endswith("EditText")), "home draft not shared with AI"
-                    save_check(out, case + "-home-draft-in-ai", tree()[0])
-                    enter_tab("홈")
-                    _, root = tree()
-                    _, root = seek_label(root, "EdithHomeDraft", size, direction=-1)
-                    assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
-                               if n.get("class", "").endswith("EditText")), "draft lost on return home"
-                    save_check(out, case + "-home-draft-return", tree()[0])
+                completed = True
                 return {"initial": initial, "reachable": sorted(seen), "draft_handoff_checked": case == "dark-393dp"}
             gesture = scroll_content(root, size, 1 if step < 12 else -1)
             raw, root = tree()
@@ -180,7 +185,7 @@ def check_home(root, size, scale, out, case):
     finally:
         (out / f"{case}-home-scroll-trace.json").write_text(json.dumps(trace, ensure_ascii=False, indent=2))
         print("HOME_SCROLL_TRACE " + case + " " + json.dumps(trace, ensure_ascii=False))
-        if len(seen) != len(targets) or not initial_ok:
+        if not completed:
             # A secondary capture failure must not replace the first assertion.
             try:
                 raw, _ = tree()
@@ -416,6 +421,8 @@ def check_ai_edit(root, size, scale, out, case):
 def check_memory(root, size, scale, out, case):
     # The disconnected, empty debug library must not open recording setup by default.
     assert not matching_nodes(root, "일상 기록 시작"), "recording setup shown on library entry"
+    assert not matching_nodes(root, "인물로 찾기"), "empty library reserves a disabled person filter"
+    assert not matching_nodes(root, "나에 대한 정보"), "memory management expanded on library entry"
     initial = bool(matching_nodes(root, "원문, 인물, 기억 검색"))
     if scale == 1.0:
         assert initial, "library search not visible at standard font size"
@@ -449,13 +456,25 @@ def check_memory(root, size, scale, out, case):
         save_check(out, case + "-memory-meeting-scope", tree()[0])
         root = action(root, "모든 유형", size, direction=-1)
         assert selected_label(root, "모든 유형"), "all record types not restored"
+        root = action(root, "기억 관리 펼치기", size)
+        _, root = seek_label(root, "등록된 인물 없음", size)
         root = action(root, "나에 대한 정보", size)
         _, root = seek_label(root, "개인화와 자동 참조", size)
         save_check(out, case + "-memory-personalization", tree()[0])
+        # Reach existing profile controls without changing consent or saving user data.
+        _, root = seek_label(root, "나에 대한 소개", size)
+        _, root = seek_label(root, "관심 주제 및 프로젝트", size)
+        _, root = seek_label(root, "답변·업무 방식·교정 기준", size)
+        _, root = seek_label(root, "AI 읽기 권한", size)
+        _, root = seek_label(root, "개인화 정보 저장", size)
+        save_check(out, case + "-memory-personalization-controls", tree()[0])
         adb("shell", "input", "keyevent", "4")
         time.sleep(.7)
         _, root = tree()
         _, root = seek_label(root, "기억 활용 설정", size)
+        root = action(root, "기억 관리 접기", size, direction=-1)
+        _, root = seek_label(root, "기억 관리 펼치기", size)
+        assert not matching_nodes(root, "기억 활용 설정"), "management did not collapse"
         assert not matching_nodes(root, "일상 기록 시작"), "record setup reopened"
     return {"search_initial": initial, "search_reachable": True,
             "record_setup_opened_and_closed": True, "mode_and_personalization_checked": case == "dark-393dp",

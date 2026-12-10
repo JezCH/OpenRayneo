@@ -30,12 +30,15 @@ internal class ConversationController(private val context: Context, private val 
     private val stopped: () -> Unit) {
     /** Unfinished ASR text of the current native wake (text, wake id), on the worker thread. */
     var partial: ((String, String) -> Unit)? = null
+    /** Pure lock-free snapshot; capture stops must never acquire the decoder monitor. */
+    var unsettledLifeAudio: () -> Boolean = { false }
     private val gate = VoiceGate()
     @Volatile private var gating = false
-    /** Glasses speech flags (one per 20 ms frame) for always-on audio; ignored unless gating is on. */
-    fun voiceActivity(frames: List<Boolean>) { if (gating && state.running && !closing && !replaying) gate.offer(frames) }
-    /** Main thread, when an always-on round starts or ends: queued audio is discarded there, so drop its flags too. */
-    fun voiceRoundBoundary() = gate.clearFlags()
+    /** Ordered behind admitted PCM; a new round never inherits its predecessor’s speech hold. */
+    fun voiceRoundBoundary() {
+        val token = generation
+        writer.post { if (token == generation) gate.clearBoundary() }
+    }
     private val power = context.getSystemService(android.os.PowerManager::class.java)
     private val battery = context.getSystemService(android.os.BatteryManager::class.java)
     private var resourcePauseReason: String? = null
@@ -79,6 +82,9 @@ internal class ConversationController(private val context: Context, private val 
     @Volatile private var transcriptOnly = false
     @Volatile private var transcriptInterrupted = false
     @Volatile private var captureIncomplete = false
+    // A4 bytes or a lost active LifeLog round do not prove how much audio
+    // is missing; later A3 replay may cover it. Do not halt the live decoder.
+    @Volatile private var lifeContinuityUnverified = false
     private var stopWriterReady = false // Worker-owned; every retention mode waits for the writer barrier.
     @Volatile private var rawWriteFailed = false
     // Worker-owned. Retry the final metadata snapshot once, not each queued segment.
@@ -131,7 +137,7 @@ internal class ConversationController(private val context: Context, private val 
     private val asrWatchdog = object : Runnable {
         override fun run() {
             if (disposed) return
-            if (state.running && !closing && !captureIncomplete && state.mode != ConversationMode.ENROLL) {
+            if (state.running && !closing && !deferredProcessing && !captureIncomplete && state.mode != ConversationMode.ENROLL) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 val stalled = activeASR.entries.firstNotNullOfOrNull { (channel, round) ->
                     val meter = round.timing() ?: return@firstNotNullOfOrNull null
@@ -300,7 +306,7 @@ internal class ConversationController(private val context: Context, private val 
                         "휴대폰이 식은 후 다시 시작하세요." else "휴대폰을 충전한 후 다시 시작하세요.")
             }
         }
-        transcriptOnly = only; transcriptInterrupted = false; captureIncomplete = false
+        transcriptOnly = only; transcriptInterrupted = false; captureIncomplete = false; lifeContinuityUnverified = false
         val token = ++generation
         nativeOpeningGeneration = if (source == ConversationSource.NATIVE) token else -1
         nativeOpeningWake = if (source == ConversationSource.NATIVE) wakeId else null
@@ -363,7 +369,7 @@ internal class ConversationController(private val context: Context, private val 
     }
     // Admit audio and enqueue its writer task under the same monitor as stop().
     // Previously an accept could pass the closing check, then enqueue after finish().
-    @Synchronized fun accept(left: ShortArray, right: ShortArray) {
+    @Synchronized fun accept(left: ShortArray, right: ShortArray, speech: Boolean? = null) {
         if (!state.running || closing || replaying || rawWriteFailed || initializedGeneration != generation) return
         val token = generation
         writer.post {
@@ -382,7 +388,7 @@ internal class ConversationController(private val context: Context, private val 
                 if (savingAudio) try { recordings.appendChannels(pcm) }
                 catch (_: Exception) { failRawWrite("쓰기", token); return@post }
                 // Only the live ASR/speaker path is gated; the saved recording stays raw for later backfill.
-                val live = if (gating) gate.apply(pcm) else pcm
+                val live = if (gating) gate.apply(pcm, speech) else pcm
                 samples += pcm.frames
                 val queued = queuedSamples.addAndGet(pcm.frames)
                 if (queued > 240_000 && transcriptOnly) {
@@ -518,11 +524,12 @@ internal class ConversationController(private val context: Context, private val 
         activeASR.forEach { (channel, round) -> rounds[round]?.let { it.endFrame = inputThrough[channel] ?: it.baseFrame }; round.finish() }
         activeASR.clear()
     }
-    fun nextRound(wakeId: String? = null) {
-        val token = generation; val receivedAt = System.currentTimeMillis()
+    fun nextRound(wakeId: String? = null, receivedAt: Long = System.currentTimeMillis(),
+                  timeBasis: String = AudioAnchor.RECEIVED) {
+        val token = generation
         writer.post { val base = samples; worker.post {
             if (token != generation || !state.running || closing) return@post
-            record = record?.let { it.copy(audioAnchors = it.audioAnchors.filter { a -> a.offsetMS != base / 16 } + AudioAnchor(base / 16, receivedAt)) }; saveRecord()
+            record = record?.let { it.copy(audioAnchors = it.audioAnchors.filter { a -> a.offsetMS != base / 16 } + AudioAnchor(base / 16, receivedAt, timeBasis)) }; saveRecord()
             if (liveBackfill) return@post
             engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
             if (state.source == ConversationSource.NATIVE) {
@@ -533,9 +540,22 @@ internal class ConversationController(private val context: Context, private val 
             lanes().forEach { laneStarts[it] = base }
         } }
     }
-    fun endRound() { writer.post { worker.post {
-        if (state.running && !closing && !liveBackfill) { engines.values.forEach { it.flush() }; drainSentences(); finishRounds(); drainAgent() }
-    } } }
+    fun endRound() {
+        val token = generation
+        writer.post { worker.post {
+            if (token == generation && state.running && !closing && !liveBackfill) { engines.values.forEach { it.flush() }; drainSentences(); finishRounds(); drainAgent() }
+        } }
+    }
+    /** Only the active consented LifeLog capture; no cached bytes are retained.
+     * Latch before the stop barrier, without treating uncertain continuity as a
+     * decoder failure or cancelling a healthy live recording. */
+    @Synchronized fun noteLifeContinuityUnverified() {
+        if (!state.running || state.source != ConversationSource.ALWAYS_ON || state.reprocessing ||
+            replaying || disposed) return
+        lifeContinuityUnverified = true
+        if (transcriptOnly) transcriptInterrupted = true
+    }
+
     /** Decoder loss is before the raw writer; backfill cannot recover it.
      * Latch synchronously even if a stop is already being finalized. */
     @Synchronized fun captureInputLoss(message: String) {
@@ -588,9 +608,9 @@ internal class ConversationController(private val context: Context, private val 
                 val attributed = unit.copy(speaker = if (match.mixed) "c$channel:混合" else match.speaker, personId = if (match.mixed) null else person,
                     stable = match.stable, mixed = match.mixed, candidates = match.candidates, matchScore = match.score, matchReason = match.reason, identityBasis = basis,
                     timelineAt = record!!.timelineAt(unit.beginMS), timelineEndAt = record!!.timelineAt((unit.endMS - 1).coerceAtLeast(unit.beginMS)) + 1,
-                    timeBasis = if (record!!.audioAnchors.isEmpty()) "legacy-estimate" else "received", processingMode = if (replaying || liveBackfill) "backfill" else "live")
+                    timeBasis = record!!.audioTimeBasis(unit.beginMS, unit.endMS), processingMode = if (replaying || liveBackfill) "backfill" else "live")
                 val last = groups.lastOrNull()
-                if (precise && last != null && last.speaker == attributed.speaker && last.personId == attributed.personId && last.mixed == attributed.mixed && record!!.anchorAt(last.beginMS) == record!!.anchorAt(attributed.beginMS))
+                if (precise && last != null && last.speaker == attributed.speaker && last.personId == attributed.personId && last.mixed == attributed.mixed && last.timeBasis == attributed.timeBasis && record!!.anchorAt(last.beginMS) == record!!.anchorAt(attributed.beginMS))
                     groups[groups.lastIndex] = last.copy(text = last.text + attributed.text, endMS = attributed.endMS, words = last.words + attributed.words, timelineEndAt = attributed.timelineEndAt)
                 else groups += attributed
             }
@@ -613,7 +633,10 @@ internal class ConversationController(private val context: Context, private val 
                 val token = generation; val source = state.source
                 added.forEach { segment ->
                     if (!replaying) main.post { if (!disposed && token == generation && state.running && !rawWriteFailed) transcript(segment, source) }
-                    if ((!watchdogRetryUsed || segment.processingMode != "backfill") &&
+                    // Keep ambiguous reconnect speech in the archive and
+                    // ordinary record summaries, not the automatic live Agent.
+                    if (segment.timeBasis != AudioAnchor.RECONNECT_UNVERIFIED &&
+                        (!watchdogRetryUsed || segment.processingMode != "backfill") &&
                         (source != ConversationSource.NATIVE || segment.roundId == roundId)) pendingAgent += segment
                 }
             }
@@ -777,7 +800,14 @@ internal class ConversationController(private val context: Context, private val 
     private var stopAfter: (() -> Unit)? = null
     @Synchronized fun stop() {
         if (!state.running || closing) return
-        closing = true; publish(state.copy(stopping = true, status = if (transcriptOnly) "기기 내장 전사 마무리 중…" else "모든 채널을 저장하고 채널별 전사 마무리를 기다리는 중…"))
+        closing = true
+        // A5 may already have retired its wire task while admitted audio is
+        // still queued or held inside MediaCodec. Hard stop is an intentional
+        // consent boundary, not proof that the pending tail reached the writer.
+        // Read under the same monitor that rejects further PCM admission.
+        if (!state.reprocessing && state.source == ConversationSource.ALWAYS_ON && unsettledLifeAudio())
+            noteLifeContinuityUnverified()
+        publish(state.copy(stopping = true, status = if (transcriptOnly) "기기 내장 전사 마무리 중…" else "모든 채널을 저장하고 채널별 전사 마무리를 기다리는 중…"))
         val token = generation
         val source = state.source
         // This cleanup is queued before the writer barrier and before any later
@@ -811,7 +841,8 @@ internal class ConversationController(private val context: Context, private val 
                     audioPending = rawWriteFailed, endedAt = record?.endedAt ?: System.currentTimeMillis(),
                     processingPending = AudioRetentionPolicy.backfillPending(transcriptOnly, pending || rawWriteFailed),
                     transcriptIncomplete = transcriptOnly || record?.transcriptIncomplete == true,
-                    audioIncomplete = (!transcriptOnly && captureIncomplete) || rawWriteFailed || record?.audioIncomplete == true)
+                    audioIncomplete = (!transcriptOnly && (captureIncomplete || lifeContinuityUnverified)) ||
+                        rawWriteFailed || record?.audioIncomplete == true)
                 tail?.close(); tail = null; liveBackfill = false
                 stopWriterReady = true
                 engines.values.forEach { it.flush() }; drainSentences(); finishRounds()
@@ -838,13 +869,16 @@ internal class ConversationController(private val context: Context, private val 
             val incomplete = transcriptInterrupted || deferredProcessing || pendingSentences.isNotEmpty()
             record = record?.copy(audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = incomplete)
         } else if (pendingSentences.isNotEmpty()) record = record?.copy(processingPending = true)
-        if (captureIncomplete && !transcriptOnly) record = record?.copy(audioIncomplete = true)
+        if ((captureIncomplete || lifeContinuityUnverified) && !transcriptOnly) record = record?.copy(audioIncomplete = true)
         val persisted = saveRecord(finalAttempt = true); val finished = record
         val finalMessage = if (!persisted) "기록 정보 저장 실패 · 기존 저장본을 확인하세요"
         else if (rawWriteFailed) "원본 음성 저장 실패 · 복구 대기 상태로 기록했습니다"
         else if (metadataFailed) "기록 정보 저장 오류로 중단됨 · 최종 저장본을 확인하세요"
         else if (captureIncomplete && !transcriptOnly) "수신·디코딩 누락 · 확보된 원본만 저장했습니다. 누락된 음성은 보충할 수 없습니다"
-        else if (transcriptOnly) {
+        else if (lifeContinuityUnverified) {
+            if (transcriptOnly) "종일 기록의 연결·캐시·종료 구간 연속성 미확인 · 확보된 전사만 저장"
+            else "종일 기록의 연결·캐시·종료 구간 연속성 미확인 · 확보된 원본 저장"
+        } else if (transcriptOnly) {
             if (finished?.transcriptIncomplete == true) "완료된 전사만 저장했습니다. 누락 구간은 원본 음성이 없어 복구할 수 없습니다"
             else "완료된 전사를 저장했습니다. 원본 음성은 보존하지 않았습니다"
         } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다" else message
@@ -939,6 +973,18 @@ internal class ConversationController(private val context: Context, private val 
     fun correctMemory(recordId: String, memoryId: String, subject: String, text: String) { postRecordEdit {
         repository.correctMemory(recordId, memoryId, subject, text); publish(state.copy(records = repository.records))
     } }
+    fun saveUserMemo(recordId: String, sourceRevision: Int, previous: RecordDerived?, text: String,
+                     completion: (Result<Unit>) -> Unit) {
+        check(!disposed) { "기록 서비스가 종료되었습니다." }
+        check(worker.post {
+            val result = runCatching {
+                check(!disposed && startupReady && !state.running && !state.stopping) { "현재 기록 마무리 후 다시 시도하세요." }
+                repository.saveUserMemo(recordId, sourceRevision, previous, text)
+                publish(state.copy(records = repository.records))
+            }
+            main.post { completion(result) }
+        }) { "기록 서비스가 종료되었습니다." }
+    }
     fun removeVoice(id: String) { postRecordEdit { repository.removeVoice(id); publish(state.copy(people = repository.people)) } }
     private fun day(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString()
     private fun summaryConfigured(config: JSONObject) = AiModelSelection.endpoint(config) != null
@@ -1261,7 +1307,7 @@ internal class ConversationController(private val context: Context, private val 
         check(!state.running && !closing && state.modelReady) { "먼저 현재 기록을 중지하세요" }
         val old = repository.records.first { it.id == recordId }; require(!old.transcriptOnly && !old.audioPending && old.audioSamples > 0)
         val cfg = settings.read(); require(SpeechRounds.ready(context, cfg)) { SpeechRounds.missing(cfg) }
-        transcriptOnly = false; transcriptInterrupted = false; captureIncomplete = false
+        transcriptOnly = false; transcriptInterrupted = false; captureIncomplete = false; lifeContinuityUnverified = false
         val token = ++generation
         publish(state.copy(running = true, stopping = false, reprocessing = true, liveTranscriptOnly = false, mode = old.mode, source = old.source, status = "채널별 완료 커서에 따라 각각 보충하며 원문과 수동 수정은 유지됩니다",
             error = null, activeRecord = old, segments = old.segments, decodedSeconds = 0.0))
@@ -1361,53 +1407,33 @@ internal class SelfVoiceGate(private val marginDb: Double,
     }
 }
 
-/**
- * Glasses-side speech flags for always-on audio: each A3 batch carries vpuMask/vadMask with one bit per
- * 20 ms Opus frame. Frames either mask marks as speech, plus a short lead-in and hangover, pass to ASR;
- * the rest is silenced so background noise is not transcribed. Flags arrive with their batch before the
- * decoder emits its PCM, which gives the lead-in for free. Without flags, audio passes unchanged.
- */
+/** Packet-correlated speech evidence; unknown PCM is never muted. The hangover
+ * uses actual decoded sample counts rather than a guessed Opus frame duration. */
 internal class VoiceGate {
-    private val flags = java.util.concurrent.ConcurrentLinkedDeque<Boolean>()
-    // Writer-thread state.
-    private var position = 0
-    private var open = true
     private var hold = 0
-    @Volatile private var total = 0L
+    @Volatile private var knownSamples = 0L
     @Volatile private var passed = 0L
-    fun offer(frames: List<Boolean>) {
-        flags.addAll(frames)
-        // Dropped decoder packets would leave flags behind their audio; resync instead of drifting.
-        while (flags.size > MAX_PENDING) flags.pollFirst()
+    @Volatile private var unknownSamples = 0L
+    fun reset() { clearBoundary(); knownSamples = 0; passed = 0; unknownSamples = 0 }
+    fun clearBoundary() { hold = 0 }
+    fun summary(): String {
+        val known = knownSamples
+        val unknown = unknownSamples
+        if (known == 0L && unknown == 0L) return ""
+        val ratio = if (known == 0L) "감지 정보 없음" else "감지 확인 구간의 ${(passed * 100 / known).coerceIn(0, 100)}%를 인식에 사용"
+        val unverified = if (unknown > 0L) " · 미확인 구간 원본 통과" else ""
+        return "안경 음성 감지: $ratio$unverified"
     }
-    fun reset() { flags.clear(); position = 0; open = true; hold = 0; total = 0; passed = 0 }
-    /** Thread safe; keeps statistics. */
-    fun clearFlags() = flags.clear()
-    fun summary() = if (total == 0L) "" else "안경 음성 감지: 전체의 ${passed * 100 / total}%를 인식에 사용"
-    /** Writer thread. Returns a copy with non-speech frames zeroed. */
-    fun apply(pcm: ConversationPCM): ConversationPCM {
-        if (total == 0L && flags.isEmpty()) return pcm
-        val out = pcm.channels.map { it.copyOf() }
-        for (index in 0 until pcm.frames) {
-            if (position == 0) {
-                val next = flags.pollFirst()
-                if (next == null) open = true
-                else {
-                    total++
-                    if (next || flags.asSequence().take(LEAD).any { it }) hold = HANG
-                    open = hold > 0; if (hold > 0) hold--
-                    if (open) passed++
-                }
-            }
-            if (!open) out.forEach { it[index] = 0f }
-            position = (position + 1) % FRAME
-        }
-        return ConversationPCM(out)
-    }
-    private companion object {
-        const val FRAME = 320       // 20 ms at 16 kHz
-        const val LEAD = 10         // 200 ms before speech
-        const val HANG = 25         // 500 ms after speech
-        const val MAX_PENDING = 150
+    fun apply(pcm: ConversationPCM, speech: Boolean?): ConversationPCM {
+        val frames = pcm.frames
+        if (speech == null) { unknownSamples += frames; clearBoundary(); return pcm }
+        knownSamples += frames
+        val keep = if (speech) {
+            hold = 8000 // 500 ms at 16 kHz, after the marked packet
+            frames
+        } else minOf(hold, frames).also { hold -= it }
+        passed += keep
+        if (keep == frames) return pcm
+        return ConversationPCM(pcm.channels.map { it.copyOf().apply { fill(0f, keep, size) } })
     }
 }

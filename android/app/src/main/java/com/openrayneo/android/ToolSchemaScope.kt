@@ -33,7 +33,7 @@ import org.json.JSONObject
  */
 internal object ToolSchemaScope {
     /** Admitted groups. Declaration order is the canonical prompt order. */
-    enum class Group { CORE, DEVICE, ORGANIZER, CONTEXT, DISPLAY }
+    enum class Group { CORE, DEVICE, ORGANIZER, CONTEXT, DISPLAY, CLOCK }
 
     /**
      * The read-only state tools the fixed policy orders the model to consult before guessing (device
@@ -50,7 +50,7 @@ internal object ToolSchemaScope {
         }.toTypedArray()
     )
 
-    /** Complete allowlist, including the metadata-only self-status read. */
+    /** Complete allowlist: existing selected tools, approved timer operations and metadata-only status reads. */
     val ALL: Set<String> = ToolCatalogIndex.entries.map { it.name }.toSet()
 
     /** Canonical prompt order: declaration order in the catalog. */
@@ -74,6 +74,7 @@ internal object ToolSchemaScope {
             "밝기", "밝게", "어둡게", "화면 높", "화면 거리", "안경 상태", "안경 설정",
             "시스템 상태", "자기진단", "이디스 상태", "자체 상태", "system status", "self diagnostics",
             "기기 상태", "배터리", "홈 화면", "홈화면", "위젯", "대시보드",
+            "폰 상태", "폰 전체 상태", "폰 현황", "갤럭시 상태", "phone status",
             "안내 시작", "안내 중지", "추종", "글래스",
             "brightness", "battery", "widget", "dashboard", "navigation", "navigate", "glasses"
         ) + NavigationIntentPolicy.recallCues(),
@@ -92,7 +93,8 @@ internal object ToolSchemaScope {
             "띄워", "띄우", "띄어", "표시", "알림", "notification", "텔레프롬프터", "프롬프터",
             "대본", "원고", "스크롤", "지워", "지우", "화면 지", "녹음", "메모 남", "기록에",
             "annotate", "teleprompter", "display clear"
-        )
+        ),
+        Group.CLOCK to listOf("타이머", "카운트다운", "포모도로", "timer", "pomodoro")
     )
 
     /**
@@ -162,6 +164,12 @@ internal object ToolSchemaScope {
             out[name] = JSONObject(function.toString()).apply {
                 val properties = getJSONObject("parameters").getJSONObject("properties")
                 properties.remove("request_id")
+                // Selective procedure guidance travels only with the existing annotation schema.
+                // The selected-model route has bounded memory_reference, not full record_query.
+                if (name == "record_annotate") put("description",
+                    "사용자가 명시적으로 요청한 기록 메모·태그·분석만 저장. 먼저 memory_reference로 현재 대상 원문과 recordId/recordRevision을 확인. " +
+                        "대상이 없거나 여러 기록이 모호하면 한 번 확인하고 저장하지 않음. 조회 결과 recordId와 recordRevision을 sourceRevision으로 사용하고 추측 금지. " +
+                        "기존 승인 후 실행하고 persisted=true인 실제 결과에서만 저장 완료를 보고. 미실행·거부·실패·불명확은 그대로 알림.")
                 // Only the selected-model route supports this explicit, reviewed search mode.
                 if (name == "memory_reference") properties.put("matchMode", JSONObject()
                     .put("type", "string").put("enum", JSONArray(listOf("exact", "related")))

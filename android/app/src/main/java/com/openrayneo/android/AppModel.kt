@@ -125,6 +125,9 @@ internal data class CompanionState(
     val aiActiveToolCount get() = agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
     val aiAttentionCount get() = agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
     val aiHasWorkAttention get() = available && (aiApprovalCount > 0 || aiActiveToolCount > 0 || aiAttentionCount > 0)
+    val aiQuestionStatus get() = SystemStatusPolicy.aiQuestion(available, assistantQuestion?.fromVoice, phoneRunning, voiceAiPending)
+    val aiLiveStatuses get() = SystemStatusPolicy.aiActivities(available, aiQuestionStatus, aiApprovalCount,
+        aiActiveToolCount, aiAttentionCount, computerRunning)
     val realtimeCaptionActive get() = translationActive && !wakeActive
     val playbackObservation get() = SystemStatusPolicy.playback(mediaCaption.phase.name, mediaCaption.samples.toLong(), mediaCaption.heardNonzero)
     val captionNeedsAudioCheck get() = available && realtimeCaptionActive && mediaCaption.busy &&
@@ -202,6 +205,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     var state by mutableStateOf(CompanionState())
         private set
+    var replyCoachChoice by mutableStateOf<ReplyCoachPolicy.ChoiceView?>(null)
+        private set
 
     var config by mutableStateOf(JSONObject())
         private set
@@ -214,23 +219,40 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     val aiConfigured get() = if (aiLegacy) state.agentServer.enabled else AiModelSelection.direct(config) != null
     val aiReady get() = aiConfigured && (!aiLegacy || state.agentServer.pollRecent)
     val aiStatus get() = if (aiLegacy) state.agentServer.receiverStatus
+        else if (AiModelSelection.disabled(config)) "선택 AI 중지됨 · 모델을 다시 선택하세요"
         else AiModelSelection.label(config) + if (aiConfigured) " · 설정됨 (응답 확인 별도)" else " · 연결 필요"
     val aiSwitchAllowed get() = !subscriptionBusy && !state.conversation.running && !state.conversation.stopping &&
         !state.conversation.summarizing && !state.translationActive && !state.wakeActive && !state.wakePending &&
         !state.phoneRunning && !state.computerRunning && !state.migration.busy &&
         !state.teleprompter.busy && state.teleprompter.active == null
-    fun selectAiModel(id: String, profile: AiModelSelection.Profile? = null) = attempt {
-        check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) {
-            "진행 중인 AI·기록·번역 작업을 종료한 뒤 모델을 바꾸세요. 기존 기록은 유지됩니다."
+    fun selectAiModel(id: String, profile: AiModelSelection.Profile? = null, modelIds: List<String>? = null,
+        expectedSettings: Pair<String, String> = AiModelSelection.settingsSnapshot(config)): Boolean {
+        var saved = false
+        attempt {
+            check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) {
+                "진행 중인 AI·기록·번역 작업을 종료한 뒤 모델을 바꾸세요. 기존 기록은 유지됩니다."
+            }
+            val current = settings.read()
+            check(AiModelSelection.settingsSnapshot(current) == expectedSettings) { "AI 설정이 변경되었습니다. 다시 열어 확인하세요." }
+            require(profile == null || profile.id == id)
+            val values = mutableMapOf(AiModelSelection.KEY to id)
+            if (profile != null) values[AiModelSelection.PROFILES] = AiModelSelection.withProfile(current, profile, modelIds)
+            val proposed = JSONObject(current.toString())
+            values.forEach { (k,v) -> proposed.put(k,v) }
+            require(id in setOf(AiModelSelection.LEGACY, AiModelSelection.DISABLED) || AiModelSelection.direct(proposed) != null) {
+                "선택 모델 연결 정보가 준비되지 않았습니다"
+            }
+            commitConfig(values, expectedSettings)
+            saved = true
         }
-        val values = mutableMapOf(AiModelSelection.KEY to id)
-        if (profile != null) values[AiModelSelection.PROFILES] = AiModelSelection.withProfile(config, profile)
-        val proposed = JSONObject(config.toString())
-        values.forEach { (k,v) -> proposed.put(k,v) }
-        require(id == AiModelSelection.LEGACY || AiModelSelection.direct(proposed) != null) {
-            "선택 모델 연결 정보가 준비되지 않았습니다"
-        }
-        saveConfig(values)
+        return saved
+    }
+
+    fun removeApiProvider(id: String, expectedSettings: Pair<String, String>) = attempt {
+        check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) { "진행 중인 AI·기록·번역 작업을 종료하세요." }
+        val current = settings.read()
+        check(AiModelSelection.settingsSnapshot(current) == expectedSettings) { "AI 설정이 변경되었습니다. 다시 열어 확인하세요." }
+        commitConfig(AiModelSelection.removal(current, id), expectedSettings)
     }
 
     fun connectSubscription() = subscriptionAction("ChatGPT 구독 인증", signingIn = true) {
@@ -317,7 +339,41 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private var externalHudTransferSequence = 0L
     var todoHudTransfer by mutableStateOf(ExternalHudTransfer())
         private set
-    val reviewedHudBusy: Boolean get() = externalHudTransfer.busy || todoHudTransfer.busy
+    var readerHudTransfer by mutableStateOf(ExternalHudTransfer())
+        private set
+    private var readerHudDocument by mutableStateOf<String?>(null)
+    private var readerHudBody by mutableStateOf<String?>(null)
+    fun readerHudMatches(id: String?, body: String, page: Int) =
+        readerHudDocument == id && readerHudBody == body && readerHudTransfer.page == page
+    val reviewedHudBusy: Boolean get() = externalHudTransfer.busy || todoHudTransfer.busy || readerHudTransfer.busy
+
+    fun sendReaderHudPage(id: String, expectedText: String, page: Int) = attempt {
+        check(!reviewedHudBusy) { "현재 HUD 전송 결과를 먼저 기다리세요." }
+        val current = service()
+        val device = checkNotNull(current.authenticatedNavigationDevice) { "안경 연결을 확인하세요." }
+        val library = current.teleprompter
+        val document = checkNotNull(library.state.documents.firstOrNull { it.optString("did") == id })
+        check(document.getString("text") == expectedText) { "원고가 변경되었습니다. 다시 선택하세요." }
+        val pages = ExternalHudText.readerPages(expectedText)
+        check(TeleprompterLibrary.readerPage(document, pages.size) == page) { "현재 읽기 페이지를 다시 확인하세요." }
+        val body = checkNotNull(pages.getOrNull(page))
+        current.checkExternalHudReady()
+        readerHudDocument = id
+        readerHudBody = expectedText
+        readerHudTransfer = ExternalHudTransfer(page, ExternalHudTransfer.Phase.WRITING)
+        try {
+            current.sendExternalHudText(body) { result ->
+                val same = runCatching {
+                    service() === current && current.authenticatedNavigationDevice == device &&
+                        library.state.documents.any { it.optString("did") == id && it.optString("text") == expectedText }
+                }.getOrDefault(false)
+                readerHudTransfer = readerHudTransfer.complete(result.isSuccess && same)
+            }
+        } catch (failure: Exception) {
+            readerHudTransfer = readerHudTransfer.complete(false)
+            throw failure
+        }
+    }
 
     var todoHudDisplay by mutableStateOf(TodoHudPages.Display(
         mode = runCatching { TodoHudPages.Mode.valueOf(preferences.getString("todoHudMode", "PAGED").orEmpty()) }
@@ -394,6 +450,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     val teleprompterDraft = TeleprompterDraft()
     val contentEditorDrafts = ContentEditorDrafts()
     private val formBaseline = mutableMapOf<String, String>()
+    private var seenReplyCoachPreferenceRevision = -1L
     val recommendedPending get() = FeatureDefaults.recommendedChanges { config.optString(it) }.isNotEmpty()
     val recommendedEditable get() = state.available && state.recordingConflictRoute == null
     fun applyRecommendedSettings() = attempt {
@@ -844,6 +901,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 bridge = (binder as BridgeService.LocalBinder).service
+                seenReplyCoachPreferenceRevision = -1L
                 bridge!!.observers.add(observer)
                 bridge!!.setHostVisible(hostVisible)
                 refresh()
@@ -856,6 +914,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
 
             override fun onServiceDisconnected(name: ComponentName) {
                 bridge = null
+                replyCoachChoice = null
                 state = CompanionState()
             }
         }
@@ -919,6 +978,21 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private fun refresh() {
         subscriptionInfo = ChatGptSubscription.status()
         val s = bridge ?: return
+        if (seenReplyCoachPreferenceRevision != s.replyCoachPreferenceRevision) {
+            // Refresh only voice-controlled keys, preserving unrelated drafts
+            // and any deliberately unsaved edit to the same setting.
+            val saved = settings.read()
+            val updated = JSONObject(config.toString())
+            for (key in listOf(ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY)) {
+                val value = saved.optString(key)
+                updated.put(key, value)
+                if (formDrafts[key] == formBaseline[key]) formDrafts[key] = value
+                formBaseline[key] = value
+            }
+            config = updated
+            seenReplyCoachPreferenceRevision = s.replyCoachPreferenceRevision
+        }
+        replyCoachChoice = s.replyCoachChoiceView()
         state =
             CompanionState(
                 available = true,
@@ -1012,8 +1086,10 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 capabilityStatus = s.capabilityStatus,
                 automaticKoreanCaptions = s.translator.automaticKoreanCaptions,
                 captionActive = s.translator.active && s.translator.captionOnly && !s.translator.wakeActive && !s.mediaCaptionState.busy,
-                captionStatus = if (s.mediaCaptionState.busy) "미디어 자막 사용 중" else if (s.translator.captionOnly) s.translator.status else "실시간 자막 꺼짐",
-                translationStatus = if (s.translator.captionOnly) "실시간 번역 꺼짐" else s.translator.status,
+                captionStatus = if (s.mediaCaptionState.busy) "미디어 자막 사용 중" else if (s.translator.captionOnly)
+                    s.translator.status + (s.state.translation.speakerLabel?.takeIf { s.translator.active }?.let { " · 추정 $it" } ?: "") else "실시간 자막 꺼짐",
+                translationStatus = if (s.translator.captionOnly) "실시간 번역 꺼짐" else
+                    s.translator.status + (s.state.translation.speakerLabel?.takeIf { s.translator.active }?.let { " · 추정 $it" } ?: ""),
                 notificationReadStatus = s.navigation.listenerState.detail,
                 notificationSnapshotAt = s.navigation.lastSnapshotAt,
                 notificationReadPhase = s.navigation.listenerState.phase,
@@ -1055,11 +1131,14 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         preferences.edit().putString("deviceName", deviceName).apply()
     }
 
-    fun saveConfig(values: Map<String, String>) = attempt {
+    fun saveConfig(values: Map<String, String>) = attempt { commitConfig(values) }
+
+    private fun commitConfig(values: Map<String, String>, expectedAiSettings: Pair<String, String>? = null) {
         check(!state.migration.busy || !values.containsKey("memoryAutoSummary") || !SummaryDispatchPolicy.autoEnabled(values.getValue("memoryAutoSummary"))) { "기록 이전 중에는 자동 요약을 켤 수 없습니다" }
         val baseline = settings.readStored()
         val stored = JSONObject(baseline.toString())
         val old = settings.effective(baseline)
+        check(expectedAiSettings == null || AiModelSelection.settingsSnapshot(old) == expectedAiSettings) { "AI 설정이 변경되었습니다. 다시 확인하세요." }
         values.forEach { (key, value) -> stored.put(key, value.trim()) }
         val updated = settings.effective(stored)
         if (values.keys.any { it in setOf("wakePhrases", "wakeSeconds", "wakeFollowSeconds") }) {
@@ -1068,7 +1147,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 updated.optString("wakeFollowSeconds", "12").toIntOrNull() ?: 0)
             check(!state.wakeActive && !state.wakePending) { "호출을 중지한 후 설정을 변경하세요" }
         }
-        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", ReplyCoachPolicy.KEY, "nativeDualCaptions").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
+        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", ReplyCoachPolicy.KEY, "nativeDualCaptions", "nativeSeparateChannels", "nativeMultiClassic", NativeLiveRewind.CONSENT_KEY).forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
+        values[ReplyCoachPolicy.SCENE_KEY]?.let { require(ReplyCoachPolicy.Scene.entries.any { scene -> scene.id == it }) { "대화 상황을 선택하세요." } }
+        values[ReplyCoachPolicy.COUNT_KEY]?.let { require(it in setOf("2", "3")) { "응답 초안 수를 선택하세요." } }
         values[SpeechEnginePolicy.NATIVE_ENGINE_KEY]?.let {
             require(it.isBlank() || SpeechEnginePolicy.nativeOverride(it) != null) { "안경 AI 호출용 한국어 모델을 선택하세요" }
         }
@@ -1086,7 +1167,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             AiModelSelection.direct(old) != AiModelSelection.direct(updated)
         if (selectionChanged) {
             check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) { "진행 중인 작업이 있어 모델을 변경하지 않았습니다" }
-            require(AiModelSelection.legacy(updated) || AiModelSelection.direct(updated) != null)
+            require(AiModelSelection.legacy(updated) || AiModelSelection.disabled(updated) || AiModelSelection.direct(updated) != null)
         }
         val mobileChanged = old.optString("mobileAgentBackend") != updated.optString("mobileAgentBackend")
         // Keep the existing archive intact until the user explicitly starts a
@@ -1123,13 +1204,18 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             current.remove("amapKey"); current.remove("amapConsent")
         })
         config = committed
+        if (listOf(NativeLiveRewind.CONSENT_KEY, "asrEngine", "asrLanguage")
+                .any { old.optString(it) != committed.optString(it) }) bridge?.cancelNativeLiveRewind()
         // Persistent context was already confirmed empty, and old tickets
         // retired before the commit. Reset only transient session state here.
-        if (mobileChanged) bridge?.clearAgent(resetContext = false)
+        if (mobileChanged) {
+            bridge?.clearReplyCoachContext()
+            bridge?.clearAgent(resetContext = false)
+        }
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
         if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
-        if (listOf("fastRealtimeHints", ReplyCoachPolicy.KEY, "answerLanguage", "answerMaxChars")
-                .any { old.optString(it) != updated.optString(it) }) bridge?.cancelRealtimeStream()
+        if (listOf("fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "answerLanguage", "answerMaxChars")
+                .any { old.optString(it) != updated.optString(it) }) bridge?.clearReplyCoachContext()
         if (listOf("audioRetention", "asrEngine").any { old.optString(it) != updated.optString(it) }) bridge?.cancelAlwaysOnRecovery()
         if (mobileChanged) phoneHistory = emptyList()
         if (computerChanged) {
@@ -1155,6 +1241,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 "memorySuggestionLimit" -> config.optString(it).toIntOrNull()?.takeIf { n -> n in AutomaticMemoryPolicy.limits }?.toString() ?: "3"
                 "ttsOutput" -> config.optString(it).takeIf { value -> value in setOf("headphones", "media") } ?: "headphones"
                 "ttsRate", "ttsPitch" -> config.optString(it).ifBlank { "1.0" }
+                ReplyCoachPolicy.SCENE_KEY -> ReplyCoachPolicy.scene(config.optString(it)).id
+                ReplyCoachPolicy.COUNT_KEY -> ReplyCoachPolicy.optionCount(config.optString(it)).toString()
                 else -> config.optString(it)
             }
         }
@@ -1167,7 +1255,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     companion object {
         val configurationKeys = listOf("modelUrl", "modelName", "modelKey", "mobileAgentBackend", "localAgentPort", "codexUrl", "codexCwd", "codexToken",
-            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, "audioChannel",
+            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "nativeSeparateChannels", "nativeMultiClassic", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "audioChannel",
             "speakerThreshold", "voiceRoutingPrompt", "memoryPrompt", "memoryAutoSummary", "answerClearSeconds", "answerMaxChars", "saveMeetingAudio", "audioRetention", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     }
 

@@ -22,6 +22,22 @@ class ConversationArchiveTest {
 
     @Before fun setUp() { root = temp.newFolder("conversations") }
 
+    @Test fun reconnectTimeEvidenceSurvivesArchiveAndCannotAuthorizeLiveSpeech() {
+        val record = ConversationRecord(mode = ConversationMode.DAILY, audioAnchors = listOf(
+            AudioAnchor(0L, 1000L, AudioAnchor.RECONNECT_UNVERIFIED),
+            AudioAnchor(2000L, 5000L)))
+        val parsed = ConversationRecord.parse(record.json())
+        assertEquals(record.audioAnchors, parsed.audioAnchors)
+        assertEquals(AudioAnchor.RECONNECT_UNVERIFIED, parsed.audioTimeBasis(100L, 200L))
+        assertEquals(AudioAnchor.RECONNECT_UNVERIFIED, parsed.audioTimeBasis(1900L, 2100L))
+        assertEquals(AudioAnchor.RECEIVED, parsed.audioTimeBasis(2000L, 2100L))
+        val segment = SpeechSegment("s", 100L, 200L, "이디스", timeBasis = parsed.audioTimeBasis(100L, 200L))
+        assertFalse(SpeechSegment.parse(segment.json()).liveActionEligible)
+        assertTrue(segment.copy(timeBasis = AudioAnchor.RECEIVED).liveActionEligible)
+        assertFalse(segment.copy(timeBasis = AudioAnchor.RECEIVED, processingMode = "backfill").liveActionEligible)
+        assertEquals(AudioAnchor.RECEIVED, AudioAnchor.parse(JSONObject().put("offsetMS", 0L).put("receivedAt", 1000L)).timeBasis)
+    }
+
     private fun archive() = ConversationArchive(root, ::read) { 1_700_000_000_000 }
 
     private fun read(name: String): JSONObject? {

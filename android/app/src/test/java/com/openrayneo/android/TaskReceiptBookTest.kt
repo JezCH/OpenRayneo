@@ -116,6 +116,16 @@ class TaskReceiptBookTest {
         assertFalse(book.approvalTargetChanged(task, TaskReceiptBook.fingerprint("event-2")))
     }
 
+    @Test fun runningApprovalCannotBeReopenedOnTargetChange() {
+        val book = book()
+        opened(book, approval = TaskReceiptBook.Approval(
+            "calendar.write", TaskReceiptBook.fingerprint("event-1"), now + 60_000))
+        assertNull(book.transition(task, execution = TaskReceiptBook.Execution.RUNNING))
+        val before = book.receipt(task)
+        assertFalse(book.approvalTargetChanged(task, TaskReceiptBook.fingerprint("event-2")))
+        assertEquals(before, book.receipt(task))
+    }
+
     @Test fun theSameTargetDoesNotVoidTheApproval() {
         val book = book()
         val target = TaskReceiptBook.fingerprint("event-1")
@@ -148,6 +158,8 @@ class TaskReceiptBookTest {
         assertNull(book.transition(task, execution = TaskReceiptBook.Execution.OUTCOME_UNKNOWN))
         assertEquals(TaskReceiptBook.Screen.OUTCOME_UNKNOWN, book.screen(book.receipt(task)!!))
         assertEquals("order", book.transition(task, execution = TaskReceiptBook.Execution.RUNNING))
+        assertEquals("order", book.transition(task, execution = TaskReceiptBook.Execution.COMPLETED))
+        assertEquals("order", book.transition(task, execution = TaskReceiptBook.Execution.FAILED))
         assertTrue(book.resolveOutcomeUnknown(task, completed = true, resultRef = "event:42"))
         val receipt = book.receipt(task)!!
         assertEquals(TaskReceiptBook.Execution.COMPLETED, receipt.execution)
@@ -163,6 +175,7 @@ class TaskReceiptBookTest {
         assertNull(bound.transition(task, execution = TaskReceiptBook.Execution.OUTCOME_UNKNOWN))
         val restarted = book(store)
         val before = restarted.receipt(task)
+        assertFalse(restarted.resolveOutcomeUnknown(task, completed = true, resultRef = null))
         assertFalse(restarted.resolveOutcomeUnknown(task, completed = true, resultRef = unrelated))
         assertEquals(before, restarted.receipt(task))
         assertTrue(restarted.resolveOutcomeUnknown(task, completed = true, resultRef = ref))

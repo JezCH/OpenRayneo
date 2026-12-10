@@ -22,7 +22,10 @@ internal data class LinkState(val phase: LinkPhase = LinkPhase.DISCONNECTED, val
                               val lastFailure: String? = null, val reconnectWaiting: Boolean = false)
 internal enum class PageMode { NAVIGATION, PROMPT }
 internal enum class PagePhase { STARTING, LAYOUT, SETTLING, READY, CLOSING }
-internal data class PageContent(val key: String, val text: String, val answer: String? = null, val final: Boolean = true)
+/** Phone-local utterance identity. Not a negotiated Type 12 wire segment or speaker identity. */
+internal data class NativeCaptionSegment(val id: Long, val channel: Int)
+internal data class PageContent(val key: String, val text: String, val answer: String? = null, val final: Boolean = true,
+                                val captionSegment: NativeCaptionSegment? = null, val speakerLabel: String? = null)
 internal data class PageSession(
     val id: Long, val mode: PageMode, val phase: PagePhase, val content: PageContent,
     val writtenContent: PageContent? = null,
@@ -31,7 +34,8 @@ internal data class PageSession(
     val nativeHint: NativeHintStart? = null,
     val nativePaused: Boolean = false,
 )
-internal data class TranslationView(val source: String = "", val target: String = "", val final: Boolean = true)
+internal data class TranslationView(val source: String = "", val target: String = "", val final: Boolean = true,
+                                    val captionSegment: NativeCaptionSegment? = null, val speakerLabel: String? = null)
 internal data class NavigationState(val enabled: Boolean = false, val key: String? = null, val frame: String? = null)
 internal enum class AudioPhase { STOPPED, WAITING_PACKET, WAITING_PCM, RECEIVING, STALLED, FAILED }
 internal data class AudioState(val phase: AudioPhase = AudioPhase.STOPPED, val detail: String = "안경 음성 수신이 중지됨")

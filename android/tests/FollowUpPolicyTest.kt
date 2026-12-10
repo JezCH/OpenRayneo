@@ -36,6 +36,14 @@ fun main() {
         verify(runCatching { p.approval(schedule.kind, "회의", start, start.substringBefore(' ') + " 04:00", ZoneId.of("America/New_York")) }.isFailure)
     for (status in FollowUpPolicy.Status.entries) for (stale in listOf(false,true)) for (source in listOf(false,true))
         verify(p.mayAttempt(status, stale, source) == (status == FollowUpPolicy.Status.PENDING && !stale && source))
+    verify(p.inboxGroup(FollowUpPolicy.Status.PENDING, false) == FollowUpPolicy.InboxGroup.REVIEW)
+    verify(p.inboxGroup(FollowUpPolicy.Status.PENDING, true) == FollowUpPolicy.InboxGroup.RECHECK)
+    for (stale in listOf(false, true)) {
+        verify(p.inboxGroup(FollowUpPolicy.Status.ATTEMPTED, stale) == FollowUpPolicy.InboxGroup.RECHECK)
+        verify(p.inboxGroup(FollowUpPolicy.Status.UNKNOWN, stale) == FollowUpPolicy.InboxGroup.RECHECK)
+        verify(p.inboxGroup(FollowUpPolicy.Status.CONFIRMED, stale) == FollowUpPolicy.InboxGroup.CONFIRMED)
+        verify(p.inboxGroup(FollowUpPolicy.Status.DISMISSED, stale) == null)
+    }
     for (readBack in listOf(false,true)) for (event in listOf(null,-1L,0L,80123L))
         verify(p.outcome(readBack,event) == if(readBack && event == 80123L) FollowUpPolicy.Status.CONFIRMED else FollowUpPolicy.Status.UNKNOWN)
     println("$n assertions passed")

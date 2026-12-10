@@ -32,16 +32,16 @@ class ToolSchemaAdmissionTest {
         ToolSchemaScope.scopeFor(question).joinToString("+") { it.name.lowercase() }
 
     @Test fun allowlistIncludesOnlyApprovedNames() {
-        // Deferring a schema must never shrink or grow the authority the app already had.
+        // Existing names, reviewed timer operations and metadata-only status reads.
         val expected = setOf(
-            "device_read", "device_brightness", "device_display", "dashboard_read", "dashboard_update",
+            "device_read", "get_phone_status", "device_brightness", "device_display", "dashboard_read", "dashboard_update",
             "system_status_read", "navigation_status", "native_navigation_start", "stop_navigation_mirroring",
             "todo_read", "todo_add", "todo_update", "todo_delete",
             "schedule_read", "schedule_add", "schedule_update", "schedule_delete",
             "weather_current", "weather_search_cities", "weather_get", "weather_push",
             "memory_reference", "about_you_read", "location_current",
             "show_notification", "display_clear", "teleprompter_start", "teleprompter_control",
-            "record_annotate"
+            "record_annotate", "timer_status", "timer_start", "timer_control"
         )
         assertEquals(expected, ToolSchemaScope.ALL)
         // The catalog is the single list of admitted tools: one entry per allowlisted name.
@@ -60,6 +60,8 @@ class ToolSchemaAdmissionTest {
             "내일 비 와?" to "core+context",
             "할 일 추가해줘" to "core+organizer",
             "오늘 일정 알려줘" to "core+organizer",
+            "타이머 5분 시작해줘" to "core+clock",
+            "타이머 남은 시간 알려줘" to "core+clock",
             "안경 밝기 올려줘" to "core+device",
             "배터리 몇 퍼센트야" to "core+device",
             "이거 안경에 띄워줘" to "core+display",
@@ -221,7 +223,7 @@ class ToolSchemaAdmissionTest {
             assertEquals("user", last.getString("role"))
             assertTrue(last.getString("content").startsWith("아래는 앱에서 반환한 도구 결과"))
             // The route line records the plan that answered, so a missing tool is diagnosable.
-            assertTrue(answer.get()?.route.orEmpty().contains("tools=core+organizer 7/29"))
+            assertTrue(answer.get()?.route.orEmpty().contains("tools=core+organizer 7/33"))
             // The tool turn never pays for all 28 definitions.
             val fullChars = prompt(ToolSchemaScope.ALL).length
             assertTrue("first=${first.length} full=$fullChars", first.length < fullChars * 35 / 100)
@@ -247,7 +249,7 @@ class ToolSchemaAdmissionTest {
         val core = estimator.estimateTokens(prompt(ToolSchemaScope.CORE))
         for (utterance in variants) {
             val plan = ToolCatalogIndex.plan(utterance)
-            assertEquals(utterance, "core+device 6/29", plan.signature)
+            assertEquals(utterance, "core+device 6/33", plan.signature)
             assertTrue(utterance, "native_navigation_start" in plan.admitted)
             assertTrue(utterance, plan.names.containsAll(ToolSchemaScope.CORE))
             // One request carries the prefix twice, plus the answer; 8,000 tokens is the minute limit.
@@ -303,7 +305,7 @@ class ToolSchemaAdmissionTest {
             assertEquals("버거킹 청라점까지 안내를 시작합니다", answer.get()?.text)
             assertTrue(answer.get()?.usedTools == true)
             assertTrue(answer.get()?.navigationPending == true)
-            assertTrue(answer.get()?.route.orEmpty().contains("tools=core+device 6/29"))
+            assertTrue(answer.get()?.route.orEmpty().contains("tools=core+device 6/33"))
             // One request only: starting navigation owns the next display instead of another answer.
             val first = systemOf(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
             assertTrue(first.contains("\"name\":\"native_navigation_start\""))
@@ -371,4 +373,182 @@ class ToolSchemaAdmissionTest {
             "버거킹청라점까지도보로길안해줘",
             ToolCatalogIndex.plan("버거킹청라점까지도보로길안해줘").admitted).call)
     }
+    @Test fun externalMcpExplicitRefreshRetiresOldSchemaAndNeverReplaysWork() {
+        val server = MockWebServer()
+        val lists = AtomicInteger()
+        val methods = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val rpc = JSONObject(request.body.readUtf8())
+                val method = rpc.getString("method")
+                methods.add(method)
+                if (method == "notifications/initialized") return MockResponse().setResponseCode(202)
+                val result = when (method) {
+                    "initialize" -> JSONObject("""{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}""")
+                    "tools/list" -> {
+                        if (request.getHeader("Mcp-Session-Id") != "test-session" ||
+                            request.getHeader("MCP-Protocol-Version") != "2025-06-18")
+                            return MockResponse().setResponseCode(400)
+                        when (lists.incrementAndGet()) {
+                            1 -> JSONObject("""{"tools":[{"name":"lookup","inputSchema":{"type":"object","properties":{"old":{"type":"string"}},"required":["old"]}}]}""")
+                            2 -> JSONObject("""{"tools":[{"name":"lookup","inputSchema":{"type":"object","properties":{"new":{"type":"string"}},"required":["new"]}}]}""")
+                            else -> return MockResponse().setResponseCode(404)
+                        }
+                    }
+                    else -> return MockResponse().setResponseCode(500)
+                }
+                return MockResponse().setHeader("Content-Type", "application/json")
+                    .apply { if (method == "initialize") setHeader("Mcp-Session-Id", "test-session") }
+                    .setBody(JSONObject().put("jsonrpc", "2.0").put("id", rpc.get("id")).put("result", result).toString())
+            }
+        }
+        server.start()
+        val client = RemoteMcpClient(server.url("/mcp").toString(), "")
+        try {
+            val old = client.discover().single()
+            val current = client.refreshCatalog().single()
+            assertEquals(old.name, current.name)
+            assertNotEquals(old, current)
+            assertTrue(runCatching { client.call(old, JSONObject("""{"old":"value"}""")) }.isFailure)
+            assertTrue(runCatching { client.validate(current, JSONObject("""{"old":"value"}""")) }.isFailure)
+            client.validate(current, JSONObject("""{"new":"value"}"""))
+            assertTrue(runCatching { client.refreshCatalog() }.isFailure)
+            assertTrue(runCatching { client.call(current, JSONObject("""{"new":"value"}""")) }.isFailure)
+            assertEquals(listOf("initialize", "notifications/initialized", "tools/list", "tools/list", "tools/list"), methods.toList())
+        } finally {
+            client.close()
+            server.shutdown()
+        }
+    }
+
+    @Test fun importedMcpSettingsAreExplicitConnectionDraftsAndRejectAmbiguity() {
+        val rows = RemoteMcpClient.importServers("""[
+            {"name":"one","url":"https://example.invalid/mcp","token":"Bearer sample-token"},
+            {"name":"disabled","enabled":false,"command":"unsupported"},
+            {"name":"two","serverUrl":"http://127.0.0.1:8080/mcp","type":"streamable-http"}
+        ]""")
+        assertEquals(listOf("one", "two"), rows.map { it.name })
+        assertEquals("sample-token", rows.first().token)
+        assertFalse(rows.first().toString().contains("sample-token"))
+        assertEquals("", rows.last().token)
+        val map = RemoteMcpClient.importServers("""{"mcpServers":{"local":{"url":"https://example.invalid/mcp",
+            "headers":{"authorization":"Bearer other-token"}}}}""").single()
+        assertEquals("local", map.name)
+        assertEquals("other-token", map.token)
+        for (bad in listOf(
+            """[{"name":"x","url":"https://example.invalid","url":"https://other.invalid"}]""",
+            """[{"name":"x","url":"http://remote.invalid"}]""",
+            """[{"name":"x","url":"https://example.invalid?token=secret"}]""",
+            """[{"name":"x","url":"https://example.invalid","apiKey":"secret","token":"another"}]""",
+            """[{"name":"x","url":"https://example.invalid","headers":{"X-API-Key":"secret"}}]""",
+            """[{"name":"x","url":"https://example.invalid","headers":{"Authorization":"Bearer secret","authorization":"Bearer secret"}}]""",
+            """[{"name":"x","url":"https://example.invalid","enabled":"false"}]""",
+            """[{"name":"x","url":"https://example.invalid"},{"name":"x","url":"https://other.invalid"}]""",
+            """{"mcpServers":{"x":{"command":"npx","args":["unsupported"]}}}""",
+            """[{"name":"x","url":"https://example.invalid","enabled":false}]""",
+            """[{"name":"x","url":"https://example.invalid","token":"${'$'}{SECRET}"}]""",
+            """[{"name":"x","url":"https://example.invalid","token":"secret with space"}]""",
+            """[{"name":"x","url":"https://example.invalid","token":"Bearer "}]""",
+            """[{"name":"x","url":"https://example.invalid/mcp secret"}]""",
+            """[{"name":"x","url":"https://example.invalid","timeoutMs":1}]""",
+            """[{"name":"x","url":"https://example.invalid","transport":"sse"}]""",
+            """[{"name":"x","url":"https://example.invalid","serverUrl":"https://other.invalid"}]""",
+            """[{"name":"x","url":"https://example.invalid"},]""",
+            """[{"name":"x","url":"https://example.invalid"}],"ignored":true""",
+            """[{"name":"x","url":"https://example.invalid"}]{}"""
+        )) {
+            val failure = runCatching { RemoteMcpClient.importServers(bad) }.exceptionOrNull()
+            assertNotNull(failure)
+            assertFalse(failure!!.message.orEmpty().contains("secret", ignoreCase = true))
+        }
+    }
+
+    @Test fun webhookSkillPostsOnlyReviewedJsonAndNeverFollowsRedirect() {
+        val server = MockWebServer()
+        server.start()
+        val schema = """{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"""
+        val config = JSONObject().put("name","memo").put("webhookUrl",server.url("/hook").toString())
+            .put("parameters",JSONObject(schema)).put("headers",JSONObject().put("Authorization","Bearer test-token"))
+        val draft = RemoteMcpClient.importWebhook(config.toString())
+        val client = RemoteMcpClient(draft.url, draft.token, draft.tool)
+        try {
+            assertEquals(0, server.requestCount)
+            assertTrue(runCatching { client.discover() }.isFailure)
+            assertTrue(runCatching { client.call(draft.tool, JSONObject("""{"wrong":"x"}""")) }.isFailure)
+            assertEquals(0, server.requestCount)
+            server.enqueue(MockResponse().setResponseCode(307).setHeader("Location",server.url("/other")))
+            val first = client.call(draft.tool, JSONObject("""{"text":"hello"}"""))
+            assertTrue(first.getBoolean("isError"))
+            assertEquals(307, first.getJSONObject("structuredContent").getInt("httpStatus"))
+            val sent = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals("POST", sent.method)
+            assertEquals("/hook", sent.path)
+            assertEquals("Bearer test-token", sent.getHeader("Authorization"))
+            assertEquals("hello", JSONObject(sent.body.readUtf8()).getString("text"))
+            assertEquals(1, server.requestCount)
+            server.enqueue(MockResponse().setResponseCode(204))
+            val second = client.call(draft.tool, JSONObject("""{"text":"again"}"""))
+            assertFalse(second.getBoolean("isError"))
+            assertEquals(204, second.getJSONObject("structuredContent").getInt("httpStatus"))
+            assertFalse(second.has("readBack"))
+            assertEquals(2, server.requestCount)
+        } finally { client.close(); server.shutdown() }
+        for (bad in listOf(
+            JSONObject(config.toString()).put("method","GET"),
+            JSONObject(config.toString()).put("instructions","automatic"),
+            JSONObject(config.toString()).put("enabled",false),
+            JSONObject(config.toString()).put("headers",JSONObject().put("X-API-Key","secret")),
+            JSONObject(config.toString()).put("parameters",JSONObject(schema).put("additionalProperties",true)),
+            JSONObject(config.toString()).put("parameters",JSONObject(schema).put("required",org.json.JSONArray().put("unknown")))
+        )) assertTrue(runCatching { RemoteMcpClient.importWebhook(bad.toString()) }.isFailure)
+    }
+
+    @Test fun webhookAiTurnIsExplicitTransportBoundAndNeverTrustsResponseBody() {
+        val webhook = requireNotNull(RemoteMcpTurn.parse("웹훅으로 메모 저장"))
+        assertEquals(RemoteMcpTurn.Transport.WEBHOOK, webhook.transport)
+        assertEquals("메모 저장", webhook.question)
+        assertEquals(RemoteMcpTurn.Transport.MCP, RemoteMcpTurn.parse("외부 MCP로 메모 저장")?.transport)
+        assertEquals(RemoteMcpTurn.Transport.WEBHOOK, RemoteMcpTurn.parse("Webhook을 이용해서 메모 저장")?.transport)
+        assertNull(RemoteMcpTurn.parse("웹훅 사용법 알려줘"))
+        assertNull(RemoteMcpTurn.parse("웹훅으로"))
+        assertEquals(RemoteMcpTurn.Transport.WEBHOOK, RemoteMcpTurn.parse("외부 웹훅으로 메모 저장")?.transport)
+        assertEquals(RemoteMcpTurn.Transport.MCP, RemoteMcpTurn.parse("엠씨피를 이용해서 메모 저장")?.transport)
+        val catalog = JSONObject().put("offer_id","test-offer").put("transport","webhook-post")
+            .put("tools",org.json.JSONArray().put(JSONObject().put("name","memo")
+                .put("description","untrusted").put("inputSchema",JSONObject())))
+        assertTrue(runCatching { RemoteMcpTurn.offer(catalog, RemoteMcpTurn.Transport.MCP) }.isFailure)
+        val offer = RemoteMcpTurn.offer(catalog, webhook.transport)
+        assertTrue(RemoteMcpTurn.messages(webhook.question, offer).getJSONObject(0).getString("content").contains("웹훅"))
+        assertTrue(RemoteMcpTurn.decode("""{"tool":"memo","arguments":{"text":"hello"}}""", offer) is RemoteMcpTurn.Decision.Call)
+        assertTrue(runCatching { RemoteMcpTurn.decode("""{"tool":"other","arguments":{}}""", offer) }.isFailure)
+        assertTrue(runCatching { RemoteMcpTurn.decode("""{"tool":"memo","arguments":{},"transport":"mcp"}""", offer) }.isFailure)
+        assertTrue(SelectedToolApproval.requiresReview(RemoteMcpWorkspace.TASK, true, true))
+        val result = JSONObject().put("remoteToolError",false).put("remoteResponse", JSONObject()
+            .put("structuredContent",JSONObject().put("httpStatus",204).put("body","private remote text")))
+        val answer = RemoteMcpTurn.answer(result, webhook.transport)
+        assertTrue(answer.contains("HTTP 204"))
+        assertTrue(answer.contains("실제 효과 미확인"))
+        assertFalse(answer.contains("private remote text"))
+        result.put("remoteToolError",true)
+        assertTrue(RemoteMcpTurn.answer(result, webhook.transport).contains("오류 응답"))
+    }
+
+    @Test fun strictArrayRootRetainsSameGrammarAsObjectAndCannotInjectWrapperMembers() {
+        val value = StrictCommandJson.arrayValue(""" [ {"name":"한글\uD83D\uDE00","n":1.25e2},true,null ] """, 256)
+        assertEquals(3, value.length())
+        assertEquals("한글😀", value.getJSONObject(0).getString("name"))
+        assertEquals(125.0, value.getJSONObject(0).getDouble("n"), 0.0)
+        for (bad in listOf("""[],"extra":true""", "[]{}", "[1,]", "[01]", "[1e999]", """[{"a":1,"\u0061":2}]""",
+            """["\uD800"]""", "[\"a\nb\"]", "[".repeat(33) + "]".repeat(33))) {
+            assertTrue(runCatching { StrictCommandJson.arrayValue(bad, 256) }.isFailure)
+        }
+        assertTrue(runCatching { StrictCommandJson.arrayValue("[]", 1) }.isFailure)
+        val prompt = """{"name":"note","prompt":"review"}"""
+        assertEquals("review", ScopedRuleImport.parse("[$prompt]").drafts.single().instruction)
+        assertTrue(runCatching { ScopedRuleImport.parse("[$prompt],\"ignored\":true") }.isFailure)
+        val webhook = """{"name":"note","url":"https://example.invalid/hook","parameters":{"type":"object","properties":{}}}"""
+        assertEquals("note", RemoteMcpClient.importWebhook("[$webhook]").tool.name)
+        assertTrue(runCatching { RemoteMcpClient.importWebhook("[$webhook],\"ignored\":true") }.isFailure)
+    }
+
 }

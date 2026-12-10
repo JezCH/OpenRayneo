@@ -28,9 +28,14 @@ internal data class VoicePerson(
     }
 }
 /** PCM offsets remain continuous; official input rounds retain their independent wall-clock anchors. */
-internal data class AudioAnchor(val offsetMS: Long, val receivedAt: Long) {
-    fun json() = JSONObject().put("offsetMS", offsetMS).put("receivedAt", receivedAt).put("timeBasis", "received")
-    companion object { fun parse(v: JSONObject) = AudioAnchor(v.getLong("offsetMS"), v.getLong("receivedAt")) }
+internal data class AudioAnchor(val offsetMS: Long, val receivedAt: Long, val timeBasis: String = RECEIVED) {
+    fun json() = JSONObject().put("offsetMS", offsetMS).put("receivedAt", receivedAt).put("timeBasis", timeBasis)
+    companion object {
+        const val RECEIVED = "received"
+        const val RECONNECT_UNVERIFIED = "reconnect-unverified"
+        fun parse(v: JSONObject) = AudioAnchor(v.getLong("offsetMS"), v.getLong("receivedAt"),
+            v.optString("timeBasis", RECEIVED).ifBlank { RECEIVED })
+    }
 }
 internal data class SpeechWord(val text: String, val beginMS: Long, val endMS: Long) {
     fun json() = JSONObject().put("text", text).put("beginMS", beginMS).put("endMS", endMS)
@@ -63,6 +68,9 @@ internal data class SpeechSegment(
     val receivedAt: Long = System.currentTimeMillis(), val roundId: String? = null,
     val candidates: List<VoiceMatch> = emptyList(), val matchReason: String = "", val words: List<SpeechWord> = emptyList(), val timelineAt: Long = 0, val timeBasis: String = "received", val processingMode: String = "live", val timelineEndAt: Long = 0, val sourceChannel: Int = 1, val identityBasis: String = "unknown",
 ) {
+    // Receipt time after a reconnect is not authority to execute a fresh
+    // spoken command, even if the transcription itself was processed live.
+    val liveActionEligible: Boolean get() = processingMode == "live" && timeBasis != AudioAnchor.RECONNECT_UNVERIFIED
     fun json() = JSONObject().put("id", id).put("beginMS", beginMS).put("endMS", endMS).put("text", text)
         .put("speaker", speaker).put("personId", personId).put("matchScore", matchScore)
         .put("stable", stable).put("mixed", mixed).put("revision", revision).put("receivedAt", receivedAt).put("roundId", roundId)
@@ -110,6 +118,13 @@ internal data class ConversationRecord(
 ) {
     fun completedFrames(channel: Int): Long = processingCursors[channel.toString()] ?: segments.filter { it.sourceChannel == channel }.maxOfOrNull { it.endMS * 16 } ?: 0L
     fun anchorAt(offsetMS: Long): AudioAnchor? = audioAnchors.filter { it.offsetMS <= offsetMS }.maxByOrNull { it.offsetMS }
+    fun audioTimeBasis(beginMS: Long, endMS: Long): String {
+        val first = anchorAt(beginMS)
+        if (first?.timeBasis == AudioAnchor.RECONNECT_UNVERIFIED ||
+            audioAnchors.any { it.offsetMS > beginMS && it.offsetMS < endMS && it.timeBasis == AudioAnchor.RECONNECT_UNVERIFIED })
+            return AudioAnchor.RECONNECT_UNVERIFIED
+        return first?.timeBasis ?: if (audioAnchors.isEmpty()) "legacy-estimate" else AudioAnchor.RECEIVED
+    }
     fun timelineAt(offsetMS: Long): Long = anchorAt(offsetMS)
         ?.let { it.receivedAt + offsetMS - it.offsetMS } ?: createdAt + offsetMS
     fun timeOf(segment: SpeechSegment): Long = segment.timelineAt.takeIf { it > 0 } ?: timelineAt(segment.beginMS)

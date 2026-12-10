@@ -231,7 +231,10 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             }
         }
         when (page) {
-            0 -> DashboardLayoutEditor(model)
+            0 -> {
+                DashboardLayoutEditor(model)
+                DashboardWorkStatusPanel(model)
+            }
             1 -> {
                 // Keep the editing surface independent from the list. Unknown outcomes
                 // retain the list because readback is part of recovery.
@@ -432,30 +435,52 @@ private fun DashboardLayoutEditor(model: AppModel) {
     val state = model.state.content
     val config = state.dashboard
     if (config == null) { Note("안경 콘텐츠를 읽은 뒤 홈 스타일과 위젯 순서를 설정할 수 있습니다."); return }
-    val reportedMode = config.optInt("simple_mode")
+    val exactFirmware = model.state.deviceSettings.initialization.firmwareVersion == "1.0.7.15"
+    val reviewed = if (exactFirmware) StockDashboardLayout.read(config) else null
+    val reportedMode = config.optInt("simple_mode", -1)
     val reportedWidgets = config.optJSONArray("widgets").ints()
     var mode by remember(config.toString()) { mutableIntStateOf(reportedMode) }
     var widgets by remember(config.toString()) { mutableStateOf(reportedWidgets) }
-    val names = mapOf(1 to "날씨", 2 to "할 일", 3 to "일정", 4 to "주식", 5 to "메일", 6 to "세계 시계")
-    val styles = listOf("표준", "간결", "대각 분할")
-    val enabled = !state.busy && model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
-    val changed = mode != reportedMode || widgets != reportedWidgets
+    var style by remember(config.toString(), exactFirmware) { mutableStateOf(reviewed?.style) }
+    val names = mapOf(1 to "날씨", 2 to "할 일", 3 to "일정", 4 to "주식", 5 to "메일", 6 to "세계 시계") +
+        if (exactFirmware) mapOf(7 to "WorkPal", 8 to "건강", 9 to "뉴스") else emptyMap()
+    val styles = if (exactFirmware) listOf("모드 0", "모드 1", "모드 2") else listOf("표준", "간결", "대각 분할")
+    val service = if (model.state.available) runCatching { model.service() }.getOrNull() else null
+    val target = service?.content?.receiptTarget()
+    val enabled = !state.busy && model.state.available && model.state.glasses.link.phase == LinkPhase.FULL &&
+        !model.state.glasses.disconnecting && (!exactFirmware || (reviewed != null && target != null))
+    val changed = mode != reportedMode || widgets != reportedWidgets || style != reviewed?.style
     fun widgetName(id: Int) = names[id] ?: "기기 위젯$id"
     OpticalHeroPanel {
         Text("홈 레이아웃 편집", style = MaterialTheme.typography.titleMedium)
         OpticalStateLine(if (changed) "편집값 · 최근 읽은 설정과 다름" else "최근 읽은 설정과 동일 · 실제 표시 미확인",
             if (changed) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
-        Note("최근 읽은 스타일: " + if (!config.has("simple_mode") || config.isNull("simple_mode")) "미확인" else (styles.getOrNull(reportedMode) ?: "기기 값 $reportedMode"))
+        Note("최근 읽은 모드: " + (styles.getOrNull(reportedMode) ?: "미확인"))
+        if (exactFirmware) {
+            Note("최근 읽은 화면 스타일: " + (reviewed?.style?.let { "스타일 $it" } ?: "미확인"))
+            if (reviewed == null) OpticalStateLine("홈 설정 전체를 다시 읽어야 편집할 수 있습니다.", OpticalStatusTone.ACTION)
+        }
         if (changed) {
             Note("최근 읽은 순서: " + if (config.optJSONArray("widgets") == null) "미확인" else reportedWidgets.joinToString(" → ") { widgetName(it) }.ifBlank { "없음" })
-            ToolOutlinedButton(onClick = { mode = reportedMode; widgets = reportedWidgets },
+            ToolOutlinedButton(onClick = { mode = reportedMode; widgets = reportedWidgets; style = reviewed?.style },
                 enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("최근 읽은 설정으로 되돌리기") }
         }
     }
-    SectionLabel("홈 스타일")
+    SectionLabel(if (exactFirmware) "홈 모드" else "홈 스타일")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         styles.forEachIndexed { index, title -> FilterChip(mode == index, { mode = index }, label = { Text(title) },
+            enabled = !exactFirmware || reviewed != null,
             modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) }
+    }
+    if (exactFirmware && reviewed != null) {
+        SectionLabel("화면 스타일")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            (1..4).forEach { id ->
+                FilterChip(style == id, { style = id }, label = { Text("스타일 $id") },
+                    modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
+            }
+        }
+        Note("순정 스타일 번호입니다. 각 번호의 실제 안경 모양은 아직 확인되지 않았습니다.")
     }
     SectionLabel("위젯 순서 · ${widgets.size}개")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -495,10 +520,67 @@ private fun DashboardLayoutEditor(model: AppModel) {
     }
     UiDetails("위젯 데이터 상세", "날씨는 휴대폰 현재 위치로 채웁니다. 세계 시계는 휴대폰의 현재 시간대를 사용합니다. 기존 주식·메일 위젯은 유지되며 데이터 소스는 원래 설정을 따릅니다.")
     ToolButton(onClick = { model.attempt {
-        val content = model.service().content
+        val owner = model.service()
+        val content = owner.content
         val addedWeather = 1 in widgets && 1 !in config.optJSONArray("widgets").ints()
-        content.runWithResult({ content.layout(mode, widgets) }) { result ->
+        val selectedMode = mode
+        val selectedWidgets = widgets.toList()
+        val selectedStyle = style
+        if (exactFirmware) {
+            check(owner === service && owner.deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+                content.receiptTarget() == target && target != null) { "안경 연결 또는 펌웨어가 변경되었습니다." }
+        }
+        content.runWithResult({
+            content.layout(selectedMode, selectedWidgets, if (exactFirmware) checkNotNull(selectedStyle) else null,
+                reviewed, if (exactFirmware) target else null)
+        }) { result ->
             if (addedWeather && result.getOrNull()?.optBoolean("readBack") == true) content.syncWeather(home = false)
         }
-    } }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("홈 레이아웃 적용") }
+    } }, enabled = enabled && mode in 0..2 && widgets.size in 1..5 &&
+        (!exactFirmware || (style != null && widgets.all { it in 1..9 })), modifier = Modifier.fillMaxWidth()) { Text("홈 레이아웃 적용") }
+}
+
+
+/** The stock recommendation slot replaces a full snapshot, not one independent widget. */
+@Composable
+private fun DashboardWorkStatusPanel(model: AppModel) {
+    val s = model.state
+    val supported = s.deviceSettings.initialization.firmwareVersion == "1.0.7.15"
+    val rows = DashboardWorkSnapshot.rows(s.agentReviews, s.agentReceipts)
+    val service = if (s.available) runCatching { model.service() }.getOrNull() else null
+    val target = if (s.glasses.link.phase == LinkPhase.FULL) service?.content?.receiptTarget() else null
+    val enabled = supported && target != null && !s.content.busy && !s.glasses.disconnecting
+    var review by remember(target, service) { mutableStateOf<Pair<Boolean, List<DashboardWorkSnapshot.Entry>>?>(null) }
+    var outcome by remember(target, service) { mutableStateOf("") }
+    OpticalPanel {
+        SectionLabel("안경 추천 · 작업 상태")
+        if (!supported) Note("현재 검증 대상은 펌웨어 1.0.7.15입니다.")
+        else Note("현재 대기·실행·재확인 작업 최대 5건의 조회 시점 상태를 표시합니다. 실시간 동기화가 아닙니다.")
+        ToolOutlinedButton(onClick = { review = true to rows }, enabled = enabled && rows.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth()) { Text("작업 상태 스냅샷 검토") }
+        ToolOutlinedButton(onClick = { review = false to emptyList() }, enabled = enabled,
+            modifier = Modifier.fillMaxWidth()) { Text("추천 표시 데이터 비우기") }
+        if (outcome.isNotBlank()) Note(outcome)
+    }
+    review?.let { (publish, selected) ->
+        val unchanged = !publish || rows == selected
+        OpticalDecisionDialog(onDismissRequest = { review = null },
+            title = { Text(if (publish) "안경 추천 표시를 교체할까요?" else "안경 추천 표시를 비울까요?") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("안경의 추천 표시 데이터 전체를 교체합니다. 기존 항공편·택시 추천 표시가 사라질 수 있습니다. 실제 일정·할 일·작업은 변경하지 않습니다.")
+                if (publish) selected.forEach { Text(it.name) }
+                if (!unchanged) Note("작업 상태가 변경되었습니다. 다시 검토하세요.")
+            } },
+            confirmButton = { OpticalDialogConfirm(enabled = enabled && unchanged, onClick = {
+                review = null
+                model.attempt {
+                    val owner = checkNotNull(service)
+                    check(model.service() === owner) { "안경 연결이 변경되었습니다." }
+                    owner.updateWorkDashboard(checkNotNull(target), if (publish) selected else null) { result ->
+                        outcome = result.fold({ it.optString("message") }, { it.message ?: "추천 데이터 결과 미확인" })
+                    }
+                }
+            }) { Text(if (publish) "추천 표시 교체" else "추천 표시 비우기") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { review = null }) { Text("취소") } })
+    }
 }

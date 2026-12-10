@@ -47,7 +47,7 @@ internal object AgentTaskScope {
 
     /** The device column the AI work list shows for this tool's row. */
     fun label(tool: String): String = when {
-        tool == RemoteMcpWorkspace.TASK -> "외부 MCP"
+        tool == RemoteMcpWorkspace.TASK -> "외부 도구"
         tool == PcDelegation.TASK -> "PC 실행기"
         tool in PHONE_ONLY -> "휴대폰 도구"
         else -> "기기 도구"

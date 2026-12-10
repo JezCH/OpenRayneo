@@ -200,7 +200,9 @@ internal object GlassesCoordinator {
                 setIntent(DisplayIntent.Translation)
                 state = state.copy(captionMode = true, mediaCaptionMode = true, translation = TranslationView())
             }
-            is GlassesEvent.TranslationText -> if (state.intent == DisplayIntent.Translation) state = state.copy(translation = event.view)
+            is GlassesEvent.TranslationText -> if (state.intent == DisplayIntent.Translation &&
+                state.session?.let { it.nativePaused && it.nativeSubtitle != null && it.receivesGlassesAudio } != true)
+                state = state.copy(translation = event.view)
             GlassesEvent.ClearDisplay -> if (state.session?.mode == PageMode.PROMPT && state.ownership == DisplayOwnership.APP) {
                 setIntent(DisplayIntent.BlankPrompt)
             }
@@ -257,6 +259,7 @@ internal object GlassesCoordinator {
                         PageSignal.NativePaused -> if ((session.nativeSubtitle != null || session.nativeHint != null) && !session.nativePaused) {
                             cancelRestore()
                             state = state.copy(session = session.copy(nativePaused = true),
+                                translation = if (session.nativeSubtitle != null && session.receivesGlassesAudio) TranslationView() else state.translation,
                                 audio = AudioState(detail = "안경에서 일시정지 · 음성 수신 중지"))
                             effects += GlassesEffect.StopAudio
                         }
@@ -366,9 +369,13 @@ internal object GlassesCoordinator {
             DisplayIntent.Translation -> if (native != null) {
                 // Caption UI has a title in source and recognized text in target.
                 // The stock subtitle page needs only actual transcript/translation.
-                if (native.captions) PageMode.PROMPT to PageContent("caption", state.translation.target, final = state.translation.final)
+                // Stock Type 12 has only the role label 0/1. Do not invent
+                // person labels or retransmit finalized segments for phone metadata.
+                val speaker = state.translation.speakerLabel.takeUnless { native.segmentedPresentation }
+                if (native.captions) PageMode.PROMPT to PageContent("caption", state.translation.target,
+                    final = state.translation.final, captionSegment = state.translation.captionSegment, speakerLabel = speaker)
                 else PageMode.PROMPT to PageContent("translation", state.translation.source,
-                    state.translation.target.takeUnless { it == "…" }, state.translation.final)
+                    state.translation.target.takeUnless { it == "…" }, state.translation.final, state.translation.captionSegment, speaker)
             } else if (state.mediaCaptionMode)
                 PageMode.PROMPT to PageContent("media-caption", state.translation.source.ifBlank { "미디어 원문 자막" },
                     state.translation.target.ifBlank { "휴대폰 재생음을 기다립니다" })

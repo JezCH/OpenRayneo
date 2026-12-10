@@ -40,22 +40,12 @@ internal object LocalMcpTools {
         return result
     }
 
-    private fun valid(value: Any?, schema: JSONObject): Boolean = when (schema.optString("type")) {
-        "string" -> value is String && value.length <= 16_384
-        "boolean" -> value is Boolean
-        "integer" -> value is Number && value.toDouble().isFinite() &&
-            value.toDouble() % 1.0 == 0.0 && value.toDouble() in -9_007_199_254_740_991.0..9_007_199_254_740_991.0
-        "object" -> value is JSONObject && value.toString().length <= 16_384
-        "array" -> value is JSONArray && value.length() <= 100 &&
-            (0 until value.length()).all { valid(value.opt(it), schema.getJSONObject("items")) }
-        else -> false
-    }
     private fun validate(args: JSONObject, schema: JSONObject) {
         require(args.toString().length <= 16_384) { "Arguments too large" }
         val required = schema.getJSONArray("required")
         require((0 until required.length()).all { args.has(required.getString(it)) }) { "Missing required argument" }
         val props = schema.getJSONObject("properties")
-        require(args.keys().asSequence().all { props.has(it) && valid(args.opt(it), props.getJSONObject(it)) }) { "Arguments do not match schema" }
+        require(args.keys().asSequence().all { props.has(it) && ToolArgumentSchema.localValue(args.opt(it), props.getJSONObject(it)) }) { "Arguments do not match schema" }
         if (args.has("request_id")) require(args.getString("request_id").isNotBlank() && args.getString("request_id").length <= 128) { "Invalid request_id" }
     }
 

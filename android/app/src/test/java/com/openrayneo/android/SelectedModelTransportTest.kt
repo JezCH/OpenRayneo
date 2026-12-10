@@ -78,7 +78,9 @@ class SelectedModelTransportTest {
             server.enqueue(sse(": heartbeat\r\n\r\n" + frame(partial) + "event: response.completed\r\n" + frame(terminal)))
             client.newCall(request).execute().use {
                 val observed = mutableListOf<Boolean>()
-                val answer = SelectedModelTransport.read(it) { delta -> observed.add(delta) }
+                val previews = mutableListOf<String>()
+                val answer = SelectedModelTransport.readWithPreview(it, { previews.add(it) }) { delta -> observed.add(delta) }
+                assertTrue(previews.isEmpty())
                 assertEquals(listOf(true, false), observed)
                 assertEquals("최종", answer.text)
                 assertEquals(14, answer.usage?.total)
@@ -100,6 +102,7 @@ class SelectedModelTransportTest {
                 frame(partial) + "event: response.failed\r\n" + frame(terminal),
                 frame("""{"type":"response.output_text.delta","delta":42}""") + frame(terminal),
                 frame(partial) + frame(terminal.replace("\"status\":\"completed\"", "\"status\":\"incomplete\"")),
+                frame(partial) + frame(terminal.replace("\"status\":\"completed\"", "\"status\":\"completed\",\"error\":{\"message\":\"private-example\"}")),
                 frame(partial) + frame(terminal.replace("\"output\":[", "\"output\":null,\"output\":[")),
                 frame(partial) + "data: $terminal\r\n"
             )
@@ -212,6 +215,9 @@ class SelectedModelTransportTest {
                 ?: throw AssertionError("expected a typed rejection for $raw")
         assertEquals("missing_argument", rejected("""{"tool":"todo_add","arguments":{}}""").code)
         assertEquals("argument_type", rejected("""{"tool":"device_read","arguments":{"bogus":1}}""").code)
+        assertEquals("argument_type", rejected("""{"tool":"memory_reference","arguments":{"query":"회의","matchMode":"anything"}}""").code)
+        assertEquals("related", SelectedModelToolTransport.decode(
+            """{"tool":"memory_reference","arguments":{"query":"회의","matchMode":"related"}}""", "회의 기록 찾아줘").call?.arguments?.getString("matchMode"))
         assertEquals("arguments_json", rejected("""{"tool":"device_read","arguments":"bogus"}""").code)
         assertEquals("unknown_tool", rejected("""{"tool":"format_disk","arguments":{}}""").code)
         assertEquals("envelope", rejected("""{"answer":"답","tool":"device_read"}""").code)
@@ -231,6 +237,24 @@ class SelectedModelTransportTest {
             SelectedModelToolTransport.decode("""{"tool":"device_read","arguments":{}}""", "질문", admitted = setOf())
         }.exceptionOrNull()
         assertTrue(outOfScope is ToolSchemaScope.OutOfScope)
+    }
+
+    @Test fun declaredSkillChoicesAreCheckedBeforeRemoteExecution() {
+        val client = RemoteMcpClient("https://example.com/mcp", "")
+        try {
+            val tool = RemoteMcpClient.Tool("mode", "", """{"type":"object","properties":{"mode":{"type":"string","enum":["read","write"]}},"required":["mode"]}""")
+            client.validate(tool, JSONObject().put("mode", "read"))
+            assertTrue(runCatching { client.validate(tool, JSONObject().put("mode", "erase")) }.isFailure)
+            val denied = RemoteMcpClient.Tool("denied", "", """{"type":"object","properties":{"value":false},"required":["value"]}""")
+            assertTrue(runCatching { client.validate(denied, JSONObject().put("value", true)) }.isFailure)
+            val choice = JSONObject("""{"enum":[{"x":1,"y":[true,null]}]}""")
+            assertTrue(ToolArgumentSchema.declaredEnum(JSONObject("""{"y":[true,null],"x":1.0}"""), choice))
+            assertTrue(!ToolArgumentSchema.declaredEnum(JSONObject("""{"x":"1","y":[true,null]}"""), choice))
+            assertTrue(!ToolArgumentSchema.declaredEnum("read", JSONObject("""{"enum":null}""")))
+            val array = JSONObject("""{"type":"array","items":{"type":"string","enum":["read","write"]}}""")
+            assertTrue(ToolArgumentSchema.localValue(JSONArray(listOf("read","write")), array))
+            assertTrue(!ToolArgumentSchema.localValue(JSONArray(listOf("erase")), array))
+        } finally { client.close() }
     }
 
     @Test fun commandJsonDoesNotNormalizeAmbiguousOrMalformedInput() {
@@ -263,6 +287,24 @@ class SelectedModelTransportTest {
         assertEquals("한글😀", nested.getString("b"))
         assertEquals(5, nested.getJSONArray("a").length())
         assertEquals("a", RemoteMcpClient.objectJson("""{"a":"a"}""").getString("a"))
+        // Strict decoding preserves real Unicode, but never repairs invalid wire bytes.
+        val text = "한글😀\uFFFD"
+        assertEquals(text, StrictCommandJson.decodeUtf8(text.toByteArray(Charsets.UTF_8)))
+        for (bad in listOf(byteArrayOf(0x80.toByte()), byteArrayOf(0xc0.toByte(), 0xaf.toByte()),
+            byteArrayOf(0xe2.toByte(), 0x82.toByte()), byteArrayOf(0xed.toByte(), 0xa0.toByte(), 0x80.toByte()))) {
+            assertTrue(runCatching { StrictCommandJson.decodeUtf8(bad) }.isFailure)
+        }
+        val lines = okio.Buffer().writeUtf8("한글\r\nx\n")
+        val first = StrictCommandJson.readWireLine(lines, 8)
+        assertEquals("한글", first.text)
+        assertEquals(8L, first.bytes)
+        val second = StrictCommandJson.readWireLine(lines, 2)
+        assertEquals("x", second.text)
+        assertEquals(2L, second.bytes)
+        assertTrue(lines.exhausted())
+        assertTrue(runCatching { StrictCommandJson.readWireLine(okio.Buffer().writeUtf8("abc\n"), 3) }.isFailure)
+        assertTrue(runCatching { StrictCommandJson.readWireLine(okio.Buffer().writeUtf8("abc"), 4) }.isFailure)
+        assertTrue(runCatching { StrictCommandJson.readWireLine(okio.Buffer().writeByte(0x80).writeByte(10), 2) }.isFailure)
     }
 
     @Test fun providerSizeRejectionKeepsTheDiagnosticPrefix() {
@@ -383,14 +425,21 @@ class SelectedModelTransportTest {
         val malformed = listOf(
             """{"choices":[{"finish_reason":"stop","message":{"content":{"tool":"device_read","arguments":{}}}}]}""",
             """{"choices":[{"finish_reason":"stop","message":{"content":"ok","tool_calls":[{}]}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"content":"ok","function_call":{"name":"todo_add"}}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"content":"ok","refusal":"no"}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"role":"user","content":"ok"}}]}""",
+            """{"error":{"message":"private-example"},"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}""",
             """{"choices":[{"finish_reason":"length","finish_reason":"stop","message":{"content":"partial"}}]}""",
             """{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]} trailing"""
         )
         malformed.forEach { server.enqueue(MockResponse().setBody(it)) }
+        val badWire = okio.Buffer().writeUtf8("""{"choices":[{"finish_reason":"stop","message":{"content":"""")
+            .writeByte(0x80).writeUtf8(""""}}]}""")
+        server.enqueue(MockResponse().setBody(badWire))
         server.start()
         try {
             val chosen = profile.copy(url = server.url("/v1").toString())
-            repeat(malformed.size) {
+            repeat(malformed.size + 1) {
                 val request = SelectedModelTransport.request(chosen, JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
                 OkHttpClient().newCall(request).execute().use { response ->
                     assertTrue(runCatching { SelectedModelTransport.read(response) }.isFailure)
@@ -436,8 +485,32 @@ class SelectedModelTransportTest {
         assertEquals("subscription-stream-ended", RelayDiagnosticExport.failureCategory(earlyEnd))
         assertTrue(runCatching { SelectedModelTransport.readSubscription(stream("""{"type":"response.output_text.delta","delta":42}""", terminal)) }.isFailure)
         // Preserve the compatible terminal-without-output route, not a plain EOF.
-        assertEquals("partial", SelectedModelTransport.readSubscription(stream(partial,
-            """{"type":"response.completed","response":{"status":"completed"}}""")).text)
+        val bareCompleted = """{"type":"response.completed","response":{"status":"completed"}}"""
+        assertEquals("partial", SelectedModelTransport.readSubscription(stream(partial, bareCompleted)).text)
+        // An unsupported intermediate output must not disappear when the server
+        // sends a completed event without the authoritative output array.
+        val incompatible = listOf(
+            """{"type":"response.output_item.done","item":{"type":"function_call","name":"todo_add"}}""",
+            """{"type":"response.refusal.delta","delta":"no"}""",
+            """{"type":"response.content_part.done","part":{"type":"refusal"}}""",
+            """{"type":"response.output_item.done","item":{"type":"message","status":"incomplete"}}"""
+        )
+        for (event in incompatible)
+            assertTrue(event, runCatching { SelectedModelTransport.readSubscription(stream(partial, event, bareCompleted)) }.isFailure)
+        val started = """{"type":"response.created","response":{"id":"resp_a"}}"""
+        val wrongCompleted = """{"type":"response.completed","response":{"id":"resp_b","status":"completed"}}"""
+        assertTrue(runCatching { SelectedModelTransport.readSubscription(stream(started, partial, wrongCompleted)) }.isFailure)
+        val sameCompleted = """{"type":"response.completed","response":{"id":"resp_a","status":"completed"}}"""
+        assertEquals("partial", SelectedModelTransport.readSubscription(stream(started, partial, sameCompleted)).text)
+        val mismatched = okio.Buffer().writeUtf8("data: $partial\n\nevent: response.failed\ndata: $bareCompleted\n\n")
+        assertTrue(runCatching { SelectedModelTransport.readSubscription(mismatched) }.isFailure)
+        val named = okio.Buffer().writeUtf8("event: response.output_text.delta\ndata: $partial\n\nevent: response.completed\ndata: $bareCompleted\n\n")
+        assertEquals("partial", SelectedModelTransport.readSubscription(named).text)
+        val crlf = okio.Buffer().writeUtf8("data: $terminal\r\n\r\n")
+        assertEquals("최종 답변", SelectedModelTransport.readSubscription(crlf).text)
+        val badWire = okio.Buffer().writeUtf8("""data: {"type":"response.output_text.delta","delta":"""")
+            .writeByte(0x80).writeUtf8("\"}\n\ndata: $bareCompleted\n\n")
+        assertTrue(runCatching { SelectedModelTransport.readSubscription(badWire) }.isFailure)
     }
 
     @Test fun aNullUsageCountIsNotReadAsZeroTokens() {
@@ -462,4 +535,130 @@ class SelectedModelTransportTest {
             server.shutdown()
         }
     }
+    @Test fun explicitResponsesEffortDoesNotChangeBudgetOrRequestReasoningSummary() {
+        val base = profile.copy(apiProtocol = AiModelSelection.ApiProtocol.RESPONSES)
+        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "hi"))
+        val original = JSONObject(bodyOf(SelectedModelTransport.request(base, messages, 512)))
+        assertTrue(!original.has("reasoning"))
+        for (effort in listOf(AiModelSelection.ReasoningEffort.LOW, AiModelSelection.ReasoningEffort.MEDIUM, AiModelSelection.ReasoningEffort.HIGH)) {
+            val selected = base.copy(reasoningEffort = effort)
+            val request = SelectedModelTransport.request(selected, messages, 512)
+            val body = JSONObject(bodyOf(request))
+            assertEquals(effort.wire, body.getJSONObject("reasoning").getString("effort"))
+            assertEquals(1, body.getJSONObject("reasoning").length())
+            body.remove("reasoning")
+            assertEquals(original.toString(), body.toString())
+            assertNull(request.tag(FreeModelAdmission.Reservation::class.java))
+            assertTrue(runCatching { SelectedModelTransport.request(selected.copy(apiProtocol = AiModelSelection.ApiProtocol.CHAT), messages) }.isFailure)
+            assertTrue(runCatching { SelectedModelTransport.request(selected.copy(id = AiModelSelection.CHATGPT_PLAN,
+                apiProtocol = AiModelSelection.ApiProtocol.CHAT), messages) }.isFailure)
+            assertTrue(runCatching { SelectedModelTransport.request(selected.copy(url = "https://api.groq.com/openai/v1",
+                model = "openai/gpt-oss-120b", key = "test-key"), messages) }.isFailure)
+        }
+    }
+
+    @Test fun directResponsesFastHintStreamsOnlyVisiblePreviewAndRequiresTerminalOutput() {
+        val server = MockWebServer()
+        fun event(data: String) = "data: " + data + "\n\n"
+        val delta = event("""{"type":"response.output_text.delta","response_id":"r1","delta":"첫 답변"}""")
+        val reason = event("""{"type":"response.reasoning_summary_text.delta","delta":"private-reason"}""")
+        val terminal = event("""{"type":"response.completed","response":{"id":"r1","status":"completed","model":"m","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"최종 답변"}]}],"usage":{"input_tokens":11,"output_tokens":3}}}""")
+        fun enqueue(body: String) { server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body)) }
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString(), apiProtocol = AiModelSelection.ApiProtocol.RESPONSES)
+            val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "hi"))
+            val ordinary = SelectedModelTransport.request(chosen, messages)
+            assertEquals(false, JSONObject(bodyOf(ordinary)).getBoolean("stream"))
+            val request = SelectedModelTransport.request(chosen, messages, 512, streamHint = true)
+            assertEquals("text/event-stream", request.header("Accept"))
+            val body = JSONObject(bodyOf(request))
+            assertEquals(true, body.getBoolean("stream"))
+            assertEquals(512, body.getInt("max_output_tokens"))
+            assertEquals(false, body.getBoolean("store"))
+            enqueue(reason + delta + terminal)
+            val seen = mutableListOf<String>()
+            OkHttpClient().newCall(request).execute().use {
+                val answer = SelectedModelTransport.readWithPreview(it) { text -> seen.add(text) }
+                assertEquals("최종 답변", answer.text)
+                assertEquals(14, answer.usage?.total)
+            }
+            assertEquals(listOf("첫 답변"), seen)
+            for (invalid in listOf(delta,
+                delta + event("""{"type":"response.completed","response":{"id":"r1","status":"completed"}}"""),
+                delta + event("""{"type":"response.incomplete","response":{"id":"r1","status":"incomplete"}}"""),
+                delta + terminal.replace("r1", "r2"),
+                delta + event("""{"type":"response.output_item.added","item":{"type":"function_call"}}""") + terminal)) {
+                enqueue(invalid)
+                OkHttpClient().newCall(request).execute().use {
+                    assertTrue(runCatching { SelectedModelTransport.readWithPreview(it) {} }.isFailure)
+                }
+            }
+            val chat = SelectedModelTransport.request(profile, messages)
+            assertEquals(false, JSONObject(bodyOf(chat)).getBoolean("stream"))
+        } finally { server.shutdown() }
+    }
+
+    @Test fun chatFastHintUsesStrictSseTerminalAndExistingPreviewBoundary() {
+        val server = MockWebServer()
+        val http = OkHttpClient()
+        fun event(raw: String) = "data: " + raw + "\n\n"
+        val role = event("""{"id":"c1","model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"private"},"finish_reason":null}]}""")
+        val first = event("""{"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":"첫 답변"},"finish_reason":null}]}""")
+        val second = event("""{"id":"c1","model":"m","choices":[{"index":0,"delta":{"content":" 입니다"},"finish_reason":null}]}""")
+        val stop = event("""{"id":"c1","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""")
+        val usage = event("""{"id":"c1","model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4}}""")
+        val done = event("[DONE]")
+        fun enqueue(raw: String, type: String = "text/event-stream") {
+            server.enqueue(MockResponse().setHeader("Content-Type", type).setBody(raw))
+        }
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString())
+            val messages = JSONArray().put(JSONObject().put("role","user").put("content","hi"))
+            val ordinary = SelectedModelTransport.request(chosen, messages)
+            val request = SelectedModelTransport.request(chosen, messages, 512, streamHint = true)
+            val originalBody = JSONObject(bodyOf(ordinary))
+            val streamBody = JSONObject(bodyOf(request))
+            assertEquals(true, streamBody.getBoolean("stream"))
+            streamBody.put("stream", false)
+            assertEquals(originalBody.toString(), streamBody.toString())
+            assertEquals("text/event-stream", request.header("Accept"))
+            enqueue(role + first + second + stop + usage + done)
+            val previews = mutableListOf<String>()
+            http.newCall(request).execute().use {
+                val observed = mutableListOf<Boolean>()
+                val answer = SelectedModelTransport.readWithPreview(it, { text -> previews.add(text) }) { delta -> observed.add(delta) }
+                assertEquals(listOf(true, true, false), observed)
+                assertEquals("첫 답변 입니다", answer.text)
+                assertEquals("m", answer.reportedModel)
+                assertEquals(14, answer.usage?.total)
+            }
+            assertEquals(listOf("첫 답변", "첫 답변 입니다"), previews)
+            val tool = event("""{"choices":[{"delta":{"tool_calls":[{"id":"t"}]},"finish_reason":null}]}""")
+            val refusal = event("""{"choices":[{"delta":{"refusal":"no"},"finish_reason":null}]}""")
+            for (bad in listOf(first, first + done, first + stop, first + stop + "data: [DONE]\n",
+                first + stop.replace("stop","length") + done,
+                first + second.replace("c1","c2") + stop + done,
+                first + second.replace("\"model\":\"m\"","\"model\":\"other\"") + stop + done,
+                first + stop + second + done, first + tool + stop + done, first + refusal + stop + done,
+                event("""{"choices":[{"delta":{"content":"a"}},{"delta":{"content":"b"}}]}""") + stop + done,
+                event("""{"choices":[{"delta":{"content":"a","content":"b"}}]}""") + stop + done,
+                stop + done)) {
+                enqueue(bad)
+                http.newCall(request).execute().use {
+                    assertTrue(runCatching { SelectedModelTransport.readWithPreview(it) {} }.isFailure)
+                }
+            }
+            enqueue(first + stop + done, "application/json")
+            http.newCall(request).execute().use {
+                assertTrue(runCatching { SelectedModelTransport.readWithPreview(it) {} }.isFailure)
+            }
+        } finally {
+            server.shutdown()
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+        }
+    }
+
 }

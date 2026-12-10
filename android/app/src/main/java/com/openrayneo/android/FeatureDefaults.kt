@@ -5,8 +5,8 @@ package com.openrayneo.android
 internal object FeatureDefaults {
     val safe = mapOf(
         "answerLanguage" to "ko-KR", "phoneSpeechLanguage" to "ko-KR",
-        "ttsOutput" to "headphones", "asrKeepLoaded" to "true", "nativeDualCaptions" to "false",
-        ReplyCoachPolicy.KEY to "false",
+        "ttsOutput" to "headphones", "asrKeepLoaded" to "true", "nativeDualCaptions" to "false", "nativeSeparateChannels" to "false", "nativeMultiClassic" to "false", NativeLiveRewind.CONSENT_KEY to "false",
+        ReplyCoachPolicy.KEY to "false", ReplyCoachPolicy.SCENE_KEY to "auto", ReplyCoachPolicy.COUNT_KEY to "2",
         "memorySuggestOnSend" to "true", "memorySuggestionDays" to "30",
         "memorySuggestionLimit" to "3", "memoryAutoSummary" to "false",
         "audioRetention" to "transcript_only"

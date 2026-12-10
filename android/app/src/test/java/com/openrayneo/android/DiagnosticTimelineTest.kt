@@ -70,6 +70,110 @@ class DiagnosticTimelineTest {
         assertFalse(t.add(2, "audio", "WAITING", true))
         assertEquals(0, t.droppedTotal())
     }
+    @Test fun incidentJournalRetainsObservationsOutsideRawWindowAndRestores() {
+        val timeline = DiagnosticTimeline(limit = 2, categoryLimit = 2)
+        val journal = DiagnosticIncidentJournal()
+        fun event(at: Long, category: String, detail: String, build: Int) {
+            if (timeline.add(at, category, detail)) journal.observe(at, category, detail, build)
+        }
+        event(1, "link-spp", "g=1 event=failure origin=private-provider-text", 100)
+        repeat(5) { event((it + 2).toLong(), "link-spp", "event=connect-success", 100) }
+        assertFalse(timeline.entries().any { "event=failure" in it })
+        event(9, "link-spp", "event=failure origin=another-private-text", 101)
+        val restored = DiagnosticIncidentJournal(journal.json())
+        val report = restored.export()
+        val view = checkNotNull(DiagnosticIncidentJournal.readReport(report))
+        assertEquals(1L, view.since)
+        assertFalse(view.priorLoss)
+        assertEquals(listOf(DiagnosticIncidentCount(DiagnosticIncidentKind.SPP_FAILURE, 1, 9, 2, 100, 101)), view.rows)
+        assertFalse(report.contains("private"))
+        assertFalse(report.contains("connect-success"))
+        assertNull(DiagnosticIncidentJournal.readReport(report.substringBefore(DiagnosticIncidentJournal.END)))
+        assertTrue(checkNotNull(DiagnosticIncidentJournal.readReport(DiagnosticIncidentJournal("invalid").export())).priorLoss)
+        restored.clear()
+        assertTrue(checkNotNull(DiagnosticIncidentJournal.readReport(restored.export())).rows.isEmpty())
+    }
+
+    @Test fun incidentClassificationUsesProducerVocabularyAndDoesNotTreatNormalStopsAsFailures() {
+        val j = DiagnosticIncidentJournal()
+        j.observe(1, "caption-session", "epoch=1 end=user-stop samples=200", 1)
+        j.observe(2, "caption-session", "epoch=2 end=peer-closed samples=200", 1)
+        j.observe(3, "display-wire", "write 0x13 type=2 superseded", 1)
+        j.observe(4, "hint-result", "success=true nonempty=false", 1)
+        j.observe(5, "route-provider", "request=kakao", 1)
+        j.observe(6, "caption-session", "epoch=6 end=supply-stalled samples=200", 1)
+        j.observe(7, "display-wire", "write 0x13 type=2 success=false", 1)
+        j.observe(8, "native-gate", "protocol=0x13 blockedAt=parse", 1)
+        j.observe(9, "ai-tool", "failure=PrivateExceptionType", 1)
+        val view = checkNotNull(DiagnosticIncidentJournal.readReport(j.export()))
+        assertEquals(setOf(DiagnosticIncidentKind.CAPTURE_STALLED, DiagnosticIncidentKind.HUD_WRITE_FAILED,
+            DiagnosticIncidentKind.CAPTION_GATE, DiagnosticIncidentKind.AI_TOOL_EXCEPTION), view.rows.map { it.kind }.toSet())
+        assertFalse(j.export().contains("PrivateExceptionType"))
+    }
+
+    @Test fun snapshotCountsAbnormalStateEntriesInsteadOfRepeatedChangingCounters() {
+        val j = DiagnosticIncidentJournal()
+        j.observe(1, "audio", "phase=STALLED dropped=false dropCount=0", 1, true)
+        j.observe(2, "audio", "phase=STALLED dropped=true dropCount=1", 1, true)
+        j.observe(3, "audio", "phase=STALLED dropped=true dropCount=2", 1, true)
+        j.observe(4, "audio", "phase=unknown", 1, true)
+        j.observe(5, "audio", "phase=STALLED dropped=true dropCount=3", 1, true)
+        j.observe(6, "audio", "phase=RECEIVING dropped=true dropCount=3", 1, true)
+        j.observe(7, "audio", "phase=STALLED dropped=true dropCount=4", 1, true)
+        j.observe(8, "caption", "active=true retries=1", 1, true)
+        j.observe(9, "caption", "active=true retries=2", 1, true)
+        j.observe(10, "caption", "active=false retries=2", 1, true)
+        val view = checkNotNull(DiagnosticIncidentJournal.readReport(j.export()))
+        val rows = view.rows.associateBy { it.kind }
+        assertEquals(2L, rows.getValue(DiagnosticIncidentKind.PCM_STALL_STATE).count)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.AUDIO_DROP_STATE).count)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.CAPTION_RETRY_STATE).count)
+        assertTrue(view.block.contains("countMode=state-entry"))
+    }
+    @Test fun realReadbackStatesSeparateRepeatedFailureFromNewObservation() {
+        val j = DiagnosticIncidentJournal()
+        j.observe(1, "connection", "readback=FAILED", 1, true)
+        j.observe(2, "connection", "readback=FAILED foreground=true", 1, true)
+        j.observe(3, "connection", "readback=PENDING", 1, true)
+        j.observe(4, "connection", "readback=FAILED", 1, true)
+        j.observe(5, "connection", "readback=STATUS_ONLY", 1, true)
+        j.observe(6, "connection", "readback=FAILED", 1, true)
+        val rows = checkNotNull(DiagnosticIncidentJournal.readReport(j.export())).rows
+        assertEquals(3L, rows.single().count)
+        assertEquals(DiagnosticIncidentKind.READBACK_FAILED_STATE, rows.single().kind)
+    }
+
+    @Test fun agentFailureUsesSafeCategoryAndDoesNotCallCancellationProviderFailure() {
+        val j = DiagnosticIncidentJournal()
+        j.observe(1, "agent-request", "createdAt=1 direct-failure=http-429 class=PrivateClass", 1)
+        j.observe(2, "agent-request", "createdAt=2 direct-failure=expired-or-cancelled class=PrivateClass", 1)
+        j.observe(3, "agent-request", "createdAt=3 kind=ask state=unknown direct=false delivered=false", 1)
+        j.observe(4, "agent-request", "outbox-delivery-save-failed", 1)
+        val view = checkNotNull(DiagnosticIncidentJournal.readReport(j.export()))
+        assertEquals(setOf(DiagnosticIncidentKind.AI_RATE_LIMIT, DiagnosticIncidentKind.AI_OUTCOME_UNKNOWN,
+            DiagnosticIncidentKind.AI_OUTBOX_SAVE_FAILED), view.rows.map { it.kind }.toSet())
+        assertFalse(view.block.contains("PrivateClass"))
+    }
+
+    @Test fun endpointAndTransferStatesAreIndependentAndIgnoreMalformedSnapshots() {
+        val j = DiagnosticIncidentJournal()
+        j.observe(1, "record-sync", "failure=LAN_BIND_FAILED exchangeFailed=true audioFailed=false", 1, true)
+        j.observe(2, "record-sync", "failure=LAN_BIND_FAILED exchangeFailed=true audioFailed=true", 1, true)
+        j.observe(3, "record-sync", "failure=NONE exchangeFailed=unknown audioFailed=false", 1, true)
+        j.observe(4, "record-sync", "failure=LAN_BIND_FAILED exchangeFailed=true audioFailed=true", 1, true)
+        j.observe(5, "record-sync", "failure=NONE exchangeFailed=false audioFailed=true", 1, true)
+        j.observe(6, "record-sync", "failure=NONE exchangeFailed=true audioFailed=true", 1, true)
+        j.observe(7, "agent-endpoint", "failure=LISTENER_FAILED", 1, true)
+        j.observe(8, "record-migration", "previewFailed=false transferFailed=true", 1, true)
+        val rows = checkNotNull(DiagnosticIncidentJournal.readReport(j.export())).rows.associateBy { it.kind }
+        assertEquals(5, rows.size)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.SYNC_LAN_BIND_FAILED_STATE).count)
+        assertEquals(2L, rows.getValue(DiagnosticIncidentKind.SYNC_EXCHANGE_FAILED_STATE).count)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.SYNC_AUDIO_FAILED_STATE).count)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.AGENT_LISTENER_FAILED_STATE).count)
+        assertEquals(1L, rows.getValue(DiagnosticIncidentKind.MIGRATION_TRANSFER_FAILED_STATE).count)
+    }
+
     @Test fun capabilityShapeDistinguishesObjectAndPairWithoutLeakingValues() {
         fun shape(json: String) = DiagnosticCapabilityShape.describe(json.toByteArray())
         val obj = shape("""{"type":2,"ret":"OK","capabilities":[{"app.navigation.main":"1.0.0.0"}]}""")

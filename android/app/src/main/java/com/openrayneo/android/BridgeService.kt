@@ -1978,6 +1978,30 @@ internal class BridgeService : Service() {
     }
     private lateinit var audio: PromptAudio
     private lateinit var voiceAudio: PromptAudio
+    private fun rewindHostConfig(): JSONObject? {
+        if (!::deviceSettings.isInitialized || deviceSettings.state.initialization.firmwareVersion != "1.0.7.15") return null
+        val config = settings.read()
+        if (!config.optBoolean(NativeLiveRewind.CONSENT_KEY)) return null
+        return NativeLiveRewind.localConfig(this, config)
+    }
+    private fun rewindAdmission(): Boolean =
+        !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            ::deviceSettings.isInitialized && ::voiceTransport.isInitialized && ::conversations.isInitialized &&
+            ::translator.isInitialized && ::speechOutput.isInitialized &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+            deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true &&
+            deviceSettings.state.settings.optJSONObject("wakeupConfig")?.deviceInt("crownSwitch") == 6 &&
+            voiceTransport.source == ConversationSource.ALWAYS_ON && conversations.state.running &&
+            !conversations.state.stopping && conversations.state.source == ConversationSource.ALWAYS_ON &&
+            !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy &&
+            !prompterReserved && !speechOutput.speaking && !navigation.enabled &&
+            state.intent == DisplayIntent.Idle && state.session == null && nativeStartProbe == null
+    private val liveRewind by lazy {
+        NativeLiveRewind(this, main, ::rewindAdmission, ::rewindHostConfig,
+            { packet, current, done -> connection.sendFrame(packet, current, done) },
+            { status -> diagnosticEvent("native-rewind", status) })
+    }
+    fun cancelNativeLiveRewind() { liveRewind.cancel() }
     val navigation get() = NavigationFeed
     lateinit var agent: MobileAgent; private set
     lateinit var chatContinuity: ChatContinuity; private set
@@ -2200,10 +2224,160 @@ internal class BridgeService : Service() {
     private var nextAnswer = 0L
     private val serviceInstance = java.util.UUID.randomUUID().toString()
     private var latestRealtimeRequest = 0L
+    private var latestAlwaysOnRequest = 0L
     private var realtimeStreamId: String? = null
     private var realtimePreviewRequest = 0L
     private var realtimePreviewRevision = -1L
     private var realtimeCoachRevision = -1L
+    private val coachCaption = ReplyCoachPolicy.CaptionCursor()
+    private var replyCoachContext: ReplyCoachPolicy.ContextNote? = null
+    private var replyCoachContextSequence = 0L
+    private data class CoachOffer(val scope: ReplyCoachPolicy.ContextScope, val id: Long,
+                                  val options: List<ReplyCoachPolicy.Option>, val issuedAt: Long,
+                                  val expiresAt: Long, val deadline: Long, val selected: String? = null)
+    private data class CoachChoiceEvidence(val scope: ReplyCoachPolicy.ContextScope,
+                                           val selected: String? = null, val observed: String? = null,
+                                           val pendingCardId: Long = 0L, val pendingUntil: Long = 0L)
+    private var coachOffer: CoachOffer? = null
+    private var coachChoiceEvidence: CoachChoiceEvidence? = null
+    private fun coachCaptionScope(): ReplyCoachPolicy.CaptionScope? {
+        val active = conversations.state
+        val id = active.activeRecord?.id ?: return null
+        if (!settings.read().optBoolean(ReplyCoachPolicy.KEY) || destroyed || state.disconnecting ||
+            state.link.phase != LinkPhase.FULL || !conversationOwnsDisplay ||
+            state.intent != DisplayIntent.PromptStandby || state.ownership != DisplayOwnership.APP ||
+            state.session?.mode != PageMode.PROMPT || state.session?.phase == PagePhase.CLOSING ||
+            state.blockedRevision == state.revision || !active.running || active.stopping ||
+            active.reprocessing || active.source != ConversationSource.REALTIME ||
+            prompterReserved || translator.active || voiceTransport.nativeActive) return null
+        return ReplyCoachPolicy.CaptionScope(id, linkEpoch, state.revision)
+    }
+    private fun coachListeningView(): TranslationView =
+        coachCaption.latest(coachCaptionScope(), SystemClock.elapsedRealtime())?.let {
+            TranslationView(it, "듣는 중 · 답이 필요하면 여기에 표시됩니다")
+        } ?: TranslationView("AI 힌트", "듣는 중")
+
+    private fun showCoachTranscript(segment: SpeechSegment, source: ConversationSource) {
+        val scope = coachCaptionScope() ?: return
+        val row = conversations.state.activeRecord ?: return
+        if (source != ConversationSource.REALTIME || segment.processingMode != "live" ||
+            row.id != scope.recordId || row.segments.none { it.id == segment.id && it == segment }) return
+        val text = LiveTranslator.clip(segment.text, 80)
+        if (!coachCaption.accept(scope, true, segment.endMS, text, SystemClock.elapsedRealtime())) return
+        // A validated card may be observed, then retired by newer speech. While
+        // inference runs, new captions still own the transcript; the pending
+        // request keeps its independent ID and display lease.
+        if (realtimeStreamId == null) {
+            observeCoachPhrase(segment, source)
+            coachOffer = null
+            realtimeCoachRevision = -1L
+        }
+        dispatch(GlassesEvent.StandbyText(coachListeningView()))
+    }
+    private fun currentCoachOffer(): CoachOffer? = coachOffer?.takeIf {
+        coachCaptionScope() != null && it.scope == replyCoachScope() && it.id == latestRealtimeRequest &&
+            realtimeCoachRevision == state.revision && SystemClock.elapsedRealtime() < it.deadline &&
+            focusPolicy.allows(FocusPolicy.Output.PASSIVE_HINT) && conversationOwnsDisplay &&
+            state.intent == DisplayIntent.PromptStandby && state.ownership == DisplayOwnership.APP &&
+            !voiceTransport.nativeActive && !translator.active && !agent.running && !codex.running
+    }
+    fun replyCoachChoiceView(): ReplyCoachPolicy.ChoiceView? {
+        if (coachOffer == null && coachChoiceEvidence == null) return null
+        val scope = replyCoachScope() ?: return null
+        val card = currentCoachOffer()
+        val evidence = coachChoiceEvidence?.takeIf { it.scope == scope }
+        if (card == null && evidence == null) return null
+        return ReplyCoachPolicy.ChoiceView(scope.recordId, card?.id, card?.options.orEmpty(),
+            evidence?.selected, evidence?.observed)
+    }
+    fun selectReplyCoachOption(recordId: String, cardId: Long, key: String) {
+        val card = checkNotNull(currentCoachOffer()) { "응답 초안이 만료되거나 변경되었습니다." }
+        check(foreground && card.scope.recordId == recordId && card.id == cardId && card.selected == null) {
+            "현재 표시된 응답 초안만 한 번 선택할 수 있습니다."
+        }
+        val option = checkNotNull(card.options.singleOrNull { it.key == key })
+        coachOffer = card.copy(selected = option.key)
+        coachChoiceEvidence = CoachChoiceEvidence(card.scope,
+            selected = ReplyCoachPolicy.validateChoice(option.key + ": " + option.text),
+            pendingCardId = card.id, pendingUntil = SystemClock.elapsedRealtime() + ReplyCoachPolicy.CHOICE_VALID_MS)
+        notifyUI()
+    }
+    private fun observeCoachPhrase(segment: SpeechSegment, source: ConversationSource) {
+        val card = currentCoachOffer() ?: return
+        val row = conversations.state.activeRecord ?: return
+        if (source != ConversationSource.REALTIME || row.id != card.scope.recordId ||
+            !ReplyCoachPolicy.observationEligible(row.channelPolicy == SpeakerChannelPolicy.DUAL_SELF,
+                segment.processingMode == "live", segment.sourceChannel, segment.mixed,
+                segment.timeBasis == "received" && row.audioAnchors.isNotEmpty(), segment.timelineAt,
+                segment.timelineEndAt, card.issuedAt, card.expiresAt, SystemClock.elapsedRealtime(), card.deadline)) return
+        // The transcript callback follows a committed batch. Never rewrite the original
+        // or use a similarity score to assign a speaker. Known overlapping channels are excluded.
+        if (row.segments.none { it.id == segment.id && it == segment } ||
+            row.segments.any { it.id != segment.id && (it.sourceChannel != 1 || it.mixed) &&
+                it.beginMS < segment.endMS && segment.beginMS < it.endMS }) return
+        val option = ReplyCoachPolicy.exactOption(card.options, segment.text) ?: return
+        val prior = coachChoiceEvidence?.takeIf { it.scope == card.scope }
+        coachChoiceEvidence = (prior ?: CoachChoiceEvidence(card.scope)).copy(observed = option.key + ": " + option.text)
+    }
+    private fun replyCoachScope(): ReplyCoachPolicy.ContextScope? {
+        val active = conversations.state
+        val cfg = settings.read()
+        val id = active.activeRecord?.id ?: return null
+        if (!active.running || active.stopping || active.reprocessing || active.source != ConversationSource.REALTIME ||
+            !cfg.optBoolean(ReplyCoachPolicy.KEY) || AiModelSelection.legacy(cfg) || AiModelSelection.disabled(cfg) ||
+            destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL) return null
+        if (AiModelSelection.direct(cfg) == null) return null
+        val key = cfg.optString("nativeConversationKey").takeIf { it.isNotBlank() } ?: return null
+        return ReplyCoachPolicy.ContextScope(id, linkEpoch, AiModelSelection.settingsSnapshot(cfg), key)
+    }
+    private fun currentReplyCoachContext() = replyCoachContext?.takeIf { it.matches(replyCoachScope()) }
+    fun replyCoachContextFor(recordId: String): String =
+        currentReplyCoachContext()?.takeIf { it.scope.recordId == recordId }?.text.orEmpty()
+    fun setReplyCoachContext(recordId: String, raw: String) {
+        check(!destroyed && foreground) { "현재 기록 화면에서 적용하세요." }
+        if (settings.read().optString("nativeConversationKey").isBlank()) nativeIdentity()
+        val scope = checkNotNull(replyCoachScope()) { "현재 실시간 응답 제안과 선택한 AI 연결을 확인하세요." }
+        check(foreground && scope.recordId == recordId && aiReady()) { "기록 또는 AI 연결이 변경되었습니다." }
+        val text = ReplyCoachPolicy.validateContext(raw)
+        if (text == currentReplyCoachContext()?.text.orEmpty()) return
+        replyCoachContext = if (text.isBlank()) null else ReplyCoachPolicy.ContextNote(scope, ++replyCoachContextSequence, text)
+        coachChoiceEvidence = null
+        cancelRealtimeStream()
+        notifyUI()
+    }
+    fun clearReplyCoachContext() {
+        replyCoachContext = null
+        coachChoiceEvidence = null
+        coachCaption.clear()
+        cancelRealtimeStream()
+    }
+    var replyCoachPreferenceRevision = 0L
+        private set
+
+    // All voice entry points share this local, atomic preference change.
+    // The feature's explicit opt-in is checked again inside the transaction.
+    private fun applyReplyCoachPreference(command: ReplyCoachPolicy.PreferenceCommand): String {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        return runCatching {
+            var enabled = false
+            var changed = false
+            settings.editStored { current ->
+                enabled = current.optBoolean(ReplyCoachPolicy.KEY)
+                if (enabled && current.optString(command.key) != command.value) {
+                    current.put(command.key, command.value)
+                    changed = true
+                }
+            }
+            if (!enabled) "응답 제안은 꺼져 있습니다. 휴대폰 설정에서 먼저 활성화하세요."
+            else {
+                if (changed) {
+                    replyCoachPreferenceRevision++
+                    clearReplyCoachContext()
+                }
+                command.label + if (changed) " 설정 저장됨" else " · 이미 설정됨"
+            }
+        }.getOrElse { "응답 제안 설정을 확인하지 못했습니다. 휴대폰에서 확인하세요." }
+    }
     private val proactiveHintGate = ProactiveHintPolicy.DisplayGate()
     private val passiveInputGate = ProactiveHintPolicy.InputGate()
     private val memoryReferenceWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -2317,6 +2491,36 @@ internal class BridgeService : Service() {
     val focusMode get() = focusPolicy.focused
     val appNotificationsEnabled get() = focusPolicy.notificationsEnabled
     private val reconnectCapture = AlwaysOnReconnectPolicy()
+    private val reconnectLifeWake = LifeReconnectWake<ProtocolCodec.Frame>()
+    private var reconnectLifeOpening = -1
+    private fun clearReconnectLifeWake() {
+        reconnectLifeWake.clear()
+        reconnectLifeOpening = -1
+    }
+    // Called only for authenticated business ingress, before the early
+    // assistant path drops non-native controls. No audio is retained.
+    private fun observeReconnectLifeWake(frame: ProtocolCodec.Frame, source: String) {
+        if (frame.protocol != 0x0d || frame.acknowledgement || destroyed || !foreground ||
+            state.disconnecting || !::voiceTransport.isInitialized || !::conversations.isInitialized ||
+            voiceTransport.source != null) return
+        if (state.link.phase != LinkPhase.FULL &&
+            !(state.link.phase == LinkPhase.CONNECTING && source == "BLE")) return
+        val opening = reconnectLifeOpening == conversations.activityGeneration &&
+            conversations.state.running && !conversations.state.stopping &&
+            conversations.state.source == ConversationSource.ALWAYS_ON
+        if (!reconnectCapture.pending && !opening) return
+        val message = frame.decodedMessage
+        when (message.type) {
+            161 -> if ((message.audio == null || message.audio.isEmpty()) && frame.payload.size <= 128 &&
+                (message.json.isNullOrBlank() || message.json == "{}")) {
+                reconnectLifeWake.offer(linkEpoch, SystemClock.elapsedRealtime(), frame)
+                diagnosticEvent("voice-wire", "rx life_log_resume_wake held", true)
+            }
+            // No owned new round exists yet; a terminal event invalidates
+            // the held observation even if its task identity is unavailable.
+            165 -> reconnectLifeWake.clear()
+        }
+    }
     val alwaysOnResumePending: Boolean get() = reconnectCapture.pending
     private var notificationText = ""
     private var notificationCaptureKey: String? = null
@@ -2441,9 +2645,18 @@ internal class BridgeService : Service() {
                     receiveNativeNavigation(frame, source)
                     return@runCatching
                 }
+                if (frame.protocol == NativeLiveRewind.BUSINESS) {
+                    liveRewind.receive(frame, source)
+                    return@runCatching
+                }
+                if (frame.protocol == NativeScheduleSuggestion.BUSINESS &&
+                    receiveScheduleSuggestion(frame, source)) return@runCatching
                 if (frame.protocol == 0x0d) {
                     val message = frame.decodedMessage
-                    if (message.type == 1) clearEarlyNativeMenu("new assistant wake")
+                    if (message.type == 1) {
+                        liveRewind.cancel()
+                        clearEarlyNativeMenu("new assistant wake")
+                    }
                     // A detached answer no longer has a capture source. Terminal control
                     // frames must invalidate it even before FULL or any new capture.
                     if (nativeChatDetached && (state.link.phase == LinkPhase.FULL ||
@@ -2454,6 +2667,7 @@ internal class BridgeService : Service() {
                         notifyUI()
                     }
                 }
+                observeReconnectLifeWake(frame, source)
                 if (receiveEarlyAssistant(frame, source)) return@runCatching
                 // Our own document's start/control response must not be
                 // mistaken for a firmware-owned takeover of an idle HUD.
@@ -2485,7 +2699,7 @@ internal class BridgeService : Service() {
             linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) })
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
         requests.diagnostic = { detail -> diagnosticEvent(if (detail.startsWith("weather-rx ") || detail.contains("weatherCmd=")) "weather-wire" else "request-wire", detail) }
-        deviceSettings = GlassesDeviceSettings(requests, ::notifyUI)
+        deviceSettings = GlassesDeviceSettings(requests, ::notifyUI) { rewindHostConfig() != null }
         // Each initialization fact settles for this connection on its own, so a held stock menu
         // start is decided as soon as the fact it waits for exists instead of after every
         // optional read (A01 · A03).
@@ -2536,7 +2750,7 @@ internal class BridgeService : Service() {
         conversations = ConversationController(this, settings, ::notifyUI, ::conversationCapture, ::submitVoiceRequest,
             { segment, source ->
                 if (captureStartedAt > 0L && captureTimingSource == source && firstLiveFinalMs == null &&
-                    segment.processingMode == "live" && conversations.state.running && !conversations.state.stopping) {
+                    segment.liveActionEligible && conversations.state.running && !conversations.state.stopping) {
                     firstLiveFinalMs = (SystemClock.elapsedRealtime() - captureStartedAt).coerceAtLeast(0L)
                     notifyUI()
                 }
@@ -2544,23 +2758,25 @@ internal class BridgeService : Service() {
                 val handled = source != ConversationSource.NATIVE && handleAmbientWake(segment, source)
                 // An ordinary transcript is not yet an admitted hint request. Keep
                 // the current inference/preview until an eligible new request replaces it.
-                if (!handled && !ambientWakeBusy() && source == ConversationSource.REALTIME && conversationOwnsDisplay &&
-                    realtimeStreamId == null && realtimePreviewRequest == 0L) {
-                    // The new transcript owns this content; an old suggestion's
-                    // expiration must not clear it later.
-                    realtimeCoachRevision = -1L
-                    dispatch(GlassesEvent.StandbyText(TranslationView(LiveTranslator.clip(segment.text, 80), "듣는 중 · 답이 필요하면 여기에 표시됩니다")))
+                if (!handled && !ambientWakeBusy() && source == ConversationSource.REALTIME && conversationOwnsDisplay) {
+                    if (settings.read().optBoolean(ReplyCoachPolicy.KEY)) {
+                        showCoachTranscript(segment, source)
+                    } else if (realtimeStreamId == null && realtimePreviewRequest == 0L) {
+                        dispatch(GlassesEvent.StandbyText(TranslationView(LiveTranslator.clip(segment.text, 80), "듣는 중 · 답이 필요하면 여기에 표시됩니다")))
+                    }
                 }
             }, ::onConversationStopped)
         conversations.partial = { text, wake -> main.post { voiceTransport.partial(text, wake) } }
         recordSync = RecordSyncServer(settings, conversations.repository, conversations.recordings, main, ::notifyUI)
         migration = RecordMigration(main, conversations.repository, conversations.recordings, ::notifyUI, conversations::refreshRecords)
         if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
-        voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }.apply {
+        voiceAudio = PromptAudio().apply {
+            consumeTagged = { left, right, speech -> conversations.accept(left, right, speech) }
             onLoss = { message -> conversations.captureInputLoss(message) }
         }
+        conversations.unsettledLifeAudio = voiceAudio::hasUnsettledLifeAudio
         voiceTransport = GlassesVoiceTransport(connection::sendFrame, ::nativeWake, {
-            voiceAudio.stop(); conversations.voiceRoundBoundary(); voiceAudio.start(1); conversations.nextRound()
+            beginLifeAudioRound()
         }, { ended ->
             if (ended) {
                 val wakeNow = SystemClock.elapsedRealtime()
@@ -2570,9 +2786,19 @@ internal class BridgeService : Service() {
                 cancelNativeChat()
                 voiceAlwaysOnStart.nativeEnded(conversations.state.activeRecord?.id)
                 conversations.stop()
-            } else { voiceAudio.stop(); conversations.voiceRoundBoundary(); conversations.endRound() }
-        }, { voiceAudio.accept(it) }, { conversations.voiceActivity(it) }, { conversations.transportError(it) }, ::onLog,
+            } else {
+                val recordGeneration = conversations.activityGeneration
+                voiceAudio.lifeRound(begin = false) {
+                    if (conversations.activityGeneration == recordGeneration) {
+                        conversations.voiceRoundBoundary()
+                        conversations.endRound()
+                    }
+                }
+            }
+        }, { voiceAudio.accept(it) }, { packet, speech -> voiceAudio.accept(packet, speech) }, { conversations.transportError(it) }, ::onLog,
             { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
+            unverifiedLifeContinuity = conversations::noteLifeContinuityUnverified,
+            beginReconnectRound = { beginLifeAudioRound(AudioAnchor.RECONNECT_UNVERIFIED) },
             uncapturedPeerExit = {
                 wakeOwnership.peerExit()
                 diagnosticEvent("native-gate", wakeOwnership.line(SystemClock.elapsedRealtime()))
@@ -2582,7 +2808,7 @@ internal class BridgeService : Service() {
                 if (record.running && !record.reprocessing && record.source == ConversationSource.NATIVE) conversations.stop()
                 notifyUI()
             })
-        translator = LiveTranslator(this, main, { source, target, final -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final))) }, ::notifyUI) {
+        translator = LiveTranslator(this, main, { source, target, final, segment, speaker -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final, segment, speaker))) }, ::notifyUI) {
             if (mediaCaptionState.busy) stopMediaCaption(translator.status)
             else if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
         }
@@ -2795,6 +3021,14 @@ internal class BridgeService : Service() {
                 val transition = GlassesCoordinator.reduce(state, currentEvent)
                 val previous = state
                 state = transition.state
+                if ((previous.link.phase == LinkPhase.FULL && state.link.phase != LinkPhase.FULL) ||
+                    (!previous.disconnecting && state.disconnecting) ||
+                    (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING))
+                    liveRewind.cancel(resetLink = true)
+                else if (state.intent != DisplayIntent.Idle || state.session != null) liveRewind.cancel()
+                if (state.link.phase != LinkPhase.FULL || state.disconnecting ||
+                    state.intent != DisplayIntent.Idle || state.session != null)
+                    cancelScheduleSuggestion("안경 연결 또는 표시 상태 변경 · 승인 요청 취소")
                 if (!state.nativeNavigationClosePending && currentEvent != GlassesEvent.NativeNavigationCloseUnconfirmed)
                     nativeCloseTicket = null
                 // Retire queued visibility notifications before waiting for a page to close.
@@ -2802,6 +3036,7 @@ internal class BridgeService : Service() {
                 if (previous.link.phase != state.link.phase) diagnosticEvent("link-phase", "from=${previous.link.phase.name} to=${state.link.phase.name} recovery=${state.link.reconnectWaiting}")
                 if (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING) {
                     initialAssistantWake = null
+                    clearReconnectLifeWake()
                     // A hold belongs to the connection that received it.
                     linkEpoch++
                     earlyMenuQueue.linkChanged(linkEpoch)
@@ -2820,6 +3055,7 @@ internal class BridgeService : Service() {
                     state.link.phase !in setOf(LinkPhase.CONNECTING, LinkPhase.FULL, LinkPhase.BLE_ONLY)) {
                     // A failed attempt must not retain its partial readback or wake.
                     initialAssistantWake = null
+                    clearReconnectLifeWake()
                     clearEarlyNativeMenu("connection failed")
                     requests.disconnected()
                     deviceSettings.disconnected()
@@ -2827,6 +3063,7 @@ internal class BridgeService : Service() {
                 if (voiceAlwaysOnStart.pending && (state.intent != DisplayIntent.Idle || state.session != null)) cancelVoiceAlwaysOnStart()
                 if (previous.link.phase == LinkPhase.FULL && state.link.phase != LinkPhase.FULL) {
                     initialAssistantWake = null
+                    clearReconnectLifeWake()
                     clearEarlyNativeMenu("link lost")
                     pendingNativeHint = null
                     nativeMenuEvidence.clear()
@@ -2847,6 +3084,10 @@ internal class BridgeService : Service() {
                     clearVoiceNavigation()
                     navigationVoiceHandoff = null
                     val active = conversations.state
+                    // Stock AP1.0.7.15 can keep a disconnected cache and replay
+                    // it later. A new record is not proof of old-record coverage.
+                    if (!previous.disconnecting && !state.disconnecting && voiceTransport.hasActiveLifeRound())
+                        conversations.noteLifeContinuityUnverified()
                     val eligible = foreground && !previous.disconnecting && !state.disconnecting && state.link.reconnectWaiting
                     val suspended = resumeAlwaysOn
                     if (suspended != null) {
@@ -2956,6 +3197,16 @@ internal class BridgeService : Service() {
                     (state.error != null || state.audio.phase == AudioPhase.FAILED))) {
                     translator.stop(state.error ?: if (state.audio.phase == AudioPhase.FAILED) state.audio.detail else "연결 또는 화면 변경으로 번역·자막 종료"); events.add(GlassesEvent.PauseDisplay)
                 } else if (translator.active && state.intent != DisplayIntent.Translation) translator.stop()
+                // A peer pause keeps the native subtitle SID but retires the
+                // microphone's ASR round before StopAudio/StartAudio effects.
+                // Phone playback and native hint capture retain their own policies.
+                val beforeSubtitle = previous.session
+                val afterSubtitle = state.session
+                if (beforeSubtitle != null && afterSubtitle != null &&
+                    beforeSubtitle.id == afterSubtitle.id && afterSubtitle.nativeSubtitle != null &&
+                    afterSubtitle.receivesGlassesAudio &&
+                    beforeSubtitle.nativePaused != afterSubtitle.nativePaused)
+                    translator.setNativeAudioPaused(afterSubtitle.nativePaused)
                 updateAnswerClearTimer()
                 if (state.displayDescription != previous.displayDescription) onLog(state.displayDescription)
                 transition.effects.forEach { effect ->
@@ -3724,6 +3975,7 @@ internal class BridgeService : Service() {
     }
     fun cancelAlwaysOnRecovery(preserveSuspendedConsent: Boolean = false) {
         val wasPending = reconnectCapture.pending
+        clearReconnectLifeWake()
         reconnectCapture.cancel()
         if (!preserveSuspendedConsent) resumeAlwaysOn = resumeAlwaysOn?.copy(reconnect = false)
         if (wasPending) { updateNotification(); notifyUI() }
@@ -3738,6 +3990,7 @@ internal class BridgeService : Service() {
             retirePhoneCapabilityWait(it)
             nativeStartTestStatus = "길 안내 규격 확인 취소 · 사용자 음성 중지"
         }
+        clearReplyCoachContext()
         nativeRouteRecordDrain = null
         // A pending capture is also a user-requested session, even before it starts.
         val stoppedWake = voiceTransport.wakeId
@@ -3762,6 +4015,7 @@ internal class BridgeService : Service() {
         conversations.retranscribe(recordId)
     }
     private fun onConversationStopped() {
+        clearReplyCoachContext()
         reconnectCapture.recordStopped()
         // An explicit wake that only waited for this record's flush goes first.
         if (resumeDeferredWake()) return
@@ -3784,9 +4038,19 @@ internal class BridgeService : Service() {
         // transient read or unfinished old-record/page closure remains pending.
         if (deviceSettings.state.busy) return
         if (!reconnectCapture.take(true, !conversations.state.running && !conversations.state.stopping && voiceTransport.source == null && state.session == null)) return
+        val observed = reconnectLifeWake.detach()
         runCatching { startConversation(ConversationMode.DAILY, ConversationSource.ALWAYS_ON, resumeOnReconnect = true) }
-            .onSuccess { onLog("종일 기록 재연결 복구 요청") }
-            .onFailure { conversations.report(it.message ?: "종일 기록 재개 실패") }
+            .onSuccess {
+                // startConversation retires the old consent ticket before
+                // opening the new record. Transfer only this consumed,
+                // link-scoped control, never audio or an old task ID.
+                reconnectLifeOpening = conversations.activityGeneration
+                reconnectLifeWake.restore(observed)
+                conversations.noteLifeContinuityUnverified()
+                diagnosticEvent("voice-wire", "life_log_reconnect new_record_continuity_unverified", true)
+                onLog("종일 기록 재연결 복구 요청")
+            }
+            .onFailure { clearReconnectLifeWake(); conversations.report(it.message ?: "종일 기록 재개 실패") }
         updateNotification(); notifyUI()
     }
     // Keep only a fresh, real Assistant wake arriving on authenticated BLE
@@ -4114,6 +4378,16 @@ internal class BridgeService : Service() {
         resumeAlwaysOn = null
         runCatching { startConversation(resume.mode, ConversationSource.ALWAYS_ON, resumeOnReconnect = resume.reconnect) }.onFailure { conversations.report(it.message ?: "종일 기록 재개 실패") }
     }
+    private fun beginLifeAudioRound(timeBasis: String = AudioAnchor.RECEIVED) {
+        val recordGeneration = conversations.activityGeneration
+        val receivedAt = System.currentTimeMillis()
+        voiceAudio.lifeRound(begin = true) {
+            if (conversations.activityGeneration == recordGeneration) {
+                conversations.voiceRoundBoundary()
+                conversations.nextRound(receivedAt = receivedAt, timeBasis = timeBasis)
+            }
+        }
+    }
     private fun conversationCapture(source: ConversationSource, start: Boolean) {
         diagnosticEvent("recording-action", "source=$source captureStart=$start")
         if (source != ConversationSource.NATIVE) resetAmbientWake()
@@ -4144,6 +4418,7 @@ internal class BridgeService : Service() {
             captureTimingSource = source; firstLiveFinalMs = null
             when (source) {
                 ConversationSource.REALTIME -> {
+                    coachCaption.clear()
                     val native = pendingNativeHint
                     if (native != null) {
                         check(state.intent == DisplayIntent.Idle && state.session == null && !state.navigation.enabled &&
@@ -4169,11 +4444,25 @@ internal class BridgeService : Service() {
                     if (!(source == ConversationSource.NATIVE &&
                             (nativeRouteWaiting || nativeVoiceOnRetiredNavigation(voiceTransport.wakeId))))
                         dispatch(GlassesEvent.PauseDisplay)
-                    voiceAudio.start(1); voiceTransport.start(source)
+                    val reconnectRecord = source == ConversationSource.ALWAYS_ON &&
+                        reconnectLifeOpening == conversations.activityGeneration
+                    voiceAudio.start(1, lifeCapture = source == ConversationSource.ALWAYS_ON)
+                    voiceTransport.start(source, reconnectRecord = reconnectRecord)
+                    if (reconnectRecord) {
+                        val held = reconnectLifeWake.take(linkEpoch, SystemClock.elapsedRealtime())
+                        clearReconnectLifeWake()
+                        if (held != null && !conversations.state.stopping && !voiceTransport.hasActiveLifeRound() &&
+                            reconnectCapture.armed && foreground && supervisor.recoveryPermissions() &&
+                            state.link.phase == LinkPhase.FULL && !state.disconnecting) {
+                            diagnosticEvent("voice-wire", "life_log_resume_wake delivered", true)
+                            voiceTransport.receiveReconnectWake(held.control, held.writeDeadline)
+                        }
+                    }
                 }
             }
         } else {
             reconnectCapture.captureStopped()
+            if (!reconnectCapture.pending) clearReconnectLifeWake()
             cancelRealtimeStream()
             if (source == ConversationSource.NATIVE && voiceTransport.nativeActive &&
                 voiceTransport.ownsCurrentNativeCapture()) {
@@ -4234,6 +4523,59 @@ internal class BridgeService : Service() {
         updateNotification(); notifyUI()
         return answer
     }
+    /** Tool and native/phone commands share the one process-local monotonic clock.
+     * The task receipt owns approval and duplicate suppression; the timer identity
+     * prevents a delayed approval from controlling a different timer. */
+    private fun executeTimerTool(name: String, args: JSONObject): JSONObject {
+        check(!destroyed && foreground && requests.permission()()) { "휴대폰 타이머 요청이 취소되었거나 서비스가 준비되지 않았습니다." }
+        val write = name != "timer_status"
+        val keys = when (name) {
+            "timer_status" -> emptySet()
+            "timer_start" -> setOf("duration_seconds", "label", "request_id")
+            "timer_control" -> setOf("timer_id", "action", "request_id")
+            else -> error("지원하지 않는 타이머 도구")
+        }
+        require(args.keys().asSequence().all { it in keys }) { "타이머 인자가 올바르지 않습니다." }
+        if (write) require((args.opt("request_id") as? String)?.let { it.isNotBlank() && it.length <= 128 } == true)
+        pollLocalClock()
+        val before = localClock.timerSnapshot(SystemClock.elapsedRealtime())
+        fun result(snapshot: LocalClockPolicy.TimerSnapshot) = JSONObject()
+            .put("scope", "phone_process").put("timerId", snapshot.id ?: JSONObject.NULL)
+            .put("name", snapshot.name ?: JSONObject.NULL).put("phase", snapshot.phase.name.lowercase(java.util.Locale.ROOT))
+            .put("remainingMs", snapshot.remainingMs ?: JSONObject.NULL)
+            .put("hudConfirmed", false).put("persistent", false)
+        if (!write) return result(before)
+        val command = if (name == "timer_start") {
+            val seconds = (args.opt("duration_seconds") as? Number)?.toDouble()
+            require(seconds != null && seconds.isFinite() && seconds % 1.0 == 0.0 && seconds in 1.0..86400.0) { "타이머는 1초~24시간의 정수 초로 설정하세요." }
+            val label = if (args.has("label")) (args.opt("label") as? String)
+                ?.also { require(LocalClockPolicy.validName(it)) { "타이머 이름이 올바르지 않습니다." } }
+                ?: throw IllegalArgumentException("타이머 이름이 올바르지 않습니다.") else null
+            LocalClockPolicy.Command(LocalClockPolicy.Kind.TIMER_START, seconds.toLong() * 1000, label)
+        } else {
+            val id = args.opt("timer_id") as? String
+            val action = args.opt("action") as? String
+            require(!id.isNullOrBlank()) { "조회한 타이머 ID가 필요합니다." }
+            val kind = when (action) {
+                "cancel" -> LocalClockPolicy.Kind.TIMER_CANCEL
+                "pause" -> LocalClockPolicy.Kind.TIMER_PAUSE
+                "resume" -> LocalClockPolicy.Kind.TIMER_RESUME
+                else -> throw IllegalArgumentException("지원하지 않는 타이머 제어입니다.")
+            }
+            if (before.id != id) return result(before).put("localApplied", false).put("message", "조회한 타이머가 변경되었습니다. 다시 확인하세요.")
+            LocalClockPolicy.Command(kind)
+        }
+        val message = controlLocalClock(command)
+        val after = localClock.timerSnapshot(SystemClock.elapsedRealtime())
+        val applied = when (command.kind) {
+            LocalClockPolicy.Kind.TIMER_START -> after.id != null && after.id != before.id && after.phase == LocalClockPolicy.TimerPhase.RUNNING
+            LocalClockPolicy.Kind.TIMER_CANCEL -> before.id != null && after.id == null && after.phase == LocalClockPolicy.TimerPhase.IDLE
+            LocalClockPolicy.Kind.TIMER_PAUSE -> before.phase == LocalClockPolicy.TimerPhase.RUNNING && after.id == before.id && after.phase == LocalClockPolicy.TimerPhase.PAUSED
+            LocalClockPolicy.Kind.TIMER_RESUME -> before.phase == LocalClockPolicy.TimerPhase.PAUSED && after.id == before.id && after.phase == LocalClockPolicy.TimerPhase.RUNNING
+            else -> false
+        }
+        return result(after).put("localApplied", applied).put("message", message)
+    }
     private fun pollLocalClock() {
         if (destroyed || !localClock.poll(SystemClock.elapsedRealtime())) return
         val title = "타이머 완료"
@@ -4270,7 +4612,7 @@ internal class BridgeService : Service() {
         !teleprompter.state.smartFollow && followUpExtraction == null
     fun aiModelChanged() {
         clearNativeRouteCorrection()
-        cancelNativeChat(); resetAmbientWake(); cancelKoreanWake(); cancelRealtimeStream()
+        cancelNativeChat(); resetAmbientWake(); cancelKoreanWake(); clearReplyCoachContext()
         resetAgentProbe()
         val config = settings.read()
         if (!AiModelSelection.legacy(config)) agentServer.stop(persistSetting = false)
@@ -4309,6 +4651,18 @@ internal class BridgeService : Service() {
             correction = takeNativeRouteCorrection()
             nativeSubmittedWake = wake
             voiceTransport.asr(request.text, checkNotNull(wake))
+            val preference = ReplyCoachPolicy.preferenceCommand(request.text)
+            if (preference != null) {
+                request.retainInAgentContext = false
+                val unmixed = request.hintContext?.optJSONArray("segments")?.let { rows ->
+                    rows.length() > 0 && (0 until rows.length()).all { rows.optJSONObject(it)?.optBoolean("mixed") == false }
+                } == true
+                val answer = if (unmixed && requests.permission()()) applyReplyCoachPreference(preference)
+                    else "겹친 발화 또는 만료된 명령입니다. 다시 요청하세요."
+                voiceTransport.reply(answer, request.text, checkNotNull(wake))
+                notifyUI()
+                return true
+            }
         }
         if (request.source != ConversationSource.NATIVE &&
             (ambientWakeBusy() || request.segmentIds.any { it in ambientWakeSegments })) {
@@ -4590,11 +4944,14 @@ internal class BridgeService : Service() {
                     NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                     NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
                     NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
+                    NativeStatusQuestion.Kind.PHONE_STATUS -> readPhoneStatus().answer()
                     NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER -> codex.delegationAnswer()
                     NativeStatusQuestion.Kind.SHARED_ANSWER -> chatContinuity.latestAnswer()
                 }
                 if (statusQuestion == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER ||
-                    statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER || statusQuestion == NativeStatusQuestion.Kind.SELF_STATUS ||
+                    statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER ||
+                    statusQuestion == NativeStatusQuestion.Kind.PHONE_STATUS ||
+                    statusQuestion == NativeStatusQuestion.Kind.SELF_STATUS ||
                     statusQuestion == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
                     // Explicit read in the current native wake only; no derived
                     // record, shared memory, provider context or delayed notification.
@@ -4731,11 +5088,16 @@ internal class BridgeService : Service() {
             val coach = cfg.optBoolean(ReplyCoachPolicy.KEY)
             val stream = cfg.optBoolean("fastRealtimeHints") && !coach
             val coachLimit = ReplyCoachPolicy.limit(maxChars)
+            val coachScene = ReplyCoachPolicy.scene(cfg.optString(ReplyCoachPolicy.SCENE_KEY))
+            val coachCount = ReplyCoachPolicy.optionCount(cfg.optString(ReplyCoachPolicy.COUNT_KEY))
+            val coachContext = if (coach) currentReplyCoachContext() else null
             val payload = request.hintContext
             val lifetime = ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt)
             if (payload == null || lifetime == 0L || request.recordId.isNullOrBlank()) return true
             input.put("realtimeHint", true).put("streamHint", stream).put("voiceContext", payload)
                 .put("replyCoach", coach).put("replyCoachLimit", coachLimit)
+                .put("replyCoachScene", coachScene.id).put("replyCoachOptions", coachCount)
+                .put("replyCoachContextRevision", coachContext?.revision ?: 0L)
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
             if (coach && (coachLimit < 16 || !request.replyCoachEligible)) {
                 // An actual wearer reply invalidates previous advice but does
@@ -4756,11 +5118,25 @@ internal class BridgeService : Service() {
             latestRealtimeRequest = ++nextAnswer
             input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
             if (!isRealtimeStreamCurrent(input)) { request.retainInAgentContext = false; return true }
-            val instruction = if (coach) ReplyCoachPolicy.prompt(coachLimit)
+            if (coachContext != null) input.put(ReplyCoachPolicy.CONTEXT_FIELD, coachContext.text)
+            val choice = coachChoiceEvidence?.takeIf { coach && it.scope == replyCoachScope() &&
+                it.pendingCardId in 1 until latestRealtimeRequest && it.selected != null && SystemClock.elapsedRealtime() < it.pendingUntil }
+            if (choice != null) {
+                input.put(ReplyCoachPolicy.CHOICE_FIELD, choice.selected)
+                    .put(ReplyCoachPolicy.CHOICE_REVISION, choice.pendingCardId)
+                // One admitted request only, even if submission or inference fails.
+                coachChoiceEvidence = choice.copy(pendingCardId = 0L, pendingUntil = 0L)
+            }
+            val instruction = if (coach) ReplyCoachPolicy.prompt(coachLimit, coachScene, coachCount) +
+                (if (coachContext != null) ReplyCoachPolicy.CONTEXT_GUIDANCE else "") +
+                (if (choice != null) ReplyCoachPolicy.CHOICE_GUIDANCE else "")
                 else conversations.modePolicy.proactiveHintPrompt + limit
             diagnosticEvent("hint-action", "realtime request submitted")
             realtimeStreamId = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(instruction, settings.read().optString("answerLanguage")),
-                kind = "hint", input = input, hintLifetimeMs = lifetime, preview = if (stream) ({ text: String ->
+                kind = "hint", input = input, hintLifetimeMs = lifetime,
+                diagnosticTextAllowed = coachContext == null && choice == null,
+                replyCoachRecipientSnapshot = coachContext?.scope?.recipient ?: choice?.scope?.recipient,
+                preview = if (stream) ({ text: String ->
                     if (isRealtimeStreamCurrent(input)) {
                         realtimePreviewRequest = input.optLong("realtimeRequest")
                         realtimePreviewRevision = state.revision
@@ -4783,12 +5159,16 @@ internal class BridgeService : Service() {
             if (!passiveInputGate.accept("ALWAYS_ON", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime())) {
                 request.retainInAgentContext = false; return true
             }
-            input.put("voiceContext", payload).put("focusGeneration", focusPolicy.generation).put("hintSequence", ++nextAnswer)
+            val sequence = ++nextAnswer
+            input.put("voiceContext", payload).put("focusGeneration", focusPolicy.generation).put("hintSequence", sequence)
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
             agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(conversations.modePolicy.proactiveHintPrompt + limit, settings.read().optString("answerLanguage")),
                 kind = "hint", input = input, hintLifetimeMs = lifetime) { result ->
                 result.onSuccess { answer -> deliverExternalVoice(request.text, answer, input) }
             }
+            // A claimed legacy hint may still complete after a newer admitted hint.
+            // Both relay delivery paths post to main, so retire its output only after submit succeeds.
+            latestAlwaysOnRequest = sequence
             return true
         }
         // Only a current, explicit native wake may enter natural-language tool routing.
@@ -4996,6 +5376,7 @@ internal class BridgeService : Service() {
     }
     private fun isRealtimeStreamCurrent(input: JSONObject, requireCurrentRequest: Boolean = true): Boolean {
         val active = conversations.state
+        val cfg = settings.read()
         return input.optBoolean("realtimeHint") && focusPolicy.allows(FocusPolicy.Output.PASSIVE_HINT) &&
             !agent.running && !codex.running && !prompterReserved && !translator.active && !voiceTransport.nativeActive &&
             !destroyed && !state.disconnecting &&
@@ -5005,12 +5386,16 @@ internal class BridgeService : Service() {
             state.blockedRevision != state.revision && active.running && !active.stopping && active.source == ConversationSource.REALTIME &&
             active.activeRecord?.id == input.optString("recordId") &&
             input.optString("serviceInstance") == serviceInstance &&
-            input.optString("contextKey") == settings.read().optString("nativeConversationKey") &&
+            input.optString("contextKey") == cfg.optString("nativeConversationKey") &&
             (!requireCurrentRequest || (input.optLong("realtimeRequest") == latestRealtimeRequest &&
                 input.optLong("displayRevision", -1) == state.revision)) &&
             ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline")) > 0L &&
-            input.optBoolean("replyCoach") == settings.read().optBoolean(ReplyCoachPolicy.KEY) &&
-            input.optBoolean("streamHint") == (settings.read().optBoolean("fastRealtimeHints") && !input.optBoolean("replyCoach"))
+            input.optBoolean("replyCoach") == cfg.optBoolean(ReplyCoachPolicy.KEY) &&
+            (!input.optBoolean("replyCoach") || (input.optString("replyCoachScene") == ReplyCoachPolicy.scene(cfg.optString(ReplyCoachPolicy.SCENE_KEY)).id &&
+                input.optInt("replyCoachOptions") == ReplyCoachPolicy.optionCount(cfg.optString(ReplyCoachPolicy.COUNT_KEY)) &&
+                input.optInt("replyCoachLimit") == ReplyCoachPolicy.limit(cfg.optString("answerMaxChars").toIntOrNull() ?: DEFAULT_ANSWER_MAX_CHARS) &&
+                input.optLong("replyCoachContextRevision") == (currentReplyCoachContext()?.revision ?: 0L))) &&
+            input.optBoolean("streamHint") == (cfg.optBoolean("fastRealtimeHints") && !input.optBoolean("replyCoach"))
     }
     fun cancelRealtimeStream() {
         val id = realtimeStreamId
@@ -5019,11 +5404,13 @@ internal class BridgeService : Service() {
         val ownsPreview = (preview && realtimePreviewRevision == state.revision) ||
             (coach && realtimeCoachRevision == state.revision)
         realtimeStreamId = null; realtimePreviewRequest = 0L; realtimePreviewRevision = -1L; realtimeCoachRevision = -1L
+        coachOffer = null
         if (id != null || preview || coach) latestRealtimeRequest = ++nextAnswer
         if (id != null) agent.harness.cancelRequest(id)
         if (ownsPreview && !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
             state.intent == DisplayIntent.PromptStandby && state.ownership == DisplayOwnership.APP && conversationOwnsDisplay)
-            dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", "듣는 중")))
+            dispatch(GlassesEvent.StandbyText(if (coach) coachListeningView() else TranslationView("AI 힌트", "듣는 중")))
+        else if (coach) notifyUI()
     }
     private fun finishRealtimeStream(input: JSONObject, result: Result<String>) {
         diagnosticEvent("hint-result", "success=${result.isSuccess} nonempty=${!result.getOrNull().isNullOrBlank()}")
@@ -5038,7 +5425,7 @@ internal class BridgeService : Service() {
         realtimeStreamId = null
         val raw = result.getOrNull()?.trim().orEmpty()
         val coach = input.optBoolean("replyCoach")
-        val answer = if (coach) ReplyCoachPolicy.decode(raw, input.optInt("replyCoachLimit")).orEmpty() else raw
+        val answer = if (coach) ReplyCoachPolicy.decode(raw, input.optInt("replyCoachLimit"), input.optInt("replyCoachOptions", 2)).orEmpty() else raw
         val displayText = if (coach) answer.takeIf { it.isNotBlank() }
             else HintStreamPolicy.preview(answer.take(HintStreamPolicy.MAX_CHARS).trimEnd())
         diagnosticEvent("hint-result", "displayEligible=${displayText != null} pass=${answer == "[PASS]"}")
@@ -5051,10 +5438,21 @@ internal class BridgeService : Service() {
                 realtimeCoachRevision = state.revision
                 val expiry = minOf(ReplyCoachPolicy.CARD_MAX_AGE_MS,
                     ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline")))
+                val scope = replyCoachScope()
+                val options = ReplyCoachPolicy.options(displayText)
+                if (scope != null && options.isNotEmpty() && expiry > 0L) {
+                    val issuedAt = System.currentTimeMillis()
+                    coachChoiceEvidence = null
+                    coachOffer = CoachOffer(scope, sequence, options, issuedAt, issuedAt + expiry,
+                        SystemClock.elapsedRealtime() + expiry)
+                    notifyUI()
+                }
                 main.postDelayed({
                     if (sequence == latestRealtimeRequest && realtimeCoachRevision >= 0L) cancelRealtimeStream()
                 }, expiry)
             }
+        } else if (coach && coachCaptionScope() != null) {
+            dispatch(GlassesEvent.StandbyText(coachListeningView()))
         } else if (realtimePreviewRequest == sequence) {
             dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", if (result.isFailure) "응답 미완료" else "듣는 중")))
         }
@@ -5104,6 +5502,7 @@ internal class BridgeService : Service() {
                 input.optString("serviceInstance") != serviceInstance || input.optString("contextKey") != nativeIdentity().getString("conversationKey") ||
                 input.optBoolean("backfill") || voiceTransport.nativeActive || voiceTransport.source != ConversationSource.ALWAYS_ON ||
                 state.intent != DisplayIntent.Idle || state.ownership != DisplayOwnership.APP) return
+            if (input.optLong("hintSequence") != latestAlwaysOnRequest) return
             if (!proactiveHintGate.accept(id, input.optLong("hintSequence"), answer, SystemClock.elapsedRealtime(), input.optLong("hintDeadline"))) return
         }
         if (id.isNotBlank()) {
@@ -5384,7 +5783,15 @@ internal class BridgeService : Service() {
             val config = settings.read()
             cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery()
             starting = true
-            val negotiated = request.withPhoneLanguage(config, SpeechRounds.availability(this, config))
+            val baseRequest = request.withPhoneLanguage(config, SpeechRounds.availability(this, config))
+            // Only the pinned firmware parser has been checked for Type 12.
+            // A newer version number alone is not capability evidence.
+            val segmented = config.optBoolean("nativeSeparateChannels", false) &&
+                deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+                (baseRequest.captions || translator.canUseNativeSegmentedTranslation(config, baseRequest))
+            val negotiated = baseRequest.copy(segmentedPresentation = segmented,
+                segmentedClassicTranslation = segmented && !baseRequest.captions &&
+                    baseRequest.localDualEngine == null && config.optBoolean("nativeMultiClassic", false))
             translator.startNativeSubtitle(config, negotiated)
             dispatch(GlassesEvent.StartNativeSubtitle(negotiated))
             check(state.session?.nativeSubtitle?.sid == request.sid && translator.active) { "안경 자막 세션 시작 실패" }
@@ -5600,7 +6007,7 @@ internal class BridgeService : Service() {
         mediaCaptionState = cleared
         mediaCaptureEpoch = 0L
         if (translator.mediaSessionId == id) translator.stop(reason)
-        diagnosticEvent("caption-session", summary)
+        diagnosticEvent("caption-session", summary + NexusTimeline.mediaRunTag(id))
         if (state.mediaCaptionMode) dispatch(GlassesEvent.PauseDisplay)
         notifyUI()
     }
@@ -5667,7 +6074,7 @@ internal class BridgeService : Service() {
     }
     private fun handleAmbientWake(segment: SpeechSegment, source: ConversationSource): Boolean {
         val config = settings.read()
-        if (!config.optBoolean("ambientWakeEnabled") || !ambientWakeCurrent(source) || segment.processingMode != "live") return false
+        if (!config.optBoolean("ambientWakeEnabled") || !ambientWakeCurrent(source) || !segment.liveActionEligible) return false
         // With the dual-mic prompt, only the wearer channel may trigger the read-only question.
         if (source == ConversationSource.REALTIME && segment.sourceChannel != 1) return false
         val recordId = conversations.state.activeRecord?.id ?: return false
@@ -5702,6 +6109,15 @@ internal class BridgeService : Service() {
             show(text)
             notifyUI()
         }
+        val preference = ReplyCoachPolicy.preferenceCommand(question)
+        if (preference != null) {
+            val active = conversations.state.activeRecord
+            if (source == ConversationSource.REALTIME && active?.channelPolicy == SpeakerChannelPolicy.DUAL_SELF &&
+                segment.sourceChannel == 1 && !segment.mixed && ambientWakeCurrent(source, recordId) && requests.permission()())
+                answer(applyReplyCoachPreference(preference))
+            else answer("안경 기본 호출 또는 전용 한국어 호출로 요청하세요.")
+            return true
+        }
         val normalized = KoreanLanguage.normalize(question).filterNot(Char::isWhitespace).trimEnd('?','!','.')
         val local = when (normalized) {
             "지금몇시야", "현재시간알려줘", "시간알려줘", "몇시야", "지금몇시예요", "지금몇시인가요" ->
@@ -5722,6 +6138,11 @@ internal class BridgeService : Service() {
         }
         if (localRead == NativeStatusQuestion.Kind.SELF_STATUS) {
             answer("시스템 진단은 안경 기본 호출 또는 전용 한국어 호출에서 요청하세요.")
+            return true
+        }
+        if (localRead == NativeStatusQuestion.Kind.PHONE_STATUS) {
+            // Ambient recognition alone is not permission to disclose selected media metadata.
+            answer("휴대폰 전체 상태는 안경 기본 호출 또는 휴대폰 대화에서 확인하세요.")
             return true
         }
         if (localRead == NativeStatusQuestion.Kind.SHARED_ANSWER) {
@@ -5868,6 +6289,15 @@ internal class BridgeService : Service() {
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting || state.intent != DisplayIntent.Idle ||
             conversations.state.running || voiceTransport.nativeActive || translator.active) return
         clearNativeRouteCorrection()
+        val preference = ReplyCoachPolicy.preferenceCommand(question)
+        if (preference != null) {
+            if (!foreground || state.ownership != DisplayOwnership.APP || prompterReserved || migration.state.busy ||
+                !requests.permission()()) return
+            wakeResult = applyReplyCoachPreference(preference)
+            runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
+            notifyUI()
+            return
+        }
         val workRead = NativeStatusQuestion.parseExplicit(question)
         if (workRead == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
             wakeResult = requestDevelopmentReport()
@@ -5889,11 +6319,14 @@ internal class BridgeService : Service() {
             wakeResult = if (submitted) "PC 위임 답변 표시 요청 · 실제 표시 미확인" else "안경 표시 불가 · PC 실행기에서 확인하세요."
             notifyUI(); return
         }
-        if (workRead in setOf(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.Kind.WORK_RESULT, NativeStatusQuestion.Kind.PC_WORK, NativeStatusQuestion.Kind.PHONE_BATTERY)) {
+        if (workRead in setOf(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.Kind.WORK_RESULT, NativeStatusQuestion.Kind.PC_WORK,
+                NativeStatusQuestion.Kind.PHONE_BATTERY, NativeStatusQuestion.Kind.PHONE_STATUS)) {
             wakeResult = when (workRead) {
                 NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                 NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
                 NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
+                // Short explicit wake notification; detailed media remains in the phone chat.
+                NativeStatusQuestion.Kind.PHONE_STATUS -> readPhoneStatus().answer(includeMediaDetails = false)
                 else -> sharedWorkStatus()
             }
             runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
@@ -6531,8 +6964,8 @@ internal class BridgeService : Service() {
         return result
     }
 
-    /** Explicit local status only. No persistent receiver, media metadata, or remote request. */
-    private fun readPhoneBatteryStatus(): String {
+    /** Shared sticky battery observation; no persistent receiver or remote request. */
+    private fun readPhoneBattery(): NativeStatusQuestion.PhoneBattery {
         val battery = runCatching {
             registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         }.getOrNull()
@@ -6543,9 +6976,40 @@ internal class BridgeService : Service() {
             BatteryManager.BATTERY_STATUS_NOT_CHARGING -> NativeStatusQuestion.PhoneCharge.NOT_CHARGING
             else -> NativeStatusQuestion.PhoneCharge.UNKNOWN
         }
-        return NativeStatusQuestion.phoneBatteryAnswer(
+        return NativeStatusQuestion.PhoneBattery(
             battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1,
             battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1, charge)
+    }
+    private fun readPhoneBatteryStatus(): String = readPhoneBattery().answer()
+
+    private fun readPhoneStatus(): NativeStatusQuestion.PhoneStatus {
+        check(Looper.myLooper() == Looper.getMainLooper() && !destroyed) { "현재 휴대폰 서비스에서 상태를 확인하세요." }
+        val battery = readPhoneBattery()
+        val media = runCatching { PhoneMediaSession.snapshot(this) }.getOrNull()
+        val track = media?.current
+        val prompter = teleprompter.state
+        val link = state.link
+        val recording = conversations.state
+        val lyrics = when {
+            !prompter.timedLyrics && !prompter.singingLyrics -> "앱 가사 세션 없음"
+            link.phase != LinkPhase.FULL || state.disconnecting -> "연결 미확인"
+            prompter.busy -> "제어 처리 중"
+            prompter.active == null -> "활성 원고 미확인"
+            prompter.paused -> "앱 일시 정지 상태"
+            prompter.singingLyrics -> "앱 음성 가사 세션 · 수신 및 실제 HUD 확인 필요"
+            else -> "앱 가사 동기화 활성"
+        }
+        val recordingStatus = when {
+            recording.stopping -> "마무리 중"
+            recording.reprocessing -> "보충 전사 중"
+            recording.running && recording.source == ConversationSource.NATIVE -> "안경 음성 호출 중"
+            recording.running -> "기록 중"
+            else -> "기록 중 아님"
+        }
+        return NativeStatusQuestion.PhoneStatus(System.currentTimeMillis(), battery, media?.authorized,
+            media?.status ?: "미디어 조회 미확인", track?.status,
+            track?.let { "${it.app} · ${it.label()}" }, lyrics,
+            if (state.disconnecting) LinkPhase.CLOSING.name else link.phase.name, recordingStatus, aiConfigured())
     }
 
     /** Fixed-vocabulary, phone-side snapshot. No user text, coordinates, IDs, raw logs or credentials.
@@ -6568,6 +7032,47 @@ internal class BridgeService : Service() {
         reportRequest = null
         notifyUI()
         return true
+    }
+
+    private fun sharedCurrentIssues(): List<NexusIssue>? {
+        if (!initialized || destroyed || Looper.myLooper() != Looper.getMainLooper()) return null
+        return runCatching {
+            val sync = recordSync.state
+            val endpoint = agentServer.state
+            val archive = conversations.state.recovery
+            val outbox = agent.harness.recovery
+            val moved = migration.state
+            val audio = audioLevels
+            val media = mediaCaptionState
+            val g = state
+            NexusCurrentIssues.evaluate(NexusCurrentIssues.Input(
+                sync = NexusCurrentIssues.Endpoint(sync.enabled, sync.failure),
+                agent = NexusCurrentIssues.Endpoint(endpoint.enabled, endpoint.failure),
+                exchangeFailed = sync.exchangeFailed, audioTransferFailed = sync.audioTransferFailed,
+                archive = NexusCurrentIssues.Archive(archive.keyUnavailable, archive.quarantined.size, archive.unreadable.size, archive.recovered.size),
+                outbox = NexusCurrentIssues.Outbox(outbox.keyUnavailable, outbox.quarantined.size, outbox.unreadable, outbox.recovered, outbox.skippedRows),
+                migrationPreviewFailed = moved.previewFailed, migrationFailed = moved.failed,
+                linked = g.link.phase == LinkPhase.FULL && !g.disconnecting, readback = deviceSettings.state.readback.name, clockSent = deviceSettings.state.initialization.clockSent,
+                audioActive = audio.active, audioDropped = audio.dropped,
+                mediaCurrent = media.id != null, mediaDropped = media.dropped,
+                navigationClosePending = g.nativeNavigationClosePending, mediaInterrupted = g.mediaSubtitleInterrupted,
+                mediaError = media.phase == MediaCapturePhase.ERROR, hudError = g.error != null,
+                recordError = conversations.state.error != null, chatError = chatContinuity.error.isNotBlank()
+            )) + NexusCurrentIssues.evaluateGuards(NexusCurrentIssues.Guards(
+                linked = g.link.phase == LinkPhase.FULL && !g.disconnecting, readback = deviceSettings.state.readback.name,
+                audioPhase = audio.coordinatorState().phase.name,
+                navigationEnabled = g.navigation.enabled, notificationsEnabled = appNotificationsEnabled, focused = focusMode,
+                notificationAllowed = runCatching {
+                    getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(
+                        android.content.ComponentName(this, NavigationNotifications::class.java))
+                }.getOrNull(), listenerConnected = navigation.connected,
+                captionAudioCheck = media.busy && !translator.wakeActive &&
+                    SystemStatusPolicy.playbackNeedsCheck(SystemStatusPolicy.playback(media.phase.name, media.samples.toLong(), media.heardNonzero), media.samples.toLong()),
+                mediaSamples = media.samples.toLong(),
+                approvals = codex.requests.size + agentServer.reviews.size,
+                attention = agentServer.receipts.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
+            ))
+        }.getOrNull()
     }
 
     private fun selfStatusSnapshot(): JSONObject {
@@ -6605,6 +7110,11 @@ internal class BridgeService : Service() {
             .put("wakeArchiveTurns", chatContinuity.state.wakeTurns.size)
             .put("recentNativeTurns", nativeChatHistory.size)
             .put("sharedChatError", chatContinuity.error.isNotBlank())
+            .put("sharedCurrentProblems", NexusSelfStatus.current(sharedCurrentIssues()))
+            .put("retainedProblems", NexusSelfStatus.history(
+                if (::diagnosticTrace.isInitialized && !destroyed && Looper.myLooper() == Looper.getMainLooper())
+                    runCatching { diagnosticTrace.retainedProblemView() }.getOrNull()
+                else null))
             .put("scope", "phone-side observations; configured/ready does not prove model response; no physical HUD verification")
     }
 
@@ -6632,6 +7142,8 @@ internal class BridgeService : Service() {
             append("\n기록: ").append(if (s.getBoolean("recording")) "작동 중" else "대기")
             append(" · 순정 내비 시작 조건: ").append(if (s.getBoolean("nativeStartCanRun")) "충족" else "미충족")
             if (attention.isNotEmpty()) append("\n확인 필요: ").append(attention.joinToString(", "))
+            append("\n").append(NexusSelfStatus.currentAnswer(s.getJSONObject("sharedCurrentProblems")))
+            append("\n").append(NexusSelfStatus.answer(s.getJSONObject("retainedProblems")))
             append("\n실제 HUD·AI 응답은 별도 확인. 전체 증거는 휴대폰 진단 보고서.")
         }
     }
@@ -6658,6 +7170,14 @@ internal class BridgeService : Service() {
             phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
             invalidateAnswer(source); voiceReply = null
             agent.completeLocal(text, selfStatusAnswer(), retainHistory = false)
+            return
+        }
+        if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.PHONE_STATUS) {
+            check(references == null && memoryAllowed == null) { "휴대폰 상태는 기억 첨부 없이 확인하세요." }
+            check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
+            phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
+            invalidateAnswer(source); voiceReply = null
+            agent.completeLocal(text, readPhoneStatus().answer(), retainHistory = false)
             return
         }
         if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.SHARED_ANSWER) {
@@ -6912,8 +7432,8 @@ internal class BridgeService : Service() {
             "음악 검색 재생은 기억 첨부 없이 업무 실행 모드 또는 미디어 화면에서 요청하세요."
         }
         val localKind = NativeStatusQuestion.parseExplicit(question)
-        check(localKind != NativeStatusQuestion.Kind.SHARED_ANSWER) {
-            "공유 답변 재표시는 기억 첨부 없이 요청하세요."
+        check(localKind !in setOf(NativeStatusQuestion.Kind.SHARED_ANSWER, NativeStatusQuestion.Kind.PHONE_STATUS)) {
+            "공유 답변 재표시와 휴대폰 상태 확인은 기억 첨부 없이 요청하세요."
         }
         check(localKind != NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
             "개발 리포트는 기억 첨부 없이 요청하세요."
@@ -6977,7 +7497,7 @@ internal class BridgeService : Service() {
         nativeIdentity(reset = true)
         conversations.resetAgentConversation()
         cancelVoiceAlwaysOnStart()
-        cancelRealtimeStream()
+        clearReplyCoachContext()
         agent.harness.cancelPassiveHints()
         agent.harness.cancelConversation(previous)
         clearAgent(resetContext = false)
@@ -7160,6 +7680,27 @@ internal class BridgeService : Service() {
         cancelAgentProbe()
         agentProbe.reset()
     }
+    /** User-reviewed work snapshot only. Never dispatch an AI task or grant approval. */
+    fun updateWorkDashboard(target: ContentReceiptIdentity.Target, reviewed: List<DashboardWorkSnapshot.Entry>?,
+                            completion: (Result<JSONObject>) -> Unit) {
+        val epoch = linkEpoch
+        fun allowed() = !destroyed && foreground && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
+            state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Idle && state.session == null &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+            focusPolicy.allows(FocusPolicy.Output.GENERAL_NOTIFICATION) && !migration.state.busy &&
+            epoch == linkEpoch && content.receiptTarget() == target
+        check(allowed()) { "안경 연결·화면 상태와 지원 펌웨어를 확인하세요." }
+        val entries = if (reviewed == null) emptyList() else
+            DashboardWorkSnapshot.rows(agentServer.reviews, agentServer.receipts).also {
+                check(it.isNotEmpty() && it == reviewed) { "작업 상태가 변경되었습니다. 다시 검토하세요." }
+            }
+        val observed = java.time.ZonedDateTime.now()
+        val time = observed.format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+        requests.withPermission(::allowed) {
+            content.runWithResult({ content.updateWorkDashboard(target, entries, time, observed.toEpochSecond().toString()) }, completion)
+        }
+    }
+
     fun checkExternalHudReady() {
         check(AppUpdate.supported) { "검증 앱에서만 사용할 수 있습니다." }
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
@@ -7192,6 +7733,183 @@ internal class BridgeService : Service() {
     fun confirmAgentProbeHud() { agentProbe.hudConfirmed(); notifyUI() }
 
     private var followUpExtraction: String? = null
+    private class ScheduleSuggestionTicket(
+        val uid: String, val epoch: Long, val device: String, val expiresAt: Long,
+        val recordId: String, val revision: Int, val row: FollowUpRecords.Row,
+        val approval: FollowUpPolicy.Approval, val completion: (Result<String>) -> Unit
+    ) {
+        @Volatile var active = true
+    }
+    private var scheduleSuggestion: ScheduleSuggestionTicket? = null
+    private var scheduleSuggestionInFlight: ScheduleSuggestionTicket? = null
+    // No record, title, approval or callback retained after cancellation.
+    private data class CancelledSuggestion(val uid: String, val epoch: Long, val device: String, val until: Long)
+    private var cancelledSuggestion: CancelledSuggestion? = null
+    private var scheduleSuggestionSequence = 0x7500
+    private fun scheduleSuggestionReady(): Boolean {
+        val head = deviceSettings.state.settings.optJSONObject("headGestures")
+        return !destroyed && foreground && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
+            state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Idle && state.session == null &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+            head?.deviceFlag("enabled") == true && head.deviceInt("mode") in 0..1 &&
+            focusPolicy.allows(FocusPolicy.Output.GENERAL_NOTIFICATION) && !migration.state.busy &&
+            !conversations.state.running && !conversations.state.stopping && !prompterReserved &&
+            !teleprompter.state.smartFollow && !translator.active && !mediaCaptionState.busy &&
+            !voiceTransport.nativeActive && !navigation.enabled && nativeStartProbe == null
+    }
+    private fun scheduleSuggestionSourceCurrent(ticket: ScheduleSuggestionTicket): Boolean {
+        val record = conversations.repository.referenceSnapshot().firstOrNull {
+            it.id == ticket.recordId && it.revision == ticket.revision
+        } ?: return false
+        if (record.audioPending || record.processingPending || record.endedAt == null) return false
+        return FollowUpRecords.rows(record).any { row ->
+            row.item.id == ticket.row.item.id && row.item.revision == ticket.row.item.revision &&
+                row.candidate == ticket.row.candidate && row.candidate.kind == FollowUpPolicy.Kind.SCHEDULE &&
+                FollowUpPolicy.mayAttempt(row.status, row.item.stale || row.item.sourceRevision != record.revision,
+                    record.segments.any { it.id == row.candidate.segmentId })
+        }
+    }
+    private fun scheduleSuggestionLinkCurrent(epoch: Long, device: String) =
+        !destroyed && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
+            epoch == linkEpoch && connection.resolvedClassicAddress == device
+    private fun scheduleSuggestionLinkCurrent(ticket: ScheduleSuggestionTicket) =
+        scheduleSuggestionLinkCurrent(ticket.epoch, ticket.device)
+    private fun scheduleSuggestionReplyAllowed(epoch: Long, device: String) =
+        scheduleSuggestionLinkCurrent(epoch, device) && state.ownership == DisplayOwnership.APP &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15"
+
+    private fun sendScheduleSuggestionResult(uid: String, epoch: Long, device: String, success: Boolean) {
+        if (!scheduleSuggestionReplyAllowed(epoch, device)) return
+        val ack = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS, scheduleSuggestionSequence++ and 65535,
+            NativeScheduleSuggestion.RESULT, NativeScheduleSuggestion.result(uid, success).toString(), byteArrayOf())
+        // An unknown or lost ACK never authorizes another calendar write.
+        runCatching { connection.sendFrame(ack, { scheduleSuggestionReplyAllowed(epoch, device) }) { result ->
+            if (!destroyed) diagnosticEvent("native-suggest",
+                "result write success=${result.isSuccess}; action accepted=$success; HUD unconfirmed")
+        } }
+    }
+
+    /** A phone-reviewed exact schedule can be handed to the stock approval
+     * card. Sending the card never reserves or writes an actual schedule. */
+    fun offerScheduleSuggestion(recordId: String, revision: Int, row: FollowUpRecords.Row,
+                                approval: FollowUpPolicy.Approval, completion: (Result<String>) -> Unit) {
+        check(scheduleSuggestionReady() && scheduleSuggestion == null && scheduleSuggestionInFlight == null) {
+            "머리 제스처·안경 연결과 다른 승인/표시 상태를 확인하세요."
+        }
+        require(row.candidate.kind == FollowUpPolicy.Kind.SCHEDULE)
+        val device = checkNotNull(connection.resolvedClassicAddress)
+        val uid = java.util.UUID.randomUUID().toString().replace("-", "")
+        val body = NativeScheduleSuggestion.offer(uid, approval, java.time.ZoneId.systemDefault())
+        val ticket = ScheduleSuggestionTicket(uid, linkEpoch, device,
+            SystemClock.elapsedRealtime() + NativeScheduleSuggestion.LIFETIME_MS,
+            recordId, revision, row, approval, completion)
+        check(scheduleSuggestionSourceCurrent(ticket)) { "일정 후보 또는 원본이 변경되었습니다." }
+        cancelledSuggestion = null
+        scheduleSuggestion = ticket
+        main.postDelayed({
+            if (scheduleSuggestion === ticket) cancelScheduleSuggestion("안경 승인 요청 만료 · 등록하지 않았습니다.")
+        }, NativeScheduleSuggestion.LIFETIME_MS)
+        val packet = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS,
+            scheduleSuggestionSequence++ and 65535, NativeScheduleSuggestion.OFFER, body.toString(), byteArrayOf())
+        try {
+            connection.sendFrame(packet, { ticket.active }) { result ->
+                if (scheduleSuggestion === ticket && result.isFailure)
+                    cancelScheduleSuggestion("추천 카드 전송 실패 · 등록하지 않았습니다.")
+            }
+        } catch (error: Exception) {
+            cancelScheduleSuggestion("추천 카드 전송 실패 · 등록하지 않았습니다.")
+        }
+    }
+    private fun cancelScheduleSuggestion(message: String, withdrawQueued: Boolean = true) {
+        val ticket = scheduleSuggestion ?: return
+        // First revoke the one-shot approval, even if the offer is already in flight.
+        scheduleSuggestion = null; ticket.active = false
+        fun canWithdraw() = scheduleSuggestionReplyAllowed(ticket.epoch, ticket.device)
+        if (withdrawQueued && canWithdraw()) {
+            // Type 2 removes only queued offers. Retain one bounded identity
+            // for a late action from the still-displayed offer; never approve it.
+            cancelledSuggestion = CancelledSuggestion(ticket.uid, ticket.epoch, ticket.device,
+                SystemClock.elapsedRealtime() + NativeScheduleSuggestion.LIFETIME_MS)
+            val packet = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS,
+                scheduleSuggestionSequence++ and 65535, NativeScheduleSuggestion.OFFER,
+                NativeScheduleSuggestion.withdraw(ticket.uid).toString(), byteArrayOf())
+            // FIFO business lane: a queued offer either sees active=false or
+            // precedes this same-UID withdrawal. Never send on a replacement
+            // link; do not retry, delete a calendar event or claim HUD removal.
+            runCatching {
+                connection.sendFrame(packet, { canWithdraw() }) { result ->
+                    if (!destroyed) diagnosticEvent("native-suggest",
+                        "queued withdrawal write success=${result.isSuccess}; HUD removal unconfirmed")
+                }
+            }.onFailure {
+                if (!destroyed) diagnosticEvent("native-suggest", "queued withdrawal not submitted")
+            }
+        }
+        ticket.completion(Result.failure(IllegalStateException(message)))
+    }
+    fun cancelScheduleSuggestionForRecord(recordId: String): Boolean {
+        if (scheduleSuggestion?.recordId != recordId) return false
+        cancelScheduleSuggestion("안경 승인 요청 취소 · 등록하지 않았습니다.")
+        return true
+    }
+    private fun receiveScheduleSuggestion(frame: ProtocolCodec.Frame, source: String): Boolean {
+        if (frame.acknowledgement) return false
+        val message = runCatching { frame.decodedMessage }.getOrNull() ?: return false
+        if (message.type != NativeScheduleSuggestion.ACTION) return false
+        if (source != "SPP") return true
+        val action = NativeScheduleSuggestion.parse(message) ?: return true
+        val now = SystemClock.elapsedRealtime()
+        val ticket = scheduleSuggestion
+        if (ticket == null) {
+            val retired = cancelledSuggestion ?: return true
+            if (now >= retired.until || !scheduleSuggestionReplyAllowed(retired.epoch, retired.device)) {
+                cancelledSuggestion = null
+                return true
+            }
+            // No new offer or executing approval may be displaced by an old result.
+            if (scheduleSuggestionInFlight == null && retired.uid == action.uid) {
+                cancelledSuggestion = null
+                sendScheduleSuggestionResult(retired.uid, retired.epoch, retired.device, false)
+            }
+            return true
+        }
+        if (ticket.uid != action.uid) return true
+        val sameLink = scheduleSuggestionReplyAllowed(ticket.epoch, ticket.device)
+        val decision = NativeScheduleSuggestion.disposition(ticket.uid, action, now, ticket.expiresAt,
+            sameLink, sameLink && now < ticket.expiresAt && scheduleSuggestionReady() &&
+                runCatching { scheduleSuggestionSourceCurrent(ticket) }.getOrDefault(false))
+        if (decision == NativeScheduleSuggestion.Disposition.IGNORE) return true
+        // Claim exactly once before any repository mutation. Rejecting a matching
+        // action requires the result protocol, not merely a queue withdrawal.
+        scheduleSuggestion = null; ticket.active = false
+        cancelledSuggestion = null
+        if (decision == NativeScheduleSuggestion.Disposition.REJECT) {
+            sendScheduleSuggestionResult(ticket.uid, ticket.epoch, ticket.device, false)
+            ticket.completion(Result.failure(IllegalStateException("승인 조건 또는 원본이 변경되었거나 만료되었습니다. 등록하지 않았습니다.")))
+            return true
+        }
+        scheduleSuggestionInFlight = ticket
+        fun finish(success: Boolean, text: String) {
+            if (scheduleSuggestionInFlight !== ticket) return
+            scheduleSuggestionInFlight = null
+            sendScheduleSuggestionResult(ticket.uid, ticket.epoch, ticket.device, success)
+            if (!destroyed) ticket.completion(if (success) Result.success(text) else Result.failure(IllegalStateException(text)))
+        }
+        if (action.command == NativeScheduleSuggestion.IGNORE) {
+            // Ignore dismisses only the current HUD offer. The phone candidate
+            // is retained for later review; no calendar write or deletion.
+            finish(true, "안경에서 거절 · 휴대폰 후보 유지")
+        } else {
+            try {
+                approveFollowUp(ticket.recordId, ticket.revision, ticket.row, ticket.approval) { result ->
+                    val confirmed = result.getOrNull() == FollowUpPolicy.Status.CONFIRMED
+                    finish(confirmed, if (confirmed) "안경 승인 및 일정 재조회 확인"
+                        else "일정 등록 결과 미확인 · 중복 등록하지 않고 목록을 확인하세요.")
+                }
+            } catch (_: Exception) { finish(false, "승인한 일정이 변경되었거나 등록을 시작하지 못했습니다.") }
+        }
+        return true
+    }
     fun extractFollowUps(recordId: String, revision: Int, page: Int, completion: (Result<Int>) -> Unit) {
         check(!destroyed && !conversations.state.running && followUpExtraction == null) { "현재 기록 또는 후보 추출을 먼저 마치세요" }
         check(aiReady()) { "선택 모델 연결 상태를 확인하세요" }
@@ -7222,11 +7940,12 @@ internal class BridgeService : Service() {
         return FollowUpRecords.proposeManual(conversations.repository, recordId, revision, candidate)
             .also { conversations.refreshRecords() }
     }
-    /** The approval entry point is only called by the phone review UI; never a registered Agent tool. */
+    /** Explicit phone review or matching stock-card approval; never a registered Agent tool. */
     fun approveFollowUp(recordId: String, revision: Int, row: FollowUpRecords.Row,
                         approval: FollowUpPolicy.Approval, completion: (Result<FollowUpPolicy.Status>) -> Unit) {
         check(!destroyed && !state.disconnecting && state.link.phase == LinkPhase.FULL && !conversations.state.running &&
             !teleprompter.state.smartFollow) { "기록 및 따라 읽기를 종료하고 안경을 연결하세요" }
+        cancelScheduleSuggestion("휴대폰 직접 승인으로 이전 안경 승인 요청 취소")
         val device = checkNotNull(connection.resolvedClassicAddress) { "안경 연결을 확인하세요" }
         val repository = conversations.repository
         val reserved = FollowUpRecords.reserve(repository, recordId, revision, row.item.id, row.item.revision, approval)
@@ -7252,6 +7971,8 @@ internal class BridgeService : Service() {
         catch (error: Exception) { finished(Result.failure(error)) }
     }
     fun dismissFollowUp(recordId: String, row: FollowUpRecords.Row) {
+        if (scheduleSuggestion?.row?.item?.id == row.item.id)
+            cancelScheduleSuggestion("후보 제외로 안경 승인 요청 취소")
         FollowUpRecords.dismiss(conversations.repository, recordId, row.item.id, row.item.revision)
         conversations.refreshRecords()
     }
@@ -7305,6 +8026,11 @@ internal class BridgeService : Service() {
         }
         try { when (name) {
             "system_status_read" -> completion(Result.success(selfStatusSnapshot()))
+            "get_phone_status" -> {
+                require(args.length() == 0) { "휴대폰 상태 조회에는 인자가 필요하지 않습니다." }
+                check(!destroyed && requests.permission()()) { "휴대폰 상태 조회 요청이 취소되었습니다." }
+                completion(Result.success(readPhoneStatus().toolResult()))
+            }
             "navigation_status" -> completion(Result.success(JSONObject().put("following", state.navigation.enabled)
                 .put("notificationPresent", navigation.selected != null)
                 .put("nativeSessionPending", phoneNavigationHandoff != null || realtimeNavigationHandoff != null || nativeRouteWaiting || kakaoChoice != null ||
@@ -7407,6 +8133,7 @@ internal class BridgeService : Service() {
                 }
                 completion(Result.success(JSONObject().put("items", org.json.JSONArray(rows))))
             }
+            "timer_status", "timer_start", "timer_control" -> completion(Result.success(executeTimerTool(name, args)))
             "teleprompter_start" -> startTeleprompter(args.getString("title"), args.getString("text"), args.optInt("speed", 2), completion = completion)
             "teleprompter_control" -> teleprompter.control(args.getString("action"), completion)
             "display_clear" -> { check(state.session?.mode == PageMode.PROMPT && state.ownership == DisplayOwnership.APP) { "이 앱이 소유한 실시간 힌트 페이지가 없습니다" }; clearDisplay(); completion(Result.success(JSONObject().put("queued", true))) }
@@ -7458,9 +8185,16 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
-            diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount), true)
+            diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount) + NexusTimeline.mediaRunTag(mediaCaptionState.id), true)
             if (translator.active) diagnosticEvent("caption-latency", translator.diagnosticCaptionTiming, true)
             if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
+            // Existing state owners publish typed outcomes; never export notice,
+            // credentials, addresses, record IDs or free-form exception text.
+            val sync = recordSync.state
+            diagnosticEvent("record-sync", "failure=${sync.failure?.name ?: "NONE"} exchangeFailed=${sync.exchangeFailed} audioFailed=${sync.audioTransferFailed}", true)
+            diagnosticEvent("agent-endpoint", "failure=${agentServer.state.failure?.name ?: "NONE"}", true)
+            val migrationState = migration.state
+            diagnosticEvent("record-migration", "previewFailed=${migrationState.previewFailed} transferFailed=${migrationState.failed > 0}", true)
             diagnosticEvent("ai", "phoneRunning=${agent.running} computerRunning=${codex.running} voicePending=$voiceAiPending hintPending=${pendingNativeHint != null} stream=${realtimeStreamId != null} preview=${realtimePreviewRequest != 0L} answerPresent=${state.answer != null}", true)
         }
     }
@@ -7620,6 +8354,11 @@ internal class BridgeService : Service() {
         }
     }
     override fun onDestroy() {
+        replyCoachContext = null
+        coachOffer = null; coachChoiceEvidence = null; coachCaption.clear()
+        cancelScheduleSuggestion("서비스 종료 · 승인 요청 취소", withdrawQueued = false)
+        cancelledSuggestion = null; scheduleSuggestionInFlight = null
+        liveRewind.cancel(resetLink = true)
         hostVisibilityRevision++
         diagnosticEvent("service", "stop")
         try {
