@@ -492,4 +492,46 @@ class SelectedModelTransportTest {
         }
     }
 
+    @Test fun directResponsesFastHintStreamsOnlyVisiblePreviewAndRequiresTerminalOutput() {
+        val server = MockWebServer()
+        fun event(data: String) = "data: " + data + "\n\n"
+        val delta = event("""{"type":"response.output_text.delta","response_id":"r1","delta":"첫 답변"}""")
+        val reason = event("""{"type":"response.reasoning_summary_text.delta","delta":"private-reason"}""")
+        val terminal = event("""{"type":"response.completed","response":{"id":"r1","status":"completed","model":"m","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"최종 답변"}]}],"usage":{"input_tokens":11,"output_tokens":3}}}""")
+        fun enqueue(body: String) { server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body)) }
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString(), apiProtocol = AiModelSelection.ApiProtocol.RESPONSES)
+            val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "hi"))
+            val ordinary = SelectedModelTransport.request(chosen, messages)
+            assertEquals(false, JSONObject(bodyOf(ordinary)).getBoolean("stream"))
+            val request = SelectedModelTransport.request(chosen, messages, 512, streamHint = true)
+            assertEquals("text/event-stream", request.header("Accept"))
+            val body = JSONObject(bodyOf(request))
+            assertEquals(true, body.getBoolean("stream"))
+            assertEquals(512, body.getInt("max_output_tokens"))
+            assertEquals(false, body.getBoolean("store"))
+            enqueue(reason + delta + terminal)
+            val seen = mutableListOf<String>()
+            OkHttpClient().newCall(request).execute().use {
+                val answer = SelectedModelTransport.readWithPreview(it) { text -> seen.add(text) }
+                assertEquals("최종 답변", answer.text)
+                assertEquals(14, answer.usage?.total)
+            }
+            assertEquals(listOf("첫 답변"), seen)
+            for (invalid in listOf(delta,
+                delta + event("""{"type":"response.completed","response":{"id":"r1","status":"completed"}}"""),
+                delta + event("""{"type":"response.incomplete","response":{"id":"r1","status":"incomplete"}}"""),
+                delta + terminal.replace("r1", "r2"),
+                delta + event("""{"type":"response.output_item.added","item":{"type":"function_call"}}""") + terminal)) {
+                enqueue(invalid)
+                OkHttpClient().newCall(request).execute().use {
+                    assertTrue(runCatching { SelectedModelTransport.readWithPreview(it) {} }.isFailure)
+                }
+            }
+            val chat = SelectedModelTransport.request(profile, messages, 512, streamHint = true)
+            assertEquals(false, JSONObject(bodyOf(chat)).getBoolean("stream"))
+        } finally { server.shutdown() }
+    }
+
 }

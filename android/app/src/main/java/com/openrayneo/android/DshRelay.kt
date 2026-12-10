@@ -314,8 +314,23 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 if (current() && requests[id] === request && request.state == "running")
                     request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SUBMIT)
             }
+            // Use the already-consented fast realtime hint path only. No partial
+            // tool proposals, ordinary questions, memory replies or coach cards.
+            val directPreview: ((String) -> Unit)? = if (request.preview != null && executor == null &&
+                automaticContext == null && memoryAllowed == null && input?.optString("source") == "REALTIME" &&
+                input.optBoolean("realtimeHint") && input.optBoolean("streamHint") && !input.optBoolean("replyCoach") &&
+                !input.optBoolean("backfill") && !input.has("references")) ({ snapshot ->
+                val accepted = synchronized(lock) {
+                    if (current() && requests[id] === request && request.state == "running" &&
+                        SystemClock.elapsedRealtime() < request.hintDeadline)
+                        request.previewGate.accept(snapshot, SystemClock.elapsedRealtime()) else null
+                }
+                if (accepted != null) main.post {
+                    if (valid()) request.preview?.invoke(accepted)
+                }
+            }) else null
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
-                alternates = alternates) { rawResult ->
+                alternates = alternates, preview = directPreview) { rawResult ->
                 synchronized(lock) {
                     if (current() && requests[id] === request && request.state == "running")
                         request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_RETURN)
