@@ -915,6 +915,32 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-feature-shared-caption",size)
         summary,root = nexus_seek(root,["nexus-shared-summary"],size)
         assert "직접 연결 기능 2개" in nexus_text(summary), "feature shortcut did not open focused shared topology"
+        root = nexus_tap(root,"nexus-shared-feature-U03",size)
+        root = nexus_tap(root,"nexus-components-open",size,-1)
+        title,root = nexus_seek(root,["nexus-components-title"],size)
+        assert "U03" in nexus_text(title), "component drill-down lost feature"
+        summary,root = nexus_seek(root,["nexus-components-summary"],size)
+        assert "구성 상태 2개" in nexus_text(summary), "media caption direct registry count"
+        root = nexus_tap(root,"nexus-component-node-caption",size)
+        _,root = nexus_seek(root,["nexus-component-detail-caption"],size)
+        _,root = nexus_seek(root,["nexus-boundary-detail"],size)
+        save_check(out,case+"-nexus-media-components",tree()[0])
+        root = nexus_tap(root,"nexus-components-return",size,-1)
+        node,root = nexus_seek(root,["nexus-graph-selection"],size)
+        assert "U03" in nexus_text(node), "component return lost selection"
+        root = nexus_tap(root,"nexus-feature-shared-caption",size)
+        root = nexus_tap(root,"nexus-shared-feature-U02",size)
+        root = nexus_tap(root,"nexus-components-open",size,-1)
+        root = nexus_tap(root,"nexus-components-mode-caption",size)
+        summary,root = nexus_seek(root,["nexus-components-summary"],size)
+        assert "구성 상태 5개" in nexus_text(summary), "caption reference path count"
+        root = nexus_tap(root,"nexus-component-node-hud",size)
+        _,root = nexus_seek(root,["nexus-component-detail-hud"],size)
+        _,root = nexus_seek(root,["nexus-boundary-detail"],size)
+        save_check(out,case+"-nexus-caption-components",tree()[0])
+        root = nexus_tap(root,"nexus-components-mode-direct",size,-1)
+        summary,root = nexus_seek(root,["nexus-components-summary"],size)
+        assert "구성 상태 1개" in nexus_text(summary), "direct registry was not restored"
         root = nexus_tap(root,"nexus-tab-timeline",size,-1)
         root = nexus_tap(root,"nexus-timeline-read",size)
         node,root = nexus_seek(root,["nexus-timeline-map-*","nexus-timeline-empty","nexus-timeline-unavailable"],size)
@@ -936,6 +962,7 @@ def check_nexus(root, size, out, case):
                 "design_edge_trace":True,"trace_from":trace_from,"trace_to":trace_to,
                 "design_path_branches":True,
                 "shared_status_membership":True,
+                "feature_components":True,
                 "graph_height_normal":normal_height,"graph_height_large":large_height,
                 "pinch_verified":False,
                 "history_path":history,"hardware_verified":False}
