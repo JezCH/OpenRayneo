@@ -59,10 +59,31 @@ class RequestCorrelationTest {
         correlation.unanswered(key, 0L)
         correlation.begin(key)
         assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 100L, "v"))
-        assertEquals(RequestCorrelation.Decision.CONFIRMED, correlation.onReply(key, 200L, "v"))
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 200L, "v"))
         assertEquals(1, correlation.unansweredCount(key, 200L))
-        // A second unanswered attempt still makes the next reply unattributable.
-        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 300L, "v"))
+        assertEquals(RequestCorrelation.Decision.CONFIRMED, correlation.onReply(key, 300L, "v"))
+        assertEquals(0, correlation.unansweredCount(key, 300L))
+    }
+
+    @Test fun twoOldEqualRepliesCannotConfirmADifferentCurrentValue() {
+        val correlation = ledger()
+        correlation.unanswered(key, 0L)
+        correlation.unanswered(key, 0L)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 100L, "old"))
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 200L, "old"))
+        assertEquals(RequestCorrelation.Decision.CONFLICTED, correlation.onReply(key, 300L, "new"))
+    }
+
+    @Test fun partialTimeoutRenewsPossibleCurrentDebt() {
+        val correlation = ledger()
+        correlation.unanswered(key, 0L)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 5_900L, "old"))
+        correlation.unanswered(key, 6_100L, sawReply = true)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 6_200L, "late"))
+        assertEquals(RequestCorrelation.Decision.CONFLICTED, correlation.onReply(key, 6_300L, "new"))
     }
 
     @Test fun aLostReplyStopsBlockingAfterTheLease() {
