@@ -171,6 +171,13 @@ internal class RecoveryScanFallback {
         silent = 0
         return true
     }
+    /** A real foreground return is a new recovery opportunity, not a scan
+     * callback. Reopen only an exhausted budget backed by new silent windows. */
+    fun rearmOnForeground(): Boolean {
+        if (!used || silent < 2) return false
+        used = false
+        return true
+    }
     fun connected() { silent = 0 }
     fun lost(stableMs: Long) { if (stableMs >= 120_000L) reset() else connected() }
     fun reset() { silent = 0; used = false }
