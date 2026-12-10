@@ -69,22 +69,31 @@ internal object PickleBridgeProtocol {
     }
     // A status query is a separate receipt, not a rewrite of the original submission.
     // Keep only the exact reference and a fixed server-reported status, never its body.
-    enum class ReportedStatus(val wire: String, val label: String) {
-        PENDING("pending", "대기"), RUNNING("running", "진행 중"),
-        DONE("done", "완료 보고 · 효과 미검증"), FAILED("failed", "실패 보고"),
-        NEEDS_CONFIRMATION("needs_confirmation", "사용자 확인 필요"),
-        UNKNOWN("unknown", "상태 미확인"), NOT_FOUND("not_found", "조회에서 미발견")
+    enum class ReportedStatus(val wire: String, val label: String, val code: Char) {
+        PENDING("pending", "대기", 'p'), RUNNING("running", "진행 중", 'r'),
+        DONE("done", "완료 보고 · 효과 미검증", 'd'), FAILED("failed", "실패 보고", 'f'),
+        NEEDS_CONFIRMATION("needs_confirmation", "사용자 확인 필요", 'c'),
+        UNKNOWN("unknown", "상태 미확인", 'u'), NOT_FOUND("not_found", "조회에서 미발견", 'n')
     }
-    data class Observation(val reference: TaskReference, val status: ReportedStatus) {
-        val encoded: String get() = reference.encoded + "_o1_" + status.wire
+    data class Observation(val reference: TaskReference, val status: ReportedStatus, val observedAt: Long? = null) {
+        val encoded: String get() = reference.encoded + (observedAt?.let { "_o2_${status.code}_$it" }
+            ?: "_o1_${status.wire}")
     }
     fun parseObservation(value: String?): Observation? {
         val raw = value ?: return null
-        val cut = raw.lastIndexOf("_o1_")
-        if (cut < 0) return null
-        val reference = parseReference(raw.substring(0, cut)) ?: return null
-        val status = ReportedStatus.entries.singleOrNull { it.wire == raw.substring(cut + 4) } ?: return null
-        return Observation(reference, status)
+        // The reference has a fixed length, but its base64url digest may itself contain "_o2_".
+        val prefixLength = 101
+        if (raw.length !in (prefixLength + 5)..128) return null
+        val reference = parseReference(raw.substring(0, prefixLength)) ?: return null
+        val suffix = raw.substring(prefixLength)
+        if (suffix.startsWith("_o1_")) {
+            val status = ReportedStatus.entries.singleOrNull { it.wire == suffix.substring(4) } ?: return null
+            return Observation(reference, status)
+        }
+        if (!suffix.startsWith("_o2_") || suffix.length < 7 || suffix[5] != '_') return null
+        val status = ReportedStatus.entries.singleOrNull { it.code == suffix[4] } ?: return null
+        val at = suffix.substring(6).toLongOrNull()?.takeIf { it > 0 } ?: return null
+        return Observation(reference, status, at).takeIf { it.encoded == raw }
     }
     fun isSavedStatus(proposal: JSONObject): Boolean = proposal.opt("tool") in setOf("pickle_status", WATCH) &&
         proposal.optString("transport").isEmpty() && matches(proposal.optString("endpoint")) &&
@@ -122,7 +131,8 @@ internal object PickleBridgeProtocol {
      * supplies the real single-read transport and the existing task/cancel/deadline gate.
      * Never retry a failed read; stop on every status except pending/running. */
     fun watch(args: JSONObject, endpoint: String, allowed: () -> Boolean,
-              read: (JSONObject) -> JSONObject, pause: (Long) -> Unit = { Thread.sleep(it) }): JSONObject {
+              read: (JSONObject) -> JSONObject, checkpoint: (JSONObject) -> Unit,
+              pause: (Long) -> Unit = { Thread.sleep(it) }): JSONObject {
         validate(WATCH, args)
         validateEndpoint(WATCH, args, endpoint)
         val reference = checkNotNull(parseReference(args.getString("saved_reference")))
@@ -134,6 +144,10 @@ internal object PickleBridgeProtocol {
             val data = checkNotNull(response.optJSONObject("structuredContent"))
             val status = ReportedStatus.entries.singleOrNull { it.wire == data.opt("status") }
                 ?: error("피클 상태 형식 오류")
+            // Commit each verified read before waiting or requesting the next one.
+            // Storage failure stops the watch; it is not a reason to read again.
+            checkpoint(response)
+            check(allowed()) { "피클 추적이 종료되었습니다." }
             if (status !in setOf(ReportedStatus.PENDING, ReportedStatus.RUNNING) || checkIndex == WATCH_LIMIT) {
                 val text = checkNotNull(response.optJSONArray("content")?.optJSONObject(0))
                 val reason = if (status in setOf(ReportedStatus.PENDING, ReportedStatus.RUNNING))

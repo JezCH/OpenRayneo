@@ -147,7 +147,11 @@ internal fun RemoteMcpPanel(model: AppModel) {
                                             java.text.DateFormat.SHORT)
                                         val time = format.format(java.util.Date(item.reportedAt ?: item.createdAt))
                                         val label = item.lastReported?.label ?: "상태 미조회"
-                                        val timeLabel = if (item.reportedAt != null) "마지막 조회" else "접수 기록"
+                                        val timeLabel = when {
+                                            item.observationUnsettled -> "추적 중간 기록 · 마지막 조회"
+                                            item.reportedAt != null -> "마지막 조회"
+                                            else -> "접수 기록"
+                                        }
                                         Column {
                                             Text("${item.reference.id} · $label")
                                             Text("$timeLabel $time", style = MaterialTheme.typography.bodySmall)
@@ -162,7 +166,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
                         }
                     } else Note("현재 연결 대상에 보관된 업무가 없습니다. 알고 있는 ID 또는 복구 도구를 사용하세요.")
                     Note(if (tool.name == PickleBridgeProtocol.WATCH)
-                        "한 번 승인하면 선택한 업무만 최대 3회, 응답 간 10초 간격으로 조회합니다. 대기·진행 중에만 계속하고 연결 종료·취소·오류·기존 시간 한도에서 중단합니다. 자동 재접수하지 않습니다."
+                        "한 번 승인하면 선택한 업무만 최대 3회, 응답 간 10초 간격으로 조회합니다. 확인된 관측을 저장한 뒤 대기·진행 중에만 계속합니다. 연결 종료·취소·오류·저장 실패·시간 한도에서 중단합니다."
                         else "선택한 업무는 다시 승인한 뒤 조회합니다.")
                     Note("표시 상태는 마지막 서버 보고이며 실시간 상태나 효과 확인이 아닙니다. 기존 영수증 보존 한도가 적용됩니다.")
                 }

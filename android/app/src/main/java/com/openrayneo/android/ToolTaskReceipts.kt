@@ -163,7 +163,8 @@ internal class ToolTaskReceipts(
     }
 
     data class TrackedPickle(val reference: PickleBridgeProtocol.TaskReference, val createdAt: Long,
-        val lastReported: PickleBridgeProtocol.ReportedStatus? = null, val reportedAt: Long? = null)
+        val lastReported: PickleBridgeProtocol.ReportedStatus? = null, val reportedAt: Long? = null,
+        val observationUnsettled: Boolean = false)
 
     fun pickleTrackingReady(): Boolean = book.durable && !book.broken
 
@@ -191,27 +192,49 @@ internal class ToolTaskReceipts(
             it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN) }
     }
 
-    fun bindPickleObservation(id: String, proposal: JSONObject, result: JSONObject?): Boolean {
-        if (!canObservePickle(proposal)) return false
-        val current = book.receipt(id) ?: return false
-        if (!isRemoteReceipt(current) || current.execution != TaskReceiptBook.Execution.RUNNING ||
-            current.fingerprint != TaskReceiptBook.fingerprint(RemoteMcpWorkspace.TASK, canonical(proposal))) return false
+    private fun runningPickleObservation(id: String, proposal: JSONObject): TaskReceiptBook.Receipt? {
+        if (!canObservePickle(proposal)) return null
+        val current = book.receipt(id) ?: return null
+        return current.takeIf { isRemoteReceipt(it) && it.execution == TaskReceiptBook.Execution.RUNNING &&
+            it.fingerprint == TaskReceiptBook.fingerprint(RemoteMcpWorkspace.TASK, canonical(proposal)) }
+    }
+
+    // Called by the existing serialized transport worker only after a validated read.
+    // The receipt book owns synchronization and atomic persistence; no UI or task map is touched here.
+    fun checkpointPickleObservation(id: String, proposal: JSONObject, result: JSONObject): Boolean {
+        if (proposal.opt("tool") != PickleBridgeProtocol.WATCH ||
+            runningPickleObservation(id, proposal) == null) return false
         val observation = PickleBridgeProtocol.observedStatus(proposal, result) ?: return false
+        return book.checkpointPickleObservation(id, observation.copy(observedAt = clock()))
+    }
+
+    fun bindPickleObservation(id: String, proposal: JSONObject, result: JSONObject?): Boolean {
+        val current = runningPickleObservation(id, proposal) ?: return false
+        val observation = PickleBridgeProtocol.observedStatus(proposal, result) ?: return false
+        if (proposal.opt("tool") == PickleBridgeProtocol.WATCH) {
+            val saved = PickleBridgeProtocol.parseObservation(current.resultRef) ?: return false
+            // The final returned report must already have been saved by the same approved watch.
+            return saved.observedAt != null && saved.reference == observation.reference && saved.status == observation.status
+        }
         return book.bindResultRef(id, observation.encoded)
     }
 
-    // Local phone UI only. Read the newest committed observation from the same existing book.
-    // The stored order is admission order; remote calls are serialized. An interrupted lookup
-    // or a failed settlement never publishes its provisional observation.
+    // Local phone UI only. Old one-shot observations require completed settlement.
+    // An o2 checkpoint is evidence of a received, validated read, even if the enclosing
+    // watch is interrupted. Neither kind is evidence of the remote task's actual effect.
     fun trackedPickleTasks(endpoint: String): List<TrackedPickle> {
         if (!pickleTrackingReady() || !PickleBridgeProtocol.matches(endpoint)) return emptyList()
         val rows = book.receipts().filter(::isRemoteReceipt)
-        val observations = linkedMapOf<String, Pair<PickleBridgeProtocol.ReportedStatus, Long>>()
+        val observations = linkedMapOf<String, Triple<PickleBridgeProtocol.ReportedStatus, Long, Boolean>>()
         for (row in rows.asReversed()) {
-            if (row.execution != TaskReceiptBook.Execution.COMPLETED) continue
-            val at = row.finishedAt ?: continue
             val observation = PickleBridgeProtocol.parseObservation(row.resultRef) ?: continue
-            observations.putIfAbsent(observation.reference.encoded, observation.status to at)
+            val settled = row.execution == TaskReceiptBook.Execution.COMPLETED
+            if (!settled && (observation.observedAt == null ||
+                row.execution !in setOf(TaskReceiptBook.Execution.RUNNING, TaskReceiptBook.Execution.OUTCOME_UNKNOWN))) continue
+            val at = observation.observedAt ?: row.finishedAt ?: continue
+            val key = observation.reference.encoded
+            val previous = observations[key]
+            if (previous == null || at > previous.second) observations[key] = Triple(observation.status, at, !settled)
         }
         return rows.asSequence().filter {
             it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
@@ -219,7 +242,7 @@ internal class ToolTaskReceipts(
             val reference = PickleBridgeProtocol.parseReference(receipt.resultRef) ?: return@mapNotNull null
             if (!reference.matchesEndpoint(endpoint)) return@mapNotNull null
             val observed = observations[reference.encoded]
-            TrackedPickle(reference, receipt.createdAt, observed?.first, observed?.second)
+            TrackedPickle(reference, receipt.createdAt, observed?.first, observed?.second, observed?.third == true)
         }.distinctBy { it.reference.encoded }.toList()
     }
 

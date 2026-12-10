@@ -458,7 +458,18 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         if (refused != null) { task.phase = "not_executed"; end(task, "승인이 만료되었거나 이미 종료된 요청"); return }
         changed() // Running is observable even when no separate review was needed.
         try {
-            if (task.name == RemoteMcpWorkspace.TASK) remoteMcp.execute(JSONObject(task.args.toString()), allowed, ::finish)
+            if (task.name == RemoteMcpWorkspace.TASK) {
+                val proposal = JSONObject(task.args.toString())
+                val checkpoint: ((JSONObject) -> Boolean)? =
+                    if (pickleObserve && proposal.opt("tool") == PickleBridgeProtocol.WATCH) {
+                        val id = checkNotNull(task.receiptId)
+                        val save: (JSONObject) -> Boolean = { result ->
+                            allowed() && taskReceipts.checkpointPickleObservation(id, proposal, result)
+                        }
+                        save
+                    } else null
+                remoteMcp.execute(proposal, allowed, ::finish, checkpoint)
+            }
             else if (task.name == PcDelegation.TASK) executePc(JSONObject(task.args.toString()), allowed, {
                 // Synchronous WebSocket enqueue evidence, not server acceptance.
                 // This callback is main-thread owned and follows the successful send.

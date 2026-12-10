@@ -243,6 +243,30 @@ internal class TaskReceiptBook(
         }
     }
 
+    /** A reviewed Pickle watch may replace only its own last observation, while RUNNING.
+     * The original submit reference, ordinary one-shot result bindings, and every other
+     * receipt remain immutable. A checkpoint never settles execution or verifies effects. */
+    fun checkpointPickleObservation(taskId: String, observation: PickleBridgeProtocol.Observation): Boolean {
+        val reference = observation.encoded
+        if (observation.observedAt == null || !validFingerprint(reference) ||
+            PickleBridgeProtocol.parseObservation(reference) != observation) return false
+        synchronized(lock) {
+            if (receiptBroken) return false
+            val current = receipts[taskId] ?: return false
+            if (current.execution != Execution.RUNNING || current.executor != "phone-tools" ||
+                current.approval == null ||
+                current.contextId !in setOf("agent:remote_mcp_call", "model:remote_mcp_call")) return false
+            if (current.resultRef != null) {
+                val previous = PickleBridgeProtocol.parseObservation(current.resultRef) ?: return false
+                if (previous.observedAt == null || previous.reference != observation.reference) return false
+            }
+            val now = clock()
+            receipts[taskId] = current.copy(resultRef = reference, updatedAt = now)
+            if (!persist(now)) { receipts[taskId] = current; return false }
+            return true
+        }
+    }
+
     /** Resolves an unknown outcome after the original task was re-queried. Never a retry. */
     fun resolveOutcomeUnknown(taskId: String, completed: Boolean, resultRef: String?): Boolean {
         val now = clock()
