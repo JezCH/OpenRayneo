@@ -1706,6 +1706,11 @@ internal class BridgeService : Service() {
         nativeNavQuerySettled = false
         nativeNavRetryAt = SystemClock.elapsedRealtime()
         nativeNavCapabilityStatus = "순정 내비 규격 조회 대기 · 휴대폰 기능 등록 확인 중"
+        // A completed local registry write is not proof that the glasses still
+        // retain it. A fresh explicit probe must refresh the actual registry,
+        // even when the provider and cached successful write are unchanged.
+        // Reuse an already pending publication; setup refresh may have queued it.
+        if (!nativeHostCapabilityPending) nativeHostCapabilityDirty = true
         syncNativeHostCapability()
         negotiateNativeNavigation()
         notifyUI()
