@@ -25,7 +25,7 @@ function defaultDecision(p){
   if(p.state!=="open")return {action:"defer",reason:"Closed without confirmed merge to main; retain for disposition audit"};
   if(p.base!=="main")return {action:"defer",reason:"Non-main target; reconcile dependency before inclusion"};
   if(p.draft)return {action:"defer",reason:"Draft not ready; keep in next batch backlog"};
-  return {action:"include",reason:"Open non-draft main candidate; independent review and CI still required"};
+  return {action:"defer",reason:"Select a coherent explicit risk scope; independent review and CI still required"};
 }
 
 function makePlan(repo,main,prs){return {schema:1,repo,base:main,createdAt:new Date().toISOString(),approvedDeletions:[],approvedDraftHeads:[],rows:prs.map(p=>({...p,...defaultDecision(p)}))}}
@@ -64,7 +64,18 @@ function snapshotDiff(plan,main,live,ignoreBatch=null){
   return {baseChanged:main!==plan.base,added,missing,changed};
 }
 
-function hasDrift(d){return d.baseChanged||d.added.length>0||d.missing.length>0||d.changed.length>0}
+// Only selected/covered inputs, the active batch, and main can invalidate a
+// frozen candidate. New or changed deferred heads still need ancestry checks.
+function classifyDrift(plan,main,live,ignoreBatch=null){
+  const d=snapshotDiff(plan,main,live,ignoreBatch);
+  const selected=new Set(plan.rows.filter(p=>p.action==="include"||p.action==="covered").map(p=>p.number));
+  const prior=new Map(plan.rows.map(p=>[p.number,p]));
+  const next=live.filter(p=>p.number!==ignoreBatch&&!selected.has(p.number)&&
+    (!prior.has(p.number)||d.changed.includes(p.number)));
+  const competingBatch=live.some(p=>p.number!==ignoreBatch&&p.batch&&p.state==="open");
+  return {blocking:d.baseChanged||d.missing.length>0||d.changed.some(n=>selected.has(n))||competingBatch,
+    drift:d,nextBacklog:next.map(p=>({number:p.number,head:p.head,state:p.state})),competingBatch};
+}
 
 function summary(plan){const out={total:plan.rows.length,merged:0,include:0,defer:0,covered:0,open:0,closedUnmerged:0};for(const p of plan.rows){out[p.action]++;if(p.state==="open")out.open++;if(p.state==="closed"&&!p.mergedAt)out.closedUnmerged++}return out}
 
@@ -78,22 +89,30 @@ const gh=(...args)=>run("gh",args);
 const git=(cwd,...args)=>run("git",args,cwd);
 function mainSha(repo){return JSON.parse(gh("api","repos/"+repo+"/git/ref/heads/main")).object.sha}
 function list(repo){return normalizePages(JSON.parse(gh("api","--paginate","--slurp","repos/"+repo+"/pulls?state=all&sort=created&direction=asc&per_page=100")))}
-function stable(repo){
+function stable(repo,plan=null,batchNumber=null){
   const b=mainSha(repo),a=list(repo),c=list(repo),d=mainSha(repo);
-  if(b!==d||JSON.stringify(a.map(identity))!==JSON.stringify(c.map(identity)))fail("PRs or main moved during enumeration; rerun once after changes settle");
+  if(b!==d)fail("main moved during enumeration; refresh candidate");
+  if(!plan){
+    if(JSON.stringify(a.map(identity))!==JSON.stringify(c.map(identity)))fail("PRs moved during full inventory; refresh snapshot");
+  }else{
+    const selected=new Set(plan.rows.filter(p=>p.action==="include"||p.action==="covered").map(p=>p.number));
+    const relevant=p=>selected.has(p.number)||p.number===batchNumber||(p.batch&&p.state==="open");
+    const current=new Set(c.map(p=>p.number));
+    if(a.some(p=>!current.has(p.number))||JSON.stringify(a.filter(relevant).map(identity))!==JSON.stringify(c.filter(relevant).map(identity)))fail("Selected inputs, batch or inventory coverage moved during enumeration");
+  }
   return {main:d,prs:c};
 }
 function readPlan(path){const p=JSON.parse(readFileSync(path,"utf8"));validatePlan(p);return p}
 function writePlan(path,p){writeFileSync(path,JSON.stringify(p,null,2)+"\n",{flag:"wx"});}
 function liveCheck(plan,batchNumber=null){
-  const s=stable(plan.repo);
+  const s=stable(plan.repo,plan,batchNumber);
   if(batchNumber!==null){
     const p=s.prs.find(p=>p.number===batchNumber);
     if(!p||!p.batch||p.base!=="main"||p.state!=="open")fail("Invalid active integration PR");
   }
-  const d=snapshotDiff(plan,s.main,s.prs,batchNumber);
-  if(hasDrift(d))fail("Snapshot changed: "+JSON.stringify(d)+"; refresh and reclassify, never drop a new/changed PR");
-  return s;
+  const d=classifyDrift(plan,s.main,s.prs,batchNumber);
+  if(d.blocking)fail("Selected snapshot changed: "+JSON.stringify(d)+"; refresh and reclassify");
+  return {...s,nextBacklog:d.nextBacklog};
 }
 function checkRepo(repo,cwd){
   const remote=git(cwd,"remote","get-url","origin").replace(/\.git$/,"");
@@ -171,6 +190,14 @@ function verifyLocal(plan,worktree,batchNumber=null){
   for(const p of chosen)if(!ancestor(worktree,p.head,tip))fail("Candidate lacks exact source head #"+p.number);
   assertTreeScope(plan,worktree,chosen,tip);
   const issues=coverageIssues(plan,(head,target)=>ancestor(worktree,head,target==="candidate"?tip:target==="base"?plan.base:target),batchNumber);
+  // Check current non-selected heads as well as the original snapshot. A new PR
+  // may point to an ancestor already entering this candidate, so do not merely
+  // ignore a changed PR number or trust disjoint filenames.
+  ensureObjects(worktree,s.nextBacklog);
+  for(const p of s.nextBacklog){
+    if(ancestor(worktree,p.head,tip)&&!ancestor(worktree,p.head,plan.base))
+      issues.push({number:p.number,reason:"New/changed deferred head enters candidate; explicitly classify coverage"});
+  }
   if(issues.length)fail("Unexpected or unproved source coverage: "+JSON.stringify(issues));
   if(batchNumber!==null){
     const b=s.prs.find(p=>p.number===batchNumber);
@@ -198,7 +225,7 @@ function stage(plan,worktree,branch){
     catch(e){fail("Conflict or merge failure at #"+p.number+"; worktree retained at "+dst+". Resolve explicitly, merge remaining pinned heads, then verify. Nothing pushed.")}
   }
   const v=verifyLocal(plan,dst);
-  console.log(JSON.stringify({staged:v.tip,branch:v.branch,worktree:dst,included:v.chosen.map(p=>p.number),summary:summary(plan)},null,2));
+  console.log(JSON.stringify({staged:v.tip,branch:v.branch,worktree:dst,included:v.chosen.map(p=>p.number),nextBacklog:v.snapshot.nextBacklog,summary:summary(plan)},null,2));
 }
 function publish(plan,worktree){
   const v=verifyLocal(plan,worktree);
@@ -206,11 +233,13 @@ function publish(plan,worktree){
   if(v.snapshot.prs.some(p=>p.batch&&p.state==="open"))fail("Existing open batch candidate; reconcile it first");
   // No force push. All source PRs stay open until their exact heads are verified in main.
   git(worktree,"push","origin","HEAD:refs/heads/"+v.branch);
-  liveCheck(plan);
+  const current=verifyLocal(plan,worktree);
+  if(current.tip!==v.tip||current.branch!==v.branch)fail("Local candidate changed during publish");
   const included=v.chosen.map(p=>"- #"+p.number+" "+p.head+" "+p.title).join("\n");
   const deferred=plan.rows.filter(p=>p.action==="defer").map(p=>"- #"+p.number+" "+p.head+" "+p.reason).join("\n");
   const covered=plan.rows.filter(p=>p.action==="covered").map(p=>"- #"+p.number+" "+p.head+" via #"+p.coveredBy+" "+p.reason).join("\n");
-  const body="<!-- wearable-pr-batch:v1 -->\nPinned main: "+plan.base+"\nCandidate: "+v.tip+"\n\n## Included exact heads\n"+included+"\n\n## Covered by included heads\n"+covered+"\n\n## Deferred (remain tracked)\n"+deferred+"\n\nExisting CI, independent review, risk-scope checks and release gates still apply. Merge with a merge commit (not squash/rebase), then reconcile exact source heads. No automatic source PR closure.";
+  const next=current.snapshot.nextBacklog.map(p=>"- #"+p.number+" "+p.head+" "+p.state+" (next backlog)").join("\n");
+  const body="<!-- wearable-pr-batch:v1 -->\nPinned main: "+plan.base+"\nCandidate: "+v.tip+"\n\n## Included exact heads\n"+included+"\n\n## Covered by included heads\n"+covered+"\n\n## Deferred (remain tracked)\n"+deferred+"\n\n## New/changed deferred heads (not included)\n"+next+"\n\nExisting CI, independent review, risk-scope checks and release gates still apply. Merge with a merge commit (not squash/rebase), then reconcile exact source heads. No automatic source PR closure.";
   const url=gh("pr","create","--repo",plan.repo,"--base","main","--head",v.branch,"--draft","--title","Batch integration "+plan.base.slice(0,8),"--body",body);
   console.log(url);
 }
@@ -248,7 +277,7 @@ function main(){
   else if(cmd==="publish"&&a.length===2)publish(readPlan(a[0]),a[1]);
   else if(cmd==="verify"&&a.length===3&&/^[1-9]\d*$/.test(a[2])){
     const v=verifyLocal(readPlan(a[0]),a[1],Number(a[2]));
-    console.log(JSON.stringify({head:v.tip,branch:v.branch,included:v.chosen.map(p=>p.number),note:"Coverage verified; independent review and required CI still necessary"},null,2));
+    console.log(JSON.stringify({head:v.tip,branch:v.branch,included:v.chosen.map(p=>p.number),nextBacklog:v.snapshot.nextBacklog,note:"Coverage verified; independent review and required CI still necessary"},null,2));
   }else if(cmd==="reconcile"&&a.length===2&&/^[1-9]\d*$/.test(a[1]))reconcile(readPlan(a[0]),Number(a[1]));
   else fail("Usage: inventory OWNER/REPO PLAN | stage PLAN WORKTREE batch/NAME | publish PLAN WORKTREE | verify PLAN WORKTREE BATCH_PR | reconcile PLAN BATCH_PR");
 }
