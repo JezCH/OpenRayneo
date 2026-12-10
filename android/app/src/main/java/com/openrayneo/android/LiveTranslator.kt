@@ -469,16 +469,14 @@ internal class LiveTranslator(
             val round = synchronized(this) {
                 if (!active || token != generation) return
                 resampler = ConversationAudio()
-                val mediaDispatch = if (mediaSessionId != null)
-                    MediaCaptionCallbackDispatch({ action -> main.post { action() } }) else null
-                mediaCallbackDispatch = mediaDispatch
-                // The draft agreement algorithm needs every actual foreign-language
-                // hypothesis. Only plain text / Korean display-only partials collapse.
-                val plainMedia = mediaDispatch != null && !mediaTranslate && autoKoreanSession == null
+                // All display-only captions use the same latest-partial mailbox.
+                // Keep final, error and draft-agreement callbacks as ordered barriers.
+                val callbackDispatch = MediaCaptionCallbackDispatch({ action -> main.post { action() } })
+                mediaCallbackDispatch = callbackDispatch
+                val plainCaption = captionOnly && !wakeActive && !mediaTranslate && autoKoreanSession == null
                 fun deliver(partial: Boolean = false, action: () -> Unit) {
-                    if (mediaDispatch == null) main.post { action() }
-                    else if (partial) mediaDispatch.partial(action)
-                    else mediaDispatch.ordered(action)
+                    if (partial) callbackDispatch.partial(action)
+                    else callbackDispatch.ordered(action)
                 }
                 val keyword = keywordWakeOptions
                 val next = if (keyword != null) KoreanKeywordRound(context, config, keyword,
@@ -489,7 +487,7 @@ internal class LiveTranslator(
                     { text, _, _, _, _ -> deliver { if (epoch == roundEpoch) finished(token, text) } },
                     { message -> deliver { asrEnded(token, epoch, message) } },
                     { deliver { asrEnded(token, epoch, null) } },
-                    { text -> deliver(partial = plainMedia) { if (epoch == roundEpoch) interim(token, text) } })
+                    { text -> deliver(partial = plainCaption) { if (epoch == roundEpoch) interim(token, text) } })
                 if (next is LocalASR && autoKoreanSession != null) {
                     next.detectedSentence = { text, lang ->
                         deliver { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
