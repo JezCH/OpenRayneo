@@ -586,7 +586,8 @@ private fun NexusDesignGraph(
 
 @Composable
 private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, selectedId: String,
-                                select: (String) -> Unit, returnToMonitor: () -> Unit) {
+                                select: (String) -> Unit, returnToMonitor: () -> Unit,
+                                openEvidence: (String) -> Unit) {
     val catalog = NexusFeatureCatalog
     val titles = snapshot.rows.associate { it.id to it.title }
     val issuesByNode = snapshot.issues.groupBy { it.nodeId }
@@ -717,6 +718,8 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
         val (label, tone) = flag(current)
         OpticalStateLine(label, tone)
         Note("직접 후속 ${after.size}개 · 설계상 전체 후속 후보 ${catalog.descendants(current.id).size}개")
+        if (current.statusIds.isNotEmpty()) ToolOutlinedButton(onClick = { openEvidence(current.id) },
+            modifier = Modifier.fillMaxWidth()) { Text("이 기능의 관측 연결망") }
         if (current.statusIds.isEmpty()) Note("이 기능의 진단 상태는 아직 연결되지 않았습니다.")
         current.statusIds.forEach { id ->
             val row = snapshot.row(id)
@@ -755,8 +758,10 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
 
 /** Real observed boundaries remain distinct from the roadmap's design edges. */
 @Composable
-private fun NexusBoundaryMonitor(snapshot: NexusSnapshot, related: Set<String>? = null) {
-    val selected = snapshot.boundaries.filter { e -> related == null || e.kind.related.any { it in related } }
+private fun NexusBoundaryMonitor(snapshot: NexusSnapshot, related: Set<String>? = null,
+                                 only: NexusBoundaries.Kind? = null) {
+    val selected = snapshot.boundaries.filter { e -> (only == null || e.kind == only) &&
+        (related == null || e.kind.related.any { it in related }) }
     val colors = MaterialTheme.colorScheme
     Text("휴대폰 관측 경계", style = MaterialTheme.typography.titleSmall)
     Note("각 단계의 독립 관측 · 동일 실행의 종단 간 성공이나 실제 HUD 표시를 의미하지 않습니다.")
@@ -845,8 +850,10 @@ private fun NexusBoundaryMonitor(snapshot: NexusSnapshot, related: Set<String>? 
 
 
 @Composable
-private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, related: Set<String>? = null) {
-    val rows = snapshot.resources.filter { e -> related == null || e.kind.related.any { it in related } }
+private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, related: Set<String>? = null,
+                                 only: NexusResources.Kind? = null) {
+    val rows = snapshot.resources.filter { e -> (only == null || e.kind == only) &&
+        (related == null || e.kind.related.any { it in related }) }
     val colors = MaterialTheme.colorScheme
     Text("자원·전환 상태", style = MaterialTheme.typography.titleSmall)
     Note("앱 활동과 실제 전환 조건 기준 · ASR 엔진·안경 마이크의 독점 소유권은 별도")
@@ -916,6 +923,201 @@ private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, 
 }
 
 
+
+/** Cross-reference existing independent evidence; never promote design dependencies
+ * into measured transport edges, or shared status into a root-cause verdict. */
+@Composable
+private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
+                                 focusId: String?, clearFocus: () -> Unit, selectFeature: (String) -> Unit) {
+    val catalog = NexusFeatureCatalog
+    val focus = focusId?.let(catalog.byId::get)
+    val scope = focus?.statusIds?.toSet()
+    var section by rememberSaveable { mutableStateOf("boundary") }
+    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
+    var attentionOnly by rememberSaveable { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    fun inScope(ids: List<String>) = scope == null || ids.any { it in scope }
+    val boundaries = snapshot.boundaries.filter { inScope(it.kind.related) }
+    val resources = snapshot.resources.filter { inScope(it.kind.related) }
+    val shared = snapshot.issues.groupBy { it.nodeId }.filter { (id, _) ->
+        inScope(listOf(id)) && catalog.forStatus(id).size > 1
+    }.entries.sortedWith(compareBy(
+        { (_, issues) -> if (issues.any { it.kind == NexusKind.ERROR }) 0 else if (issues.any { it.kind != NexusKind.OBSERVATION_GAP }) 1 else 2 },
+        { (id, _) -> id }))
+    fun boundaryLabel(outcome: NexusBoundaries.Outcome) = when (outcome) {
+        NexusBoundaries.Outcome.OBSERVED -> "관측됨"
+        NexusBoundaries.Outcome.WAITING -> "대기"
+        NexusBoundaries.Outcome.RESTRICTED -> "제한"
+        NexusBoundaries.Outcome.ERROR -> "오류"
+        NexusBoundaries.Outcome.INACTIVE -> "비활성"
+        NexusBoundaries.Outcome.UNKNOWN -> "미확인"
+    }
+    fun boundaryTone(outcome: NexusBoundaries.Outcome) = when (outcome) {
+        NexusBoundaries.Outcome.ERROR -> OpticalStatusTone.ERROR
+        NexusBoundaries.Outcome.RESTRICTED -> OpticalStatusTone.ACTION
+        else -> OpticalStatusTone.NEUTRAL
+    }
+    fun resourceLabel(state: NexusResources.State) = when (state) {
+        NexusResources.State.ACTIVE -> "활동 관측"
+        NexusResources.State.WAITING -> "요청·대기"
+        NexusResources.State.RESTRICTED -> "제한"
+        NexusResources.State.NO_ACTIVITY -> "활동 보고 없음"
+        NexusResources.State.UNKNOWN -> "미확인"
+        NexusResources.State.PASS -> "현재 검사 통과"
+    }
+    fun endpoint(id: String) = when (id) {
+        "glasses" -> "안경"
+        "phone-transport" -> "휴대폰 연결"
+        "device-reply" -> "기기 응답"
+        "phone-settings" -> "앱 상태"
+        "glasses-audio" -> "안경 음성"
+        "phone-packet" -> "패킷 수신"
+        "phone-pcm" -> "PCM 디코딩"
+        "phone-playback" -> "재생음"
+        "media-pcm" -> "미디어 PCM"
+        "media-session" -> "미디어 자막"
+        "asr-final" -> "확정 인식"
+        "phone-page" -> "앱 화면"
+        "local-write" -> "로컬 쓰기"
+        "physical-hud" -> "실제 안경 표시"
+        "android-listener" -> "알림 리스너"
+        "navigation-entry" -> "선택 길 안내"
+        else -> id
+    }
+    @Composable
+    fun linkedFeatures(ids: List<String>) {
+        val features = ids.flatMap(catalog::forStatus).distinctBy { it.id }
+        Text("연결된 상태 ID", style = MaterialTheme.typography.labelMedium)
+        ids.distinct().forEach { id ->
+            val row = snapshot.row(id)
+            if (row == null) Note("$id · 현재 상태 행 없음")
+            else {
+                OpticalStateLine(row.title + " · " + row.status.label, statusTone(row.status.phase))
+                ToolOutlinedButton(onClick = { go(row.route) }) { Text("관련 기능 열기") }
+            }
+        }
+        Text("같은 관측과 연결된 설계 기능 ${features.size}개", style = MaterialTheme.typography.labelMedium)
+        Note("상태 연결을 공유하는 기능입니다. 실행 여부나 장애 전파는 판정하지 않습니다.")
+        features.forEach { feature ->
+            ToolOutlinedButton(onClick = { selectFeature(feature.id) }, modifier = Modifier.fillMaxWidth()) {
+                Text("지도 · ${feature.id} ${feature.title}")
+            }
+        }
+        if (features.isEmpty()) Note("등록된 설계 기능 연결 없음")
+    }
+    Text("관측 연결망", style = MaterialTheme.typography.titleSmall)
+    Note("현재 휴대폰 관측 경계·자원·공유 상태입니다. 동일 실행의 연속 경로나 인과관계는 확인되지 않았습니다.")
+    if (focus != null) {
+        Text("범위: ${focus.id} ${focus.title}", style = MaterialTheme.typography.titleSmall)
+        ToolOutlinedButton(onClick = { chosen = null; clearFocus() }) { Text("전체 관측 보기") }
+    }
+    Note("전달 경계 ${boundaries.size}개 · 자원 ${resources.size}개 · 공유 문제 상태 ${shared.size}개")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf("boundary" to "전달 경계", "resource" to "자원 연결", "shared" to "공유 문제").forEach { (id, label) ->
+            ToolOutlinedButton(onClick = { section = id; chosen = null }) { Text(if (section == id) "✓ $label" else label) }
+        }
+        ToolOutlinedButton(onClick = { attentionOnly = !attentionOnly; chosen = null }) {
+            Text(if (attentionOnly) "✓ 오류·제한만" else "오류·제한만")
+        }
+    }
+    if (section == "boundary") {
+        Note("실선은 해당 경계에서 관측된 사실, 점선은 그 밖의 상태입니다. 실선도 종단 간 전달 성공을 뜻하지 않습니다.")
+        val visible = boundaries.filter { !attentionOnly || it.outcome in setOf(NexusBoundaries.Outcome.ERROR, NexusBoundaries.Outcome.RESTRICTED) }
+        if (visible.isEmpty()) Note("이 범위에 표시할 전달 경계 없음")
+        visible.forEach { e ->
+            val key = e.kind.name
+            val selected = chosen == key
+            val tone = boundaryTone(e.outcome)
+            val ink = when (tone) {
+                OpticalStatusTone.ERROR -> colors.error
+                OpticalStatusTone.ACTION -> colors.tertiary
+                else -> colors.onSurfaceVariant
+            }
+            Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+                .border(if (selected) 2.dp else 1.dp, if (selected) colors.primary else colors.outlineVariant, OpticalControlShape)
+                .padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .clickable(role = Role.Button) { chosen = if (selected) null else key }
+                    .testTag("nexus-evidence-boundary-$key"),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(endpoint(e.kind.from), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                    Box(Modifier.size(30.dp, 24.dp).drawBehind {
+                        val y = size.height / 2
+                        val w = 1.5.dp.toPx()
+                        val a = 4.dp.toPx()
+                        drawLine(ink, Offset(0f, y), Offset(size.width, y), strokeWidth = w,
+                            pathEffect = if (e.outcome == NexusBoundaries.Outcome.OBSERVED) null else
+                                androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())))
+                        drawLine(ink, Offset(size.width-a, y-a), Offset(size.width, y), strokeWidth = w)
+                        drawLine(ink, Offset(size.width-a, y+a), Offset(size.width, y), strokeWidth = w)
+                    })
+                    Text(endpoint(e.kind.to), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                }
+                OpticalStateLine(boundaryLabel(e.outcome), tone)
+                if (selected) {
+                    NexusBoundaryMonitor(snapshot, only = e.kind)
+                    linkedFeatures(e.kind.related)
+                }
+            }
+        }
+    } else if (section == "resource") {
+        Note("자원과 관련 상태의 연결입니다. 독점 점유나 실제 충돌은 기존 검사 근거가 있는 경우에만 표시합니다.")
+        val visible = resources.filter { !attentionOnly || it.state == NexusResources.State.RESTRICTED }
+        if (visible.isEmpty()) Note("이 범위에 표시할 자원 관측 없음")
+        visible.forEach { e ->
+            val key = e.kind.name
+            val selected = chosen == key
+            Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+                .border(if (selected) 2.dp else 1.dp, if (selected) colors.primary else colors.outlineVariant, OpticalControlShape)
+                .padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .clickable(role = Role.Button) { chosen = if (selected) null else key }
+                    .testTag("nexus-evidence-resource-$key")) {
+                    Text(e.kind.label, style = MaterialTheme.typography.titleSmall)
+                    OpticalStateLine(resourceLabel(e.state), if (e.state == NexusResources.State.RESTRICTED) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
+                    Note("관련 상태 ${e.kind.related.distinct().size}개")
+                }
+                if (selected) {
+                    NexusResourceMonitor(snapshot, go, only = e.kind)
+                    linkedFeatures(e.kind.related)
+                }
+            }
+        }
+    } else {
+        Note("하나의 등록 상태를 여러 설계 기능이 공유하는 경우입니다. 같은 문제 ID를 기능별로 중복 집계하지 않으며 원인 확정이 아닙니다.")
+        val visible = shared.mapNotNull { (id, issues) ->
+            val filtered = issues.distinctBy { it.id }.filter { !attentionOnly || it.kind != NexusKind.OBSERVATION_GAP }
+            if (filtered.isEmpty()) null else id to filtered
+        }
+        if (visible.isEmpty()) Note("이 범위에 공유 문제 관측 없음")
+        visible.forEach { (id, issues) ->
+            val selected = chosen == id
+            Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+                .border(if (selected) 2.dp else 1.dp, if (selected) colors.primary else colors.outlineVariant, OpticalControlShape)
+                .padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .clickable(role = Role.Button) { chosen = if (selected) null else id }
+                    .testTag("nexus-evidence-shared-$id")) {
+                    Text(snapshot.row(id)?.title ?: id, style = MaterialTheme.typography.titleSmall)
+                    OpticalStateLine("고유 문제 ${issues.size}건 · 연결 기능 ${catalog.forStatus(id).size}개",
+                        if (issues.any { it.kind == NexusKind.ERROR }) OpticalStatusTone.ERROR
+                        else if (issues.any { it.kind != NexusKind.OBSERVATION_GAP }) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
+                }
+                if (selected) {
+                    issues.forEach { issue ->
+                        OpticalStateLine(issue.label, when (issue.kind) {
+                            NexusKind.ERROR -> OpticalStatusTone.ERROR
+                            NexusKind.RESTRICTION, NexusKind.ACTION_REQUIRED -> OpticalStatusTone.ACTION
+                            NexusKind.OBSERVATION_GAP -> OpticalStatusTone.NEUTRAL
+                        })
+                        Note(issue.reason + if (issue.facts.isBlank()) "" else " · " + issue.facts)
+                    }
+                    linkedFeatures(listOf(id))
+                }
+            }
+        }
+    }
+}
 
 /** Keep user-facing state words separate from the stable export vocabulary. */
 private fun timelineFact(token: String): String {
@@ -1022,11 +1224,13 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
     var expanded by rememberSaveable { mutableStateOf(false) }
     var viewMode by rememberSaveable { mutableStateOf("issues") }
     var featureId by rememberSaveable { mutableStateOf("B01") }
+    var evidenceFocus by rememberSaveable { mutableStateOf<String?>(null) }
     var pathId by rememberSaveable { mutableStateOf("voice-ai") }
     var selectedNode by rememberSaveable { mutableStateOf<String?>(null) }
     var history by remember { mutableStateOf<DiagnosticIncidentJournal.View?>(null) }
     var historyRead by remember { mutableStateOf(false) }
     fun selectMode(mode: String) { viewMode = mode; returnToMonitor() }
+    fun openEvidence(id: String?) { evidenceFocus = id; selectMode("boundaries") }
     fun selectFeature(id: String) {
         featureId = id
         if (viewMode != "catalog") selectMode("catalog")
@@ -1051,12 +1255,14 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
         }
         if (expanded) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("issues" to "현재 문제", "catalog" to "전체 기능 지도", "paths" to "실행 참고 경로", "boundaries" to "실제 관측", "resources" to "자원·전환", "timeline" to "시간축", "history" to "누적 문제").forEach { (mode, label) ->
-                    ToolOutlinedButton(onClick = { selectMode(mode) }) { Text(if (viewMode == mode) "✓ $label" else label) }
+                listOf("issues" to "현재 문제", "catalog" to "전체 기능 지도", "paths" to "실행 참고 경로", "boundaries" to "관측 연결망", "resources" to "자원·전환", "timeline" to "시간축", "history" to "누적 문제").forEach { (mode, label) ->
+                    ToolOutlinedButton(onClick = { if (mode == "boundaries") openEvidence(null) else selectMode(mode) }) { Text(if (viewMode == mode) "✓ $label" else label) }
                 }
             }
-            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor)
-            else if (viewMode == "boundaries") NexusBoundaryMonitor(snapshot)
+            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence)
+            else if (viewMode == "boundaries") key(evidenceFocus) {
+                NexusEvidenceNetwork(snapshot, go, evidenceFocus, { evidenceFocus = null }, ::selectFeature)
+            }
             else if (viewMode == "resources") NexusResourceMonitor(snapshot, go)
             else if (viewMode == "timeline") NexusTimelineMonitor(readTimeline)
             else if (viewMode == "paths") {
