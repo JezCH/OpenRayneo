@@ -421,6 +421,8 @@ internal object SelectedModelTransport : LlmPort {
                     abort(subscriptionFailure(type, event))
                 "response.completed" -> {
                     val response = event.getJSONObject("response")
+                    if (!subscription && response.has("error") && !response.isNull("error"))
+                        abort(SubscriptionResponseFailure.INVALID_TERMINAL)
                     if (response.optString("status") != "completed") {
                         val status = response.optString("status")
                         when (status) {

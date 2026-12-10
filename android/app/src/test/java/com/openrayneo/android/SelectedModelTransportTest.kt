@@ -102,6 +102,7 @@ class SelectedModelTransportTest {
                 frame(partial) + "event: response.failed\r\n" + frame(terminal),
                 frame("""{"type":"response.output_text.delta","delta":42}""") + frame(terminal),
                 frame(partial) + frame(terminal.replace("\"status\":\"completed\"", "\"status\":\"incomplete\"")),
+                frame(partial) + frame(terminal.replace("\"status\":\"completed\"", "\"status\":\"completed\",\"error\":{\"message\":\"private-example\"}")),
                 frame(partial) + frame(terminal.replace("\"output\":[", "\"output\":null,\"output\":[")),
                 frame(partial) + "data: $terminal\r\n"
             )
