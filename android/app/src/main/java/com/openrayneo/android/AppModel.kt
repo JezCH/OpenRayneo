@@ -840,11 +840,21 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private val observer: () -> Unit = {
         if (uiVisible || bridge?.mediaCaptionState?.busy != true) refresh()
     }
+    // READY subtitle content changes only: keep other UI fields on the normal
+    // publication path, and do not rebuild an invisible phone screen.
+    private val captionContentObserver: () -> Unit = {
+        val s = bridge
+        if (uiVisible && s != null) {
+            if (state.available) state = state.copy(glasses = s.state)
+            else refresh()
+        }
+    }
     private val connection =
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 bridge = (binder as BridgeService.LocalBinder).service
                 bridge!!.observers.add(observer)
+                bridge!!.captionContentObservers[observer] = captionContentObserver
                 bridge!!.setHostVisible(hostVisible)
                 refresh()
                 if (bluetoothAllowed) runCatching { bridge!!.connection.showBonded() }
@@ -1240,6 +1250,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         cancelSubscription()
         subscriptionWorker.shutdown()
         updateCheck.close()
+        bridge?.captionContentObservers?.remove(observer)
         bridge?.observers?.remove(observer)
         if (bound) context.unbindService(connection)
         files.shutdown()
