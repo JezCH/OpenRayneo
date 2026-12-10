@@ -1,0 +1,119 @@
+// Copyright 2026 Tobi1chi
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+/**
+ * A05 (05. 결함 및 기술적 한계): reply attribution for requests that carry no wire identifier.
+ *
+ * The JSON device commands (0x0f, 0x0e, 0x09) travel in a four-field TransportMessage
+ * (`version`, `type`, `json`, `binary`) with no request id, and the stock 16-bit frame
+ * sequence of an inbound business reply is not documented to repeat the request's. So a
+ * waiter can only tell replies apart by protocol and body, and [GlassesRequests] used to
+ * accept any matching reply for whichever request was pending at that moment.
+ *
+ * Two attempts of the same request are therefore indistinguishable after the first one
+ * timed out: its reply can still arrive while the second attempt waits, and the older
+ * value would be returned as the newer attempt's answer. In this app that is not
+ * cosmetic — A04's bounded recorder re-reads and A01's settings fact are exactly the
+ * reads that follow a timeout, and a stale snapshot can confirm a setting write or open
+ * the recorder gate with a value the glasses no longer report.
+ *
+ * This class keeps that bookkeeping for one authenticated connection. It invents no wire
+ * correlation and sends nothing; it only refuses to attribute a reply it cannot prove:
+ *  - one dispatched request expects at most one reply, so an attempt that timed out after
+ *    its frame was dispatched stays "unanswered" for a bounded lease,
+ *  - while an unanswered attempt of the same request exists, a single matching reply may
+ *    belong to either attempt: it is held, not used,
+ *  - the held value is used only when the same value arrives again (both replies then
+ *    report one value), and two different values leave the attempt unconfirmed,
+ *  - after the lease a reply is not exceeded by the documented request window any more,
+ *    so the entry expires and a genuinely lost reply cannot block later reads forever.
+ *
+ * Residual: a device that repeats a stale report twice would confirm that stale value.
+ * Nothing at this layer can tell such a duplicate from two current reports.
+ */
+internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
+
+    /** Launcher type 18 multiplexes different commands; their type 19
+     * replies echo cmd. Only attempts with the same matcher can be ambiguous. */
+    data class Key(val protocol: Int, val type: Int, val command: String? = null)
+
+    enum class Decision {
+        /** No unanswered attempt of this request: the reply belongs to the waiting attempt. */
+        CURRENT,
+
+        /** An earlier attempt is still unanswered: hold this value and keep waiting. */
+        HELD,
+
+        /** The held value repeated, so the reply that arrives now reports the same value: usable. */
+        CONFIRMED,
+
+        /** A different value arrived while one was held: no reply can be attributed. */
+        CONFLICTED
+    }
+
+    private class RequestClass {
+        /** Expiry deadline of each dispatched attempt that has not been answered yet. */
+        val unanswered = ArrayDeque<Long>()
+        /** Value of the first reply that could not be attributed to the waiting attempt. */
+        var held: String? = null
+    }
+
+    private val classes = HashMap<Key, RequestClass>()
+
+    /** A new attempt of [key] starts waiting; it does not inherit a previous attempt's held value. */
+    fun begin(key: Key) {
+        classes.getOrPut(key) { RequestClass() }.held = null
+    }
+
+    /**
+     * The attempt of [key] was dispatched but its window closed without a reply. Its reply may
+     * still arrive, so the request stays unanswered until [now] + lease.
+     */
+    fun unanswered(key: Key, now: Long) {
+        val state = classes.getOrPut(key) { RequestClass() }
+        state.held = null
+        state.unanswered.addLast(now + leaseMs)
+    }
+
+    /** The waiting attempt of [key] got its answer; nothing of this class is held afterwards. */
+    fun accepted(key: Key) {
+        classes[key]?.held = null
+    }
+
+    /** A reply of [key] with the given comparable value arrived at [now]. */
+    fun onReply(key: Key, now: Long, value: String): Decision {
+        val state = classes.getOrPut(key) { RequestClass() }
+        state.unanswered.removeAll { it <= now }
+        if (state.unanswered.isNotEmpty()) {
+            val held = state.held
+            return when {
+                held == null -> { state.held = value; Decision.HELD }
+                held == value -> {
+                    // One of the two replies may be the unanswered attempt's; they agree.
+                    state.unanswered.removeFirst(); state.held = null; Decision.CONFIRMED
+                }
+                else -> {
+                    // Two values for one attempt: the current one cannot be identified.
+                    state.unanswered.removeFirst(); state.held = null; Decision.CONFLICTED
+                }
+            }
+        }
+        state.held = null
+        return Decision.CURRENT
+    }
+
+    /** Number of dispatched attempts whose reply has not been attributed yet. Test and diagnostic only. */
+    fun unansweredCount(key: Key, now: Long): Int {
+        classes[key]?.let { state -> state.unanswered.removeAll { it <= now } }
+        return classes[key]?.unanswered?.size ?: 0
+    }
+
+    /** A new connection has no unanswered attempt of the previous one. */
+    fun clear() { classes.clear() }
+
+    companion object {
+        /** One more request window: the reply window waiters already allow, so no later reply is expected. */
+        const val LEASE_MS = 6_000L
+    }
+}

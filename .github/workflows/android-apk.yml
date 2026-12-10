@@ -1,0 +1,409 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main, wearable/validation-package, wearable/validation-publish]
+  pull_request:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "scripts/prepare-android-voice.sh"
+      - "scripts/prepare-android-bundled-speech.py"
+      - "scripts/prepare-android-bundled-translation.py"
+      - "ThirdParty/MozillaTranslation/**"
+      - "scripts/prepare-android-mozilla.py"
+      - "scripts/build-install-bundle.py"
+      - "scripts/validation-update-manifest.py"
+      - "scripts/apk-delta.py"
+      - "scripts/prepare-validation-deltas.py"
+      - "ThirdParty/SherpaOnnx/**"
+      - "integrations/dsh-go/**"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Package to update (validation is the active development app)"
+        type: choice
+        options: [validation, release]
+        default: validation
+      validation_signer:
+        description: "Optional confirmation of fixed #144 validation certificate; cannot override it"
+        type: string
+        required: false
+      publish_validation:
+        description: "Explicitly publish the verified validation APK to public GitHub Releases"
+        type: boolean
+        default: false
+
+# Supersede only older runs of the same PR; never cancel main or a delivery.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    env:
+      DISTRIBUTE_APK: ${{ (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.repository == 'JezCH/OpenRayneo' && (github.ref == 'refs/heads/wearable/validation-package' || github.ref == 'refs/heads/wearable/validation-publish')) }}
+      APK_TARGET: ${{ inputs.target || 'validation' }}
+      # New validation lineage starts at #144; never substitute another registered key.
+      VALIDATION_BASELINE_SIGNER: "ed9341632021ba4129608624a86309155b8373f01ec9b16dff2e5863eb440965"
+      VALIDATION_BASELINE_VERSION: "1144"
+      VALIDATION_SIGNER_CONFIRMATION: ${{ inputs.validation_signer || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # A delivery ref must point at the current reviewed main commit. Check before reading any signing secret.
+      - name: Verify explicit validation promotion
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$GH_REPO" = "JezCH/OpenRayneo"
+          case "$GITHUB_REF" in
+            refs/heads/wearable/validation-package|refs/heads/wearable/validation-publish) ;;
+            *) exit 1 ;;
+          esac
+          main_sha=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          test "$main_sha" = "$GITHUB_SHA" || { echo "::error::Promotion ref must point at the current main commit."; exit 1; }
+          test "$APK_TARGET" = "validation"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK Platform 36 / Build-Tools 36.0.0
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      # Main/PR runs compile only. Explicit main dispatch or reviewed validation promotion refs distribute.
+      # Store base64 of ~/.android/debug.keystore as repository secret ANDROID_DEBUG_KEYSTORE_B64.
+      # Trusted main pushes also inspect the registered key without distributing an APK.
+      # PRs never receive the signing secret. Report only the public certificate fingerprint.
+      - name: Restore and diagnose signing keystore
+        if: env.DISTRIBUTE_APK == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            set -o pipefail
+            umask 077
+            signing_file="$RUNNER_TEMP/openrayneo-distribution.keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$signing_file"
+            restored_signer=$(keytool -exportcert -keystore "$signing_file" -storepass android -alias androiddebugkey | sha256sum | awk '{print $1}')
+            echo "Restored signing certificate SHA-256: $restored_signer"
+            if [ "$DISTRIBUTE_APK" != "true" ]; then
+              if [ "$restored_signer" != "$VALIDATION_BASELINE_SIGNER" ]; then
+                echo "::warning::Registered key differs from #144 validation baseline; validation distribution blocked until restored."
+              fi
+              echo "Registered signing certificate inspected; no APK distribution requested."
+              rm -f "$signing_file"
+              exit 0
+            fi
+            if [ "$APK_TARGET" = "validation" ]; then
+              expected="$VALIDATION_BASELINE_SIGNER"
+              confirmation=$(printf '%s' "$VALIDATION_SIGNER_CONFIRMATION" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+              if [ -n "$confirmation" ] && [ "$confirmation" != "$expected" ]; then
+                echo "::error::Certificate confirmation differs from the fixed #144 validation lineage."
+                exit 1
+              fi
+              if [ "$((1000 + GITHUB_RUN_NUMBER))" -le "$VALIDATION_BASELINE_VERSION" ]; then
+                echo "::error::Validation version must exceed the #144 baseline."
+                exit 1
+              fi
+            elif [ "$APK_TARGET" = "release" ]; then
+              expected="cb13b9f191e8212e0eb0c343aa833fc94ef10a8c4477c317ec74b5d2bcce6b70"
+            else
+              echo "::error::Invalid distribution target."
+              exit 1
+            fi
+            if [ "$restored_signer" != "$expected" ]; then
+              echo "::error::Registered key does not match the fixed distribution lineage. Restore the correct key; do not change the pin to bypass this check."
+              exit 1
+            fi
+            echo "OPENRAYNEO_EXPECTED_SIGNER=$expected" >> "$GITHUB_ENV"
+            echo "OPENRAYNEO_RESTORED_SIGNER=$restored_signer" >> "$GITHUB_ENV"
+            echo "OPENRAYNEO_SIGNING_KEYSTORE=$signing_file" >> "$GITHUB_ENV"
+            echo "OPENRAYNEO_FIXED_SIGNING=true" >> "$GITHUB_ENV"
+            echo "Using explicitly selected distribution keystore"
+          else
+            echo "::error::Fixed signing key missing. Distribution blocked; configure ANDROID_DEBUG_KEYSTORE_B64 before publishing."
+            if [ "$DISTRIBUTE_APK" = "true" ]; then exit 1; fi
+          fi
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Cache only stripped public native libraries and their recipe/digests.
+      # Exact key, no broad restore keys; source/license preparation still runs.
+      # PRs and promotion refs restore only. A successful trusted main run seeds it.
+      - name: Restore pinned Mozilla native binaries
+        id: mozilla-native-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: .build/android-mozilla/compiled-v1
+          key: mozilla-native-v1-ubuntu24.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-android-mozilla.py') }}
+      - name: Enable validated native binary reuse
+        run: echo "OPENRAYNEO_CI_NATIVE_CACHE=1" >> "$GITHUB_ENV"
+
+      # Fork run numbers start independently of upstream; keep the version non-negative and traceable.
+      - name: Set version
+        run: echo "OPENRAYNEO_VERSION_NAME=1.2.0-wearable.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+
+      - name: Compile Android variants (no installation APK)
+        if: env.DISTRIBUTE_APK != 'true'
+        working-directory: android
+        # Both variants share the Kotlin daemon; avoid competing IR compilations.
+        run: ./gradlew :app:compileReleaseKotlin :app:compileValidationKotlin :app:testValidationUnitTest --console=plain --max-workers=1
+
+      # Fail on incomplete or unavailable model assets before the expensive native build.
+      - name: Prepare and verify bundled model inputs
+        if: env.DISTRIBUTE_APK == 'true'
+        working-directory: android
+        run: ./gradlew :app:prepareBundledSpeech :app:prepareBundledTranslation --console=plain
+
+      - name: Build selected APK
+        if: env.DISTRIBUTE_APK == 'true'
+        working-directory: android
+        run: |
+          # Surface compiler/lint errors as annotations so they are readable without opening the raw log.
+          set -o pipefail
+          case "$APK_TARGET" in
+            validation) task=assembleValidation ;;
+            release) task=assembleRelease ;;
+            *) exit 1 ;;
+          esac
+          SECONDS=0
+          ./gradlew ":app:$task" --console=plain --profile 2>&1 | tee "$RUNNER_TEMP/gradle.log" || {
+            # One annotation (GitHub keeps only a few per step); newlines encoded as %0A.
+            msg=$( { grep -E '^e: |error:' "$RUNNER_TEMP/gradle.log"; grep -A12 'What went wrong' "$RUNNER_TEMP/gradle.log"; } | grep -v '^> Task' | head -50 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::$msg"
+            exit 1
+          }
+          elapsed=$SECONDS
+          echo "APK assembly elapsed: ${elapsed}s"
+          if [ "$APK_TARGET" = "validation" ]; then
+            {
+              echo "### Validation APK assembly performance"
+              echo "- Assembly: ${elapsed}s (investigate above 240s)"
+              echo "- Gradle profile: slowest task rows below (task times may overlap)"
+              python3 - <<'PY' || echo '- Profile parsing failed; use the build log'
+          import glob
+          import html
+          import re
+          from pathlib import Path
+
+          reports = list(glob.glob("build/reports/profile/profile-*.html"))
+          if not reports:
+              print("- Profile unavailable")
+          else:
+              report = Path(max(reports, key=lambda p: Path(p).stat().st_mtime)).read_text()
+              rows = []
+              for name, duration in re.findall(r"<tr>\s*<td[^>]*>([^<]+)</td>\s*<td[^>]*>([^<]+)</td>", report):
+                  name, duration = html.unescape(name).strip(), html.unescape(duration).strip()
+                  if not name.startswith(":"):
+                      continue
+                  parts = re.fullmatch(r"(?:(\d+)h)?\s*(?:(\d+)m)?\s*([\d.]+)s", duration)
+                  if parts:
+                      rows.append((int(parts[1] or 0)*3600 + int(parts[2] or 0)*60 + float(parts[3]), name))
+              for seconds, name in sorted(rows, reverse=True)[:8]:
+                  print(f"- `{name}`: {seconds:.1f}s")
+              if not rows:
+                  print("- No task duration rows parsed; use the build log")
+          PY
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$elapsed" -gt 240 ]; then
+              echo "::warning::Validation assembly exceeded 240s; inspect Gradle profile in the run summary."
+            fi
+          fi
+
+      - name: Verify APK signature
+        if: env.DISTRIBUTE_APK == 'true'
+        run: |
+          set -o pipefail
+          case "$APK_TARGET" in
+            validation) apk=android/app/build/outputs/apk/validation/app-validation.apk; package=com.openrayneo.android.validation ;;
+            release) apk=android/app/build/outputs/apk/release/app-release.apk; package=com.openrayneo.android ;;
+            *) exit 1 ;;
+          esac
+          python3 scripts/prepare-android-bundled-speech.py verify "$apk"
+          python3 scripts/prepare-android-bundled-translation.py verify "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/openrayneo-certs.txt"
+          actual_signer=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/openrayneo-certs.txt")
+          test "$actual_signer" = "$OPENRAYNEO_RESTORED_SIGNER" || { echo "::error::APK did not use restored signing key."; exit 1; }
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/openrayneo-badging.txt"
+          grep -F "package: name='$package' versionCode='$((1000 + GITHUB_RUN_NUMBER))'" "$RUNNER_TEMP/openrayneo-badging.txt" || { echo "::error::Incorrect APK package or versionCode"; exit 1; }
+
+      - name: Verify selected distribution signer continuity
+        if: env.DISTRIBUTE_APK == 'true'
+        run: |
+          signer=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/openrayneo-certs.txt")
+          test "$signer" = "$OPENRAYNEO_EXPECTED_SIGNER" || { echo "::error::APK signer does not match the selected installed app."; exit 1; }
+
+      - name: Check DSH plugin policies
+        working-directory: integrations/dsh-go
+        run: node --test tests/ambient-model.test.mjs tests/hint-preview.test.mjs
+
+      - name: Save verified Mozilla native binaries from main
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'JezCH/OpenRayneo' && steps.mozilla-native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .build/android-mozilla/compiled-v1
+          key: mozilla-native-v1-ubuntu24.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-android-mozilla.py') }}
+
+      - name: Pack DSH Go plugin
+        if: env.DISTRIBUTE_APK == 'true'
+        working-directory: integrations/dsh-go
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+
+      - name: Assemble verified installation bundle
+        if: env.DISTRIBUTE_APK == 'true' && env.APK_TARGET == 'release'
+        run: |
+          python3 scripts/build-install-bundle.py \
+            --apk android/app/build/outputs/apk/release/app-release.apk \
+            --plugin "$RUNNER_TEMP"/openrayneo-dsh-*.tgz \
+            --cert-report "$RUNNER_TEMP/openrayneo-certs.txt" \
+            --badging "$RUNNER_TEMP/openrayneo-badging.txt" \
+            --commit "$GITHUB_SHA" --run "$GITHUB_RUN_NUMBER" \
+            --fixed-signing-key "${OPENRAYNEO_FIXED_SIGNING:-false}" \
+            --out "$RUNNER_TEMP/openrayneo-install"
+
+      - name: Include exact Mozilla corresponding source
+        if: env.DISTRIBUTE_APK == 'true' && env.APK_TARGET == 'release'
+        run: cp .build/android-mozilla/mozilla-native-8eada038-r2.sources.tar.gz "$RUNNER_TEMP/openrayneo-install/"
+
+      - uses: actions/upload-artifact@v4
+        if: env.DISTRIBUTE_APK == 'true' && env.APK_TARGET == 'release'
+        with:
+          name: openrayneo-android-${{ github.sha }}
+          path: ${{ runner.temp }}/openrayneo-install/
+          if-no-files-found: error
+
+      - name: Package validation in-place update
+        if: env.DISTRIBUTE_APK == 'true' && env.APK_TARGET == 'validation'
+        run: |
+          mkdir -p "$RUNNER_TEMP/openrayneo-validation-update"
+          cp android/app/build/outputs/apk/validation/app-validation.apk "$RUNNER_TEMP/openrayneo-validation-update/OpenRayneo-validation.apk"
+          cp "$RUNNER_TEMP/openrayneo-certs.txt" "$RUNNER_TEMP/openrayneo-validation-update/"
+          cp "$RUNNER_TEMP/openrayneo-badging.txt" "$RUNNER_TEMP/openrayneo-validation-update/"
+          cp "$RUNNER_TEMP"/openrayneo-dsh-*.tgz "$RUNNER_TEMP/openrayneo-validation-update/"
+          cp .build/android-mozilla/mozilla-native-8eada038-r2.sources.tar.gz "$RUNNER_TEMP/openrayneo-validation-update/"
+          python3 scripts/validation-update-manifest.py "$RUNNER_TEMP/openrayneo-validation-update"
+      - name: Generate and verify differential APK updates
+        if: env.DISTRIBUTE_APK == 'true' && env.APK_TARGET == 'validation'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/prepare-validation-deltas.py "$RUNNER_TEMP/openrayneo-validation-update" "$ANDROID_HOME/build-tools/36.0.0"
+      - uses: actions/upload-artifact@v4
+        if: env.DISTRIBUTE_APK == 'true' && env.APK_TARGET == 'validation'
+        with:
+          name: openrayneo-validation-update-${{ github.sha }}
+          path: ${{ runner.temp }}/openrayneo-validation-update/
+          if-no-files-found: error
+
+      # Optional: upload APK and plugin to a Nextcloud "file drop" (upload-only) public share.
+      # Store the share link (https://host/s/TOKEN) as repository secret NEXTCLOUD_DROP_URL.
+      - name: Upload to Nextcloud
+        if: env.DISTRIBUTE_APK == 'true' && env.APK_TARGET == 'release'
+        env:
+          DROP_URL: ${{ secrets.NEXTCLOUD_DROP_URL }}
+        run: |
+          if [ -z "$DROP_URL" ]; then echo "No NEXTCLOUD_DROP_URL secret; skipping upload"; exit 0; fi
+          base="${DROP_URL%%/s/*}"; token="${DROP_URL##*/s/}"; token="${token%%[/?#]*}"
+          version="$OPENRAYNEO_VERSION_NAME"
+          short="${GITHUB_SHA::7}"
+          upload() {
+            # Nextcloud 29+ public DAV first, then the legacy public WebDAV endpoint.
+            curl -fsS -T "$1" -H "X-Requested-With: XMLHttpRequest" "$base/public.php/dav/files/$token/$2" \
+              || curl -fsS -T "$1" -u "$token:" -H "X-Requested-With: XMLHttpRequest" "$base/public.php/webdav/$2"
+            echo "Uploaded $2"
+          }
+          upload android/app/build/outputs/apk/release/app-release.apk "openrayneo-$version-$short.apk"
+          upload "$RUNNER_TEMP"/openrayneo-dsh-*.tgz "openrayneo-dsh-$short.tgz"
+          upload .build/android-mozilla/mozilla-native-8eada038-r2.sources.tar.gz "mozilla-native-8eada038-r2-$short.sources.tar.gz"
+
+  publish-validation:
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'validation' && inputs.publish_validation == true) || (github.event_name == 'push' && github.repository == 'JezCH/OpenRayneo' && github.ref == 'refs/heads/wearable/validation-publish')
+    needs: apk
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: validation-release-publication
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: openrayneo-validation-update-${{ github.sha }}
+          path: verified
+      - name: Publish complete validation pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SECONDS=0
+          cd verified
+          code=$(jq -er '.versionCode | select(type == "number" and . > 0)' update-manifest.json)
+          signer=$(jq -er '.signerSha256 | select(test("^[0-9a-f]{64}$"))' update-manifest.json)
+          tag="validation-v$code"
+          test "$signer" = "ed9341632021ba4129608624a86309155b8373f01ec9b16dff2e5863eb440965"
+          test "$code" -gt 1144
+          test "$(jq -r .channel update-manifest.json)" = "validation"
+          test "$(jq -r .packageName update-manifest.json)" = "com.openrayneo.android.validation"
+          test "$(jq -r .commitSha update-manifest.json)" = "$GITHUB_SHA"
+          test "$(sha256sum OpenRayneo-validation.apk | cut -d' ' -f1)" = "$(jq -r .apkSha256 update-manifest.json)"
+          test "$(stat -c %s OpenRayneo-validation.apk)" = "$(jq -r .apkSize update-manifest.json)"
+          existing=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name | test("^validation-v[0-9]+$")) | .tag_name')
+          if printf '%s\n' "$existing" | grep -Fxq "$tag"; then
+            echo "::error::This release already exists; inspect it rather than overwriting it."; exit 1
+          fi
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if printf '%s\n' "$refs" | grep -Fxq "refs/tags/$tag"; then
+            echo "::error::The version tag already exists; inspect it before publication."; exit 1
+          fi
+          published=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false and (.tag_name | test("^validation-v[0-9]+$"))) | .tag_name')
+          last=$(printf '%s\n' "$published" | sed -n 's/^validation-v\([0-9]*\)$/\1/p' | sort -n | tail -1)
+          if [ -n "$last" ]; then
+            test "$code" -gt "$last" || { echo "::error::Validation version must increase relative to the published channel."; exit 1; }
+            gh release download "validation-v$last" --pattern update-manifest.json --output "$RUNNER_TEMP/previous-validation.json"
+            test "$(jq -r .signerSha256 "$RUNNER_TEMP/previous-validation.json")" = "$signer" || { echo "::error::Previous release signer differs."; exit 1; }
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "OpenRayneo validation $code" --generate-notes --draft --prerelease
+          # Only manifest-listed, hash-verified delta assets are published.
+          patches=()
+          while IFS="$(printf '\t')" read -r name size digest; do
+            test -n "$name" || continue
+            [[ "$name" =~ ^delta-[0-9]+-to-$code\.orp$ ]]
+            test "$(stat -c %s "$name")" = "$size"
+            test "$(sha256sum "$name" | cut -d' ' -f1)" = "$digest"
+            patches+=("$name")
+          done < <(jq -r '(.deltas // [])[] | [.patchAssetName,.patchSize,.patchSha256] | @tsv' update-manifest.json)
+          gh release upload "$tag" OpenRayneo-validation.apk update-manifest.json openrayneo-certs.txt openrayneo-badging.txt openrayneo-dsh-*.tgz mozilla-native-8eada038-r2.sources.tar.gz "${patches[@]}"
+          gh release edit "$tag" --draft=false
+          # Publish a quota-independent discovery index only AFTER the release is public.
+          # The Android client still verifies manifest, APK hash and installed signer.
+          index_branch=wearable/update-index
+          index_path=validation-release.json
+          gh api "repos/$GH_REPO/releases/tags/$tag" > "$RUNNER_TEMP/published-validation.json"
+          jq -e --arg tag "$tag" '.tag_name == $tag and .draft == false and .prerelease == true and ([.assets[] | select(.state == "uploaded" and .name == "OpenRayneo-validation.apk")] | length == 1) and ([.assets[] | select(.state == "uploaded" and .name == "update-manifest.json")] | length == 1)' "$RUNNER_TEMP/published-validation.json" > /dev/null
+          jq '{tag_name,draft,prerelease,body: ((.body // "")[:4000]),assets: [.assets[] | select(.state == "uploaded") | {name,state,size,digest,browser_download_url}]}' "$RUNNER_TEMP/published-validation.json" > "$RUNNER_TEMP/validation-release.json"
+          index_sha=$(gh api "repos/$GH_REPO/contents/$index_path?ref=$index_branch" --jq .sha)
+          gh api --method PUT "repos/$GH_REPO/contents/$index_path" \
+            -f branch="$index_branch" -f sha="$index_sha" -f message="Index published $tag" \
+            -f content="$(base64 -w0 "$RUNNER_TEMP/validation-release.json")" --jq .commit.sha
+          elapsed=$SECONDS
+          echo "### Validation publication performance" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release upload and index: ${elapsed}s (investigate above 90s)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$elapsed" -gt 90 ]; then
+            echo "::warning::Release publication exceeded 90s; inspect asset upload and index timings."
+          fi
+

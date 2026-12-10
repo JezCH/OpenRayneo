@@ -1,0 +1,1223 @@
+#!/usr/bin/env python3
+"""Native Android UI evidence from the actual app, not a separate demo.
+Fresh debug emulator only. No user data, credentials, external AI, recording,
+Bluetooth pairing or signed distribution. Offline model weights may be absent.
+"""
+import argparse
+import json
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+PACKAGE = "com.openrayneo.android"
+TABS = ("홈", "AI", "기억", "도구", "기기")
+
+def adb(*args, input_data=None, timeout=60, check=True):
+    return subprocess.run(["adb", *args], input=input_data, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, check=check, timeout=timeout).stdout
+
+def wait_boot():
+    for _ in range(120):
+        if adb("shell", "getprop", "sys.boot_completed", timeout=10).strip() == b"1":
+            return
+        time.sleep(3)
+    raise RuntimeError("emulator boot did not complete")
+
+def tree():
+    # uiautomator can report an idle/window failure with exit code zero.
+    # Never reuse a previous dump, and retain the reason for every retry.
+    reasons = []
+    for attempt in range(7):
+        try:
+            adb("shell", "rm", "-f", "/sdcard/optical-evidence.xml")
+            dump = subprocess.run(["adb", "shell", "uiautomator", "dump",
+                                   "/sdcard/optical-evidence.xml"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  check=True, timeout=35)
+            raw = adb("exec-out", "cat", "/sdcard/optical-evidence.xml")
+            root = ET.fromstring(raw)
+            if root.tag != "hierarchy" or not any(n.get("package") == PACKAGE for n in root.iter("node")):
+                raise ValueError("hierarchy missing app window")
+            return raw, root
+        except (subprocess.SubprocessError, ET.ParseError, ValueError) as exc:
+            reason = str(exc)
+            if isinstance(exc, subprocess.CalledProcessError):
+                reason += " " + (exc.stderr or b"").decode(errors="replace")[-300:]
+            elif "dump" in locals():
+                reason += " " + (dump.stdout + dump.stderr).decode(errors="replace")[-300:]
+            reasons.append(reason[:500])
+            print("UI_HIERARCHY_RETRY " + json.dumps({"attempt": attempt+1, "reason": reasons[-1]},
+                                                   ensure_ascii=False), flush=True)
+            time.sleep(min(2 + attempt, 5))
+    raise RuntimeError("unable to capture UI hierarchy: " + " | ".join(reasons))
+
+def bounds(node):
+    vals = list(map(int, re.findall(r"\d+", node.get("bounds", ""))))
+    return vals if len(vals) == 4 else [0, 0, 0, 0]
+
+def labels(root):
+    return {n.get("text", "") for n in root.iter("node")}
+
+def find_tab(root, tab):
+    nodes = [n for n in root.iter("node") if n.get("text") == tab or n.get("content-desc") == tab]
+    # Header and tab may share the same label: the navigation is the lowest occurrence.
+    if not nodes:
+        raise RuntimeError(f"tab not found: {tab}, labels: {sorted(labels(root))[:50]}")
+    return max(nodes, key=lambda n: bounds(n)[3])
+
+def enter_tab(tab):
+    raw, root = tree()
+    x1, y1, x2, y2 = bounds(find_tab(root, tab))
+    assert x2 > x1 and y2 > y1, f"invalid tab bounds {tab}"
+    adb("shell", "input", "tap", str((x1 + x2)//2), str((y1 + y2)//2))
+    time.sleep(1.5)
+
+def matching_nodes(root, token):
+    return [n for n in root.iter("node")
+            if n.get("package") == PACKAGE
+            and (token in n.get("text", "") or token in n.get("content-desc", ""))
+            and bounds(n)[2] > bounds(n)[0] and bounds(n)[3] > bounds(n)[1]]
+
+def editable_node(root):
+    for n in root.iter("node"):
+        if (n.get("package") == PACKAGE and n.get("class", "").endswith("EditText")
+                and n.get("enabled") == "true" and bounds(n)[2] > bounds(n)[0]
+                and bounds(n)[3] > bounds(n)[1]):
+            return n
+    return None
+
+def scroll_content(root, size, direction=1):
+    width, height = map(int, size.split("x"))
+    # Use actual visible scroll container bounds, rather than device fractions
+    # that may fall on a fixed bar, clipped item, or outside the content.
+    candidates = [bounds(n) for n in root.iter("node")
+                  if n.get("package") == PACKAGE and n.get("scrollable") == "true"]
+    candidates = [b for b in candidates if b[2]-b[0] > width * .5 and b[3]-b[1] > height * .15]
+    x1, y1, x2, y2 = max(candidates, key=lambda b: (b[2]-b[0])*(b[3]-b[1])) if candidates else (0, int(height*.26), width, int(height*.84))
+    x = x1 + int((x2-x1)*.32)
+    start = y1 + int((y2-y1)*.72)
+    end = y1 + int((y2-y1)*.44)
+    if direction < 0:
+        start, end = end, start
+    adb("shell", "input", "swipe", str(x), str(start), str(x), str(end), "650")
+    time.sleep(.7)
+    return [x, start, x, end]
+
+def save_check(out, name, raw):
+    (out / f"{name}.xml").write_bytes(raw)
+    png = adb("exec-out", "screencap", "-p")
+    assert png.startswith(b"\x89PNG\r\n\x1a\n"), "interaction screenshot PNG missing"
+    (out / f"{name}.png").write_bytes(png)
+
+def visible_exact_action(root, token, size):
+    """Find a fully visible labelled action, including Compose's clickable
+    ancestor of a separate text node. Never match arbitrary explanatory prose."""
+    width, _ = map(int, size.split("x"))
+    parents = {child: parent for parent in root.iter() for child in parent}
+    for node in matching_nodes(root, token):
+        # Compose may expose the title and subtitle on the same semantics node.
+        # Accept a complete first label, not a substring inside status prose.
+        fields = (node.get("text", ""), node.get("content-desc", ""))
+        if not any(value == token or value.split("\n", 1)[0] == token
+                   or value.split(", ", 1)[0] == token for value in fields):
+            continue
+        current = node
+        while current is not None and current.get("clickable") != "true":
+            current = parents.get(current)
+        if current is None or current.get("package") != PACKAGE or current.get("enabled") != "true":
+            continue
+        # Require a meaningful visible action area, containing the label itself.
+        x1, y1, x2, y2 = bounds(current)
+        a, b, c, d = bounds(node)
+        if (x2-x1 >= width*.08 and y2-y1 >= width*.06
+                and x1 <= a < c <= x2 and y1 <= b < d <= y2):
+            return current
+    return None
+
+def check_home(root, size, scale, out, case):
+    targets = ("AI에서 이어서", "회의 기록", "실시간 힌트", "한국어 호출",
+               "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내", "일상 기록", "할 일", "일정", "날씨")
+    def visible_shortcuts(tree_root):
+        return {target for target in targets
+                if visible_exact_action(tree_root, target, size) is not None}
+    seen = visible_shortcuts(root)
+    initial = sorted(seen)
+    # Both the idle command instrument and the active recovery surface are valid.
+    # Keep the original first-viewport shortcut and editable draft requirements.
+    if "질문하기" in labels(root):
+        assert any(label.startswith("AI · ") for label in labels(root)), "idle command instrument missing actual AI status"
+    initial_ok = scale != 1.0 or (set(targets[:4]) <= seen and editable_node(root) is not None)
+    trace = [{"initial": initial, "labels": sorted(labels(root))[:60]}]
+    try:
+        for step in range(18):
+            if len(seen) == len(targets):
+                assert initial_ok, f"first four shortcuts not visible: {initial}"
+                if case == "dark-393dp":
+                    _, root = seek_label(root, "질문 초안", size, direction=-1)
+                    root = type_field(root, size, "질문 초안", "EdithHomeDraft")
+                    root = action(root, "AI에서 이어서", size, direction=-1)
+                    _, root = seek_label(root, "EdithHomeDraft", size)
+                    assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
+                               if n.get("class", "").endswith("EditText")), "home draft not shared with AI"
+                    save_check(out, case + "-home-draft-in-ai", tree()[0])
+                    enter_tab("홈")
+                    _, root = tree()
+                    _, root = seek_label(root, "EdithHomeDraft", size, direction=-1)
+                    assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
+                               if n.get("class", "").endswith("EditText")), "draft lost on return home"
+                    save_check(out, case + "-home-draft-return", tree()[0])
+                return {"initial": initial, "reachable": sorted(seen), "draft_handoff_checked": case == "dark-393dp"}
+            gesture = scroll_content(root, size, 1 if step < 12 else -1)
+            raw, root = tree()
+            visible = visible_shortcuts(root)
+            seen.update(visible)
+            trace.append({"step": step+1, "gesture": gesture, "visible": sorted(visible),
+                          "labels": sorted(labels(root))[:45]})
+            (out / f"{case}-home-scroll-last.xml").write_bytes(raw)
+        raise RuntimeError(f"missing reachable home shortcuts: {sorted(set(targets) - seen)}")
+    finally:
+        (out / f"{case}-home-scroll-trace.json").write_text(json.dumps(trace, ensure_ascii=False, indent=2))
+        print("HOME_SCROLL_TRACE " + case + " " + json.dumps(trace, ensure_ascii=False))
+        if len(seen) != len(targets) or not initial_ok:
+            # A secondary capture failure must not replace the first assertion.
+            try:
+                raw, _ = tree()
+                save_check(out, case + "-home-scroll-failure", raw)
+            except (RuntimeError, subprocess.SubprocessError, AssertionError) as exc:
+                print("HOME_FAILURE_CAPTURE " + str(exc), flush=True)
+
+def check_ai(root, size, scale, out, case):
+    setup = bool(matching_nodes(root, "AI 연결 설정"))
+    initial = setup
+    trace = [{"initial_setup": setup}]
+    try:
+        for step in range(19):
+            if setup and editable_node(root) is not None:
+                raw, root = tree()
+                assert editable_node(root) is not None
+                save_check(out, case + "-ai-input", raw)
+                if scale == 1.0:
+                    assert initial, "setup action not visible on entry"
+                return {"setup_initial": initial, "setup_reachable": True, "editable_input_reachable": True}
+            gesture = scroll_content(root, size, 1 if step < 12 else -1)
+            raw, root = tree()
+            setup = setup or bool(matching_nodes(root, "AI 연결 설정"))
+            trace.append({"step": step+1, "gesture": gesture, "setup": setup,
+                          "editable": editable_node(root) is not None, "labels": sorted(labels(root))[:45]})
+            (out / f"{case}-ai-scroll-last.xml").write_bytes(raw)
+        raise RuntimeError(f"AI setup/input not reachable: setup={setup}, input={editable_node(root) is not None}")
+    finally:
+        (out / f"{case}-ai-scroll-trace.json").write_text(json.dumps(trace, ensure_ascii=False, indent=2))
+        print("AI_SCROLL_TRACE " + case + " " + json.dumps(trace, ensure_ascii=False))
+        if not setup or editable_node(root) is None:
+            raw, _ = tree()
+            save_check(out, case + "-ai-scroll-failure", raw)
+
+def tap_node(node):
+    x1, y1, x2, y2 = bounds(node)
+    assert x2 > x1 and y2 > y1, "invalid action bounds"
+    adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+    time.sleep(.8)
+
+def seek_label(root, token, size, direction=1, steps=14):
+    for _ in range(steps):
+        matches = matching_nodes(root, token)
+        if matches:
+            return matches[0], root
+        scroll_content(root, size, direction)
+        _, root = tree()
+    raise RuntimeError(f"action not reachable: {token}")
+
+def seek_exact_action(root, token, size, direction=1, steps=20):
+    # Do not tap prose that happens to contain a category label.
+    # Resolve the actual clickable ancestor and require meaningful visible bounds.
+    for _ in range(steps):
+        current = visible_exact_action(root, token, size)
+        if current is not None:
+            return current, root
+        scroll_content(root, size, direction)
+        _, root = tree()
+    raise RuntimeError(f"exact clickable action not reachable: {token}")
+
+def check_caption_workspace(root, size, scale, out, case):
+    # Check the actual home shortcuts and selected mode without starting a
+    # session, pairing, requesting Android permission or using the microphone.
+    enter_tab("홈")
+    try:
+        _, root = tree()
+        _, root = seek_label(root, "바로 사용", size, direction=-1, steps=24)
+        for title, expected_input, expected_output, start in (
+            ("영상 자막", "휴대폰 재생음 · 영상·게임·음악", "한국어 자막 · 자동 번역", "재생음 한국어 자막 시작"),
+            ("한영 통역", "주변 대화 · 안경 마이크", "한영 양방향 번역", "한영 양방향 통역 시작"),
+            ("주변 대화 자막", "주변 대화 · 안경 마이크", "한국어 자막 · 자동 번역", "주변 대화 한국어 자막 시작"),
+        ):
+            node, root = seek_exact_action(root, title, size, steps=24)
+            tap_node(node)
+            raw, root = tree()
+            for expected in (expected_input, expected_output):
+                _, root = seek_label(root, expected, size, steps=24)
+                parents = {child: parent for parent in root.iter() for child in parent}
+                selected = False
+                for candidate in matching_nodes(root, expected):
+                    current = candidate
+                    while current is not None and current.get("package") == PACKAGE:
+                        if current.get("checked") == "true" or current.get("selected") == "true":
+                            selected = True
+                            break
+                        current = parents.get(current)
+                assert selected, "caption radio selection not confirmed: " + expected
+
+            _, root = seek_label(root, start, size, steps=24)
+            parents = {child: parent for parent in root.iter() for child in parent}
+            disabled = False
+            for candidate in matching_nodes(root, start):
+                current = candidate
+                while current is not None and current.get("package") == PACKAGE:
+                    if current.get("enabled") == "false":
+                        disabled = True
+                        break
+                    current = parents.get(current)
+            assert disabled and visible_exact_action(root, start, size) is None, "disconnected caption start not demonstrably disabled: " + title
+            save_check(out, case + "-caption-" + str(("영상 자막", "한영 통역", "주변 대화 자막").index(title)), tree()[0])
+            adb("shell", "input", "keyevent", "4")
+            time.sleep(.7)
+            _, root = tree()
+            # Home scroll is restored by the existing navigation state holder.
+        return {"three_direct_modes": True, "selected_input_output": True, "disconnected_start_disabled": True}
+    finally:
+        # Return to tools for later checks. Never start or grant permission.
+        back_to_root(out, case, "caption-workspace")
+        enter_tab("도구")
+
+def clock_field(root, key):
+    tagged = [n for n in root.iter("node") if n.get("package") == PACKAGE
+              and n.get("resource-id") == "local-clock-" + key]
+    assert len(tagged) <= 1, "duplicate clock field identity: " + key
+    if not tagged:
+        return None
+    fields = [n for n in tagged[0].iter("node") if n.get("package") == PACKAGE
+              and n.get("class", "").endswith("EditText") and n.get("enabled") == "true"]
+    assert len(fields) <= 1, "ambiguous clock editor: " + key
+    return fields[0] if fields else None
+
+def seek_clock_field(root, key, size):
+    width, height = map(int, size.split("x"))
+    for direction in (1, -1):
+        for _ in range(24):
+            node = clock_field(root, key)
+            if node is not None:
+                x1, y1, x2, y2 = bounds(node)
+                if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height and x2-x1 >= width*.18 and y2-y1 >= width*.08:
+                    return node, root
+            before = ET.tostring(root)
+            scroll_content(root, size, direction)
+            _, root = tree()
+            if ET.tostring(root) == before:
+                break
+    raise RuntimeError("clock field not visibly usable: " + key)
+
+def check_clock_task(root, size, scale, out, case):
+    # Actual disconnected app: preset, numeric edit and execution guard.
+    # No device connection, command send, timer or stopwatch start.
+    node, root = seek_label(root, "타이머 · 스톱워치", size, steps=22)
+    tap_node(node)
+    try:
+        _, root = tree()
+        node, root = seek_exact_action(root, "3분", size)
+        tap_node(node)
+        _, root = tree()
+        assert selected_label(root, "3분"), "preset selection not observed"
+        _, root = seek_label(root, "03:00", size, direction=-1)
+        # The formatted duration is the single visual value; do not require the
+        # old redundant sentence. Keep the selected preset and numeric value checks.
+        assert not matching_nodes(root, "설정할 시간: 3분 0초"), "duplicate duration text"
+        save_check(out, case + "-clock-preset", tree()[0])
+        # Stacked fields at large font scales need independent viewport searches.
+        for key, value in (("minutes", "4"), ("seconds", "45")):
+            field, root = seek_clock_field(root, key, size)
+            tap_node(field)
+            adb("shell", "input", "keyevent", "123")
+            adb("shell", "input", "keyevent", "67")
+            adb("shell", "input", "text", value)
+            time.sleep(.8)
+            raw, root = tree()
+            field = clock_field(root, key)
+            assert field is not None and field.get("focused") == "true" and value in field.get("text", ""), "numeric edit not visible with IME: " + key
+            save_check(out, case + "-clock-" + key + "-focused", raw)
+            adb("shell", "input", "keyevent", "4")
+            time.sleep(.7)
+            _, root = tree()
+        _, root = seek_label(root, "04:45", size, direction=-1, steps=24)
+        assert not matching_nodes(root, "설정할 시간: 4분 45초"), "duplicate duration text"
+        save_check(out, case + "-clock-numeric-retained", tree()[0])
+        node, root = seek_label(root, "타이머 시작", size)
+        parents = {child: parent for parent in root.iter() for child in parent}
+        current = node
+        disabled = False
+        while current is not None:
+            if current.get("enabled") == "false":
+                disabled = True
+                break
+            current = parents.get(current)
+        assert disabled, "disconnected timer start not disabled"
+        _, root = seek_label(root, "스톱워치 초기화", size, steps=22)
+        save_check(out, case + "-clock-controls", tree()[0])
+        return {"preset_selected": True, "numeric_edit_checked": True,
+                "disconnected_start_disabled": True, "stopwatch_controls_reachable": True}
+    except (AssertionError, RuntimeError, subprocess.SubprocessError):
+        save_check(out, case + "-clock-failure-before-back", tree()[0])
+        raise
+    finally:
+        # If a keyboard is still open the first Back closes it.
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+        _, root = tree()
+        if matching_nodes(root, "타이머 및 스톱워치"):
+            adb("shell", "input", "keyevent", "4")
+            time.sleep(.7)
+
+def check_ai_edit(root, size, scale, out, case):
+    # Require a usable visible field, not just a clipped accessibility node.
+    width, height = map(int, size.split("x"))
+    for step in range(18):
+        node = editable_node(root)
+        if node is not None:
+            x1, y1, x2, y2 = bounds(node)
+            if x2 - x1 >= width * .25 and y2 - y1 >= width * .09:
+                break
+        scroll_content(root, size, 1 if step < 12 else -1)
+        _, root = tree()
+    else:
+        raise RuntimeError("AI draft field is not visibly usable")
+    tap_node(node)
+    adb("shell", "input", "text", "OpticalUXDraft")
+    time.sleep(.7)
+    raw, root = tree()
+    assert any("OpticalUXDraft" in n.get("text", "") and n.get("focused") == "true"
+               for n in root.iter("node") if n.get("class", "").endswith("EditText")), "draft typing/focus not observed"
+    save_check(out, case + "-ai-draft-focused", raw)
+    # No send, model request, credential, or real user data.
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(.7)
+    raw, root = tree()
+    for step in range(18):
+        if matching_nodes(root, "OpticalUXDraft"):
+            break
+        scroll_content(root, size, 1 if step < 12 else -1)
+        raw, root = tree()
+    else:
+        raise RuntimeError("draft disappeared after leaving keyboard")
+    save_check(out, case + "-ai-draft-preserved", raw)
+    # Force-stop between test environments, as before.
+    return {"visible_field": True, "focused_and_typed": True, "draft_preserved_after_ime": True}
+
+def check_memory(root, size, scale, out, case):
+    # The disconnected, empty debug library must not open recording setup by default.
+    assert not matching_nodes(root, "일상 기록 시작"), "recording setup shown on library entry"
+    initial = bool(matching_nodes(root, "원문, 인물, 기억 검색"))
+    if scale == 1.0:
+        assert initial, "library search not visible at standard font size"
+    _, root = seek_label(root, "원문, 인물, 기억 검색", size)
+    node, root = seek_label(root, "새 기록 시작", size, direction=-1)
+    tap_node(node)
+    _, root = tree()
+    _, root = seek_label(root, "일상 기록 시작", size)
+    raw, _ = tree()
+    save_check(out, case + "-memory-record-setup", raw)
+    if case == "dark-393dp":
+        # Only open the canonical connection page; never start a scan or release.
+        root = action(root, "안경 연결 관리", size)
+        _, root = seek_label(root, "공식 앱 / OpenRayneo 전환", size)
+        save_check(out, case + "-memory-connection-management", tree()[0])
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+        _, root = tree()
+        _, root = seek_label(root, "일상 기록 시작", size)
+    node, _ = seek_label(root, "새 기록 설정 접기", size, direction=-1)
+    tap_node(node)
+    _, root = tree()
+    _, root = seek_label(root, "원문, 인물, 기억 검색", size)
+    assert not matching_nodes(root, "일상 기록 시작"), "recording setup did not collapse"
+    raw, _ = tree()
+    save_check(out, case + "-memory-library", raw)
+    if case == "dark-393dp":
+        root = action(root, "회의 기록", size)
+        assert selected_label(root, "회의 기록"), "meeting scope not selected"
+        _, root = seek_label(root, "전체 기간 검색", size)
+        save_check(out, case + "-memory-meeting-scope", tree()[0])
+        root = action(root, "모든 유형", size, direction=-1)
+        assert selected_label(root, "모든 유형"), "all record types not restored"
+        root = action(root, "나에 대한 정보", size)
+        _, root = seek_label(root, "개인화와 자동 참조", size)
+        save_check(out, case + "-memory-personalization", tree()[0])
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+        _, root = tree()
+        _, root = seek_label(root, "기억 활용 설정", size)
+        assert not matching_nodes(root, "일상 기록 시작"), "record setup reopened"
+    return {"search_initial": initial, "search_reachable": True,
+            "record_setup_opened_and_closed": True, "mode_and_personalization_checked": case == "dark-393dp",
+            "connection_recovery_checked": case == "dark-393dp"}
+
+def check_navigation_task(root, size, out, case):
+    # Search an actual provider name through the tool library. No network call,
+    # location permission, pairing, route start or API credential is needed.
+    _, root = seek_label(root, "도구 찾기", size)
+    edit = editable_node(root)
+    assert edit is not None, "tool search field not editable"
+    tap_node(edit)
+    adb("shell", "input", "text", "GPX")
+    time.sleep(.6)
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(.6)
+    raw, root = tree()
+    node, root = seek_label(root, "길 안내", size)
+    assert matching_nodes(root, "검색 결과 1개"), "GPX search did not isolate navigation"
+    save_check(out, case + "-tool-search", raw)
+    tap_node(node)
+    try:
+        _, root = tree()
+        node, root = seek_label(root, "카카오 도보", size)
+        # Select the quick path, not the API operation.
+        tap_node(node)
+        _, root = tree()
+        _, root = seek_label(root, "카카오 API 설정", size)
+        assert not matching_nodes(root, "카카오 REST API 키"), "optional API form expanded by default"
+        raw, _ = tree()
+        save_check(out, case + "-navigation-kakao", raw)
+        return {"gpx_tool_search": True, "navigation_opened": True,
+                "kakao_shortcut_reachable": True, "credential_form_collapsed": True}
+    finally:
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+
+def check_recovery(root, size, out, case):
+    node, _ = seek_label(root, "연결 문제 해결", size)
+    tap_node(node)
+    try:
+        raw, root = tree()
+        assert matching_nodes(root, "현재 연결 상태"), "connection overview not visible"
+        _, root = seek_label(root, "다음 조치", size)
+        save_check(out, case + "-recovery", raw)
+        assert not matching_nodes(root, "시험 A 시작"), "developer trial expanded by default"
+        copy, root = seek_exact_action(root, "통합 복사", size, steps=12)
+        assert copy is not None, "unified copy unavailable"
+        tap_node(copy)
+        _, root = tree()
+        assert not matching_nodes(root, "로그 복사"), "legacy log copy still exposed"
+        node, _ = seek_label(root, "고급 내보내기 및 진단 이력 관리", size)
+        tap_node(node)
+        _, root = tree()
+        preview, root = seek_exact_action(root, "진단 보고서 미리보기", size, steps=12)
+        assert preview is not None, "diagnostic preview action unavailable"
+        raw, _ = tree()
+        save_check(out, case + "-recovery-export", raw)
+        # Exercise the real report instead of only checking the disclosure.
+        # Never launch the file picker or transmit data.
+        # Scroll the action away from the bottom system gesture area before tapping.
+        scroll_content(root, size, 1)
+        _, root = tree()
+        preview, root = seek_exact_action(root, "진단 보고서 미리보기", size, direction=-1, steps=8)
+        tap_node(preview)
+        # A full report may take longer than the generic tap delay. Observe a
+        # real dialog or an actual app error before navigating away; never retap.
+        for _ in range(5):
+            raw, root = tree()
+            if matching_nodes(root, "전송 전 보고서 확인") or matching_nodes(root, "안내") and matching_nodes(root, "확인"):
+                break
+            time.sleep(1)
+        save_check(out, case + "-recovery-report-after-tap", raw)
+        assert matching_nodes(root, "전송 전 보고서 확인"), "diagnostic preview did not open; visible labels: " + repr(sorted(labels(root))[:70])
+        assert matching_nodes(root, "OpenRayneo unified status v1"), "unified report header missing"
+        assert matching_nodes(root, "파일 저장"), "explicit save action missing"
+        save_check(out, case + "-recovery-report-preview", raw)
+        close, _ = seek_exact_action(root, "닫기", size, steps=3)
+        assert close is not None, "diagnostic preview close action unavailable"
+        tap_node(close)
+        _, root = tree()
+        assert not matching_nodes(root, "전송 전 보고서 확인"), "diagnostic preview did not close"
+        node, _ = seek_label(root, "고급 내보내기 접기", size, direction=-1)
+        tap_node(node)
+        _, root = tree()
+        assert not matching_nodes(root, "진단 보고서 미리보기"), "report options did not collapse"
+        node, _ = seek_label(root, "연결 비교 시험 열기", size, steps=22)
+        tap_node(node)
+        _, root = tree()
+        _, root = seek_label(root, "시험 A 시작", size)
+        raw, _ = tree()
+        save_check(out, case + "-recovery-trial", raw)
+        assert not matching_nodes(root, "A/B/C/D 연결 진단 전체 복사"), "legacy trial copy still exposed"
+        return {"normal_recovery": True, "unified_copy_action": True, "report_disclosure": True, "report_preview_opened_closed": True, "trial_disclosure": True}
+    except (AssertionError, RuntimeError, subprocess.SubprocessError):
+        save_check(out, case + "-recovery-failure-before-back", tree()[0])
+        raise
+    finally:
+        # A dialog may consume the first Back. Return to the actual root so
+        # the independent settings check is not failed by this check's state.
+        back_to_root(out, case, "recovery")
+
+def selected_label(root, token):
+    parents = {child: parent for parent in root.iter() for child in parent}
+    for node in matching_nodes(root, token):
+        current = node
+        while current is not None:
+            if current.get("selected") == "true" or current.get("checked") == "true":
+                return True
+            current = parents.get(current)
+    return False
+
+def assert_disabled_action(root, token, size):
+    parents = {child: parent for parent in root.iter() for child in parent}
+    matches = matching_nodes(root, token)
+    assert matches, "disabled action not visible: " + token
+    for node in matches:
+        current = node
+        while current is not None and current.get("package") == PACKAGE:
+            if current.get("enabled") == "false":
+                assert visible_exact_action(root, token, size) is None, "disabled action still clickable: " + token
+                return
+            current = parents.get(current)
+    raise AssertionError("action not demonstrably disabled: " + token)
+
+def check_optical_device(root, size, out, case):
+    # The fresh emulator has no paired glasses or readback. Never tap a
+    # device command, forge a reported value, or infer physical HUD success.
+    enter_tab("기기")
+    _, root = tree()
+    node, _ = seek_exact_action(root, "안경 설정", size, steps=24)
+    tap_node(node)
+    try:
+        _, root = tree()
+        _, root = seek_label(root, "현재 안경 설정을 확인할 수 없습니다.", size, steps=24)
+        assert not matching_nodes(root, "안경 설정 다시 읽기"), "disconnected read action still visible"
+        assert visible_exact_action(root, "안경 설정 다시 읽기", size) is None, "disconnected read action reachable"
+        assert not matching_nodes(root, "밝기 적용"), "unreported device adjustment exposed"
+        save_check(out, case + "-optical-device-disconnected", tree()[0])
+        return {"disconnected_read_hidden": True, "no_unreported_brightness_control_visible": True}
+    finally:
+        back_to_root(out, case, "optical-device")
+
+STATUS_FILTER_IDS = {"전체": "system-status-filter-all", "작동 중": "system-status-filter-active",
+                     "확인 필요": "system-status-filter-attention"}
+
+def status_filter_count(node, title):
+    # A composite Compose radio can expose its description on a virtual
+    # descendant. The action and checked state still belong to the tagged row.
+    for child in node.iter("node"):
+        if child.get("package") != PACKAGE:
+            continue
+        match = re.fullmatch(re.escape(title) + r", (\d+)개", child.get("content-desc", ""))
+        if match:
+            return int(match.group(1))
+    return None
+
+def status_filter_selected(node):
+    return node.get("checked") == "true" or node.get("selected") == "true"
+
+def visible_status_filter(root, title, size):
+    width, height = map(int, size.split("x"))
+    tagged = [n for n in root.iter("node") if n.get("package") == PACKAGE
+              and n.get("resource-id") == STATUS_FILTER_IDS[title]]
+    assert len(tagged) <= 1, "duplicate status filter identity: " + title
+    if not tagged:
+        return None
+    node = tagged[0]
+    # Compose intentionally removes ACTION_CLICK from selected radio/tab
+    # entries. Observe checked state independently; require actual clickability
+    # for every unselected option before changing the filter.
+    assert node.get("enabled") == "true", "status filter is disabled: " + title
+    assert node.get("checkable") == "true", "status filter has no checkable state: " + title
+    assert status_filter_selected(node) or node.get("clickable") == "true", "unselected status filter is not actionable: " + title
+    assert status_filter_count(node, title) is not None, "status filter has no accessible name/count: " + title
+    x1, y1, x2, y2 = bounds(node)
+    if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height and x2-x1 >= width*.08 and y2-y1 >= width*.06:
+        return node
+    return None
+
+def seek_status_filter(root, title, size, direction):
+    # Prefer the current viewport; reverse the search if an offset hides it.
+    # Stop at the same hierarchy instead of swiping a stationary endpoint.
+    for step_direction in (direction, -direction):
+        for _ in range(24):
+            node = visible_status_filter(root, title, size)
+            if node is not None:
+                return node, root
+            before = ET.tostring(root)
+            scroll_content(root, size, step_direction)
+            _, root = tree()
+            if ET.tostring(root) == before:
+                break
+    raise RuntimeError("tagged status filter not reachable: " + title)
+
+def check_optical_system(root, size, out, case):
+    entry = matching_nodes(root, "시스템 현황 열기")
+    assert entry, "global status strip missing"
+    tap_node(entry[0])
+    try:
+        _, root = tree()
+        _, root = seek_label(root, "현재 시스템 상태", size, steps=24)
+        copy, root = seek_exact_action(root, "통합 복사", size, steps=12)
+        assert copy is not None, "status unified copy unavailable"
+        save_check(out, case + "-optical-status-initial", tree()[0])
+        for label, suffix, direction in (("전체", "all", -1), ("작동 중", "active", 1),
+                                         ("확인 필요", "attention", 1), ("전체", "restored", -1)):
+            node, root = seek_status_filter(root, label, size, direction)
+            if suffix == "all":
+                assert status_filter_selected(node), "initial all filter not selected"
+            else:
+                assert not status_filter_selected(node), "expected an actual filter transition: " + label
+                assert node.get("clickable") == "true", "target filter has no click action: " + label
+                tap_node(node)
+                _, root = tree()
+            node, root = seek_status_filter(root, label, size, -1)
+            assert status_filter_selected(node), "filter selection not observed: " + label
+            count = status_filter_count(node, label)
+            for other in STATUS_FILTER_IDS:
+                if other != label:
+                    candidate, root = seek_status_filter(root, other, size, -1)
+                    assert not status_filter_selected(candidate), "two filters selected"
+            node, root = seek_status_filter(root, label, size, -1)
+            assert status_filter_selected(node), "selection changed without input"
+            save_check(out, case + "-optical-status-" + suffix, tree()[0])
+            print("STATUS_FILTER_OBSERVED " + json.dumps({"case": case, "filter": label, "count": count,
+                "class": node.get("class"), "checked": node.get("checked"), "selected": node.get("selected")}, ensure_ascii=False), flush=True)
+            if label != "전체" and count == 0:
+                _, root = seek_label(root, "해당 상태의 항목이 없습니다.", size, steps=12)
+                reset, root = seek_exact_action(root, "전체 상태 보기", size, steps=12)
+                assert reset is not None, "empty filter reset unavailable"
+                save_check(out, case + "-optical-status-" + suffix + "-empty", tree()[0])
+                tap_node(reset)
+                _, root = tree()
+                all_node, root = seek_status_filter(root, "전체", size, -1)
+                assert status_filter_selected(all_node), "empty recovery did not restore all"
+                old_node, root = seek_status_filter(root, label, size, -1)
+                assert not status_filter_selected(old_node), "empty recovery left old filter selected"
+                save_check(out, case + "-optical-status-" + suffix + "-empty-restored", tree()[0])
+                # Restore the filter under test so the subsequent transition
+                # (including the final All action) remains an actual tap.
+                assert old_node.get("clickable") == "true", "empty filter not reselectable"
+                tap_node(old_node)
+                _, root = tree()
+                old_node, root = seek_status_filter(root, label, size, -1)
+                assert status_filter_selected(old_node), "empty filter reselect failed"
+        return {"filter_selection": True, "all_restored": True, "exclusive_selection": True}
+    finally:
+        # Keep evidence of the actual failing hierarchy, before returning.
+        raw, root = tree()
+        print("STATUS_FILTER_NODES " + json.dumps([dict(n.attrib) for n in root.iter("node")
+              if n.get("resource-id", "").startswith("system-status-filter-")], ensure_ascii=False), flush=True)
+        print("STATUS_FILTER_SUBTREES " + json.dumps([ET.tostring(n, encoding="unicode") for n in root.iter("node")
+              if n.get("resource-id", "").startswith("system-status-filter-")], ensure_ascii=False), flush=True)
+        save_check(out, case + "-optical-status-before-back", raw)
+        back_to_root(out, case, "optical-status")
+
+def check_settings_tasks(root, size, out, case):
+    gear = [n for n in root.iter("node") if n.get("package") == PACKAGE
+            and n.get("content-desc") == "설정"]
+    assert gear, "global settings not found"
+    tap_node(gear[0])
+    _, root = tree()
+    node, _ = seek_label(root, "모델 선택", size)
+    tap_node(node)
+    try:
+        _, root = tree()
+        _, root = seek_label(root, "현재 선택한 모델", size)
+        node, _ = seek_label(root, "API 모델", size)
+        tap_node(node)
+        _, root = tree()
+        node, _ = seek_label(root, "GPT 연결 설정", size)
+        tap_node(node)
+        raw, root = tree()
+        assert matching_nodes(root, "개인 API Key"), "GPT credential editor not reached"
+        save_check(out, case + "-model-api-editor", raw)
+        node, _ = seek_label(root, "취소", size)
+        tap_node(node)
+        raw, root = tree()
+        _, root = seek_label(root, "기존 연결 방식", size, direction=-1)
+        save_check(out, case + "-model-unchanged", tree()[0])
+    finally:
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.8)
+    _, root = tree()
+    root = type_field(root, size, "설정 찾기", "ASR")
+    node, root = seek_label(root, "음성 인식 모델", size)
+    tap_node(node)
+    _, root = tree()
+    _, root = seek_label(root, "안경 음성 인식 모델", size)
+    assert selected_label(root, "음성 모델"), "search did not focus ASR category"
+    save_check(out, case + "-settings-search-asr", tree()[0])
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(.8)
+    _, root = tree()
+    node, _ = seek_label(root, "검색어 지우기", size, direction=-1)
+    tap_node(node)
+    _, root = tree()
+    root = type_field(root, size, "설정 찾기", "records")
+    node, root = seek_label(root, "일상·회의 기록", size)
+    tap_node(node)
+    _, root = tree()
+    _, root = seek_label(root, "원문, 인물, 기억 검색", size)
+    save_check(out, case + "-settings-memory-shortcut", tree()[0])
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(.8)
+    _, root = tree()
+    _, root = seek_label(root, "설정 찾기", size, direction=-1)
+    assert any(n.get("class", "").endswith("EditText") and "records" in n.get("text", "")
+               for n in root.iter("node")), "settings search query lost after memory shortcut"
+    save_check(out, case + "-settings-memory-return", tree()[0])
+    node, _ = seek_label(root, "검색어 지우기", size, direction=-1)
+    tap_node(node)
+    _, root = tree()
+    node, _ = seek_label(root, "언어 및 음성 재생", size)
+    tap_node(node)
+    try:
+        _, root = tree()
+        node, root = seek_label(root, "일본어", size)
+        tap_node(node)
+        _, root = tree()
+        assert selected_label(root, "일본어"), "answer language draft selection not observed"
+        node, _ = seek_exact_action(root, "음성 모델", size, direction=-1)
+        tap_node(node)
+        raw, root = tree()
+        save_check(out, case + "-voice-category-after-tap", raw)
+        assert selected_label(root, "음성 모델"), "ASR category did not become selected"
+        _, root = seek_label(root, "안경 음성 인식 모델", size)
+        save_check(out, case + "-voice-asr-category", tree()[0])
+        node, _ = seek_exact_action(root, "언어·재생", size, direction=-1)
+        tap_node(node)
+        raw, root = tree()
+        save_check(out, case + "-voice-language-after-tap", raw)
+        assert selected_label(root, "언어·재생"), "language category did not become selected"
+        _, root = seek_label(root, "일본어", size)
+        assert selected_label(root, "일본어"), "voice draft lost on category change"
+        save_check(out, case + "-voice-draft-preserved", tree()[0])
+        # Restore the test draft without invoking persistent save.
+        node, _ = seek_label(root, "기본 한국어로 복원", size)
+        tap_node(node)
+        _, root = tree()
+        for chip, label, evidence in (
+            ("답변 표시", "안경 답변 최대 글자 수", "voice-answer-output"),
+            ("요약 모델", "롤링·하루 마감·기록 종료 요약 자동 생성", "voice-auto-summary"),
+            ("기본 호출", "음성 깨우기로 깨우면 자동 응답", "voice-native-wake"),
+            ("자동화·알림", "OpenRayneo 안경 알림 전송", "voice-focus"),
+        ):
+            node, _ = seek_exact_action(root, chip, size, direction=-1)
+            tap_node(node)
+            _, root = tree()
+            assert selected_label(root, chip), f"wrong voice category: {chip}"
+            _, root = seek_label(root, label, size)
+            save_check(out, case + "-" + evidence, tree()[0])
+        return {"model_browse_without_change": True, "credential_editor_cancelled": True,
+                "voice_category_switch": True, "voice_draft_preserved": True,
+                "memory_shortcut_search_return": True, "purpose_sections": True}
+    except (AssertionError, RuntimeError, subprocess.SubprocessError):
+        raw, _ = tree()
+        save_check(out, case + "-voice-failure-before-back", raw)
+        raise
+    finally:
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.8)
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.8)
+
+def action(root, token, size, direction=1):
+    node, _ = seek_exact_action(root, token, size, direction=direction)
+    tap_node(node)
+    return tree()[1]
+
+def open_tool(root, size, name):
+    enter_tab("도구")
+    _, root = tree()
+    # Previous navigation search may be retained. Clear it, not the app data.
+    for _ in range(18):
+        nodes = matching_nodes(root, "검색어 지우기")
+        if nodes:
+            tap_node(nodes[0])
+            _, root = tree()
+            break
+        if matching_nodes(root, "도구 찾기"):
+            break
+        scroll_content(root, size, -1)
+        _, root = tree()
+    node, _ = seek_label(root, name, size)
+    tap_node(node)
+    return tree()[1]
+
+def type_field(root, size, label, value, prepend=False):
+    # Match the visible editable field itself or its labeled child, not a heading.
+    for _ in range(20):
+        for node in root.iter("node"):
+            if (node.get("class", "").endswith("EditText") and node.get("enabled") == "true"
+                and any(label in n.get("text", "") or label in n.get("content-desc", "") for n in node.iter())):
+                x1, y1, x2, y2 = bounds(node)
+                if x2 > x1 and y2-y1 >= int(size.split("x")[0])*.07:
+                    tap_node(node)
+                    _, focused = tree()
+                    assert any(n.get("class", "").endswith("EditText") and n.get("focused") == "true"
+                               and any(label in c.get("text", "") or label in c.get("content-desc", "") for c in n.iter())
+                               for n in focused.iter("node")), "target field focus not observed: " + label
+                    if prepend:
+                        adb("shell", "input", "keyevent", "122")
+                    # Quote shell metacharacters in literal input (LRC timestamps).
+                    import shlex
+                    adb("shell", "input", "text", shlex.quote(value))
+                    time.sleep(.6)
+                    _, focused = tree()
+                    assert any(value in n.get("text", "") and n.get("focused") == "true" for n in focused.iter("node") if n.get("class", "").endswith("EditText")), "field input not observed: " + label
+                    adb("shell", "input", "keyevent", "4")
+                    time.sleep(.7)
+                    return tree()[1]
+        scroll_content(root, size)
+        _, root = tree()
+    raise RuntimeError("editable field not reachable: " + label)
+
+def back_to_root(out, case, check):
+    # Save the real final screen before leaving, including on failure.
+    raw, _ = tree()
+    save_check(out, case + "-" + check + "-last", raw)
+    for _ in range(3):
+        _, root = tree()
+        if all(any(n.get("text") == t or n.get("content-desc") == t for n in root.iter("node")) for t in TABS):
+            return
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.7)
+    raise RuntimeError("failed to return to root tabs")
+
+def check_prompter(root, size, out, case):
+    root = open_tool(root, size, "프롬프터")
+    try:
+        _, root = seek_label(root, "저장된 원고", size)
+        # The library search label contains 본문 but is not the body editor.
+        assert not any(n.get("text") == "본문" or n.get("content-desc") == "본문"
+                       for n in matching_nodes(root, "본문")), "editor unexpectedly visible in library"
+        root = action(root, "새 원고 작성", size)
+        root = type_field(root, size, "원고 제목", "OpticalScript")
+        root = type_field(root, size, "본문", "OpticalBody")
+        root = action(root, "재생 방식 선택", size)
+        _, root = seek_label(root, "OpticalBody", size)
+        save_check(out, case + "-prompter-play-prep", tree()[0])
+        root = action(root, "원고함", size, direction=-1)
+        _, root = seek_label(root, "미저장 원고", size)
+        root = action(root, "편집 중인 원고로 이동", size)
+        _, root = seek_label(root, "OpticalScript", size)
+        _, root = seek_label(root, "OpticalBody", size)
+        return {"script_draft_retained": True, "play_preparation": True}
+    finally:
+        back_to_root(out, case, "prompter")
+
+def check_lyrics_input(root, size, out, case):
+    # Real editor only: no notification grant, media session spoof or HUD write.
+    root = open_tool(root, size, "음악 및 미디어 제어")
+    try:
+        field = "LRC 가사 원고"
+        start = "저장·안경 동기화"
+        invalid = "NoTimestamp"
+        root = type_field(root, size, field, invalid)
+        _, root = seek_label(root, "시간표가 없는 LRC 줄", size, steps=24)
+        save_check(out, case + "-lyrics-invalid", tree()[0])
+        _, root = seek_label(root, start, size, steps=24)
+        assert_disabled_action(root, start, size)
+        _, root = seek_label(root, "가사 HUD", size, direction=-1, steps=24)
+        root = type_field(root, size, field, "[00:01]", prepend=True)
+        _, root = seek_label(root, "[00:01]NoTimestamp", size, direction=-1, steps=24)
+        _, root = seek_label(root, "줄마다 시간표 입력", size, steps=24)
+        assert not matching_nodes(root, "시간표가 없는 LRC 줄"), "stale field error after correction"
+        save_check(out, case + "-lyrics-corrected", tree()[0])
+        _, root = seek_label(root, start, size, steps=24)
+        assert_disabled_action(root, start, size)
+        return {"invalid_format_feedback": True, "draft_retained_and_corrected": True,
+                "disconnected_start_disabled": True}
+    finally:
+        back_to_root(out, case, "lyrics-input")
+
+def check_notifications(root, size, out, case):
+    enter_tab("기기")
+    _, root = tree()
+    node, _ = seek_label(root, "휴대폰 알림", size)
+    tap_node(node)
+    try:
+        _, root = tree()
+        _, root = seek_label(root, "알림 전달 사용 안 함", size)
+        root = action(root, "전달 조건 및 개인정보 안내", size)
+        _, root = seek_label(root, "외부 AI 전송", size)
+        root = action(root, "전달 조건 및 개인정보 안내 접기", size, direction=-1)
+        node, root = seek_label(root, "본문 허용 0", size)
+        # Distinguish the filter chip from the earlier status count.
+        if node.get("text") != "본문 허용 0":
+            node, root = seek_exact_action(root, "본문 허용 0", size)
+        tap_node(node)
+        _, root = tree()
+        _, root = seek_label(root, "본문 미리보기를 허용한 앱이 없습니다.", size)
+        save_check(out, case + "-notification-preview-audit", tree()[0])
+        root = action(root, "전체 앱 보기", size)
+        return {"default_delivery_off": True, "privacy_disclosure": True, "preview_filter_empty": True}
+    finally:
+        back_to_root(out, case, "notifications")
+
+def check_content_tasks(root, size, out, case):
+    root = open_tool(root, size, "할 일")
+    try:
+        _, root = seek_label(root, "할 일 목록", size)
+        assert selected_label(root, "할 일"), "direct todo entry did not focus todo"
+        assert not matching_nodes(root, "할 일 제목"), "editor unexpectedly visible in list"
+        root = action(root, "새 할 일 작성", size)
+        root = type_field(root, size, "할 일 제목", "OpticalTodo")
+        root = action(root, "편집 접기 · 입력 유지", size)
+        root = action(root, "편집 중인 할 일로 이동", size, direction=-1)
+        _, root = seek_label(root, "OpticalTodo", size)
+        save_check(out, case + "-content-todo-draft", tree()[0])
+        root = action(root, "일정", size, direction=-1)
+        root = action(root, "새 일정 작성", size)
+        root = type_field(root, size, "일정 제목", "OpticalEvent")
+        root = action(root, "편집 접기 · 입력 유지", size)
+        root = action(root, "편집 중인 일정으로 이동", size, direction=-1)
+        _, root = seek_label(root, "OpticalEvent", size)
+        save_check(out, case + "-content-schedule-draft", tree()[0])
+        back_to_root(out, case, "content-before-direct")
+        _, root = tree()
+        root = open_tool(root, size, "일정")
+        _, root = seek_label(root, "일정 제목", size)
+        _, root = seek_label(root, "OpticalEvent", size)
+        assert matching_nodes(root, "OpticalEvent"), "direct schedule entry lost draft"
+        save_check(out, case + "-content-schedule-direct", tree()[0])
+        back_to_root(out, case, "content-before-weather")
+        _, root = tree()
+        root = open_tool(root, size, "날씨")
+        _, root = seek_label(root, "현재 위치 날씨", size)
+        assert selected_label(root, "날씨"), "direct weather entry did not focus weather"
+        save_check(out, case + "-content-weather-direct", tree()[0])
+        return {"todo_draft_retained": True, "schedule_draft_retained": True, "direct_content_entries": True}
+    except Exception:
+        # Capture the failing workspace before back navigation can hide it.
+        try:
+            save_check(out, case + "-content-failure-before-back", tree()[0])
+        except Exception as capture_error:
+            print("CONTENT_FAILURE_CAPTURE_ERROR " + str(capture_error), flush=True)
+        raise
+    finally:
+        back_to_root(out, case, "content")
+
+def check_wake_tasks(root, size, out, case):
+    root = open_tool(root, size, "한국어 호출")
+    try:
+        assert not matching_nodes(root, "호출 대기 시작"), "one-shot unexpectedly expanded"
+        root = action(root, "1회 호출 준비", size)
+        _, root = seek_label(root, "호출 대기 시작", size)
+        assert not any(n.get("enabled") == "true" and n.get("clickable") == "true" for n in matching_nodes(root, "호출 대기 시작")), "disconnected start enabled"
+        root = action(root, "1회 호출 설정 접기", size, direction=-1)
+        root = action(root, "기록 호출 준비", size)
+        _, root = seek_label(root, "기록 중 호출어 감지 및 AI 질문 허용", size)
+        root = action(root, "기록 호출 설정 접기", size, direction=-1)
+        root = action(root, "기본 호출이 안 될 때 · 연결 진단", size, direction=-1)
+        _, root = seek_label(root, "안경 기본 호출 · 연결 진단", size)
+        save_check(out, case + "-wake-diagnostics", tree()[0])
+        return {"one_shot_disclosure": True, "recording_disclosure": True, "diagnostic_jump": True, "no_start": True}
+    finally:
+        back_to_root(out, case, "wake")
+
+def launch(appearance, size, density, scale):
+    adb("shell", "am", "force-stop", PACKAGE)
+    adb("shell", "wm", "size", size)
+    adb("shell", "wm", "density", str(density))
+    adb("shell", "settings", "put", "system", "font_scale", str(scale))
+    xml = f'<?xml version="1.0" encoding="utf-8"?><map><boolean name="onboardingComplete" value="true"/><string name="appearance">{appearance}</string></map>'.encode()
+    adb("shell", f"run-as {PACKAGE} sh -c 'mkdir -p shared_prefs && cat > shared_prefs/companion_ui.xml'", input_data=xml)
+    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity")
+    time.sleep(4)
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--apk", required=True, type=Path)
+    p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--task-first", action="store_true", help="check task-first memory and navigation UX")
+    p.add_argument("--ai-edit", action="store_true", help="verify focused input and draft retention without sending")
+    p.add_argument("--settings-ux", action="store_true", help="exercise recovery, model browsing and voice category changes")
+    p.add_argument("--daily-tools", action="store_true", help="exercise integrated daily tool workflows without device commands")
+    p.add_argument("--clock-ux", action="store_true", help="check actual timer preparation and disconnected guard")
+    p.add_argument("--caption-ux", action="store_true", help="verify three direct caption entry modes without capture")
+    p.add_argument("--optical-controls", action="store_true", help="verify actual system filters and disconnected device read guard")
+    p.add_argument("--lyrics-ux", action="store_true", help="verify native LRC error feedback and correction without a device write")
+    a = p.parse_args()
+    a.out.mkdir(parents=True, exist_ok=True)
+    evidence = []
+    checks = []
+    failures = []
+    try:
+        wait_boot()
+        adb("shell", "input", "keyevent", "82")
+        for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+            adb("shell", "settings", "put", "global", key, "0")
+        adb("install", "-r", str(a.apk), timeout=180)
+        for case, appearance, size, density, scale in (
+            ("dark-393dp", "dark", "1080x2340", 440, 1.0),
+            ("light-393dp", "light", "1080x2340", 440, 1.0),
+            ("dark-320dp-large", "dark", "720x1600", 360, 2.0),
+        ):
+            launch(appearance, size, density, scale)
+            for index, tab in enumerate(TABS):
+                enter_tab(tab)
+                raw, root = tree()
+                name = f"{case}-{index+1:02d}"
+                (a.out / f"{name}.xml").write_bytes(raw)
+                png = adb("exec-out", "screencap", "-p")
+                assert png.startswith(b"\x89PNG\r\n\x1a\n"), "screenshot PNG missing"
+                (a.out / f"{name}.png").write_bytes(png)
+                # The selected semantics, not the always-visible tab labels,
+                # must change. Verify the foreground node belongs to our app.
+                parents = {child: parent for parent in root.iter() for child in parent}
+                current = find_tab(root, tab)
+                assert current.get("package") == PACKAGE, f"{case}/{tab}: wrong foreground app"
+                candidate = current
+                selected = False
+                while candidate is not None:
+                    if candidate.get("selected") == "true":
+                        selected = True
+                        break
+                    candidate = parents.get(candidate)
+                if not selected:
+                    raise RuntimeError(f"{case}/{tab}: tab selection was not observed")
+                for title in TABS:
+                    find_tab(root, title)
+                visible = labels(root)
+                required = {0: ("현재 활동", "질문하기"), 1: ("AI에 연결해야", "AI 연결 대기", "무엇을 도와드릴까요?", "질문 입력 가능", "연결 또는 설정 확인", "연결·설정 확인", "서비스 상태 미확인"),
+                            2: ("기억 및 음성 기록", "저장된 기록"), 3: ("전체 도구",),
+                            4: ("RayNeo iO", "통신 및 기기 응답", "안경 사용 및 설정")}[index]
+                if not any(any(expected in label for label in visible) for expected in required):
+                    raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")
+                evidence.append({"case": case, "tab": tab, "file": name + ".png",
+                                 "native": True, "check": "actual app, selected tab, destination content"})
+                if index in (0, 1):
+                    check = "home-shortcuts" if index == 0 else "ai-setup-input"
+                    try:
+                        result = (check_home(root, size, scale, a.out, case) if index == 0
+                                  else check_ai(root, size, scale, a.out, case))
+                        checks.append({"case": case, "check": check, "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                if a.ai_edit and index == 1:
+                    try:
+                        _, root = tree()
+                        result = check_ai_edit(root, size, scale, a.out, case)
+                        checks.append({"case": case, "check": "ai-edit", "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": "ai-edit", "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        raw, _ = tree()
+                        save_check(a.out, case + "-ai-edit-failure", raw)
+                if a.clock_ux and index == 3 and case in ("dark-393dp", "dark-320dp-large"):
+                    try:
+                        result = check_clock_task(root, size, scale, a.out, case)
+                        checks.append({"case": case, "check": "clock-task", "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": "clock-task", "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                    _, root = tree()
+                    # Returning from detail can restore the tool library scroll.
+                    # The existing navigation test starts at its search field.
+                    if a.task_first and scale == 1.0:
+                        _, root = seek_label(root, "도구 찾기", size, direction=-1, steps=22)
+                if a.task_first and (index == 2 or index == 3 and scale == 1.0):
+                    check = "memory-library" if index == 2 else "navigation-task"
+                    try:
+                        result = (check_memory(root, size, scale, a.out, case) if index == 2
+                                  else check_navigation_task(root, size, a.out, case))
+                        checks.append({"case": case, "check": check, "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                        raw, _ = tree()
+                        save_check(a.out, case + "-" + check + "-failure", raw)
+                if a.caption_ux and index == 3 and case in ("dark-393dp", "dark-320dp-large"):
+                    try:
+                        _, root = tree()
+                        result = check_caption_workspace(root, size, scale, a.out, case)
+                        checks.append({"case": case, "check": "caption-workspace", "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": "caption-workspace", "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                if a.settings_ux and index == 4 and case == "dark-393dp":
+                    for check, action in (("recovery-disclosure", check_recovery),
+                                          ("model-voice-settings", check_settings_tasks)):
+                        try:
+                            _, root = tree()
+                            result = action(root, size, a.out, case)
+                            checks.append({"case": case, "check": check, "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                            raw, _ = tree()
+                            save_check(a.out, case + "-" + check + "-failure", raw)
+                if a.lyrics_ux and index == 3:
+                    check = "lyrics-input"
+                    try:
+                        _, root = tree()
+                        result = check_lyrics_input(root, size, a.out, case)
+                        checks.append({"case": case, "check": check, "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                if a.daily_tools and index == 4 and case == "dark-393dp":
+                    for check, run in (("prompter-workspace", check_prompter), ("notification-audit", check_notifications),
+                                       ("content-drafts", check_content_tasks), ("wake-disclosure", check_wake_tasks)):
+                        try:
+                            _, root = tree()
+                            result = run(root, size, a.out, case)
+                            checks.append({"case": case, "check": check, "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                            raw, _ = tree()
+                            save_check(a.out, case + "-" + check + "-failure", raw)
+                if a.optical_controls and index == 4:
+                    for check, run in (("optical-device", check_optical_device), ("optical-status", check_optical_system)):
+                        try:
+                            _, root = tree()
+                            result = run(root, size, a.out, case)
+                            checks.append({"case": case, "check": check, "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                            try:
+                                back_to_root(a.out, case, check + "-failure")
+                            except (AssertionError, RuntimeError, subprocess.SubprocessError) as recovery:
+                                print("OPTICAL_RECOVERY_FAILURE " + str(recovery), flush=True)
+    finally:
+        (a.out / "manifest.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
+        (a.out / "interaction-checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
+        print("NATIVE_INTERACTION_CHECKS " + json.dumps(checks, ensure_ascii=False))
+        try:
+            (a.out / "android-runtime.log").write_bytes(adb("logcat", "-d", "-s", "AndroidRuntime", check=False))
+            (a.out / "last-window.xml").write_bytes(adb("exec-out", "cat", "/sdcard/optical-evidence.xml", check=False))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    assert len(evidence) == 15, f"captured only {len(evidence)} screens"
+    expected_checks = (11 if a.task_first else 6) + (3 if a.ai_edit else 0) + (2 if a.settings_ux else 0) + (4 if a.daily_tools else 0)
+    expected_checks += 2 if a.clock_ux else 0
+    expected_checks += 2 if a.caption_ux else 0
+    expected_checks += 6 if a.optical_controls else 0
+    expected_checks += 3 if a.lyrics_ux else 0
+    assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
+    assert not failures, f"{len(failures)} interaction checks failed: {failures}"
+
+if __name__ == "__main__":
+    main()

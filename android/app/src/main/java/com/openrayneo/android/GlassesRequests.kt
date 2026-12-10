@@ -1,0 +1,240 @@
+// Copyright 2026 Tobi1chi
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** One device-operation queue for both UI and Agent calls; wire callbacks remain on the main thread. */
+internal class GlassesRequests(private val main: Handler,
+    private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
+    private val writeBle: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit = write) {
+    private val worker = Executors.newSingleThreadExecutor()
+    @Volatile private var generation = 0
+    private var operationGeneration = 0
+    private var schedulingAllowed: () -> Boolean = { true }
+    private var operationAllowed: () -> Boolean = { true }
+    fun permission(): () -> Boolean = schedulingAllowed
+    fun <T> withPermission(allowed: () -> Boolean, action: () -> T): T {
+        val old = schedulingAllowed; schedulingAllowed = allowed
+        return try { action() } finally { schedulingAllowed = old }
+    }
+    private var sequence = 0x6200
+    private var diagnosticSequence = 0L
+    // A05: replies carry no request id, so an attempt that timed out after its frame was
+    // dispatched may still answer while the next attempt waits. Held on the main thread.
+    private val correlation = RequestCorrelation()
+    var diagnostic: (String) -> Unit = {}
+    // The worker's wait and main-thread send share one monotonic deadline.
+    private class RequestWindow(val generation: Int, val allowed: () -> Boolean) {
+        private val deadline = SystemClock.elapsedRealtime() + 6_000L
+        @Volatile private var closed = false
+        @Volatile var dispatched = false; private set
+        fun valid(currentGeneration: Int): Boolean =
+            !closed && generation == currentGeneration && SystemClock.elapsedRealtime() < deadline && allowed()
+        // Claim the actual transport submission, not just the main-thread enqueue.
+        // If the claim wins the race with timeout, a physical write may already
+        // be in flight: never promise that it was cancelled or replay it.
+        @Synchronized fun claimTransport(currentGeneration: Int): Boolean {
+            if (!valid(currentGeneration)) return false
+            dispatched = true
+            return true
+        }
+        fun await(latch: CountDownLatch): Boolean = try {
+            latch.await((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+        } finally {
+            synchronized(this) { closed = true }
+        }
+    }
+    private data class Pending(val protocol: Int, val type: Int, val route: String, val id: Long, val generation: Int,
+        val matches: (Int, JSONObject) -> Boolean, val latch: CountDownLatch, val window: RequestWindow, val weatherCommand: String?,
+        val correlationKey: RequestCorrelation.Key,
+        var result: JSONObject? = null, var error: Throwable? = null, var sawReply: Boolean = false)
+    private fun trace(op: Pending, event: String, detail: String = "") {
+        runCatching { diagnostic("op=${op.id} requestGeneration=${op.generation} protocol=${op.protocol} type=${op.type} txRoute=${op.route} event=$event " + (op.weatherCommand?.let { "weatherCmd=$it " } ?: "") + detail) }
+    }
+    private var pending: Pending? = null
+    var observe: (Int, Int, JSONObject) -> Unit = { _, _, _ -> }
+    fun <T> perform(work: () -> T, completion: (Result<T>) -> Unit) {
+        val token = generation; val allowed = schedulingAllowed
+        worker.execute {
+            operationGeneration = token; operationAllowed = allowed
+            val result = runCatching { check(token == generation && allowed()) { "기기 작업이 취소됨" }; work() }
+            main.post {
+                if (result.isSuccess && (token != generation || !allowed()))
+                    completion(Result.failure(IllegalStateException("기기 연결 또는 작업 권한이 변경됨. 이전 작업 결과 재확인 필요")))
+                else completion(result)
+            }
+        }
+    }
+    fun request(protocol: Int, type: Int, body: JSONObject?, wait: Boolean = true, overBle: Boolean = false,
+                matches: (Int, JSONObject) -> Boolean = { reply, _ -> reply == type }): JSONObject? {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "기기 요청이 UI를 막아서는 안 됨" }
+        val token = operationGeneration; val allowed = operationAllowed
+        val window = RequestWindow(token, allowed)
+        // Launcher replies echo cmd; unrelated commands must not share timeout debt.
+        // Keep the weather-only binary encoding and diagnostic classification separate.
+        val launcherCommand = if (protocol == 15 && type == 18)
+            (body?.opt("cmd") as? String)?.takeIf { it.isNotBlank() } else null
+        val weatherCommand = launcherCommand?.takeIf {
+            it in setOf("dashboard_config", "current_weather_update", "weather_update")
+        }
+        val operation = Pending(protocol, type, if (overBle) "BLE" else "SPP", ++diagnosticSequence, token, matches, CountDownLatch(1), window, weatherCommand,
+            RequestCorrelation.Key(protocol, type, launcherCommand))
+        check(main.post {
+            if (!window.valid(generation)) {
+                trace(operation, "cancel-before-send", "reason=expired-or-link-or-permission")
+                operation.error = IllegalStateException("기기 요청이 만료되거나 연결·권한이 변경되어 전송되지 않음")
+                operation.latch.countDown()
+                return@post
+            }
+            val sender = if (overBle) writeBle else write
+            try {
+                val frame = ProtocolCodec.display(protocol, sequence++ and 65535, type, body?.toString().orEmpty(),
+                    // Official Launcher captures include protobuf field 4 as
+                    // an explicit empty binary value for these weather commands.
+                    if (protocol == 0x0e || protocol == 0x09 || weatherCommand != null) byteArrayOf() else null)
+                if (!window.valid(generation)) {
+                    trace(operation, "cancel-before-send", "reason=expired-or-link-or-permission")
+                    operation.error = IllegalStateException("기기 요청이 만료되거나 연결·권한이 변경되어 전송되지 않음")
+                    operation.latch.countDown()
+                    return@post
+                }
+                if (wait) {
+                    // One device operation queue serves every caller: a waiting attempt is never
+                    // overlapped. Refuse instead of silently orphaning the earlier request.
+                    if (pending != null) {
+                        trace(operation, "cancel-overlap", "reason=previous-attempt-waiting")
+                        operation.error = IllegalStateException("이전 기기 요청의 응답을 아직 기다리는 중입니다. 재조회로 확인한 뒤 다시 시도하세요")
+                        operation.latch.countDown()
+                        return@post
+                    }
+                    pending = operation
+                    correlation.begin(operation.correlationKey)
+                }
+                trace(operation, "transport-enqueue", "wait=$wait")
+                sender(frame, { window.claimTransport(generation) }) { result ->
+                    trace(operation, "write-result", "success=${result.isSuccess}")
+                    if (window.valid(generation) && operation.latch.count > 0L) {
+                        if (result.isFailure) { operation.error = result.exceptionOrNull(); operation.latch.countDown() }
+                        else if (!wait) operation.latch.countDown()
+                    }
+                }
+            } catch (error: Exception) {
+                trace(operation, "write-exception", "error=${error.javaClass.simpleName}")
+                operation.error = error; operation.latch.countDown()
+            }
+        }) { "기기 전송 대기열을 사용할 수 없음" }
+        val replied = try { window.await(operation.latch) } finally {
+            main.post {
+                if (pending === operation) pending = null
+            }
+        }
+        if (!replied) {
+            main.post {
+                trace(operation, "timeout", "dispatchAttempted=${window.dispatched}")
+                // A dispatched request may be answered later; the next attempt of the same
+                // request must not treat that reply as its own (A05). An attempt whose reply
+                // arrived but could not be attributed already consumed that possibility.
+                // This Runnable can be posted after disconnected() has cleared
+                // correlation for the old authenticated link. Never recreate an
+                // old unanswered attempt in the new generation's ledger.
+                if (operation.generation == generation && window.dispatched && !operation.sawReply)
+                    correlation.unanswered(operation.correlationKey, SystemClock.elapsedRealtime())
+            }
+            throw IllegalStateException(if (window.dispatched) "기기가 제때 응답하지 않았습니다. 변경 결과는 재조회 확인 대기"
+                else "기기 요청 대기 시간이 초과되었습니다. 전송이 시작되지 않았습니다")
+        }
+        operation.error?.let { throw it }
+        check(token == generation && allowed()) { "기기 연결 또는 작업 권한이 변경됨. 이전 작업 결과 재확인 필요" }
+        return operation.result
+    }
+    fun sendRaw(frame: ByteArray) {
+        check(Looper.myLooper() != Looper.getMainLooper())
+        val token = operationGeneration; val allowed = operationAllowed
+        val window = RequestWindow(token, allowed)
+        val latch = CountDownLatch(1); var error: Throwable? = null
+        check(main.post {
+            if (!window.valid(generation)) {
+                error = IllegalStateException("요청 만료 또는 연결·권한 변경으로 전송 취소됨"); latch.countDown(); return@post
+            }
+            try {
+                write(frame, { window.claimTransport(generation) }) { result ->
+                    if (window.valid(generation) && latch.count > 0L) {
+                        error = result.exceptionOrNull(); latch.countDown()
+                    }
+                }
+            } catch (failure: Exception) { error = failure; latch.countDown() }
+        }) { "기기 전송 대기열을 사용할 수 없음" }
+        check(window.await(latch)) {
+            if (window.dispatched) "데이터 전송 시간 초과. 기기 수신 여부는 확인되지 않음"
+            else "데이터 전송 대기 시간 초과"
+        }
+        error?.let { throw it }
+        check(token == generation && allowed()) { "기기 연결 또는 작업 권한이 변경됨. 이전 전송 결과 재확인 필요" }
+    }
+    fun receive(frame: ProtocolCodec.Frame, source: String = "unknown") {
+        if (frame.protocol !in setOf(0x0f, 0x16, 0x14, 0x0e, 0x09)) return
+        val message = ProtocolCodec.message(frame.payload)
+        val body = message.json?.let(::JSONObject) ?: return
+        // Observe exact weather commands without assuming the direction/type of requests.
+        // Do not log location, coordinates, city IDs or raw payload.
+        if (frame.protocol == 0x0f && body.optString("cmd") in setOf(
+                "dashboard_config", "current_weather_update", "weather_update", "current_weather_request", "weather_request")) {
+            val value = body.optJSONObject("payload")?.opt("value") as? Number
+            runCatching { diagnostic("weather-rx route=$source type=${message.type} cmd=${body.optString("cmd")} value=${value ?: "missing"}") }
+        }
+        observe(frame.protocol, message.type, body)
+        val current = pending ?: return
+        if (!current.window.valid(generation) || current.latch.count == 0L) {
+            trace(current, "reply-outside-window", "rxRoute=$source replyType=${message.type}")
+            if (pending === current) pending = null
+            return
+        }
+        if (!current.window.dispatched) {
+            trace(current, "reply-before-transport", "rxRoute=$source replyType=${message.type}")
+            return
+        }
+        if (current.protocol == frame.protocol) {
+            if (current.matches(message.type, body)) {
+                // The matcher alone cannot say which attempt a reply belongs to; the
+                // correlation decides whether this value can be attributed (A05).
+                when (correlation.onReply(current.correlationKey, SystemClock.elapsedRealtime(), body.toString())) {
+                    RequestCorrelation.Decision.CURRENT -> {
+                        trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=current-attempt")
+                        correlation.accepted(current.correlationKey)
+                        current.result = body; pending = null; current.latch.countDown()
+                    }
+                    RequestCorrelation.Decision.HELD -> {
+                        current.sawReply = true
+                        trace(current, "reply-held-unattributed",
+                            "rxRoute=$source replyType=${message.type} reason=earlier-attempt-unanswered")
+                    }
+                    RequestCorrelation.Decision.CONFIRMED -> {
+                        trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=repeated-value")
+                        correlation.accepted(current.correlationKey)
+                        current.result = body; pending = null; current.latch.countDown()
+                    }
+                    RequestCorrelation.Decision.CONFLICTED -> {
+                        trace(current, "reply-conflict", "rxRoute=$source replyType=${message.type} reason=late-and-current-values-differ")
+                        correlation.accepted(current.correlationKey)
+                        current.error = IllegalStateException("이전 요청의 늦은 응답과 현재 응답이 달라 기기 값을 확정할 수 없습니다. 재조회가 필요합니다")
+                        pending = null; current.latch.countDown()
+                    }
+                }
+            } else trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
+        }
+    }
+    fun disconnected() {
+        generation++
+        pending?.let { trace(it, "link-cancel"); it.error = IllegalStateException("안경 연결이 끊김"); it.latch.countDown() }
+        pending = null
+        correlation.clear()
+    }
+    fun close() { disconnected(); worker.shutdownNow() }
+}

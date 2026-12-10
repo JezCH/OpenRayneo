@@ -1,0 +1,101 @@
+name: macOS build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Supersede only older runs of the same PR; never cancel main or a delivery.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      skip-mac: ${{ steps.scope.outputs.skip-mac }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Prove changes are independent of the Mac build
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
+
+          def may_skip(path):
+              # Keep shared voice assets, all shared tooling and unknown paths.
+              # docs/runbook.md and root assets are bundled by scripts/build-app.sh.
+              return path in {
+                  b"README.md", b"AGENTS.md",
+                  b".github/workflows/android-apk.yml",
+                  b".github/workflows/android-ui-evidence.yml",
+              } or path.startswith((
+                  b"android/app/src/main/java/",
+                  b"android/app/src/main/res/",
+                  b"android/app/src/test/",
+                  b"android/app/src/androidTest/",
+                  b"android/tests/",
+              ))
+
+          skip = False
+          event = os.environ["EVENT"]
+          try:
+              if event == "pull_request":
+                  before = git("rev-parse", "HEAD^1").decode().strip()
+                  # Test the exact synthetic merge against its stated base.
+                  # An absent or moving base must not justify skipping.
+                  if before != os.environ["PR_BASE"]:
+                      raise ValueError("PR base mismatch")
+              elif event == "push":
+                  before = os.environ["PUSH_BEFORE"]
+                  # Shallow multi-commit pushes may not have the old object.
+                  # Do not skip on missing history or an incomplete diff.
+                  if not before or before == "0" * 40:
+                      raise ValueError("missing push baseline")
+              else:
+                  raise ValueError("manual or unknown event")
+              changed = git("diff", "--no-renames", "--name-only", "-z", before, "HEAD")
+              paths = [p for p in changed.split(b"\0") if p]
+              skip = bool(paths) and all(may_skip(p) for p in paths)
+              print("Changed paths:", [os.fsdecode(p) for p in paths])
+          except (subprocess.SubprocessError, ValueError, OSError) as exc:
+              print("Scope not proved; run Mac build:", type(exc).__name__)
+          print("Skip Mac build:", skip)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("skip-mac=" + str(skip).lower() + "\n")
+          PY
+
+  build:
+    needs: scope
+    # A failed classifier/checkout is not evidence of an irrelevant change.
+    # Preserve the existing build check name and run on every uncertain scope.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.skip-mac != 'true') }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Swift version
+        run: swift --version
+      - name: Build app bundle
+        run: |
+          brew install opus
+          sh scripts/build-app.sh
+      - name: Validate app metadata
+        run: |
+          plutil -lint OpenRayneoBridge.app/Contents/Info.plist
+          test -x OpenRayneoBridge.app/Contents/MacOS/openrayneo-bridge

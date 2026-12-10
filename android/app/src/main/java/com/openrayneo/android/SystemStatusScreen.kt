@@ -1,0 +1,1360 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.openrayneo.android.SystemStatusPolicy.Phase
+import com.openrayneo.android.SystemStatusPolicy.Status
+
+private data class SystemRow(val id: String, val group: String, val title: String, val status: Status,
+                             val detail: String, val route: String, val permitted: Boolean? = null, val needsAction: Boolean = false)
+private fun status(phase: Phase, label: String) = Status(phase, label)
+private fun SystemRow.attention() = needsAction || status.phase == Phase.ERROR
+private fun SystemRow.priority() = when {
+    attention() -> 0
+    working() -> 1
+    status.phase == Phase.WAITING -> 2
+    status.phase == Phase.READY -> 3
+    else -> 4
+}
+private fun SystemRow.working() = status.phase in setOf(Phase.ACTIVE, Phase.BUSY)
+internal fun deviceConnectionStatus(s: CompanionState) = when {
+    !s.available -> status(Phase.UNKNOWN, "서비스 대기")
+    s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting -> when (s.deviceSettings.readback) {
+        DeviceReadback.VERIFIED -> status(Phase.READY, "기기 응답 확인")
+        DeviceReadback.FAILED -> status(Phase.ERROR, "기기 응답 실패")
+        else -> status(Phase.WAITING, "기기 응답 확인 중")
+    }
+    else -> SystemStatusPolicy.link(s.glasses.link.phase.name, s.glasses.link.reconnectWaiting, s.glasses.disconnecting)
+}
+internal fun recording(s: CompanionState) = if (!s.available) status(Phase.UNKNOWN, "미확인") else with(s.conversation) {
+    SystemStatusPolicy.capture(running, stopping, reprocessing, liveTranscriptOnly, s.alwaysOnResumePending,
+        s.audioLevels.coordinatorState().phase.name, mode == ConversationMode.ENROLL)
+}
+internal fun selectedAiStatus(model: AppModel) = SystemStatusPolicy.selectedAi(
+    model.state.available, model.aiLegacy, model.aiConfigured, model.state.agentServer.pollRecent,
+    recentAnswer = model.state.phoneAnswer.isNotBlank() &&
+        model.state.phoneStatus.startsWith("AI 답변 완료") && !model.state.phoneRunning,
+)
+private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
+    val s = model.state; val c = s.conversation; val cfg = model.config
+    val linked = s.hasFullLink
+    val audio = s.audioLevels.coordinatorState()
+    val rec = recording(s)
+    val live = c.running && !c.reprocessing && !c.stopping
+    val ai = model.aiReady
+    val mic = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") else null
+    val firmware = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("voiceWakeup") else null
+    val firmwareAI = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("enabled") else null
+    val speech = c.modelReady && model.speechConfigured
+    val ambient = cfg.optBoolean("ambientWakeEnabled")
+    val fast = cfg.optBoolean("fastRealtimeHints")
+    val native = cfg.optBoolean("nativeAutoAnswer")
+    val hearing = live && (c.source == ConversationSource.ALWAYS_ON || c.source == ConversationSource.REALTIME && fast)
+    val updates = model.updateCheck
+    val off = status(Phase.OFF, "꺼짐")
+    val unknown = status(Phase.UNKNOWN, "미확인")
+    fun active(on: Boolean) = SystemStatusPolicy.activity(on)
+    fun allowed(on: Boolean, ready: Boolean, running: Boolean = false, blocked: Boolean = false): Status = when {
+        !on -> off
+        blocked -> status(Phase.BLOCKED, "일시 제한")
+        running -> status(Phase.ACTIVE, "작동 중")
+        !ready -> status(Phase.WAITING, "조건 대기")
+        else -> status(Phase.READY, "켜짐")
+    }
+    return buildList {
+        fun addRow(id: String, g: String, title: String, st: Status, detail: String, route: String, permit: Boolean? = null, needsAction: Boolean = false) {
+            // Service-backed rows must never claim off/ready from a default disconnected snapshot.
+            add(SystemRow(id, g, title, if (!s.available && g != "유지관리" && title != "휴대폰 마이크") unknown else st,
+                if (!s.available && g != "유지관리" && title != "휴대폰 마이크") "서비스 상태 확인 대기" else detail, route, permit, s.available && needsAction))
+        }
+        addRow("link","기기", "안경 연결", deviceConnectionStatus(s), if (linked) {
+            val battery = if (s.deviceSettings.loaded) s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 } else null
+            "BLE·SPP 연결 · " + s.deviceSettings.readback.label + if (battery != null) " · 배터리 $battery%" else ""
+        } else when {
+            !model.bluetoothAllowed -> "근처 기기 권한 필요"
+            s.glasses.link.phase == LinkPhase.BLE_ONLY -> "SPP 연결 미완료 · 음성 및 HUD 사용 불가"
+            s.glasses.link.reconnectWaiting -> "동일 안경 자동 재연결 대기"
+            else -> "블루투스 연결 상태"
+        }, "device", needsAction = !model.bluetoothAllowed || s.glasses.link.phase == LinkPhase.BLE_ONLY)
+        addRow("glasses-mic","기기", "안경 마이크 설정", when (mic) { true -> status(Phase.READY,"켜짐"); false -> off; null -> unknown }, "기기 보고값 · 실제 음성 수신과 별도", "device-settings", mic)
+        addRow("hud","기기", "안경 화면", when {
+            !linked -> unknown
+            s.glasses.error != null -> status(Phase.ERROR,"오류")
+            s.glasses.ownership == DisplayOwnership.YIELDED -> status(Phase.BLOCKED,"표시 양보")
+            s.glasses.session?.phase == PagePhase.READY -> status(Phase.READY,"세션 준비")
+            s.glasses.session != null -> status(Phase.BUSY,"전환 중")
+            else -> status(Phase.READY,"유휴")
+        }, "휴대폰의 전송 세션 기준 · 실표시는 별도", "display-controls")
+        addRow("glasses-audio","음성·기록", "안경 음성 수신", when(audio.phase) {
+            AudioPhase.RECEIVING -> status(Phase.ACTIVE,"수신 중")
+            AudioPhase.WAITING_PACKET, AudioPhase.WAITING_PCM -> status(Phase.WAITING,"수신 대기")
+            AudioPhase.STALLED -> status(Phase.BLOCKED,"수신 중단")
+            AudioPhase.FAILED -> status(Phase.ERROR,"오류")
+            AudioPhase.STOPPED -> off
+        }, when(audio.phase) {
+            AudioPhase.WAITING_PACKET -> "첫 오디오 패킷 대기"
+            AudioPhase.WAITING_PCM -> "패킷 수신됨 · PCM 디코딩 대기"
+            AudioPhase.STALLED -> "최근 3초간 PCM 미수신"
+            AudioPhase.FAILED -> "오디오 디코더 오류 · 진단에서 확인"
+            else -> "최근 PCM 기준 · 실제 발화 여부와 별도"
+        }, "diagnostics", needsAction = audio.phase == AudioPhase.STALLED)
+        addRow("phone-mic","음성·기록", "휴대폰 마이크", if(phoneInput == null) off else status(if(phoneInput == "마이크 입력 중") Phase.ACTIVE else Phase.BUSY, phoneInput), "직접 음성 질문 입력 · 자동 전송 없음", "ai")
+        addRow("recording","음성·기록", "기록", rec, when {
+            c.reprocessing -> "저장된 원본 재처리 · 새 녹음 아님"
+            live -> c.mode.title + " · " + if(c.liveTranscriptOnly) "원본 미보존" else if(c.mode == ConversationMode.ENROLL) "목소리 등록" else "원본 보존 설정"
+            else -> "직접 시작한 기록만 실행"
+        }, "records")
+        addRow("asr-config","음성·기록", "음성 인식 설정", if(model.speechConfigured) status(Phase.READY,"설정됨") else status(Phase.BLOCKED,"설정 필요"), "모델 확보 또는 외부 설정 · 인식 성공과 별도", "voice-asr", needsAction = !model.speechConfigured)
+        addRow("speaker-engine","음성·기록", "기록·화자 엔진", if(c.modelReady) status(Phase.READY,"초기화 완료") else if(c.error != null) status(Phase.ERROR,"초기화 실패") else status(Phase.WAITING,"초기화 대기"), "실제 화자 식별 품질은 별도", "voice-profiles")
+        addRow("record-summary","음성·기록", "기록 요약", if(c.summarizing) status(Phase.ACTIVE,"요약 중") else off, "저장된 기록 처리", "records")
+        if (c.recovery.needsAttention) addRow("record-archive","음성·기록", "기록 보관", SystemStatusPolicy.archive(c.recovery), c.recovery.notice(), "records")
+        addRow("tts","음성·기록", "음성 출력", active(s.speechPlaying), "휴대폰 오디오 경로", "voice-settings")
+        addRow("ai-provider","AI·기억", "AI 연결", selectedAiStatus(model), model.aiStatus, "model", model.aiConfigured, !ai)
+        addRow("ai-task","AI·기억", "AI 질문·업무", active(s.phoneRunning || s.voiceAiPending || s.assistantQuestion != null),
+            when {
+                s.assistantQuestion?.fromVoice == true -> "EDITH · 안경 음성 질문 응답 중"
+                s.assistantQuestion != null -> "EDITH · 휴대폰 질문 응답 중"
+                s.phoneRunning -> "EDITH · 업무 처리 중"
+                s.voiceAiPending -> "EDITH · 음성 응답 정리 중"
+                else -> "EDITH · 대기"
+            }, "ai")
+        addRow("firmware-ai","AI·기억", "안경 AI 자체 활성화", when (firmwareAI) {
+            true -> status(Phase.READY,"기기 설정 켜짐"); false -> off; null -> unknown
+        }, "펌웨어 보고값 · 실제 호출과 별도", "korean-wake", firmwareAI, firmwareAI == false)
+        addRow("native-wake","AI·기억", "기본 AI 호출", allowed(native, linked && speech && s.nativeWakeObserved && mic == true && firmware == true && firmwareAI == true,
+            live && c.source == ConversationSource.NATIVE && speech && s.nativeWakeObserved, mic == false || firmware == false || firmwareAI == false),
+            "현재 연결의 이벤트: " + s.nativeWakeStatus, "korean-wake", native)
+        addRow("korean-wake","AI·기억", "한국어 호출", when {
+            s.wakePending -> status(Phase.BUSY,"준비 중")
+            s.wakeActive -> status(Phase.ACTIVE,"호출 듣는 중")
+            else -> allowed(ambient, linked && speech && ai && hearing, false, mic == false)
+        }, "명시 호출 또는 기록 중 감지", "korean-wake", ambient)
+        addRow("realtime-hint","AI·기억", "실시간 힌트", allowed(fast, linked && speech && ai && live && c.source == ConversationSource.REALTIME && audio.phase == AudioPhase.RECEIVING,
+            false, s.focusMode || !s.appNotificationsEnabled || mic == false), "활성 설정 · 실제 힌트 생성은 별도", "feature-controls", fast)
+        addRow("memory-suggest","AI·기억", "기억 추천", allowed(cfg.optBoolean("memorySuggestOnSend"), !s.migration.busy, blocked = s.migration.busy), "질문 작성 시 기기 내 검색", "feature-controls", cfg.optBoolean("memorySuggestOnSend"))
+        addRow("chat-continuity","AI·기억", "대화 이어가기", if(s.chatContinuityError.isNotBlank()) status(Phase.ERROR,"오류") else allowed(s.chatContinuity.enabled, ai, s.chatContinuityBusy), "일반 대화 맥락 저장", "ai", s.chatContinuity.enabled)
+        if (s.outboxRecovery.needsAttention) addRow("outbox","AI·기억", "AI 작업 대기열", SystemStatusPolicy.outbox(s.outboxRecovery), s.outboxRecovery.notice(), "ai")
+        addRow("pc-link","업무", "PC 연결", if(s.computerConnected) status(Phase.READY,"연결됨") else status(Phase.OFF,"미연결"), "Codex 연결", "computer")
+        addRow("pc-task","업무", "PC 작업", active(s.computerRunning), "PC 작업 처리", "ai")
+        val pending = s.aiApprovalCount
+        addRow("approval","업무", "작업 승인", if(pending > 0) status(Phase.WAITING,"${pending}건 대기") else off, "명시적 확인 필요", "ai-work", needsAction = pending > 0)
+        if (s.aiActiveToolCount > 0 || s.aiAttentionCount > 0)
+            addRow("ai-work","업무", "AI 작업 관리", if (s.aiActiveToolCount > 0) status(Phase.ACTIVE, "${s.aiActiveToolCount}건 실행 중")
+                else status(Phase.WAITING, "${s.aiAttentionCount}건 대기·재확인"),
+                "실행 ${s.aiActiveToolCount}건 · 대기·재확인 ${s.aiAttentionCount}건 · 실제 효과 별도 확인",
+                "ai-work", needsAction = s.aiAttentionCount > 0)
+        val caption = s.realtimeCaptionStatus
+        addRow("caption","번역·도구", "실시간 자막", caption, when {
+            s.realtimeCaptionActive && s.mediaCaption.busy -> s.mediaCaption.detail + " · 확정 인식 및 실제 안경 표시 별도 확인"
+            s.realtimeCaptionActive -> s.realtimeCaptionLabel
+            caption.phase == Phase.ERROR -> s.mediaCaption.detail
+            else -> "안경 마이크·YouTube·재생음 / 원문·번역"
+        }, s.captionWorkspace, needsAction = s.captionNeedsAudioCheck)
+        val selectedNav = s.navigationEntries.firstOrNull { it.key == s.glasses.navigation.key }
+        addRow("navigation","번역·도구", "길 안내", when {
+            s.navigationSwitchPending -> status(Phase.BUSY, "기록 종료·전환 대기")
+            !s.glasses.navigation.enabled -> off
+            !model.notificationAllowed || !s.notificationConnected || !linked -> status(Phase.BLOCKED, "연결 대기")
+            selectedNav?.safeInstruction == null -> status(Phase.WAITING,"최신 안내 대기")
+            s.glasses.session?.mode == PageMode.NAVIGATION && s.glasses.session?.phase == PagePhase.READY -> status(Phase.ACTIVE,"안내 전송")
+            else -> status(Phase.BUSY,"화면 준비")
+        }, if(s.navigationSwitchStatus.isNotBlank()) s.navigationSwitchStatus else if(s.glasses.navigation.enabled) s.navigationStatus else "네이버지도 안내 연동 · 경로 계산은 네이버지도", "navigation",
+            needsAction = s.glasses.navigation.enabled && (!model.notificationAllowed || !s.notificationConnected))
+        addRow("teleprompter","번역·도구", "프롬프터", when {
+            s.teleprompter.busy -> status(Phase.BUSY,"전송 중")
+            s.teleprompter.active != null && s.teleprompter.paused -> status(Phase.BLOCKED,"일시정지")
+            s.teleprompter.active != null -> status(Phase.ACTIVE,"세션 실행")
+            else -> off
+        }, "원고 전송 상태", "teleprompter")
+        addRow("timer","번역·도구", "타이머", active(s.timerRunning), "휴대폰 타이머", "local-clock")
+        addRow("stopwatch","번역·도구", "스톱워치", active(s.stopwatchRunning), "휴대폰 시간 측정", "local-clock")
+        addRow("focus","자동 기능", "집중 모드", allowed(s.focusMode,true), "자동 알림·힌트 제한", "feature-controls", s.focusMode)
+        addRow("notifications","자동 기능", "휴대폰 알림", allowed(s.appNotificationsEnabled, linked && model.notificationAllowed && s.notificationConnected, blocked = s.focusMode), when {
+            s.focusMode -> "집중 모드에서 전달 제한"
+            !model.notificationAllowed -> "알림 접근 권한 필요"
+            !linked -> "안경 연결 대기"
+            !s.notificationConnected -> "알림 리스너 연결 대기"
+            else -> "허용 앱 알림 전달 대기"
+        }, "phone-notifications", s.appNotificationsEnabled, s.appNotificationsEnabled && !s.focusMode && linked && (!model.notificationAllowed || s.notificationReadPhase == NotificationReadPhase.FAILED))
+        addRow("foreground-service","자동 기능", "백그라운드 서비스", active(s.foregroundService), "Android 지속 알림 서비스", "device")
+        addRow("record-sync","자동 기능", "기록 동기화", when {
+            s.recordSync.failure != null && !s.recordSync.enabled -> status(Phase.ERROR,"연결 오류")
+            s.recordSync.failure != null || s.recordSync.exchangeFailed || s.recordSync.audioTransferFailed -> status(Phase.BLOCKED,"일부 오류")
+            else -> allowed(s.recordSync.enabled,true)
+        }, "연결 서버 활성 여부 · 전송 성공 별도", "agent-api", s.recordSync.enabled)
+        addRow("translation-model","유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", "captions")
+        addRow("migration","유지관리", "기록 이전", if(!s.available) unknown else if(s.migration.busy) status(Phase.BUSY,"이전 중") else if(s.migration.previewFailed || s.migration.failed > 0) status(Phase.ERROR,"이전 실패") else off, "기존 앱 기록 가져오기", "record-migration")
+        if (model.error != null) addRow("app-ui", "유지관리", "앱 상태", status(Phase.ERROR,"오류"), "앱 오류 정보 있음", "diagnostics")
+        if(AppUpdate.supported) addRow("update","유지관리", "앱 업데이트", when {
+            AppUpdateInstall.state.busy -> status(Phase.BUSY, AppUpdateInstall.view.headline)
+            AppUpdateInstall.stage == UpdateInstallStage.INSTALLED -> status(Phase.READY, "설치 완료")
+            AppUpdateInstall.stage == UpdateInstallStage.FAILED -> status(Phase.ERROR, "설치 실패")
+            AppUpdateInstall.stage == UpdateInstallStage.INTERRUPTED -> status(Phase.WAITING, "설치 결과 미확인")
+            updates.downloading -> status(Phase.BUSY, "다운로드·검증")
+            updates.checking -> status(Phase.BUSY,"확인 중")
+            updates.error.isNotBlank() -> status(Phase.ERROR,"확인 실패")
+            updates.downloadFailed -> status(Phase.ERROR,"다운로드 실패")
+            updates.candidate != null -> status(Phase.READY,"새 버전 있음")
+            else -> status(Phase.READY,"대기")
+        }, when {
+            AppUpdateInstall.state.busy && AppUpdateInstall.view.detail.isNotBlank() -> AppUpdateInstall.view.detail
+            updates.downloading && updates.downloadTotal > 0 -> "전송 ${(updates.downloadProgress * 100 / updates.downloadTotal).coerceIn(0,100)}% · 복원 별도"
+            else -> "서명 검증 후 사용자 승인"
+        }, "app-update")
+    }
+}
+
+/** One read-only projection for the visual monitor and the default clipboard report.
+ * These are phone-side observations, not peer acknowledgement or physical success.
+ * No raw messages, transcript, model credentials or user-entered labels are exported. */
+
+private data class NexusPath(val id: String, val label: String, val nodes: List<String>)
+private val nexusPaths = listOf(
+    NexusPath("voice-ai", "안경 AI 질문", listOf("link", "glasses-mic", "glasses-audio", "asr-config", "ai-provider", "ai-task", "hud")),
+    NexusPath("phone-ai", "휴대폰 AI 질문", listOf("phone-mic", "asr-config", "ai-provider", "ai-task", "chat-continuity")),
+    NexusPath("caption", "안경 자막", listOf("link", "glasses-audio", "asr-config", "caption", "hud")),
+    NexusPath("records", "안경 음성 기록", listOf("link", "glasses-audio", "speaker-engine", "recording", "record-summary")),
+    NexusPath("nav-feed", "알림 기반 길 안내", listOf("link", "notifications", "navigation", "hud")),
+    NexusPath("pc", "PC 작업", listOf("pc-link", "pc-task"))
+)
+private data class NexusSnapshot(val rows: List<SystemRow>, val issues: List<NexusIssue>,
+                                 val available: Boolean, val capturedAt: Long, val boundaries: List<NexusBoundaries.Observation>,
+                                 val resources: List<NexusResources.Observation>) {
+    fun row(id: String) = rows.firstOrNull { it.id == id }
+    fun export(): String = buildString {
+        appendLine("[Nexus current issues v1]")
+        appendLine("capturedAt=$capturedAt capture=best-effort serviceAvailable=$available rows=${rows.size} issues=${issues.size} coverage=registered-current-status-only historyCoverage=separate physicalHud=unobserved")
+        issues.forEach { issue ->
+            val r = row(issue.nodeId)
+            appendLine("issue=${issue.id} node=${issue.nodeId} kind=${issue.kind} reason=${issue.reason} phase=${r?.status?.phase ?: Phase.UNKNOWN} permitted=${r?.permitted ?: "n/a"}" + if (issue.facts.isBlank()) "" else " ${issue.facts}")
+        }
+        appendLine("[Nexus status node index]")
+        rows.forEach { r ->
+            appendLine("node=${r.id} feature=${r.group}/${r.title} phase=${r.status.phase} permitted=${r.permitted ?: "n/a"} attention=${r.attention()}")
+        }
+        appendLine("[Nexus reference paths — conditional, not observed transport edges]")
+        nexusPaths.forEach { p ->
+            appendLine("path=${p.id} nodes=${p.nodes.joinToString(">")} observedEdges=unknown")
+        }
+        appendLine("Nexus issue index end: issues=${issues.size} rows=${rows.size}")
+        append(NexusFeatureCatalog.export(rows.map { it.id }.toSet()))
+        append(NexusBoundaries.export(boundaries, capturedAt))
+        append(NexusResources.export(resources, capturedAt))
+    }
+}
+private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
+    val data = rows(model, phoneInput)
+    val s = model.state
+    val issues = buildList<NexusIssue> {
+        // facts are fixed keys and typed counts/booleans, never user content or error prose.
+        fun addIssue(node: String, kind: NexusKind, reason: String, label: String, facts: String = "") {
+            add(NexusIssue("$node.$reason", node, kind, reason, label, facts))
+        }
+        // Independent conditions: the first blocked prerequisite must not hide
+        // a second one. These are observations, not causal dependency verdicts.
+        if (s.available) {
+            val archive = s.conversation.recovery
+            val outbox = s.outboxRecovery
+            addAll(NexusCurrentIssues.evaluate(NexusCurrentIssues.Input(
+                sync = NexusCurrentIssues.Endpoint(s.recordSync.enabled, s.recordSync.failure),
+                agent = NexusCurrentIssues.Endpoint(s.agentServer.enabled, s.agentServer.failure),
+                exchangeFailed = s.recordSync.exchangeFailed, audioTransferFailed = s.recordSync.audioTransferFailed,
+                archive = NexusCurrentIssues.Archive(archive.keyUnavailable, archive.quarantined.size, archive.unreadable.size, archive.recovered.size),
+                outbox = NexusCurrentIssues.Outbox(outbox.keyUnavailable, outbox.quarantined.size, outbox.unreadable, outbox.recovered, outbox.skippedRows),
+                migrationPreviewFailed = s.migration.previewFailed, migrationFailed = s.migration.failed,
+                linked = s.hasFullLink, readback = s.deviceSettings.readback.name, clockSent = s.deviceSettings.initialization.clockSent,
+                audioActive = s.audioLevels.active, audioDropped = s.audioLevels.dropped,
+                mediaCurrent = s.mediaCaption.id != null, mediaDropped = s.mediaCaption.dropped,
+                navigationClosePending = s.glasses.nativeNavigationClosePending, mediaInterrupted = s.glasses.mediaSubtitleInterrupted,
+                mediaError = s.mediaCaption.phase == MediaCapturePhase.ERROR, hudError = s.glasses.error != null,
+                recordError = s.conversation.error != null, chatError = s.chatContinuityError.isNotBlank()
+            )))
+            addAll(NexusCurrentIssues.evaluateGuards(NexusCurrentIssues.Guards(
+                linked = s.hasFullLink, readback = s.deviceSettings.readback.name,
+                audioPhase = s.audioLevels.coordinatorState().phase.name,
+                navigationEnabled = s.glasses.navigation.enabled, notificationsEnabled = s.appNotificationsEnabled,
+                focused = s.focusMode, notificationAllowed = model.notificationAllowed, listenerConnected = s.notificationConnected,
+                captionAudioCheck = s.captionNeedsAudioCheck, mediaSamples = s.mediaCaption.samples.toLong(),
+                approvals = s.aiApprovalCount, attention = s.aiAttentionCount
+            )))
+        }
+        if (AppUpdate.supported) {
+            if (AppUpdateInstall.stage == UpdateInstallStage.INTERRUPTED) addIssue("update", NexusKind.ACTION_REQUIRED, "INSTALL_INTERRUPTED", "설치 결과 미확인 · 이전 세션 중단")
+            if (AppUpdateInstall.stage == UpdateInstallStage.CONFIRMING) addIssue("update", NexusKind.ACTION_REQUIRED, "INSTALL_CONFIRMATION", "Android 설치 확인 대기")
+            if (AppUpdateInstall.stage == UpdateInstallStage.FAILED) addIssue("update", NexusKind.ERROR, "INSTALL_FAILED", "설치 실패")
+            if (model.updateCheck.error.isNotBlank()) addIssue("update", NexusKind.ERROR, "UPDATE_CHECK_FAILED", "업데이트 확인 오류 정보 있음")
+            if (model.updateCheck.downloadFailed) addIssue("update", NexusKind.ERROR, "UPDATE_DOWNLOAD_FAILED", "다운로드·검증 실패")
+        }
+        for (r in data) {
+            val kind = when {
+                r.status.phase == Phase.ERROR -> NexusKind.ERROR
+                r.status.phase == Phase.UNKNOWN -> NexusKind.OBSERVATION_GAP
+                r.status.phase == Phase.BLOCKED -> NexusKind.RESTRICTION
+                r.attention() -> NexusKind.ACTION_REQUIRED
+                else -> null
+            } ?: continue
+            if (any { it.nodeId == r.id && it.kind == kind }) continue
+            val reason = when {
+                r.status.phase == Phase.UNKNOWN && !s.available -> "SERVICE_UNAVAILABLE"
+                r.id == "link" && !model.bluetoothAllowed -> "BLUETOOTH_PERMISSION"
+                r.id == "link" && s.glasses.link.phase == LinkPhase.BLE_ONLY -> "SPP_INCOMPLETE"
+                r.id == "link" && s.deviceSettings.readback == DeviceReadback.FAILED -> "DEVICE_READBACK_FAILED"
+                r.id == "hud" && s.glasses.error != null -> "HUD_ERROR_PRESENT"
+                r.id == "hud" && s.glasses.ownership == DisplayOwnership.YIELDED -> "HUD_OWNERSHIP_YIELDED"
+                r.id == "glasses-audio" && s.audioLevels.coordinatorState().phase == AudioPhase.STALLED -> "PCM_STALLED"
+                r.id == "glasses-audio" && s.audioLevels.coordinatorState().phase == AudioPhase.FAILED -> "AUDIO_DECODER_FAILED"
+                r.id == "asr-config" && !model.speechConfigured -> "ASR_SETUP_REQUIRED"
+                r.id == "ai-provider" && !model.aiConfigured -> "AI_SETUP_REQUIRED"
+                r.id == "firmware-ai" && r.permitted == false -> "FIRMWARE_AI_DISABLED"
+                r.id == "approval" -> "APPROVAL_PENDING"
+                r.id == "caption" && s.captionNeedsAudioCheck -> "CAPTION_AUDIO_CHECK"
+                r.id == "navigation" && !model.notificationAllowed -> "NOTIFICATION_PERMISSION"
+                r.id == "navigation" && !s.notificationConnected -> "NOTIFICATION_LISTENER_UNAVAILABLE"
+                r.id == "navigation" && !s.hasFullLink -> "LINK_NOT_FULL"
+                r.id == "notifications" && s.focusMode -> "FOCUS_POLICY"
+                r.id == "notifications" && !model.notificationAllowed -> "NOTIFICATION_PERMISSION"
+                r.id == "notifications" && !s.notificationConnected -> "NOTIFICATION_LISTENER_UNAVAILABLE"
+                r.id == "teleprompter" && s.teleprompter.paused -> "USER_OR_SESSION_PAUSE"
+                r.id == "chat-continuity" && s.chatContinuityError.isNotBlank() -> "CHAT_CONTINUITY_ERROR"
+                r.id == "app-ui" -> "APP_ERROR_PRESENT"
+                r.id == "update" && AppUpdateInstall.stage == UpdateInstallStage.FAILED -> "INSTALL_FAILED"
+                r.id == "update" && model.updateCheck.error.isNotBlank() -> "UPDATE_CHECK_FAILED"
+                else -> "STATUS_${r.status.phase.name}"
+            }
+            addIssue(r.id, kind, reason, r.status.label)
+        }
+        // Errors already represented by raw booleans can be masked by a ready/active
+        // row. Keep those observations visible without assigning an unproved cause.
+        if (s.available) {
+            if (s.glasses.link.lastFailure != null && none { it.nodeId == "link" && it.kind == NexusKind.ERROR })
+                addIssue("link", NexusKind.ACTION_REQUIRED, "LINK_FAILURE_RETAINED", "최근 연결 실패 정보 있음")
+        }
+    }.distinctBy { it.id }
+    val g = s.glasses
+    val audio = s.audioLevels
+    val media = s.mediaCaption
+    val page = g.session
+    val boundaryFacts = NexusBoundaries.Input(
+        available = s.available, linkPhase = g.link.phase.name, disconnecting = g.disconnecting,
+        bluetoothAllowed = model.bluetoothAllowed, readback = s.deviceSettings.readback.name,
+        audioActive = audio.active, audioPhase = audio.coordinatorState().phase.name,
+        audioPackets = audio.receivedPackets, audioSamples = audio.samples, audioDropped = audio.dropped,
+        mediaPhase = media.phase.name, mediaSession = media.id != null, mediaSamples = media.samples,
+        mediaNonzero = media.heardNonzero, mediaDropped = media.dropped, mediaFinals = s.mediaFinalCount,
+        hudYielded = g.ownership == DisplayOwnership.YIELDED, hudError = g.error != null,
+        pagePhase = page?.phase?.name, pagePaused = page?.nativePaused == true,
+        pageWritten = page != null && page.writtenContent == page.content,
+        navigationEnabled = g.navigation.enabled, notificationAllowed = model.notificationAllowed,
+        listenerConnected = s.notificationConnected,
+        instructionPresent = s.navigationEntries.firstOrNull { it.key == g.navigation.key }?.safeInstruction != null
+    )
+    // Only existing read-only service getters and admission predicates. Never
+    // call start/stop, refreshRecorder, or claim the private audioOwner lease.
+    val service = if (s.available) runCatching { model.service() }.getOrNull() else null
+    val voice = runCatching { service?.voiceTransport }.getOrNull()
+    val recorder = s.deviceSettings.initialization.recorder
+    val c = s.conversation
+    val resourceFacts = NexusResources.Input(
+        available = s.available, linked = s.hasFullLink && model.bluetoothAllowed,
+        voiceSource = voice?.source?.name, nativeActive = voice?.nativeActive, peerOpen = voice?.peerVoiceOpen,
+        pagePresent = page != null, pageAudio = page?.receivesGlassesAudio == true,
+        pagePaused = page?.nativePaused == true, pageClosing = page?.phase == PagePhase.CLOSING,
+        decoderActive = audio.active, recorder = recorder.name, recorderOccupied = recorder.occupied,
+        phoneInput = when (phoneInput) { null -> "NONE"; "마이크 입력 중" -> "CAPTURING"; else -> "PROCESSING" },
+        recordRunning = c.running, recordStopping = c.stopping, recordReplay = c.reprocessing,
+        recordResume = s.alwaysOnResumePending, translator = s.translationActive,
+        media = media.busy, wake = s.wakeActive, wakePending = s.wakePending, mobileAi = s.phoneRunning,
+        voiceAi = s.voiceAiPending || s.assistantQuestion?.fromVoice == true, computerAi = s.computerRunning,
+        tts = s.speechPlaying, yielded = g.ownership == DisplayOwnership.YIELDED,
+        hudIntent = when (g.intent) {
+            DisplayIntent.Idle -> "Idle"
+            DisplayIntent.PromptStandby -> "PromptStandby"
+            DisplayIntent.BlankPrompt -> "BlankPrompt"
+            DisplayIntent.Navigation -> "Navigation"
+            DisplayIntent.NativeNavigation -> "NativeNavigation"
+            DisplayIntent.Translation -> "Translation"
+            is DisplayIntent.Answer -> "Answer"
+        }, hudError = g.error != null,
+        recordConflict = s.recordingConflictRoute,
+        uiModelSwitch = model.aiSwitchAllowed,
+        serviceModelSwitch = runCatching { service?.canSwitchAiModel() }.getOrNull()
+    )
+    return NexusSnapshot(data, issues, s.available, System.currentTimeMillis(),
+        NexusBoundaries.evaluate(boundaryFacts), NexusResources.evaluate(resourceFacts))
+}
+
+
+/** One-hop topology for the selected feature. Full catalog is searchable;
+ * don't squeeze 51 nodes onto one phone screen. Use the same issue projection
+ * as the report, never infer downstream failure from a design dependency. */
+@Composable
+private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, selectedId: String, select: (String) -> Unit) {
+    val catalog = NexusFeatureCatalog
+    val titles = snapshot.rows.associate { it.id to it.title }
+    val issuesByNode = snapshot.issues.groupBy { it.nodeId }
+    fun issues(f: NexusFeatureCatalog.Feature) = f.statusIds.flatMap { issuesByNode[it].orEmpty() }.distinctBy { it.id }
+    fun present(f: NexusFeatureCatalog.Feature) = f.statusIds.mapNotNull(snapshot::row)
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("all") }
+    var catalogOpen by rememberSaveable { mutableStateOf(false) }
+    var group by rememberSaveable { mutableStateOf("base") }
+    val current = catalog.byId[selectedId] ?: catalog.features.first()
+    val colors = MaterialTheme.colorScheme
+    fun flag(f: NexusFeatureCatalog.Feature): Pair<String, OpticalStatusTone> {
+        val found = issues(f)
+        val observed = present(f)
+        return when {
+            found.any { it.kind == NexusKind.ERROR } -> "관련 오류 ${found.count { it.kind == NexusKind.ERROR }}건" to OpticalStatusTone.ERROR
+            found.any { it.kind == NexusKind.RESTRICTION || it.kind == NexusKind.ACTION_REQUIRED } ->
+                "관련 확인·제한 ${found.count { it.kind == NexusKind.RESTRICTION || it.kind == NexusKind.ACTION_REQUIRED }}건" to OpticalStatusTone.ACTION
+            f.statusIds.isEmpty() -> "상태 연결 전" to OpticalStatusTone.NEUTRAL
+            observed.isEmpty() -> "현재 상태 행 없음" to OpticalStatusTone.NEUTRAL
+            found.any { it.kind == NexusKind.OBSERVATION_GAP } || observed.any { it.status.phase == Phase.UNKNOWN } ->
+                "관측 공백 있음" to OpticalStatusTone.NEUTRAL
+            else -> "상태 ${observed.size}개 연결" to OpticalStatusTone.NEUTRAL
+        }
+    }
+    val withRows = catalog.features.count { present(it).isNotEmpty() }
+    val withIssues = catalog.features.count { f -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP } }
+    Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
+    Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
+    Note("설계 관계 · 실제 통신 및 장애 전파는 미확인. 여러 기능이 같은 상태를 공유할 수 있습니다.")
+    ToolOutlinedButton(onClick = { catalogOpen = !catalogOpen }, modifier = Modifier.fillMaxWidth()) {
+        Text(if (catalogOpen) "기능 검색·목록 접기" else "51개 기능 검색·선택")
+    }
+    if (catalogOpen) {
+        OpticalSearchField(query, { query = it }, "기능명·ID·상태 검색")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("all" to "전체", "issue" to "확인 필요", "observed" to "상태 행 있음", "unmapped" to "상태 행 없음").forEach { (id, label) ->
+                ToolOutlinedButton(onClick = { filter = id }) { Text(if (filter == id) "✓ $label" else label) }
+            }
+        }
+        val matching = catalog.search(query, titles).filter { f ->
+            when (filter) {
+                "issue" -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP }
+                "observed" -> present(f).isNotEmpty()
+                "unmapped" -> present(f).isEmpty()
+                else -> true
+            }
+        }
+        val groups = listOf("base" to "공통 기반", "core" to "기존 주력", "work" to "업무·기억", "extra" to "확장")
+        fun bucket(f: NexusFeatureCatalog.Feature): String = when {
+            f.id.startsWith("B") -> "base"
+            f.id.drop(1).toInt() <= 14 -> "core"
+            f.id.drop(1).toInt() <= 24 -> "work"
+            else -> "extra"
+        }
+        val shown = if (query.isNotBlank() || filter != "all") matching else matching.filter { bucket(it) == group }
+        if (query.isBlank() && filter == "all") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            groups.forEach { (id, label) ->
+                ToolOutlinedButton(onClick = { group = id }) { Text(if (group == id) "✓ $label" else label) }
+            }
+        }
+        Note("검색·필터 결과 ${matching.size}개 · 표시 ${shown.size}개")
+        shown.forEach { f ->
+            val (label, tone) = flag(f)
+            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
+                .clickable(role = Role.Button) { catalogOpen = false; select(f.id) }
+                .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
+                OpticalStateLine(label, tone)
+            }
+        }
+        if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
+    }
+    val before = catalog.upstream(current.id)
+    val after = catalog.downstream(current.id)
+    // Actual drawn branch spine. The labels and selectable cards are the
+    // equivalent accessible representation; line geometry is decorative.
+    @Composable
+    fun branch(f: NexusFeatureCatalog.Feature, upstream: Boolean, first: Boolean, last: Boolean) {
+        val (label, tone) = flag(f)
+        val ink = colors.outline
+        Row(Modifier.fillMaxWidth().drawBehind {
+            val x = 10.dp.toPx()
+            val edge = 24.dp.toPx()
+            val y = size.height / 2
+            val w = 1.dp.toPx()
+            val arrow = 3.dp.toPx()
+            val fromY = if (upstream && first) y else 0f
+            val toY = if (!upstream && last) y else size.height
+            drawLine(ink, Offset(x, fromY), Offset(x, toY), strokeWidth = w)
+            drawLine(ink, Offset(x, y), Offset(edge, y), strokeWidth = w)
+            val tip = if (upstream) x else edge
+            val tail = if (upstream) tip + arrow else tip - arrow
+            drawLine(ink, Offset(tail, y - arrow), Offset(tip, y), strokeWidth = w)
+            drawLine(ink, Offset(tail, y + arrow), Offset(tip, y), strokeWidth = w)
+        }, verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.width(24.dp))
+            Column(Modifier.weight(1f).padding(vertical = 3.dp).heightIn(min = 48.dp).clip(OpticalControlShape)
+                .border(1.dp, colors.outlineVariant, OpticalControlShape)
+                .clickable(role = Role.Button) { catalogOpen = false; select(f.id) }
+                .padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
+                OpticalStateLine(label, tone)
+            }
+        }
+    }
+    Text("직접 선행 ${before.size}개", style = MaterialTheme.typography.labelLarge)
+    if (before.isEmpty()) Note("원장에 직접 선행 관계가 명시되지 않음")
+    else Column { before.forEachIndexed { index, f -> branch(f, true, index == 0, index == before.lastIndex) } }
+    if (before.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        Text("↓", color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
+    }
+    Column(Modifier.fillMaxWidth().clip(OpticalControlShape).border(2.dp, colors.primary, OpticalControlShape)
+        .padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(current.id + " " + current.title, style = MaterialTheme.typography.titleMedium)
+        val (label, tone) = flag(current)
+        OpticalStateLine(label, tone)
+        Note("직접 후속 ${after.size}개 · 설계상 전체 후속 후보 ${catalog.descendants(current.id).size}개")
+        if (current.statusIds.isEmpty()) Note("이 기능의 진단 상태는 아직 연결되지 않았습니다.")
+        current.statusIds.forEach { id ->
+            val row = snapshot.row(id)
+            if (row == null) Note("$id · 현재 상태 행 없음")
+            else {
+                HorizontalDivider(color = colors.outlineVariant)
+                Text(row.title, style = MaterialTheme.typography.titleSmall)
+                OpticalStateLine(row.status.label, statusTone(row.status.phase))
+                issuesByNode[id].orEmpty().forEach { issue ->
+                    OpticalStateLine(issue.label, when (issue.kind) {
+                        NexusKind.ERROR -> OpticalStatusTone.ERROR
+                        NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION -> OpticalStatusTone.ACTION
+                        NexusKind.OBSERVATION_GAP -> OpticalStatusTone.NEUTRAL
+                    })
+                }
+                ToolOutlinedButton(onClick = { go(row.route) }) { Text("관련 기능 열기") }
+            }
+        }
+    }
+    if (current.statusIds.isNotEmpty()) {
+        NexusBoundaryMonitor(snapshot, current.statusIds.toSet())
+        if (snapshot.resources.any { e -> e.kind.related.any { it in current.statusIds } })
+            NexusResourceMonitor(snapshot, go, current.statusIds.toSet())
+    }
+    if (after.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        Text("↓", color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
+    }
+    Text("직접 후속 ${after.size}개", style = MaterialTheme.typography.labelLarge)
+    if (after.isEmpty()) Note("원장에 직접 후속 관계가 명시되지 않음")
+    else Column { after.forEachIndexed { index, f -> branch(f, false, index == 0, index == after.lastIndex) } }
+}
+
+
+/** Real observed boundaries remain distinct from the roadmap's design edges. */
+@Composable
+private fun NexusBoundaryMonitor(snapshot: NexusSnapshot, related: Set<String>? = null) {
+    val selected = snapshot.boundaries.filter { e -> related == null || e.kind.related.any { it in related } }
+    val colors = MaterialTheme.colorScheme
+    Text("휴대폰 관측 경계", style = MaterialTheme.typography.titleSmall)
+    Note("각 단계의 독립 관측 · 동일 실행의 종단 간 성공이나 실제 HUD 표시를 의미하지 않습니다.")
+    if (selected.isEmpty()) Note("이 기능의 관측 경계는 아직 연결되지 않았습니다.")
+    selected.forEach { e ->
+        val (label,tone) = when (e.outcome) {
+            NexusBoundaries.Outcome.OBSERVED -> "관측됨" to OpticalStatusTone.NEUTRAL
+            NexusBoundaries.Outcome.WAITING -> "대기" to OpticalStatusTone.NEUTRAL
+            NexusBoundaries.Outcome.RESTRICTED -> "제한" to OpticalStatusTone.ACTION
+            NexusBoundaries.Outcome.ERROR -> "오류" to OpticalStatusTone.ERROR
+            NexusBoundaries.Outcome.INACTIVE -> "비활성" to OpticalStatusTone.NEUTRAL
+            NexusBoundaries.Outcome.UNKNOWN -> "미확인" to OpticalStatusTone.NEUTRAL
+        }
+        val description = when (e.reason) {
+            "FULL_LINK" -> "현재 전체 연결 상태"
+            "STATUS_AND_SETTINGS_REPLY" -> "기기 상태·설정 회신 확인"
+            "STATUS_ONLY" -> "상태 회신만 확인"
+            "SETTINGS_ONLY" -> "설정 회신만 확인"
+            "READBACK_FAILED" -> "기기 응답 실패"
+            "NO_RECENT_PACKET" -> "최근 패킷 없음 · 무음 가능"
+            "PACKET_RECEIVED" -> "현재 디코더 패킷 수신"
+            "PACKET_SEEN_BEFORE_DECODER_FAILURE" -> "디코더 실패 전 패킷 수신 이력"
+            "PCM_RECEIVED" -> "최근 PCM 출력 관측"
+            "PCM_STALLED" -> "패킷 수신 중 PCM 출력 지연"
+            "DECODER_FAILED" -> "디코더 실패"
+            "MEDIA_NONZERO_SEEN" -> "캡처 중 비무음 PCM 관측 이력"
+            "MEDIA_PCM_SILENT" -> "PCM은 수신됨 · 무음"
+            "MEDIA_FINAL_SEEN" -> "현재 캡처 확정 인식 이력"
+            "CURRENT_CONTENT_WRITE_MATCH" -> "현재 내용의 로컬 쓰기 완료"
+            "PHYSICAL_HUD_UNOBSERVED" -> "실제 안경 표시 확인 필요"
+            "SELECTED_INSTRUCTION_PRESENT" -> "선택 안내 보존됨 · 최신 여부 미확인"
+            "SPP_INCOMPLETE" -> "BLE만 연결"
+            "BLUETOOTH_PERMISSION" -> "블루투스 권한 필요"
+            "NOTIFICATION_PERMISSION" -> "알림 접근 권한 필요"
+            "LISTENER_NOT_CONNECTED" -> "알림 리스너 미연결"
+            "HUD_ERROR_PRESENT" -> "화면 오류 정보 있음"
+            "HUD_YIELDED" -> "표시 소유권 양보"
+            "PAGE_PAUSED" -> "페이지 일시정지"
+            "SERVICE_UNAVAILABLE" -> "서비스 상태 미확인"
+            "FULL_LINK_NOT_CURRENT" -> "현재 전체 연결 미확인"
+            "LINK_CLOSING" -> "연결 해제 중"
+            "LINK_PENDING" -> "연결·재연결 대기"
+            "LINK_DISCONNECTED" -> "현재 미연결"
+            "LINK_UNKNOWN" -> "연결 상태 미확인"
+            "READBACK_PENDING" -> "기기 응답 대기"
+            "DECODER_INACTIVE" -> "오디오 디코더 비활성"
+            "PACKET_EVIDENCE_UNKNOWN" -> "패킷 수신 근거 부족"
+            "PCM_WITH_LOSS" -> "PCM 수신 · 누락 관측"
+            "PCM_EVIDENCE_UNKNOWN" -> "PCM 출력 근거 부족"
+            "WAITING_PACKET" -> "패킷 수신 대기"
+            "WAITING_PCM" -> "PCM 디코딩 대기"
+            "MEDIA_CAPTURE_ERROR" -> "재생음 캡처 오류"
+            "MEDIA_INACTIVE" -> "재생음 캡처 비활성"
+            "MEDIA_LOSS_OBSERVED" -> "재생음 캡처 누락 관측"
+            "MEDIA_PCM_PENDING" -> "재생음 PCM 수신 대기"
+            "NO_CURRENT_MEDIA_ATTEMPT" -> "현재 캡처 시도 없음"
+            "MEDIA_FINAL_PENDING" -> "확정 인식 대기"
+            "NO_APP_PAGE" -> "앱 관리 페이지 없음"
+            "CURRENT_CONTENT_WRITE_PENDING" -> "현재 내용 쓰기 완료 대기"
+            "NAV_FEED_OFF" -> "알림 기반 길 안내 꺼짐"
+            "INSTRUCTION_PENDING" -> "선택 안내 대기"
+            else -> "관측 상태 미확인"
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(24.dp).drawBehind {
+                val y = size.height / 2
+                val w = 1.5.dp.toPx()
+                val ink = when (e.outcome) {
+                    NexusBoundaries.Outcome.ERROR -> colors.error
+                    NexusBoundaries.Outcome.RESTRICTED -> colors.tertiary
+                    else -> colors.onSurfaceVariant
+                }
+                drawLine(ink, Offset(0f,y), Offset(size.width,y), strokeWidth = w,
+                    pathEffect = if (e.outcome == NexusBoundaries.Outcome.OBSERVED) null else androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(),3.dp.toPx())))
+                drawLine(ink, Offset(size.width-4.dp.toPx(),y-4.dp.toPx()),Offset(size.width,y),strokeWidth=w)
+                drawLine(ink, Offset(size.width-4.dp.toPx(),y+4.dp.toPx()),Offset(size.width,y),strokeWidth=w)
+            })
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(e.kind.label, style = MaterialTheme.typography.titleSmall)
+                OpticalStateLine("$label · $description", tone)
+                if (e.facts.isNotBlank()) Note(e.facts)
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, related: Set<String>? = null) {
+    val rows = snapshot.resources.filter { e -> related == null || e.kind.related.any { it in related } }
+    val colors = MaterialTheme.colorScheme
+    Text("자원·전환 상태", style = MaterialTheme.typography.titleSmall)
+    Note("앱 활동과 실제 전환 조건 기준 · ASR 엔진·안경 마이크의 독점 소유권은 별도")
+    rows.forEach { e ->
+        val (label, tone) = when (e.state) {
+            NexusResources.State.ACTIVE -> "활동 관측" to OpticalStatusTone.NEUTRAL
+            NexusResources.State.WAITING -> "요청·대기" to OpticalStatusTone.NEUTRAL
+            NexusResources.State.RESTRICTED -> "제한" to OpticalStatusTone.ACTION
+            NexusResources.State.NO_ACTIVITY -> "활동 보고 없음" to OpticalStatusTone.NEUTRAL
+            NexusResources.State.UNKNOWN -> "미확인" to OpticalStatusTone.NEUTRAL
+            NexusResources.State.PASS -> "현재 검사 통과" to OpticalStatusTone.NEUTRAL
+        }
+        val reason = when (e.reason) {
+            "SERVICE_UNAVAILABLE" -> "서비스 미연결"
+            "LINK_NOT_CURRENT" -> "현재 전체 연결 확인 필요"
+            "VOICE_SOURCE_PRESENT" -> "음성 전송 소스 활성"
+            "NATIVE_WAKE_ACTIVE" -> "안경 자체 호출 활성"
+            "PEER_EXIT_UNCONFIRMED" -> "안경 음성 페이지 종료 응답 대기"
+            "NO_TRANSPORT_SOURCE" -> "전송 소스·호출·열린 음성 페이지 없음"
+            "TRANSPORT_NOT_READ" -> "전송 상태 읽기 불가"
+            "PAGE_CLOSING" -> "페이지 종료 중"
+            "PAGE_PAUSED" -> "페이지 일시정지"
+            "PAGE_AUDIO_REQUESTED" -> "페이지 오디오 요청 · 실제 소유권 미확인"
+            "DECODER_OWNER_UNKNOWN" -> "디코더 작동 · 페이지 소유권 미확인"
+            "NO_PAGE_AUDIO_REQUEST" -> "페이지 오디오 요청 없음"
+            "DEVICE_RECORDER_OCCUPIED" -> "안경 자체 녹음 중·일시정지 상태"
+            "DEVICE_RECORDER_IDLE_REPORTED" -> "안경 자체 녹음 유휴 응답"
+            "DEVICE_RECORDER_UNCONFIRMED" -> "안경 자체 녹음 상태 미확인"
+            "PHONE_INPUT_ACTIVE" -> "휴대폰 음성 입력 중"
+            "PHONE_INPUT_PROCESSING" -> "음성 입력 처리 중"
+            "NO_PHONE_INPUT_REPORTED" -> "휴대폰 질문 입력 없음"
+            "ASR_RELATED_WORKLOAD" -> "관련 작업 관측 · 엔진 점유 미확인"
+            "NO_ASR_WORKLOAD_REPORTED" -> "등록된 음성 인식 관련 작업 없음"
+            "MOBILE_AI_RUNNING" -> "휴대폰 AI 작업 진행"
+            "VOICE_AI_PENDING" -> "음성 질문·응답 대기"
+            "NO_MOBILE_AI_ACTIVITY" -> "휴대폰 AI 활동 없음"
+            "PC_RUNNING" -> "PC 작업 진행"
+            "NO_PC_ACTIVITY" -> "PC 작업 활동 없음"
+            "TTS_PLAYING" -> "음성 출력 작동"
+            "NO_TTS_ACTIVITY" -> "음성 출력 활동 없음"
+            "HUD_YIELDED" -> "안경 표시 소유권 양보"
+            "HUD_ERROR_REPORTED" -> "안경 화면 오류 정보 있음"
+            "APP_DISPLAY_INTENT" -> "앱 화면 의도·세션 존재"
+            "NO_APP_DISPLAY_INTENT" -> "앱 관리 화면 의도 없음"
+            "LINK_REQUIRED" -> "안경 전체 연결 필요"
+            "HOME_CONFLICT_ROUTE" -> "홈 기록 진입 제한 · 관련 기능 확인"
+            "NO_HOME_CONFLICT_REPORTED" -> "홈 충돌 표시 없음 · 서비스 실행 허가는 별도"
+            "UI_SWITCH_GUARD" -> "앱의 모델 전환 조건 미충족"
+            "SERVICE_SWITCH_GUARD" -> "서비스의 모델 전환 조건 미충족"
+            "SWITCH_PREDICATES_PASS" -> "앱·서비스의 현재 검사 통과"
+            "SERVICE_SWITCH_UNKNOWN" -> "서비스 모델 전환 조건 미확인"
+            else -> "상태 미확인"
+        }
+        Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+            .border(1.dp, colors.outlineVariant, OpticalControlShape).padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(e.kind.label, style = MaterialTheme.typography.titleSmall)
+            OpticalStateLine("$label · $reason", tone)
+            if (e.facts.isNotBlank()) Note(e.facts)
+            if (e.kind == NexusResources.Kind.RECORD_ENTRY && e.reason == "HOME_CONFLICT_ROUTE") {
+                val route = e.facts.substringAfter(" route=", "")
+                if (route in setOf("records","korean-wake","caption-media-start","captions","teleprompter","navigation","ai","record-migration","display-controls"))
+                    ToolOutlinedButton(onClick = { go(route) }) { Text("관련 기능 열기") }
+            }
+        }
+    }
+}
+
+
+
+/** Keep user-facing state words separate from the stable export vocabulary. */
+private fun timelineFact(token: String): String {
+    val key = token.substringBefore('=')
+    val value = token.substringAfter('=', "")
+    val label = when (key) {
+        "link" -> "연결"; "disconnecting" -> "연결 해제"; "foreground" -> "서비스"
+        "readback" -> "기기 응답"; "mic" -> "안경 마이크"; "phase" -> "단계"
+        "firstPacket" -> "첫 패킷"; "firstPCM" -> "첫 PCM"; "dropped", "mediaDropped" -> "누락"
+        "error" -> "오류"; "owner" -> "화면 제어"; "written" -> "내용 쓰기"
+        "active" -> "세션"; "caption" -> "자막 모드"; "partial" -> "중간 인식"; "final", "mediaFinal" -> "확정 인식"
+        "asrStarted" -> "인식 시작"; "retries" -> "재시도"; "media" -> "재생음 캡처"
+        "mediaSamples", "samples" -> "PCM 샘플"; "mediaHeard", "heard" -> "비무음 PCM"
+        "accepted" -> if (value in setOf("true","false","null")) "시작 수락" else "수락 샘플"
+        "end" -> "종료 사유"; "running" -> "기록 실행"; "stopping" -> "종료 중"
+        "modelReady" -> "기록 모델 준비"; "decoded" -> "디코딩"; "activeRecord" -> "기록 존재"
+        "transcriptOnly" -> "전사 전용"; "firstFinalMs" -> "첫 확정 전사"
+        "prepared" -> "경로 준비"; "calculating" -> "경로 계산"; "waiting" -> "내비 대기"
+        "ready" -> "기기 준비"; "closing" -> "종료"; "guidanceWrite" -> "안내 쓰기"
+        "hudFrame" -> "프레임 응답"; "mapCommit" -> "지도 커밋 관측"
+        "phoneRunning" -> "휴대폰 AI"; "computerRunning" -> "PC AI"; "voicePending" -> "음성 응답 대기"
+        "hintPending" -> "힌트 대기"; "stream" -> "스트림"; "preview" -> "미리보기"; "answerPresent" -> "답변 존재"
+        "failure" -> "실패 유형"; "exchangeFailed" -> "기록 교환 실패"; "audioFailed" -> "음성 전송 실패"
+        "previewFailed" -> "미리보기 실패"; "transferFailed" -> "이전 실패"
+        else -> key
+    }
+    val state = when (value) {
+        "true", "present" -> "있음"; "false", "none" -> "없음"; "unknown", "null" -> "미확인"
+        "FULL" -> "전체 연결"; "BLE_ONLY" -> "BLE만 연결"; "DISCONNECTED" -> "미연결"; "SCANNING" -> "검색 중"
+        "CONNECTING" -> "연결 중"; "RETRY_WAIT" -> "재연결 대기"; "CLOSING" -> "종료 중"
+        "NONE" -> if (key == "failure") "등록 실패 없음" else "미확인"
+        "PENDING" -> "대기"; "STATUS_ONLY" -> "상태만 확인"; "SETTINGS_ONLY" -> "설정만 확인"
+        "VERIFIED" -> "상태·설정 회신"; "FAILED" -> "실패"; "STOPPED" -> "중지"
+        "WAITING_PACKET" -> "패킷 대기"; "WAITING_PCM" -> "PCM 대기"; "RECEIVING" -> "수신 중"; "STALLED" -> "PCM 지연"
+        "APP" -> "앱"; "YIELDED" -> "양보"; "STARTING" -> "시작 중"; "LAYOUT" -> "레이아웃 준비"
+        "SETTLING" -> "내용 전송"; "READY" -> "준비"; "IDLE" -> "유휴"; "CAPTURING" -> "캡처 중"; "STOPPING" -> "종료 중"; "ERROR" -> "오류"
+        "user-stop" -> "정상 종료 분류"; "peer-closed" -> "기기 종료 응답"; "peer-interrupted" -> "기기 측 중단"
+        "system-revoke" -> "시스템 회수"; "start-timeout" -> "시작 시간 초과"; "supply-stalled" -> "PCM 공급 중단"
+        "teardown-timeout" -> "종료 확인 시간 초과"; "service-end", "link-service-end" -> "서비스 종료"
+        "link-changed" -> "연결 변경"; "start-cancelled" -> "시작 취소"; "error" -> "기타 오류"
+        "BIND_FAILED" -> "포트 열기 실패"; "SETTINGS_FAILED" -> "설정 저장 실패"; "LISTENER_FAILED" -> "리스너 실패"
+        "LAN_BIND_FAILED" -> "LAN 열기 실패"; "LOOPBACK_RESTORE_FAILED" -> "로컬 연결 복귀 실패"
+        else -> value
+    }
+    return "$label: $state"
+}
+
+@Composable
+private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?) {
+    var view by remember { mutableStateOf<NexusTimeline.View?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf("ALL") }
+    var limit by rememberSaveable { mutableStateOf(12) }
+    val colors = MaterialTheme.colorScheme
+    Text("관측 시간축", style = MaterialTheme.typography.titleSmall)
+    Note("보존된 기록 순서 · 실제 실행 ID 연결 및 복구 확인은 별도. 오류 뒤 정상 상태가 기록돼도 동일 작업 복구를 의미하지 않습니다.")
+    ToolOutlinedButton(onClick = { view = read(); loaded = true; limit = 12 }, modifier = Modifier.fillMaxWidth()) {
+        Text(if (loaded) "시간축 새로 읽기" else "시간축 읽기")
+    }
+    val data = view
+    if (loaded && data == null) Note("보존 기록의 범위 또는 형식을 확인할 수 없습니다.")
+    if (data != null) {
+        Note("원본 ${data.retained}행 · 원장 제외 ${data.dropped}행 · 상태 변화·종료 관측 ${data.transitions}건")
+        Note("표시 후보 ${data.events.size}건 · 요약 제외 ${data.transitions-data.events.size}건 · 기타 ${data.ignored}행 · 반복 상태 ${data.duplicates}행 · 형식 미지원 ${data.malformed}행")
+        if (data.clockBackwards > 0) OpticalStateLine("시각 역행 ${data.clockBackwards}회 · 기록 순서 유지", OpticalStatusTone.ACTION)
+        if (data.dropped > 0 || data.malformed > 0) Note("누락 가능 · 상태 변화의 정확한 시작·종료 시각은 알 수 없음")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ToolOutlinedButton(onClick = { filter = "ALL"; limit = 12 }) { Text(if (filter == "ALL") "✓ 전체" else "전체") }
+            NexusTimeline.Lane.entries.filter { lane -> data.events.any { it.lane == lane } }.forEach { lane ->
+                ToolOutlinedButton(onClick = { filter = lane.name; limit = 12 }) {
+                    Text(if (filter == lane.name) "✓ ${lane.label}" else lane.label)
+                }
+            }
+        }
+        val matches = data.events.filter { filter == "ALL" || it.lane.name == filter }.asReversed()
+        if (matches.isEmpty()) Note("선택한 범위의 보존 관측 없음")
+        matches.take(limit).forEach { e ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(18.dp).drawBehind {
+                    drawLine(colors.outlineVariant, Offset(size.width/2,0f),Offset(size.width/2,size.height),strokeWidth=1.dp.toPx())
+                    drawCircle(colors.primary, radius=3.dp.toPx(), center=Offset(size.width/2,size.height/2))
+                })
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(e.lane.label + " · " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(e.at)), style = MaterialTheme.typography.titleSmall)
+                    Note(if (e.lane == NexusTimeline.Lane.MEDIA_END) "종료 관측" else if (e.previous == null) "기준 관측 · 시작 여부 미확인" else "이전 보존 상태와 다름")
+                    if (e.previous != null) {
+                        val prior = e.previous.split(' ').associateBy { it.substringBefore('=') }
+                        val changed = e.facts.split(' ').filter { prior[it.substringBefore('=')] != it }
+                        Text(changed.joinToString(" · ") { token ->
+                            val old = prior[token.substringBefore('=')]
+                            if (old == null) timelineFact(token) else timelineFact(old) + " → " + timelineFact(token)
+                        }, style = MaterialTheme.typography.bodyMedium)
+                        Note("현재 관측: " + e.facts.split(' ').joinToString(" · ", transform = ::timelineFact))
+                    } else Text(e.facts.split(' ').joinToString(" · ", transform = ::timelineFact), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        if (matches.size > limit) ToolOutlinedButton(onClick = { limit += 12 }, modifier = Modifier.fillMaxWidth()) { Text("이전 관측 더 보기") }
+    }
+}
+
+@Composable
+private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnToMonitor: () -> Unit, readTimeline: () -> NexusTimeline.View?, readHistory: () -> DiagnosticIncidentJournal.View?) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var viewMode by rememberSaveable { mutableStateOf("issues") }
+    var featureId by rememberSaveable { mutableStateOf("B01") }
+    var pathId by rememberSaveable { mutableStateOf("voice-ai") }
+    var selectedNode by rememberSaveable { mutableStateOf<String?>(null) }
+    var history by remember { mutableStateOf<DiagnosticIncidentJournal.View?>(null) }
+    var historyRead by remember { mutableStateOf(false) }
+    fun selectMode(mode: String) { viewMode = mode; returnToMonitor() }
+    fun selectFeature(id: String) { featureId = id; selectMode("catalog") }
+    val errors = snapshot.issues.count { it.kind == NexusKind.ERROR }
+    val checks = snapshot.issues.count { it.kind == NexusKind.ACTION_REQUIRED || it.kind == NexusKind.RESTRICTION }
+    val gaps = snapshot.issues.count { it.kind == NexusKind.OBSERVATION_GAP }
+    val colors = MaterialTheme.colorScheme
+    OpticalHeroPanel {
+        Text("기능 연결망", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+        OpticalStateLine("오류 $errors · 확인·제한 $checks · 관측 공백 $gaps",
+            when { errors > 0 -> OpticalStatusTone.ERROR; checks > 0 -> OpticalStatusTone.ACTION; else -> OpticalStatusTone.NEUTRAL })
+        Note("현재 등록된 상태 기준 · 실제 안경 표시와 연결선 전달 성공은 별도 확인")
+        if (!expanded && errors + checks > 0) {
+            snapshot.issues.filter { it.kind != NexusKind.OBSERVATION_GAP }.distinctBy { it.nodeId }.take(3).forEach { issue ->
+                OpticalStateLine((snapshot.row(issue.nodeId)?.title ?: "앱 상태") + " · " + issue.label,
+                    if (issue.kind == NexusKind.ERROR) OpticalStatusTone.ERROR else OpticalStatusTone.ACTION)
+            }
+        }
+        ToolOutlinedButton(onClick = { expanded = !expanded; if (expanded) returnToMonitor() }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (expanded) "연결망 접기" else "연결망·문제 상세 보기")
+        }
+        if (expanded) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("issues" to "현재 문제", "catalog" to "전체 기능 지도", "paths" to "실행 참고 경로", "boundaries" to "실제 관측", "resources" to "자원·전환", "timeline" to "시간축", "history" to "누적 문제").forEach { (mode, label) ->
+                    ToolOutlinedButton(onClick = { selectMode(mode) }) { Text(if (viewMode == mode) "✓ $label" else label) }
+                }
+            }
+            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature)
+            else if (viewMode == "boundaries") NexusBoundaryMonitor(snapshot)
+            else if (viewMode == "resources") NexusResourceMonitor(snapshot, go)
+            else if (viewMode == "timeline") NexusTimelineMonitor(readTimeline)
+            else if (viewMode == "paths") {
+            val path = nexusPaths.firstOrNull { it.id == pathId } ?: nexusPaths.first()
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                nexusPaths.forEach { candidate ->
+                    ToolOutlinedButton(onClick = { pathId = candidate.id; selectedNode = null }) {
+                        Text(if (candidate.id == path.id) "✓ ${candidate.label}" else candidate.label)
+                    }
+                }
+            }
+            Note("참고 실행 경로 · 단계별 현재 상태. 연결선은 실측된 호출이나 필수 의존성 판정이 아닙니다.")
+            path.nodes.forEachIndexed { index, id ->
+                if (index > 0) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                        Text("↓", style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant)
+                    }
+                }
+                val r = snapshot.row(id)
+                val phase = r?.status?.phase ?: Phase.UNKNOWN
+                val nodeIssues = snapshot.issues.filter { it.nodeId == id }
+                val ink = when {
+                    nodeIssues.any { it.kind == NexusKind.ERROR } -> colors.error
+                    nodeIssues.any { it.kind != NexusKind.OBSERVATION_GAP } -> colors.tertiary
+                    else -> statusColor(phase)
+                }
+                Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
+                    .border(if (selectedNode == id) 2.dp else 1.dp, ink, OpticalControlShape)
+                    .clickable(role = Role.Button) { selectedNode = if (selectedNode == id) null else id }
+                    .padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(r?.title ?: id, style = MaterialTheme.typography.titleSmall)
+                    OpticalStateLine(r?.status?.label ?: "관측 없음", statusTone(phase))
+                    if (nodeIssues.any { it.kind != NexusKind.OBSERVATION_GAP })
+                        OpticalStateLine("확인할 문제 있음", if (nodeIssues.any { it.kind == NexusKind.ERROR }) OpticalStatusTone.ERROR else OpticalStatusTone.ACTION)
+                    if (selectedNode == id && r != null) {
+                        Note(r.detail)
+                        snapshot.issues.filter { it.nodeId == id }.forEach { issue ->
+                            Text("${issue.label} · ${issue.reason}", style = MaterialTheme.typography.labelMedium)
+                        }
+                        ToolOutlinedButton(onClick = { go(r.route) }) { Text("관련 기능 열기") }
+                    }
+                }
+            }
+            }
+            if (viewMode == "issues") {
+            HorizontalDivider(color = colors.outlineVariant)
+            Text("모든 현재 문제·제약·관측 공백", style = MaterialTheme.typography.titleSmall)
+            if (snapshot.issues.isEmpty()) Note("등록 상태에서 발견된 문제 없음 · 전체 기능 성공을 의미하지 않습니다.")
+            snapshot.issues.groupBy { it.nodeId }.entries.sortedBy { (_, entries) ->
+                when { entries.any { it.kind == NexusKind.ERROR } -> 0; entries.any { it.kind != NexusKind.OBSERVATION_GAP } -> 1; else -> 2 }
+            }.forEach { (id, issues) ->
+                val r = snapshot.row(id)
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(r?.title ?: "앱 상태", style = MaterialTheme.typography.titleSmall)
+                    issues.forEach { issue ->
+                        OpticalStateLine(issue.label, when (issue.kind) {
+                            NexusKind.ERROR -> OpticalStatusTone.ERROR
+                            NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION -> OpticalStatusTone.ACTION
+                            NexusKind.OBSERVATION_GAP -> OpticalStatusTone.NEUTRAL
+                        })
+                        Text(issue.reason + if (issue.facts.isBlank()) "" else " · " + issue.facts, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    }
+                    if (r != null) ToolOutlinedButton(onClick = { go(r.route) }) { Text("관련 기능 열기") }
+                    val features = NexusFeatureCatalog.forStatus(id)
+                    if (features.isNotEmpty()) {
+                        Text("관련 설계 기능", style = MaterialTheme.typography.labelMedium)
+                        features.forEach { feature ->
+                            ToolOutlinedButton(onClick = { selectFeature(feature.id) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("지도 · " + feature.title)
+                            }
+                        }
+                    } else Note("연결망에 등록된 관련 기능 없음")
+                }
+            }
+            }
+            if (viewMode == "history") {
+            HorizontalDivider(color = colors.outlineVariant)
+            Text("누적 문제 관측", style = MaterialTheme.typography.titleSmall)
+            ToolOutlinedButton(onClick = { history = readHistory(); historyRead = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (historyRead) "관측 이력 새로 읽기" else "관측 이력 읽기")
+            }
+            if (historyRead) {
+                val retained = history
+                if (retained == null) Note("관측 이력을 읽을 수 없습니다 · 보고서에서 수집 상태 확인")
+                else {
+                    Note("이벤트 또는 이상 상태 진입 관측 횟수 · 현재 장애·복구와 별도 · 서비스 재시작 시 재관측 가능")
+                    if (retained.priorLoss || retained.appPriorLoss) OpticalStateLine("진단 이력 저장·복원 불완전 가능", OpticalStatusTone.ERROR)
+                    if (retained.since == 0L) Note("아직 새 관측 집계 시작 전")
+                    else Note("집계 시작: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(retained.since)))
+                    if (retained.appSince == null) Note("앱 자체 이력 수집 범위 미확인")
+                    else if (retained.appSince > 0L) Note("앱 자체 문제 관측 시작: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(retained.appSince)))
+                    else Note("앱 자체 등록 문제 관측 없음")
+                    if (retained.rows.isEmpty()) Note("등록된 종류의 문제 관측 없음 · 전체 정상 보장 아님")
+                    retained.rows.forEach { entry ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.kind.label, style = MaterialTheme.typography.titleSmall)
+                                Note("최근: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(entry.last)) + " · 빌드 " + entry.lastBuild)
+                                val related = snapshot.row(entry.kind.node)
+                                if (related != null) Text(related.title, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            }
+                            Text(if (entry.kind.stateEntry) "상태 ${entry.count}회" else "${entry.count}회", style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+}
+
+/** Read-only current state plus existing privacy-minimized diagnostic history. */
+internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null,
+    includeDetails: Boolean = false, includeAi: Boolean = false, compact: Boolean = true): String {
+    require(!compact || (!includeDetails && !includeAi)) { "민감한 내용은 미리보기 후 파일로만 저장하세요." }
+    val s = model.state
+    val reportId = java.util.UUID.randomUUID().toString()
+    val nexus = nexusSnapshot(model, phoneInput)
+    val prefix = buildString {
+    appendLine("OpenRayneo unified status v1")
+    appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
+    appendLine("reportId=$reportId nexusSchema=1")
+    appendLine("capturedAt=${System.currentTimeMillis()} Android=${android.os.Build.VERSION.SDK_INT} serviceAvailable=${s.available}")
+    appendLine("Phone-side observations only; physical HUD results require user observation.")
+    val update = model.updateCheck
+    appendLine("[Current permissions and update]")
+    val app = model.getApplication<android.app.Application>()
+    fun permitted(permission: String) = app.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    // Only the validation package declares REQUEST_INSTALL_PACKAGES. A read-only
+    // report must remain available in debug/release, without adding that permission.
+    val installPackages = if (!AppUpdate.supported) "n/a" else try {
+        app.packageManager.canRequestPackageInstalls().toString()
+    } catch (_: SecurityException) {
+        "unknown"
+    }
+    appendLine("microphone=${permitted(android.Manifest.permission.RECORD_AUDIO)} preciseLocation=${permitted(android.Manifest.permission.ACCESS_FINE_LOCATION)} coarseLocation=${permitted(android.Manifest.permission.ACCESS_COARSE_LOCATION)} installPackages=$installPackages")
+    appendLine("bluetooth=${model.bluetoothAllowed} notificationAccess=${model.notificationAllowed} backgroundNotifications=${model.backgroundNotifications} shizuku=${ShizukuPlayback.status().name}")
+    appendLine("updateSupported=${AppUpdate.supported} checking=${update.checking} candidate=${update.candidate?.code ?: "none"} downloading=${update.downloading} bytes=${update.downloadProgress}/${update.downloadTotal} installStage=${AppUpdateInstall.stage} checkError=${update.error.isNotBlank()} downloadFailed=${update.downloadFailed}")
+    val ai = when (AiModelSelection.selected(model.config)) {
+        AiModelSelection.LEGACY -> "legacy"
+        AiModelSelection.GPT -> "gpt"
+        AiModelSelection.CHATGPT_PLAN -> "chatgpt-plan"
+        AiModelSelection.RAYNEO -> "rayneo"
+        else -> "custom"
+    }
+    appendLine("aiProvider=$ai configured=${model.aiConfigured} ready=${model.aiReady} subscriptionBusy=${model.subscriptionBusy}")
+    appendLine("[Current feature status — all rows, independent of screen filter]")
+    nexus.rows.forEach { row ->
+        appendLine("${row.group}/${row.title}: phase=${row.status.phase.name} permitted=${row.permitted ?: "n/a"} attention=${row.attention()}")
+    }
+    if (s.available) {
+        val g = s.glasses
+        val init = s.deviceSettings.initialization
+        val firmware = init.firmwareVersion?.takeIf { it.matches(Regex("[0-9]{1,4}(\\.[0-9]{1,4}){1,4}")) }
+        appendLine("[Current device and session]")
+        val scope = runCatching { model.service().connection.diagnosticScope }.getOrNull()
+        appendLine("transportScope=${scope ?: "unavailable"}")
+        appendLine("link=${g.link.phase} reconnectWaiting=${g.link.reconnectWaiting} disconnecting=${g.disconnecting} failurePresent=${g.link.lastFailure != null} readback=${s.deviceSettings.readback}")
+        appendLine("firmware=${firmware ?: "unknown"} battery=${s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 } ?: "unknown"} clockSent=${init.clockSent} recorder=${init.recorder}")
+        appendLine("hudOwnership=${g.ownership} pageMode=${g.session?.mode} pagePhase=${g.session?.phase} paused=${g.session?.nativePaused} writeMatches=${g.session?.let { it.writtenContent == it.content }} hudError=${g.error != null} nativeNavigation=${g.intent == DisplayIntent.NativeNavigation}")
+        appendLine("audio=${g.audio.phase} nativeWakeObserved=${s.nativeWakeObserved} captionActive=${s.captionActive} translationActive=${s.translationActive} offlineReady=${s.offlineReady} offlinePreparing=${s.offlinePreparing}")
+        val media = s.mediaCaption
+        appendLine("mediaPhase=${media.phase} backend=${media.options.backend} scope=${media.options.scope} language=${media.options.language} translate=${media.options.translateToKorean} model=${media.options.koreanModel} twoPass=${media.options.twoPass} samples=${media.samples} dropped=${media.dropped} firstPcmMs=${media.firstPcmMs} nonzero=${media.heardNonzero} finalCount=${if (media.id != null) s.mediaFinalCount else -1}")
+        appendLine("navigationEnabled=${g.navigation.enabled} notificationsConnected=${s.notificationConnected} notificationPhase=${s.notificationReadPhase} sources=${s.navigationEntries.size} switchPending=${s.navigationSwitchPending} routeCanPrepare=${s.nativeRouteCanPrepare} nativeStartCanRun=${s.nativeStartTestCanRun} nativeStartPending=${s.nativeStartTestPending} presetHandoff=${s.nativePresetHandoffEnabled} presetPending=${s.nativePresetPending} presetCanSync=${s.nativePresetCanSync}")
+        s.navigationEvidence.forEach { e ->
+            appendLine("navigationSource=${if (e.packageName == NavigationFeed.PACKAGE) "naver" else "other"} observed=${e.observed} recognized=${e.recognized} unrecognized=${e.unrecognized} walkSteps=${e.walkSteps} nowBarSteps=${e.nowBarSteps} nowBarProgress=${e.nowBarProgress}")
+        }
+        appendLine("recording=${s.conversation.running} source=${s.conversation.source} mode=${s.conversation.mode} modelReady=${s.conversation.modelReady} recordError=${s.conversation.error != null} resumePending=${s.alwaysOnResumePending}")
+        appendLine("phoneAiRunning=${s.phoneRunning} voiceAiPending=${s.voiceAiPending} computerConnected=${s.computerConnected} approvals=${s.aiApprovalCount} activeTasks=${s.aiActiveToolCount} attentionTasks=${s.aiAttentionCount}")
+        appendLine("assistantQuestionActive=${s.assistantQuestion != null} assistantQuestionInput=${s.assistantQuestion?.let { if (it.fromVoice) "VOICE" else "PHONE" } ?: "NONE"}")
+        appendLine("sharedChatEnabled=${s.chatContinuity.enabled} sharedTurns=${s.chatContinuity.turns.size} wakeArchiveEnabled=${s.chatContinuity.wakeArchiveEnabled} wakeArchiveTurns=${s.chatContinuity.wakeTurns.size} sharedChatError=${s.chatContinuityError.isNotBlank()}")
+        appendLine("activeLinkTrial=${s.activeLinkTrial ?: "none"} rawLogCount=${s.logs.size} uiErrorPresent=${model.error != null}")
+    } else appendLine("Service unavailable: live device facts unknown; retained evidence follows.")
+    // Keep current issue envelopes outside the raw-history compaction budget.
+    append(nexus.export())
+    appendLine("[Recent diagnostic evidence / labelled comparisons]")
+    }
+    val evidence = model.diagnosticReport(includeDetails, includeAi)
+    val history = DiagnosticIncidentJournal.readReport(evidence)
+    val protected = prefix + NexusTimeline.export(NexusTimeline.read(evidence)) + when {
+        compact && history != null -> history.block
+        history == null -> "[Nexus retained problem observations unavailable or incomplete]\n"
+        else -> ""
+    }
+    val raw = if (compact && history != null) evidence.replace(history.block.trimEnd(), "") else evidence
+    val suffix = buildString {
+    appendLine()
+    appendLine("[Export scope] details=$includeDetails ai=$includeAi compact=$compact. Only retained evidence; unavailable and expired history cannot be reconstructed.")
+    if (includeDetails || includeAi) appendLine("[Privacy] Optional text may contain private or sensitive information. Review before sharing. No new recording or automatic upload.")
+    else appendLine("[Privacy] Raw logs, free-text errors, conversation/recording contents, route coordinates and credentials are not requested by this export.")
+    appendLine("[Report end] reportId=$reportId currentIssues=${nexus.issues.size} currentRows=${nexus.rows.size} coverage=partial-registered-status historyMayBeIncomplete=true")
+    }
+    return if (compact) DiagnosticClipboard.assemble(protected, raw, suffix, history != null)
+        else protected + raw + suffix
+}
+
+internal fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
+    Phase.ERROR -> OpticalStatusTone.ERROR
+    Phase.BLOCKED -> OpticalStatusTone.ACTION
+    Phase.ACTIVE -> OpticalStatusTone.ACTIVE
+    Phase.READY -> OpticalStatusTone.READY
+    Phase.BUSY, Phase.WAITING -> OpticalStatusTone.WAITING
+    else -> OpticalStatusTone.NEUTRAL
+}
+@Composable private fun statusColor(phase: Phase): Color = opticalStatusInk(statusTone(phase))
+/** The ordinary frame exposes one accessible status destination. Only
+ * attention and real ongoing capture use the separate text surface below. */
+@Composable
+internal fun SystemStatusIndicator(model: AppModel, phoneInput: String?, compact: Boolean, open: () -> Unit) {
+    val s = model.state
+    val rec = recording(s)
+    val caption = s.realtimeCaptionStatus
+    val capture = when {
+        phoneInput != null -> status(if (phoneInput == "마이크 입력 중") Phase.ACTIVE else Phase.BUSY, phoneInput)
+        !s.available -> status(Phase.UNKNOWN, "기록 미확인")
+        s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending -> rec
+        s.realtimeCaptionActive -> status(caption.phase, s.realtimeCaptionLabel)
+        s.wakeActive || s.wakePending -> status(Phase.WAITING, "호출 대기")
+        s.audioLevels.active -> status(Phase.ACTIVE, "음성 수신 세션")
+        caption.phase in setOf(Phase.BUSY, Phase.ERROR) -> caption
+        else -> rec
+    }
+    val link = deviceConnectionStatus(s)
+    val ai = selectedAiStatus(model)
+    val pending = s.aiApprovalCount
+    val description = "안경 · ${link.label}; 기록·입력 · ${capture.label}; AI · ${ai.label}" +
+        if (pending > 0) "; 승인 대기 ${pending}건" else ""
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    Surface(onClick = open, color = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh),
+        shape = OpticalControlShape,
+        modifier = Modifier.semantics {
+            contentDescription = "시스템 현황 열기"
+            stateDescription = description
+        },
+        border = if (focused) androidx.compose.foundation.BorderStroke(2.dp, colors.primary) else null,
+        interactionSource = interaction) {
+        Row(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+            if (compact) {
+                val tone = when {
+                    link.phase == Phase.ERROR || capture.phase == Phase.ERROR || ai.phase == Phase.ERROR -> Phase.ERROR
+                    pending > 0 -> Phase.WAITING
+                    capture.phase == Phase.ACTIVE -> Phase.ACTIVE
+                    else -> Phase.UNKNOWN
+                }
+                OpticalHeaderStatus(tone, glyphSize = 24) { ink ->
+                    Icon(Icons.Outlined.Info, null, Modifier.size(24.dp), tint = ink)
+                }
+            } else {
+                OpticalHeaderStatus(link.phase) { ink ->
+                    OpticalFrameGlyph(4, ink, Modifier.size(20.dp))
+                }
+                OpticalHeaderStatus(capture.phase) { ink ->
+                    Icon(Icons.Outlined.MicNone, null, Modifier.size(20.dp), tint = ink)
+                }
+                OpticalHeaderStatus(ai.phase) { ink ->
+                    OpticalFrameGlyph(1, ink, Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
+/** Domain glyph above its state silhouette; the parent owns the single action and semantics. */
+@Composable
+private fun OpticalHeaderStatus(phase: Phase, glyphSize: Int = 20, glyph: @Composable (Color) -> Unit) {
+    val ink = statusColor(phase)
+    Column(Modifier.width(glyphSize.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        glyph(ink)
+        OpticalStatusMarker(statusTone(phase), ink)
+    }
+}
+
+/** Never suppress active recording/input, approvals or actual errors to gain space.
+ * Ordinary disconnected/off/unconfirmed setup is available in the header action. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
+    val s = model.state
+    val rec = recording(s)
+    val caption = s.realtimeCaptionStatus
+    val link = deviceConnectionStatus(s)
+    val ai = selectedAiStatus(model)
+    val pending = s.aiApprovalCount
+    val attention = buildList<Pair<String, Phase>> {
+        if (phoneInput != null) add(phoneInput to if (phoneInput == "마이크 입력 중") Phase.ACTIVE else Phase.BUSY)
+        if (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending || s.conversation.reprocessing)
+            add(rec.label to rec.phase)
+        if (s.realtimeCaptionActive || caption.phase in setOf(Phase.BUSY, Phase.ERROR))
+            add((if (s.realtimeCaptionActive) s.realtimeCaptionLabel else caption.label) to caption.phase)
+        if (s.wakeActive || s.wakePending) add("호출 대기" to Phase.WAITING)
+        if (s.audioLevels.active && none { it.second == Phase.ACTIVE }) add("음성 수신 세션" to Phase.ACTIVE)
+        if (link.phase in setOf(Phase.ERROR, Phase.BLOCKED)) add("안경 · ${link.label}" to link.phase)
+        if (ai.phase == Phase.ERROR) add("AI · ${ai.label}" to ai.phase)
+        if (pending > 0) add("승인 대기 ${pending}건" to Phase.WAITING)
+    }.distinctBy { it.first }
+    if (attention.isNotEmpty()) {
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            attention.forEach { (label, phase) ->
+                val labelStyle = MaterialTheme.typography.labelMedium
+                val ink = if (label == "녹음 중" || label == "마이크 입력 중") MaterialTheme.colorScheme.error else statusColor(phase)
+                val markerTop = ((with(LocalDensity.current) { labelStyle.lineHeight.toDp() } - 10.dp) / 2).coerceAtLeast(0.dp)
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    OpticalStatusMarker(statusTone(phase), ink, Modifier.padding(top = markerTop))
+                    Text(label, style = labelStyle, color = ink, modifier = Modifier.weight(1f, fill = false))
+                }
+            }
+        }
+    }
+}
+@Composable internal fun SystemStatusScreen(model: AppModel, phoneInput: String?, navigate: (Int)->Unit, open: (String)->Unit, connect: ()->Unit) {
+    var filter by rememberSaveable { mutableStateOf("전체") }
+    val listState = rememberLazyListState()
+    fun selectFilter(value: String) {
+        if (filter != value) {
+            filter = value
+            // Return to the filter/result boundary on deliberate selection,
+            // not on every incoming status update or configuration change.
+            listState.requestScrollToItem(0)
+        }
+    }
+    val nexus = nexusSnapshot(model, phoneInput)
+    val data = nexus.rows
+    val active = data.count { it.working() }; val attention = data.count { it.attention() }
+    val visible = data.filter { filter == "전체" || filter == "작동 중" && it.working() || filter == "확인 필요" && it.attention() }
+    val ordered = visible.sortedBy { it.priority() }
+    val urgent = ordered.filter { it.attention() || it.working() }
+    val remaining = ordered.filterNot { it.attention() || it.working() }
+    val sections = buildList<Pair<String,List<SystemRow>>> {
+        if(urgent.isNotEmpty()) add("현재 활동 · 확인 필요" to urgent)
+        remaining.groupBy { it.group }.forEach { (group, entries) -> add(group to entries) }
+    }
+    fun go(route: String) { when(route) {
+        "device" -> if(model.state.hasFullLink || model.state.linkRecoveryInProgress) navigate(4) else connect()
+        "ai" -> navigate(1)
+        "ai-work" -> { model.aiWorkOpenRequested = true; navigate(1) }
+        "records" -> navigate(2)
+        else -> open(route)
+    } }
+    LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item(key = "status-filter-header") {
+            OpticalHeroPanel {
+                Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() })
+                UnifiedDiagnosticCopyButton(model, phoneInput)
+                ToolOutlinedButton(onClick = { open("diagnostics") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("진단 파일·상세 이력")
+                }
+                StatusFilterBank(data.size, active, attention, filter, ::selectFilter)
+                if (visible.isEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    OpticalStateLine("해당 상태의 항목이 없습니다.", OpticalStatusTone.NEUTRAL)
+                    if (filter != "전체") ToolOutlinedButton(onClick = { selectFilter("전체") },
+                        modifier = Modifier.fillMaxWidth()) { Text("전체 상태 보기") }
+                }
+                val s = model.state
+                if(s.conversation.running || s.alwaysOnResumePending)
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !s.conversation.stopping) { Text(if(s.conversation.reprocessing) "재전사 중지" else "기록 중지") }
+                if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.captionStopEnabled) { Text(s.captionStopLabel) }
+                if(s.wakeActive || s.wakePending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("호출 중지") }
+                if(s.speechPlaying) ToolOutlinedButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 출력 중지") }
+                UiDetails("상태 표시 기준", "켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
+            }
+        }
+        item(key = "nexus-monitor") { NexusMonitor(nexus, ::go, returnToMonitor = { listState.requestScrollToItem(1) },
+            readTimeline = { runCatching { NexusTimeline.read(model.diagnosticReport(false, false)) }.getOrNull() }) {
+            runCatching { DiagnosticIncidentJournal.readReport(model.diagnosticReport(false, false)) }.getOrNull()
+        } }
+        sections.forEach { (group, entries) ->
+            item(key = "group:"+group) { SectionLabel(group) }
+            items(entries, key = { it.id }) { row ->
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val interaction = remember { MutableInteractionSource() }
+                    val focused by interaction.collectIsFocusedAsState()
+                    val pressed by interaction.collectIsPressedAsState()
+                    val colors = MaterialTheme.colorScheme
+                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                        .clip(OpticalControlShape)
+                        .background(if (pressed) colors.surfaceContainerHighest else Color.Transparent)
+                        .then(if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
+                        .clickable(role = Role.Button, interactionSource = interaction,
+                            indication = LocalIndication.current, onClick = { go(row.route) })
+                        .padding(vertical = 10.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(row.title, style = MaterialTheme.typography.titleSmall)
+                            OpticalStateLine(row.status.label, statusTone(row.status.phase))
+                            if (row.detail.isNotBlank() && row.detail != row.status.label) Note(row.detail)
+                            row.permitted?.takeUnless { (it && row.status.label == "켜짐") || (!it && row.status.label == "꺼짐") }?.let { Text(if(it) "허용 설정 켜짐" else "허용 설정 꺼짐",
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        }
+                        Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        item { ToolOutlinedButton(onClick = { open("feature-controls") }, modifier = Modifier.fillMaxWidth()) { Text("자동 기능 허용 설정 관리") } }
+    }
+}
+
+/** Metrics are the actual filters, rather than separate counters and duplicate chips. */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun StatusFilterBank(total: Int, active: Int, attention: Int, filter: String, select: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val items = listOf(
+        "all" to Triple("전체", total, colors.onSurface),
+        "active" to Triple("작동 중", active, if (active > 0) OpticalActiveInk() else colors.onSurfaceVariant),
+        "attention" to Triple("확인 필요", attention, if (attention > 0) colors.tertiary else colors.onSurfaceVariant),
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup().semantics { testTagsAsResourceId = true }) {
+        if (maxWidth >= 300.dp && LocalDensity.current.fontScale <= 1.3f) {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items.forEach { (key, item) ->
+                    val (title, count, ink) = item
+                    StatusFilterTile(key, title, count, ink, filter == title, true,
+                        Modifier.weight(1f).fillMaxHeight()) { select(title) }
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items.forEach { (key, item) ->
+                    val (title, count, ink) = item
+                    StatusFilterTile(key, title, count, ink, filter == title, false, Modifier.fillMaxWidth()) { select(title) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusFilterTile(key: String, title: String, count: Int, ink: Color, selected: Boolean,
+                             wide: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val surface = modifier.heightIn(min = 48.dp).clip(OpticalControlShape)
+        .background(when {
+            pressed -> colors.surfaceContainerHighest
+            selected -> colors.surfaceContainerHigh
+            else -> colors.surfaceContainerLowest
+        })
+        .border(if (focused) 2.dp else 1.dp, if (selected || focused) colors.primary else colors.outline, OpticalControlShape)
+        // Expose the visible name and live count once on the actual control.
+        // Leave selected-state wording to Compose, rather than replacing it
+        // with a count. Stable IDs identify the clickable node in UIAutomator
+        // even if its legacy class name is exposed on a virtual child.
+        .selectable(selected = selected, role = Role.RadioButton, interactionSource = interaction,
+            indication = LocalIndication.current, onClick = onClick)
+        .testTag("system-status-filter-$key")
+        .semantics { contentDescription = "$title, ${count}개" }
+        .padding(horizontal = 8.dp, vertical = 10.dp)
+    if (wide) {
+        Column(surface, verticalArrangement = Arrangement.SpaceBetween) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f).clearAndSetSemantics {})
+                if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                else Spacer(Modifier.size(16.dp))
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(count.toString(), style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), color = ink,
+                modifier = Modifier.clearAndSetSemantics {})
+        }
+    } else {
+        Row(surface, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f).clearAndSetSemantics {})
+            Text(count.toString(), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = ink,
+                modifier = Modifier.clearAndSetSemantics {})
+            if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+            else Spacer(Modifier.size(16.dp))
+        }
+    }
+}
