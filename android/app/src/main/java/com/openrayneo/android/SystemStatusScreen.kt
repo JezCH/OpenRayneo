@@ -2,6 +2,14 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.testTag
@@ -257,6 +266,16 @@ private val nexusPaths = listOf(
     NexusPath("nav-feed", "알림 기반 길 안내", listOf("link", "notifications", "navigation", "hud")),
     NexusPath("pc", "PC 작업", listOf("pc-link", "pc-task"))
 )
+// Existing conditional reference paths, explicitly associated with the feature
+// they describe. These are view associations, not new runtime dependencies.
+private val nexusFeatureReferencePaths = mapOf(
+    "U01" to listOf("nav-feed"),
+    "U02" to listOf("caption"),
+    "U05" to listOf("voice-ai", "phone-ai"),
+    "U07" to listOf("records"),
+    "U19" to listOf("pc")
+)
+
 private data class NexusSnapshot(val rows: List<SystemRow>, val issues: List<NexusIssue>,
                                  val available: Boolean, val capturedAt: Long, val boundaries: List<NexusBoundaries.Observation>,
                                  val resources: List<NexusResources.Observation>) {
@@ -429,6 +448,20 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
  * as the report, never infer downstream failure from a design dependency. */
 /** Stable design-only layering; unresolvable future nodes remain visible in a final lane. */
 private fun nexusDesignLayers(features: List<NexusFeatureCatalog.Feature>): List<List<NexusFeatureCatalog.Feature>> {
+    // Fixed visual ordering for the current 51-node catalog. Measured against
+    // the orthogonal connector geometry, not inferred runtime dependencies.
+    // Keep B01..B09 in roadmap order; order later columns to reduce crossings
+    // and collinear overlaps. Topological layering is still derived below.
+    // Unknown/new IDs retain catalog order after known IDs within their layer.
+    // Never optimize on status changes or filters: positions must stay stable.
+    val visualOrder = listOf(
+        "B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09",
+        "U14", "U10", "U09", "U07", "U02", "U05", "U04", "U03", "U01", "U13",
+        "U08", "U12", "U16", "U17", "U15", "U06", "U27", "U11", "U36", "U32", "U41", "U26", "U34", "U23",
+        "U18", "U24", "U33", "U22", "U19", "U21", "U28", "U25", "U42",
+        "U20", "U29", "U40", "U31", "U30", "U39", "U37",
+        "U35", "U38"
+    ).withIndex().associate { (rank, id) -> id to rank }
     val remaining = features.toMutableList()
     val placed = mutableSetOf<String>()
     return buildList {
@@ -438,7 +471,7 @@ private fun nexusDesignLayers(features: List<NexusFeatureCatalog.Feature>): List
                 add(remaining.toList())
                 break
             }
-            add(ready)
+            add(ready.sortedBy { visualOrder[it.id] ?: Int.MAX_VALUE })
             placed.addAll(ready.map { it.id })
             remaining.removeAll(ready.toSet())
         }
@@ -449,8 +482,11 @@ private fun nexusDesignLayers(features: List<NexusFeatureCatalog.Feature>): List
 @Composable
 private fun NexusDesignGraph(
     selectedId: String,
+    snapshot: NexusSnapshot?,
     flag: (NexusFeatureCatalog.Feature) -> Pair<String, OpticalStatusTone>,
-    select: (String) -> Unit
+    select: (String) -> Unit,
+    openEvidence: (String) -> Unit,
+    historicalIds: Set<String>? = null
 ) {
     val catalog = NexusFeatureCatalog
     val layers = remember { nexusDesignLayers(catalog.features) }
@@ -460,11 +496,15 @@ private fun NexusDesignGraph(
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
     var zoomIndex by rememberSaveable { mutableIntStateOf(1) }
-    var allEdges by rememberSaveable { mutableStateOf(false) }
+    var edgeMode by rememberSaveable { mutableStateOf("direct") }
     val levels = listOf(0.8f, 1f, 1.25f, 1.5f)
     val zoom = levels[zoomIndex.coerceIn(0, levels.lastIndex)]
     // Keep the node hit target and text readable even at the smallest zoom and large font.
     val fontScale = density.fontScale.coerceIn(1f, 2f)
+    val screenHeight = LocalConfiguration.current.screenHeightDp
+    var largeMap by rememberSaveable { mutableStateOf(false) }
+    val mapHeight = if (largeMap) (screenHeight * 0.78f).coerceIn(220f, 720f).dp
+        else (screenHeight * 0.48f).coerceIn(220f, 460f).dp
     val nodeWidth = (176f * zoom * minOf(fontScale, 1.4f)).dp
     val nodeHeight = (100f * zoom * fontScale).dp
     val stepX = nodeWidth + (44f * zoom).dp
@@ -476,48 +516,384 @@ private fun NexusDesignGraph(
     val vertical = rememberScrollState()
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf(IntSize.Zero) }
+    // Ephemeral pinch anchor: normalized canvas coordinate and viewport pixel.
+    // It is not persisted across a selected feature change or process recreation.
+    var pinchAnchor by remember(selectedId) { mutableStateOf<Pair<Offset, Offset>?>(null) }
+    val canvasWidth = with(density) { width.toPx() }
+    val canvasHeight = with(density) { height.toPx() }
     val selected = catalog.byId[selectedId]
-    val related = (selected?.prerequisites.orEmpty() + catalog.downstream(selectedId).map { it.id }).toSet()
-    suspend fun centerSelection() {
-        val (x, y) = positions[selectedId] ?: return
-        if (viewport.width == 0 || viewport.height == 0) return
+    val direct = (selected?.prerequisites.orEmpty() + catalog.downstream(selectedId).map { it.id }).toSet()
+    val ancestors = remember(selectedId) {
+        val seen = linkedSetOf(selectedId)
+        val queue = ArrayDeque<String>()
+        queue.add(selectedId)
+        while (queue.isNotEmpty()) {
+            catalog.upstream(queue.removeFirst()).forEach { if (seen.add(it.id)) queue.add(it.id) }
+        }
+        seen - selectedId
+    }
+    val descendants = remember(selectedId) { catalog.descendants(selectedId) }
+    val related = when (edgeMode) {
+        "upstream" -> ancestors
+        "downstream" -> descendants
+        "all" -> catalog.byId.keys - selectedId
+        else -> direct
+    }
+    val edges = remember { catalog.features.flatMap { f -> f.prerequisites.map { it to f.id } } }
+    val visibleEdges = when (edgeMode) {
+        "all" -> edges
+        "upstream", "downstream" -> edges.filter { (a,b) ->
+            (a == selectedId || a in related) && (b == selectedId || b in related)
+        }
+        else -> edges.filter { (a,b) -> a == selectedId || b == selectedId }
+    }
+    // Trace exactly one registered design edge, never an inferred runtime path.
+    // Keep node positions and the selected dependency scope unchanged.
+    val traceEdges = remember(visibleEdges, selectedId) {
+        visibleEdges.sortedBy { (a,b) -> if (a == selectedId || b == selectedId) 0 else 1 }
+    }
+    var traceIndex by rememberSaveable(selectedId, edgeMode) { mutableIntStateOf(-1) }
+    val traceEdge = traceEdges.getOrNull(traceIndex)
+    // A shortest chain of registered design edges, not a runtime trace.
+    // Walk backwards for prerequisites, then restore the original arrow direction.
+    val designPaths = remember(selectedId, edgeMode, visibleEdges) {
+        val paths = linkedMapOf<String, List<String>>()
+        if (edgeMode == "upstream" || edgeMode == "downstream") {
+            val reverse = edgeMode == "upstream"
+            val adjacency = visibleEdges.groupBy { if (reverse) it.second else it.first }
+            val queue = ArrayDeque<String>()
+            paths[selectedId] = listOf(selectedId)
+            queue.add(selectedId)
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                adjacency[current].orEmpty().forEach { edge ->
+                    val next = if (reverse) edge.first else edge.second
+                    if (next !in paths) {
+                        paths[next] = paths.getValue(current) + next
+                        queue.add(next)
+                    }
+                }
+            }
+            paths.remove(selectedId)
+            if (reverse) paths.replaceAll { _, chain -> chain.reversed() }
+        }
+        paths.toMap()
+    }
+    var pathTarget by rememberSaveable(selectedId, edgeMode) { mutableStateOf("") }
+    var pathMenu by remember(selectedId, edgeMode) { mutableStateOf(false) }
+    var allPathBranches by rememberSaveable(selectedId, edgeMode) { mutableStateOf(false) }
+    val pathNodes = designPaths[pathTarget].orEmpty()
+    val pathEdges = pathNodes.zipWithNext()
+    // Intersect forward reachability from the source with backward reachability
+    // from the destination. The catalog is a design DAG; no path enumeration
+    // or invented edges. Reuse the exact arrows for both map and minimap.
+    val corridorEdges = remember(pathNodes, visibleEdges) {
+        if (pathNodes.isEmpty()) emptyList() else {
+            fun reachable(root: String, reverse: Boolean): Set<String> {
+                val adjacency = visibleEdges.groupBy { if (reverse) it.second else it.first }
+                val seen = linkedSetOf(root)
+                val queue = ArrayDeque<String>()
+                queue.add(root)
+                while (queue.isNotEmpty()) {
+                    adjacency[queue.removeFirst()].orEmpty().forEach { edge ->
+                        val next = if (reverse) edge.first else edge.second
+                        if (seen.add(next)) queue.add(next)
+                    }
+                }
+                return seen
+            }
+            val forward = reachable(pathNodes.first(), false)
+            val backward = reachable(pathNodes.last(), true)
+            visibleEdges.filter { (a, b) -> a in forward && b in backward }
+        }
+    }
+    val selectedPathEdges = if (allPathBranches) corridorEdges else pathEdges
+    val drawnEdges = when {
+        selectedPathEdges.isNotEmpty() -> selectedPathEdges
+        traceEdge != null -> listOf(traceEdge)
+        else -> visibleEdges
+    }
+    val pathEndpointIds = selectedPathEdges.flatMap { (a, b) -> listOf(a, b) }.toSet()
+    val traceEndpoints = if (pathNodes.isNotEmpty()) pathEndpointIds
+        else traceEdge?.let { setOf(it.first, it.second) }.orEmpty()
+    val isolating = traceEdge != null || selectedPathEdges.isNotEmpty()
+    val flags = catalog.features.associate { it.id to flag(it) }
+    val issueNodes = catalog.features.filter { f ->
+        flags.getValue(f.id).second in setOf(OpticalStatusTone.ERROR, OpticalStatusTone.ACTION)
+    }.sortedBy { if (flags.getValue(it.id).second == OpticalStatusTone.ERROR) 0 else 1 }
+    val issueIndex = issueNodes.indexOfFirst { it.id == selectedId }
+    fun nodeInk(tone: OpticalStatusTone) = when (tone) {
+        OpticalStatusTone.ERROR -> colors.error
+        OpticalStatusTone.ACTION -> colors.tertiary
+        OpticalStatusTone.ACTIVE -> colors.primary
+        OpticalStatusTone.WAITING -> colors.secondary
+        else -> colors.onSurfaceVariant
+    }
+    suspend fun centerNode(id: String) {
+        val (x, y) = positions[id] ?: return
+        if (viewport.width == 0 || viewport.height == 0 ||
+            horizontal.maxValue == Int.MAX_VALUE || vertical.maxValue == Int.MAX_VALUE) return
         horizontal.scrollTo((with(density) { (inset + stepX * x + nodeWidth / 2).roundToPx() } -
             viewport.width / 2).coerceIn(0, horizontal.maxValue))
         vertical.scrollTo((with(density) { (inset + stepY * y + nodeHeight / 2).roundToPx() } -
             viewport.height / 2).coerceIn(0, vertical.maxValue))
     }
+    suspend fun centerSelection() = centerNode(selectedId)
     // Search, issue links, node selection and zoom share the same selected ID.
     // Wait until scroll extents reflect the measured canvas; dragging itself does not restart this.
     LaunchedEffect(selectedId, zoomIndex, viewport, horizontal.maxValue, vertical.maxValue) {
-        if (horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) centerSelection()
+        if (viewport.width == 0 || viewport.height == 0 ||
+            horizontal.maxValue == Int.MAX_VALUE || vertical.maxValue == Int.MAX_VALUE) return@LaunchedEffect
+        val anchor = pinchAnchor
+        if (anchor == null) centerSelection()
+        else {
+            // Do not apply the new anchor to stale scroll bounds before remeasure.
+            val expectedX = (canvasWidth.toInt() - viewport.width).coerceAtLeast(0)
+            val expectedY = (canvasHeight.toInt() - viewport.height).coerceAtLeast(0)
+            if (kotlin.math.abs(horizontal.maxValue - expectedX) <= 2 &&
+                kotlin.math.abs(vertical.maxValue - expectedY) <= 2) {
+                horizontal.scrollTo((anchor.first.x * canvasWidth - anchor.second.x).toInt()
+                    .coerceIn(0, horizontal.maxValue))
+                vertical.scrollTo((anchor.first.y * canvasHeight - anchor.second.y).toInt()
+                    .coerceIn(0, vertical.maxValue))
+                pinchAnchor = null
+            }
+        }
     }
-    Text("공간형 설계 지도", style = MaterialTheme.typography.titleSmall)
+    Text(if (historicalIds == null) "공간형 설계 지도" else "과거 표본 · 공간형 설계 지도",
+        style = MaterialTheme.typography.titleSmall)
     selected?.let {
-        Text("${it.id} ${it.title}", style = MaterialTheme.typography.titleSmall)
+        Text("${it.id} ${it.title}", style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.testTag("nexus-graph-selection"))
         val (label, tone) = flag(it)
         OpticalStateLine(label, tone)
-        Note("직접 선행 ${it.prerequisites.size}개 · 직접 후속 ${catalog.downstream(it.id).size}개")
     }
-    Note("왼쪽 선행 → 오른쪽 후속 · 점선은 설계 관계입니다.")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ToolOutlinedButton(onClick = { if (zoomIndex > 0) zoomIndex-- }) { Text("축소") }
-        Text("${(zoom * 100).toInt()}%", modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.labelLarge)
-        ToolOutlinedButton(onClick = { if (zoomIndex < levels.lastIndex) zoomIndex++ }) { Text("확대") }
-        ToolOutlinedButton(onClick = { allEdges = !allEdges }) { Text(if (allEdges) "연결선: 전체" else "연결선: 선택 기능") }
-        ToolOutlinedButton(onClick = { scope.launch { centerSelection() } }) { Text("선택 위치") }
+        ToolOutlinedButton(onClick = { pinchAnchor = null; zoomIndex-- }, enabled = zoomIndex > 0,
+            modifier = Modifier.testTag("nexus-graph-zoom-out")) { Text("축소") }
+        Text("${(zoom * 100).toInt()}%", modifier = Modifier.padding(10.dp).testTag("nexus-graph-zoom-level"),
+            style = MaterialTheme.typography.labelLarge)
+        ToolOutlinedButton(onClick = { pinchAnchor = null; zoomIndex++ }, enabled = zoomIndex < levels.lastIndex,
+            modifier = Modifier.testTag("nexus-graph-zoom-in")) { Text("확대") }
+        ToolOutlinedButton(onClick = { pinchAnchor = null; scope.launch { centerSelection() } },
+            modifier = Modifier.testTag("nexus-graph-center")) { Text("선택 위치") }
+        ToolOutlinedButton(onClick = { pinchAnchor = null; largeMap = !largeMap },
+            modifier = Modifier.testTag("nexus-graph-large")) { Text(if (largeMap) "기본 지도" else "지도 크게 보기") }
     }
-    Box(Modifier.fillMaxWidth().height(340.dp).clip(OpticalControlShape)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf("direct" to "직접", "upstream" to "전체 선행", "downstream" to "전체 후속", "all" to "전체 지도").forEach { (id,label) ->
+            ToolOutlinedButton(onClick = { edgeMode = id }, modifier = Modifier
+                .semantics { stateDescription = if (edgeMode == id) "선택됨" else "선택 안 됨" }
+                .testTag("nexus-graph-mode-$id")) {
+                Text(if (edgeMode == id) "✓ $label" else label)
+            }
+        }
+    }
+    Text("선택 범위 ${related.size+1}개 · 표시 설계선 ${drawnEdges.size}/${visibleEdges.size}개 · 전체 노드 위치 유지",
+        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+        modifier = Modifier.testTag("nexus-graph-summary"))
+    ToolOutlinedButton(onClick = { pathTarget = ""; allPathBranches = false; traceIndex = if (traceEdge == null) 0 else -1 },
+        enabled = traceEdges.isNotEmpty(),
+        modifier = Modifier.fillMaxWidth().testTag("nexus-trace-toggle")) {
+        Text(if (traceEdge == null) "연결선 하나씩 추적" else "범위 내 모든 연결선 보기")
+    }
+    traceEdge?.let { (from,to) ->
+        Text("설계선 ${traceIndex+1}/${traceEdges.size} · $from → $to",
+            style = MaterialTheme.typography.labelLarge, color = colors.primary,
+            modifier = Modifier.testTag("nexus-trace-label"))
+        Note("${catalog.byId[from]?.title ?: from} → ${catalog.byId[to]?.title ?: to} · 실제 호출·장애 전파 미확인")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ToolOutlinedButton(onClick = { traceIndex-- }, enabled = traceIndex > 0,
+                modifier = Modifier.testTag("nexus-trace-prev")) { Text("이전 선") }
+            ToolOutlinedButton(onClick = { traceIndex++ }, enabled = traceIndex < traceEdges.lastIndex,
+                modifier = Modifier.testTag("nexus-trace-next")) { Text("다음 선") }
+            ToolOutlinedButton(onClick = { scope.launch { centerNode(from) } },
+                modifier = Modifier.testTag("nexus-trace-from")) { Text("선행 위치") }
+            ToolOutlinedButton(onClick = { scope.launch { centerNode(to) } },
+                modifier = Modifier.testTag("nexus-trace-to")) { Text("후속 위치") }
+        }
+    }
+    if (designPaths.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box {
+                ToolOutlinedButton(onClick = { pathMenu = true },
+                    modifier = Modifier.testTag("nexus-path-picker")) {
+                    Text(if (pathNodes.isEmpty()) "설계 경로 선택" else "경로 대상 변경")
+                }
+                DropdownMenu(expanded = pathMenu, onDismissRequest = { pathMenu = false },
+                    modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("nexus-path-menu")) {
+                    catalog.features.filter { it.id in designPaths }.forEach { feature ->
+                        DropdownMenuItem(text = {
+                            Text("${feature.id} ${feature.title} · ${designPaths.getValue(feature.id).size - 1}선")
+                        }, onClick = {
+                            pathTarget = feature.id
+                            allPathBranches = false
+                            traceIndex = -1
+                            pathMenu = false
+                            scope.launch { centerNode(feature.id) }
+                        }, modifier = Modifier.testTag("nexus-path-target-${feature.id}"))
+                    }
+                }
+            }
+            if (pathNodes.isNotEmpty()) {
+                ToolOutlinedButton(onClick = { pathTarget = ""; allPathBranches = false },
+                    modifier = Modifier.testTag("nexus-path-clear")) { Text("경로 해제") }
+            }
+        }
+        if (pathNodes.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ToolOutlinedButton(onClick = { allPathBranches = false },
+                    modifier = Modifier.semantics { stateDescription = if (!allPathBranches) "선택됨" else "선택 안 됨" }
+                        .testTag("nexus-path-shortest")) { Text(if (!allPathBranches) "✓ 최단 경로" else "최단 경로") }
+                ToolOutlinedButton(onClick = { allPathBranches = true },
+                    modifier = Modifier.semantics { stateDescription = if (allPathBranches) "선택됨" else "선택 안 됨" }
+                        .testTag("nexus-path-branches")) { Text(if (allPathBranches) "✓ 전체 경로" else "전체 경로") }
+            }
+            Text(if (allPathBranches)
+                "전체 설계 경로 · ${pathEndpointIds.size}개 기능 · ${selectedPathEdges.size}선 · ${pathNodes.first()} → ${pathNodes.last()}"
+                else "최단 설계 경로 · ${pathEdges.size}선 · ${pathNodes.joinToString(" → ")}",
+                style = MaterialTheme.typography.labelLarge, color = colors.primary,
+                modifier = Modifier.testTag("nexus-path-label"))
+            Note(if (allPathBranches) "두 기능을 잇는 등록 설계선의 합집합 · 실제 호출·장애 전파 미확인"
+                else "등록된 최단 경로 중 하나 · 실제 호출 순서·장애 전파 미확인")
+            val jumpIds = if (allPathBranches)
+                layers.flatten().map { it.id }.filter { it in pathEndpointIds } else pathNodes
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                jumpIds.forEach { id ->
+                    ToolOutlinedButton(onClick = { scope.launch { centerNode(id) } },
+                        modifier = Modifier.semantics {
+                            contentDescription = "${catalog.byId[id]?.title ?: id} 위치"
+                        }.testTag("nexus-path-step-$id")) { Text(id) }
+                }
+            }
+        }
+    }
+    // Independent axes preserve scroll fractions in the compressed overview.
+    // A tap moves the viewport; it never selects or runs a feature.
+    Text("전체 위치 · 탭하여 이동", style = MaterialTheme.typography.labelMedium)
+    Note("점선: 설계 관계 · 노드 색: 관련 상태 · 계층 내 위치는 가독성 순서")
+    Box(Modifier.fillMaxWidth().height(116.dp).clip(OpticalControlShape)
+        .background(colors.surface).border(1.dp, colors.outlineVariant, OpticalControlShape)
+        .semantics {
+            // Read in the semantics block, not during composition. The accessible
+            // position is the real scroll offset, not the last requested tap.
+            val x = horizontal.maxValue.takeIf { it in 1 until Int.MAX_VALUE }?.let { horizontal.value * 100L / it } ?: 0L
+            val y = vertical.maxValue.takeIf { it in 1 until Int.MAX_VALUE }?.let { vertical.value * 100L / it } ?: 0L
+            contentDescription = "전체 기능 지도 위치 X ${x}% Y ${y}% · 실제 지도 높이 ${viewport.height}px. 선택 위치 버튼과 기능 검색으로도 이동할 수 있습니다."
+        }
+        .testTag("nexus-graph-minimap")
+        .pointerInput(canvasWidth, canvasHeight, viewport) {
+            detectTapGestures { point ->
+                if (size.width > 0 && size.height > 0 && viewport.width > 0 && viewport.height > 0 &&
+                    horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) {
+                    val targetX = (point.x / size.width * canvasWidth - viewport.width / 2f).toInt()
+                    val targetY = (point.y / size.height * canvasHeight - viewport.height / 2f).toInt()
+                    scope.launch {
+                        horizontal.scrollTo(targetX.coerceIn(0,horizontal.maxValue))
+                        vertical.scrollTo(targetY.coerceIn(0,vertical.maxValue))
+                    }
+                }
+            }
+        }.drawBehind {
+            val sx = size.width / canvasWidth.coerceAtLeast(1f)
+            val sy = size.height / canvasHeight.coerceAtLeast(1f)
+            fun center(id: String): Offset {
+                val (x,y) = positions.getValue(id)
+                return Offset((inset+stepX*x+nodeWidth/2).toPx()*sx,(inset+stepY*y+nodeHeight/2).toPx()*sy)
+            }
+            // The minimap is a compressed overview, not a second evidence
+            // layer. Keep the same dashed design-edge convention.
+            val miniDash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 2.dp.toPx()))
+            drawnEdges.forEach { (a,b) ->
+                val ink = if (isolating) colors.primary else colors.outline.copy(alpha=0.5f)
+                drawLine(ink,center(a),center(b),
+                    strokeWidth=(if (isolating) 1.6.dp else 0.7.dp).toPx(),pathEffect=miniDash)
+            }
+            catalog.features.forEach { f ->
+                val (x,y) = positions.getValue(f.id)
+                val start = Offset((inset+stepX*x).toPx()*sx,(inset+stepY*y).toPx()*sy)
+                val extent = androidx.compose.ui.geometry.Size(nodeWidth.toPx()*sx,nodeHeight.toPx()*sy)
+                val tone = flags.getValue(f.id).second
+                val inSample = historicalIds?.contains(f.id) == true
+                val ink = when {
+                    tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION -> nodeInk(tone)
+                    f.id == selectedId || inSample || f.id in traceEndpoints -> colors.primary
+                    else -> nodeInk(tone)
+                }
+                drawRect(ink.copy(alpha = if (f.id == selectedId || inSample || f.id in traceEndpoints || tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION) 0.9f
+                    else if (!isolating && f.id in related) 0.55f else 0.18f),start,extent)
+                if (f.id == selectedId || f.id in traceEndpoints) drawRect(colors.primary,start,extent,
+                    style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.5.dp.toPx()))
+            }
+            if (viewport.width > 0 && viewport.height > 0 && horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) {
+                val left = (horizontal.value*sx).coerceIn(0f,size.width)
+                val top = (vertical.value*sy).coerceIn(0f,size.height)
+                val rect = androidx.compose.ui.geometry.Size((viewport.width*sx).coerceIn(0f,size.width-left),
+                    (viewport.height*sy).coerceIn(0f,size.height-top))
+                drawRect(colors.primary.copy(alpha=0.12f),Offset(left,top),rect)
+                drawRect(colors.primary,Offset(left,top),rect,style=androidx.compose.ui.graphics.drawscope.Stroke(width=2.dp.toPx()))
+            }
+        })
+    Note("두 손가락으로 지도 이동 · 핀치 후 배율 단계 적용 · 한 손가락 스크롤·선택 유지")
+    Box(Modifier.fillMaxWidth().height(mapHeight).clip(OpticalControlShape)
         .border(1.dp, colors.outlineVariant, OpticalControlShape)
         .onSizeChanged { viewport = it }
+        .pointerInput(zoomIndex, canvasWidth, canvasHeight, viewport) {
+            // Observe one-finger gestures without consuming them. Once two
+            // pointers are down, claim the gesture before child scroll/click
+            // handlers, including the last finger until all are released.
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                var multi = false
+                var ratio = 1f
+                var anchor: Offset? = null
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val pressed = event.changes.count { it.pressed }
+                    if (pressed >= 2) multi = true
+                    if (multi) {
+                        if (pressed >= 2 && event.changes.count { it.pressed && it.previousPressed } >= 2) {
+                            val delta = event.calculatePan()
+                            if (delta.x.isFinite() && delta.y.isFinite() &&
+                                horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) {
+                                // Dispatch only on the dedicated multi-touch path;
+                                // single-finger scroll retains normal nested scroll.
+                                horizontal.dispatchRawDelta(-delta.x)
+                                vertical.dispatchRawDelta(-delta.y)
+                            }
+                            val factor = event.calculateZoom()
+                            if (factor.isFinite() && factor > 0f) ratio = (ratio * factor).coerceIn(0.4f, 2.5f)
+                            val center = event.calculateCentroid()
+                            if (center.x.isFinite() && center.y.isFinite()) anchor = center
+                        }
+                        event.changes.forEach { it.consume() }
+                    }
+                } while (event.changes.any { it.pressed })
+                // Change real node dimensions only once per gesture; avoids
+                // relayout and scroll-extent races for every pointer sample.
+                val focus = anchor
+                if (multi && focus != null &&
+                    viewport.width > 0 && viewport.height > 0 &&
+                    horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) {
+                    val target = (zoom * ratio).coerceIn(levels.first(), levels.last())
+                    val next = levels.indices.minByOrNull { kotlin.math.abs(levels[it] - target) } ?: zoomIndex
+                    if (next != zoomIndex) {
+                        pinchAnchor = Offset(
+                            ((horizontal.value + focus.x) / canvasWidth.coerceAtLeast(1f)).coerceIn(0f, 1f),
+                            ((vertical.value + focus.y) / canvasHeight.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        ) to focus
+                        zoomIndex = next
+                    }
+                }
+            }
+        }
         .horizontalScroll(horizontal).verticalScroll(vertical).testTag("nexus-design-graph")) {
         Box(Modifier.size(width, height).drawBehind {
             val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
             val arrow = 5.dp.toPx()
-            val edges = catalog.features.flatMap { f -> f.prerequisites.map { it to f.id } }
             // Draw selected edges last so they stay legible where several design edges meet.
-            edges.sortedBy { (a, b) -> if (a == selectedId || b == selectedId) 1 else 0 }.forEach { (a, b) ->
-                val active = a == selectedId || b == selectedId
-                if (!allEdges && !active) return@forEach
+            drawnEdges.sortedBy { (a, b) -> if (a == selectedId || b == selectedId) 1 else 0 }.forEach { (a, b) ->
+                val active = isolating || a == selectedId || b == selectedId
                 val from = positions[a] ?: return@forEach
                 val to = positions[b] ?: return@forEach
                 val x1 = (inset + stepX * from.first + nodeWidth).toPx()
@@ -527,7 +903,7 @@ private fun NexusDesignGraph(
                 val exitX = x1 + (44f * zoom / 2).dp.toPx()
                 val entryX = x2 - (44f * zoom / 2).dp.toPx()
                 val corridorY = (inset + stepY * from.second + nodeHeight + (12f * zoom).dp).toPx()
-                val ink = if (active) colors.primary else colors.outline
+                val ink = if (active || edgeMode == "upstream" || edgeMode == "downstream") colors.primary else colors.outline
                 val stroke = (if (active) 2.dp else 1.dp).toPx()
                 val line = androidx.compose.ui.graphics.Path().apply {
                     moveTo(x1, y1)
@@ -544,34 +920,35 @@ private fun NexusDesignGraph(
                     }
                     lineTo(x2, y2)
                 }
-                val edgeInk = if (active) ink else ink.copy(alpha = 0.48f)
+                val edgeInk = if (active) ink else ink.copy(alpha = if (edgeMode == "all") 0.48f else 0.78f)
                 drawPath(line, edgeInk, style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke, pathEffect = dash))
                 val tail = if (x2 >= x1) x2 - arrow else x2 + arrow
-                drawLine(ink, Offset(tail, y2 - arrow), Offset(x2, y2), strokeWidth = stroke)
-                drawLine(ink, Offset(tail, y2 + arrow), Offset(x2, y2), strokeWidth = stroke)
+                drawLine(edgeInk, Offset(tail, y2 - arrow), Offset(x2, y2), strokeWidth = stroke)
+                drawLine(edgeInk, Offset(tail, y2 + arrow), Offset(x2, y2), strokeWidth = stroke)
             }
         }) {
             catalog.features.forEach { f ->
                 val (x, y) = positions.getValue(f.id)
-                val (label, tone) = flag(f)
+                val (label, tone) = flags.getValue(f.id)
                 val chosen = f.id == selectedId
-                val ink = when (tone) {
-                    OpticalStatusTone.ERROR -> colors.error
-                    OpticalStatusTone.ACTION -> colors.tertiary
-                    else -> colors.onSurfaceVariant
-                }
+                val inSample = historicalIds?.contains(f.id) == true
+                val ink = if (inSample && tone == OpticalStatusTone.NEUTRAL) colors.primary else nodeInk(tone)
                 Column(Modifier.offset(x = inset + stepX * x, y = inset + stepY * y)
                     .size(nodeWidth, nodeHeight)
                     .clip(OpticalControlShape)
                     .background(colors.surface)
-                    .border(if (chosen) 2.dp else 1.dp,
-                        if (chosen || f.id in related) colors.primary else colors.outlineVariant, OpticalControlShape)
+                    .border(if (chosen || f.id in traceEndpoints) 2.dp else 1.dp,
+                        if (chosen || f.id in traceEndpoints) colors.primary else if (inSample) ink
+                        else if (!isolating && f.id in related) colors.primary else colors.outlineVariant, OpticalControlShape)
                     .selectable(selected = chosen, role = Role.Button, onClick = { select(f.id) })
                     .semantics { contentDescription = "${f.id} ${f.title} · $label" }
-                    .testTag("nexus-graph-node-${f.id}")
+                    .testTag(if (historicalIds == null) "nexus-graph-node-${f.id}" else "nexus-past-node-${f.id}")
                     .padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(f.id, style = MaterialTheme.typography.labelMedium,
-                        color = if (chosen) colors.primary else colors.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.size(7.dp).background(ink, androidx.compose.foundation.shape.CircleShape))
+                        Text(f.id, style = MaterialTheme.typography.labelMedium,
+                            color = if (chosen) colors.primary else colors.onSurfaceVariant)
+                    }
                     Text(f.title, style = MaterialTheme.typography.labelLarge,
                         color = colors.onSurface,
                         maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -581,13 +958,47 @@ private fun NexusDesignGraph(
             }
         }
     }
+    // Keep the map ahead of the longer selected-node explanation on compact
+    // screens. No status or evidence is removed; the details remain below it.
+    selected?.let {
+        Note("직접 선행 ${it.prerequisites.size}개 · 직접 후속 ${catalog.downstream(it.id).size}개")
+        // Never insert a live boundary/resource summary into a historical map.
+        if (snapshot != null && historicalIds == null) {
+            val ids = it.statusIds.toSet()
+            val boundary = snapshot.boundaries.filter { e -> e.kind.related.any { id -> id in ids } }
+            val resources = snapshot.resources.filter { e -> e.kind.related.any { id -> id in ids } }
+            val observed = boundary.count { e -> e.outcome == NexusBoundaries.Outcome.OBSERVED }
+            val restricted = boundary.count { e -> e.outcome in setOf(NexusBoundaries.Outcome.ERROR, NexusBoundaries.Outcome.RESTRICTED) }
+            val limited = resources.count { e -> e.state == NexusResources.State.RESTRICTED }
+            if (boundary.isNotEmpty() || resources.isNotEmpty()) {
+                OpticalStateLine("관련 관측 경계 $observed/${boundary.size} · 오류·제한 $restricted · 자원 제한 $limited/${resources.size}",
+                    if (restricted + limited > 0) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
+                ToolOutlinedButton(onClick = { openEvidence(it.id) }, modifier = Modifier.fillMaxWidth()) { Text("관측 근거 열기") }
+            } else Note("연결된 전달 경계·자원 관측 없음")
+        } else if (historicalIds != null) Note("선택한 과거 표본의 연관 표시만 · 당시 경계·자원 상태는 복원하지 않음")
+    }
+    Note("왼쪽 선행 → 오른쪽 후속 · 모든 연결선은 설계 관계입니다. 색은 노드 관련 상태만 표시합니다.")
+    if (issueNodes.isNotEmpty()) {
+        Note((if (historicalIds == null) "확인 필요 기능" else "표본의 문제 표식 관련 기능") +
+            " ${issueNodes.size}개 · 공유 상태 중복 가능" +
+            if (issueIndex >= 0) " · ${issueIndex+1}/${issueNodes.size}" else "")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ToolOutlinedButton(onClick = {
+                select(issueNodes[if (issueIndex <= 0) issueNodes.lastIndex else issueIndex-1].id)
+            }) { Text("이전 문제 기능") }
+            ToolOutlinedButton(onClick = {
+                select(issueNodes[(issueIndex+1) % issueNodes.size].id)
+            }) { Text("다음 문제 기능") }
+        }
+    }
     Note("오류 표시는 관련 상태의 관측이며 장애 전파 판정이 아닙니다.")
 }
 
 @Composable
 private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, selectedId: String,
                                 select: (String) -> Unit, returnToMonitor: () -> Unit,
-                                openEvidence: (String) -> Unit, openTimeline: (String) -> Unit) {
+                                openEvidence: (String?) -> Unit, openTimeline: (String) -> Unit,
+                                openSharedStatus: (String) -> Unit, openComponents: () -> Unit) {
     val catalog = NexusFeatureCatalog
     val titles = snapshot.rows.associate { it.id to it.title }
     val issuesByNode = snapshot.issues.groupBy { it.nodeId }
@@ -610,6 +1021,10 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
             observed.isEmpty() -> "현재 상태 행 없음" to OpticalStatusTone.NEUTRAL
             found.any { it.kind == NexusKind.OBSERVATION_GAP } || observed.any { it.status.phase == Phase.UNKNOWN } ->
                 "관측 공백 있음" to OpticalStatusTone.NEUTRAL
+            observed.any { it.status.phase == Phase.ACTIVE || it.status.phase == Phase.BUSY } ->
+                "관련 작동 ${observed.count { it.status.phase == Phase.ACTIVE || it.status.phase == Phase.BUSY }}건" to OpticalStatusTone.ACTIVE
+            observed.any { it.status.phase == Phase.WAITING } ->
+                "관련 대기 ${observed.count { it.status.phase == Phase.WAITING }}건" to OpticalStatusTone.WAITING
             observed.size < f.statusIds.distinct().size -> "상태 행 ${observed.size}/${f.statusIds.distinct().size}개" to OpticalStatusTone.NEUTRAL
             else -> "상태 ${observed.size}개 연결" to OpticalStatusTone.NEUTRAL
         }
@@ -619,11 +1034,18 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
     Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
     Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
     Note("설계 관계 · 실제 통신 및 장애 전파는 미확인. 여러 기능이 같은 상태를 공유할 수 있습니다.")
+    ToolOutlinedButton(onClick = { openEvidence(null) },
+        modifier = Modifier.fillMaxWidth().testTag("nexus-to-observed")) { Text("관측 관계도 전환") }
+    ToolOutlinedButton(onClick = openComponents,
+        modifier = Modifier.fillMaxWidth().testTag("nexus-components-open")) {
+        Text("${current.id} ${current.title} · 내부 구성 지도")
+    }
     var graphOpen by rememberSaveable { mutableStateOf(true) }
     ToolOutlinedButton(onClick = { graphOpen = !graphOpen }, modifier = Modifier.fillMaxWidth()) {
         Text(if (graphOpen) "공간형 지도 접기" else "공간형 지도 열기")
     }
-    ToolOutlinedButton(onClick = { catalogOpen = !catalogOpen }, modifier = Modifier.fillMaxWidth()) {
+    ToolOutlinedButton(onClick = { catalogOpen = !catalogOpen },
+        modifier = Modifier.fillMaxWidth().testTag("nexus-catalog-toggle")) {
         Text(if (catalogOpen) "기능 검색·목록 접기" else "51개 기능 검색·선택")
     }
     if (catalogOpen) {
@@ -659,6 +1081,7 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
             val (label, tone) = flag(f)
             Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
                 .clickable(role = Role.Button) { catalogOpen = false; graphOpen = true; select(f.id) }
+                .testTag("nexus-catalog-feature-${f.id}")
                 .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
                 OpticalStateLine(label, tone)
@@ -667,7 +1090,7 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
         if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
     }
     if (graphOpen) {
-        NexusDesignGraph(current.id, ::flag) { id -> catalogOpen = false; select(id) }
+        NexusDesignGraph(current.id, snapshot, ::flag, { id -> catalogOpen = false; select(id) }, openEvidence)
         ToolOutlinedButton(onClick = {
             graphOpen = false
             catalogOpen = false
@@ -742,6 +1165,11 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
                 }
                 ToolOutlinedButton(onClick = { go(row.route) }) { Text("관련 기능 열기") }
             }
+            val sharedCount = catalog.forStatus(id).size
+            if (sharedCount > 1) ToolOutlinedButton(onClick = { openSharedStatus(id) },
+                modifier = Modifier.fillMaxWidth().testTag("nexus-feature-shared-$id")) {
+                Text("공유 상태 지도 · ${sharedCount}개 기능")
+            }
         }
     }
     Text("직접 선행 ${before.size}개", style = MaterialTheme.typography.labelLarge)
@@ -758,6 +1186,325 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
 }
 
 
+/** Direct registry membership and reference processing order are separate
+ * views. Never promote a reference arrow to observed runtime delivery. */
+@Composable
+private fun NexusFeatureComponents(snapshot: NexusSnapshot, feature: NexusFeatureCatalog.Feature,
+                                   go: (String) -> Unit, openSharedStatus: (String) -> Unit,
+                                   openTimeline: (String) -> Unit, back: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val directIds = feature.statusIds.distinct()
+    val paths = nexusPaths.filter { it.id in nexusFeatureReferencePaths[feature.id].orEmpty() }
+    var pathId by rememberSaveable(feature.id) { mutableStateOf("") }
+    var chosen by rememberSaveable(feature.id, pathId) { mutableStateOf<String?>(null) }
+    val reference = paths.firstOrNull { it.id == pathId }
+    val ids = reference?.nodes?.distinct() ?: directIds
+    val related = ids.toSet()
+    val boundaries = snapshot.boundaries.filter { e -> e.kind.related.any { it in related } }
+    val resources = snapshot.resources.filter { e -> e.kind.related.any { it in related } }
+    val uniqueIssues = snapshot.issues.filter { it.nodeId in related }.distinctBy { it.id }
+    Text("${feature.id} ${feature.title} · 내부 구성 지도", style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.testTag("nexus-components-title"))
+    ToolOutlinedButton(onClick = back, modifier = Modifier.fillMaxWidth().testTag("nexus-components-return")) {
+        Text("전체 기능 지도로 돌아가기")
+    }
+    Note("등록 구성과 참고 처리 단계입니다. 실제 소스 호출 그래프·동일 실행의 전달 순서는 아닙니다.")
+    if (paths.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        (listOf("" to "직접 등록 상태") + paths.map { it.id to it.label }).forEach { (id, label) ->
+            ToolOutlinedButton(onClick = { pathId = id; chosen = null },
+                modifier = Modifier.semantics { stateDescription = if (pathId == id) "선택됨" else "선택 안 됨" }
+                    .testTag("nexus-components-mode-${id.ifEmpty { "direct" }}")) {
+                Text(if (pathId == id) "✓ $label" else label)
+            }
+        }
+    }
+    Text("구성 상태 ${ids.size}개 · 현재 행 ${ids.count { snapshot.row(it) != null }}개 · 고유 문제 ${uniqueIssues.size}건",
+        style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("nexus-components-summary"))
+    Note("상태 ID 연관 경계 ${boundaries.size}개 · 자원 ${resources.size}개")
+    Note("같은 상태 ID를 쓰는 다른 기능의 관측도 포함될 수 있습니다. 이 경로의 실측 성공·장애 근거는 아닙니다.")
+    if (ids.isEmpty()) Note("직접 등록 상태 없음 · 내부 구성 및 관측 근거 미연결")
+    else {
+        Text(if (reference == null) "직접 상태 연결" else "참고 처리 순서 · ${reference.label}",
+            style = MaterialTheme.typography.titleSmall)
+        Note(if (reference == null) "점선 분기: 등록 상태 ID 연결, 방향 없음"
+            else "점선 화살표: 기존 참고 순서, 실제 호출·전달 측정 아님")
+        Column(Modifier.fillMaxWidth().clip(OpticalControlShape).border(1.dp, colors.outlineVariant, OpticalControlShape)
+            .padding(8.dp).testTag("nexus-components-topology")) {
+            if (reference == null) Text("${feature.id} ${feature.title}", style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.fillMaxWidth().padding(8.dp))
+            ids.forEachIndexed { index, id ->
+                val row = snapshot.row(id)
+                val problems = uniqueIssues.filter { it.nodeId == id }
+                val tone = when {
+                    problems.any { it.kind == NexusKind.ERROR } -> OpticalStatusTone.ERROR
+                    problems.any { it.kind != NexusKind.OBSERVATION_GAP } -> OpticalStatusTone.ACTION
+                    row == null || problems.any { it.kind == NexusKind.OBSERVATION_GAP } -> OpticalStatusTone.NEUTRAL
+                    else -> statusTone(row.status.phase)
+                }
+                val selected = chosen == id
+                val ink = colors.outline
+                if (reference != null && index > 0) Box(Modifier.fillMaxWidth().height(20.dp).drawBehind {
+                    val x = size.width / 2
+                    val a = 4.dp.toPx()
+                    val w = 1.5.dp.toPx()
+                    drawLine(ink, Offset(x, 0f), Offset(x, size.height), strokeWidth = w,
+                        pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())))
+                    drawLine(ink, Offset(x-a, size.height-a), Offset(x, size.height), strokeWidth = w)
+                    drawLine(ink, Offset(x+a, size.height-a), Offset(x, size.height), strokeWidth = w)
+                })
+                Row(Modifier.fillMaxWidth().drawBehind {
+                    if (reference == null) {
+                        val x = 10.dp.toPx()
+                        val y = size.height / 2
+                        val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                        drawLine(ink, Offset(x, 0f), Offset(x, if (index == ids.lastIndex) y else size.height),
+                            strokeWidth = 1.5.dp.toPx(), pathEffect = dash)
+                        drawLine(ink, Offset(x, y), Offset(24.dp.toPx(), y), strokeWidth = 1.5.dp.toPx(), pathEffect = dash)
+                    }
+                }, verticalAlignment = Alignment.CenterVertically) {
+                    if (reference == null) Spacer(Modifier.width(24.dp))
+                    Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(OpticalControlShape)
+                        .border(if (selected) 2.dp else 1.dp,
+                            if (selected) colors.primary else colors.outlineVariant, OpticalControlShape)
+                        .selectable(selected = selected, role = Role.Button) { chosen = if (selected) null else id }
+                        .testTag("nexus-component-node-$id").padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text((if (reference == null) "" else "${index+1}. ") + (row?.title ?: id),
+                            style = MaterialTheme.typography.titleSmall)
+                        OpticalStateLine(row?.status?.label ?: "현재 상태 행 없음",
+                            statusTone(row?.status?.phase ?: Phase.UNKNOWN))
+                        if (problems.isNotEmpty()) OpticalStateLine(
+                            "오류 ${problems.count { it.kind == NexusKind.ERROR }} · 확인·제한 ${problems.count { it.kind == NexusKind.ACTION_REQUIRED || it.kind == NexusKind.RESTRICTION }} · 공백 ${problems.count { it.kind == NexusKind.OBSERVATION_GAP }}",
+                            tone)
+                        Note((if (id in directIds) "직접 등록" else "참고 경로 연관") +
+                            " · 경계 ${boundaries.count { id in it.kind.related }} · 자원 ${resources.count { id in it.kind.related }}")
+                    }
+                }
+            }
+        }
+        val selectedId = chosen?.takeIf { it in related }
+        if (selectedId == null) Note("구성 상태를 선택하면 해당 상태의 원래 관측 근거가 열립니다.")
+        else {
+            val row = snapshot.row(selectedId)
+            val selectedIssues = uniqueIssues.filter { it.nodeId == selectedId }
+            Column(Modifier.fillMaxWidth().clip(OpticalControlShape).border(1.dp, colors.primary, OpticalControlShape)
+                .padding(10.dp).testTag("nexus-component-detail-$selectedId"), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(row?.title ?: selectedId, style = MaterialTheme.typography.titleSmall)
+                Note("상태 ID · $selectedId")
+                if (row == null) Note("현재 상태 행 없음") else {
+                    OpticalStateLine(row.status.label, statusTone(row.status.phase))
+                    Note(row.detail)
+                    ToolOutlinedButton(onClick = { go(row.route) }) { Text("관련 기능 열기") }
+                }
+                Text("고유 문제 ${selectedIssues.size}건", style = MaterialTheme.typography.labelLarge)
+                if (selectedIssues.isEmpty()) Note("등록 문제 관측 없음 · 정상 보장 아님")
+                selectedIssues.forEach { issue ->
+                    OpticalStateLine(issue.label, when (issue.kind) {
+                        NexusKind.ERROR -> OpticalStatusTone.ERROR
+                        NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION -> OpticalStatusTone.ACTION
+                        NexusKind.OBSERVATION_GAP -> OpticalStatusTone.NEUTRAL
+                    })
+                    Note(issue.reason + if (issue.facts.isBlank()) "" else " · " + issue.facts)
+                }
+                if (NexusFeatureCatalog.forStatus(selectedId).size > 1)
+                    ToolOutlinedButton(onClick = { openSharedStatus(selectedId) }) { Text("공유 상태 지도") }
+                if (boundaries.any { selectedId in it.kind.related })
+                    NexusBoundaryMonitor(snapshot, setOf(selectedId))
+                else Note("이 상태에 등록된 전달 경계 없음")
+                if (resources.any { selectedId in it.kind.related })
+                    NexusResourceMonitor(snapshot, go, setOf(selectedId))
+                else Note("이 상태에 등록된 자원 관측 없음")
+            }
+        }
+    }
+    if (NexusTimeline.Lane.entries.any { lane -> nexusTimelineStatusIds(lane).any { it in directIds } })
+        ToolOutlinedButton(onClick = { openTimeline(feature.id) }, modifier = Modifier.fillMaxWidth()) {
+            Text("대표 기능의 관측 이력")
+        }
+}
+
+/** Compact independent boundary components. Shared endpoints are merged only
+ * when their registered IDs match; no edge is inferred from adjacent labels. */
+@Composable
+private fun NexusBoundaryTopology(
+    visible: List<NexusBoundaries.Observation>, chosen: String?,
+    endpoint: (String) -> String, label: (NexusBoundaries.Outcome) -> String,
+    tone: (NexusBoundaries.Outcome) -> OpticalStatusTone, choose: (String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val byKind = visible.associateBy { it.kind }
+    val chains = remember {
+        val kinds = NexusBoundaries.Kind.entries
+        val targets = kinds.map { it.to }.toSet()
+        val used = mutableSetOf<NexusBoundaries.Kind>()
+        val rows = mutableListOf<List<NexusBoundaries.Kind>>()
+        // The registered boundary catalog consists of independent paths.
+        // Preserve any future branching/cyclic edge as its own row rather than drop it.
+        for (root in kinds.filter { it.from !in targets } + kinds) {
+            if (!used.add(root)) continue
+            val chain = mutableListOf(root)
+            while (true) {
+                val next = kinds.filter { it.from == chain.last().to && it !in used }
+                if (next.size != 1 || chain.size >= 2) break
+                chain.add(next.single())
+                used.add(next.single())
+            }
+            rows.add(chain)
+        }
+        rows
+    }
+    // Split a filtered path into its actually visible contiguous fragments.
+    // An omitted boundary must not create an implied edge.
+    val rows = chains.flatMap { chain ->
+        val fragments = mutableListOf<MutableList<NexusBoundaries.Observation>>()
+        var current: MutableList<NexusBoundaries.Observation>? = null
+        chain.forEach { kind ->
+            val observation = byKind[kind]
+            if (observation == null) current = null
+            else {
+                val fragment = current ?: mutableListOf<NexusBoundaries.Observation>().also { fragments.add(it); current = it }
+                fragment.add(observation)
+            }
+        }
+        fragments
+    }
+    @Composable fun endpointNode(id: String) {
+        Column(Modifier.width(112.dp).heightIn(min = 76.dp)
+            .clip(OpticalControlShape).background(colors.surfaceVariant.copy(alpha = 0.42f))
+            .border(1.dp, colors.outlineVariant, OpticalControlShape).padding(8.dp),
+            verticalArrangement = Arrangement.Center) {
+            Text(endpoint(id), style = MaterialTheme.typography.labelLarge)
+        }
+    }
+    Note("독립 경계 지도 · 같은 끝점 ID만 공유 · 가로 이동 가능")
+    Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+        .border(1.dp, colors.outlineVariant, OpticalControlShape)
+        .horizontalScroll(rememberScrollState()).padding(8.dp)
+        .testTag("nexus-boundary-topology"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        rows.forEach { row ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                endpointNode(row.first().kind.from)
+                row.forEach { e ->
+                    val selected = chosen == e.kind.name
+                    val ink = when (e.outcome) {
+                        NexusBoundaries.Outcome.ERROR -> colors.error
+                        NexusBoundaries.Outcome.RESTRICTED -> colors.tertiary
+                        NexusBoundaries.Outcome.OBSERVED -> colors.primary
+                        else -> colors.onSurfaceVariant
+                    }
+                    Column(Modifier.width(88.dp).heightIn(min = 76.dp).clip(OpticalControlShape)
+                        .border(if (selected) 2.dp else 1.dp,
+                            if (selected) colors.primary else colors.outlineVariant, OpticalControlShape)
+                        .selectable(selected = selected, role = Role.Button) { choose(e.kind.name) }
+                        .semantics { contentDescription = e.kind.label + " · " + label(e.outcome) }
+                        .testTag("nexus-boundary-map-${e.kind.name}").padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        OpticalStateLine(label(e.outcome), tone(e.outcome))
+                        Box(Modifier.fillMaxWidth().height(22.dp).drawBehind {
+                            val y = size.height / 2
+                            val arrow = 5.dp.toPx()
+                            val stroke = 1.5.dp.toPx()
+                            val dash = if (e.outcome == NexusBoundaries.Outcome.OBSERVED) null else
+                                androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                            drawLine(ink, Offset(2f,y),Offset(size.width-2f,y),strokeWidth=stroke,pathEffect=dash)
+                            drawLine(ink,Offset(size.width-arrow-2f,y-arrow),Offset(size.width-2f,y),strokeWidth=stroke)
+                            drawLine(ink,Offset(size.width-arrow-2f,y+arrow),Offset(size.width-2f,y),strokeWidth=stroke)
+                        })
+                    }
+                    endpointNode(e.kind.to)
+                }
+            }
+        }
+    }
+}
+
+/** A selected resource and the exact registered state/feature associations.
+ * No inferred connections between features, and no claim of concurrent use. */
+@Composable
+private fun NexusResourceTopology(snapshot: NexusSnapshot, observation: NexusResources.Observation,
+                                  label: String, selectFeature: (String) -> Unit) {
+    val ids = observation.kind.related.distinct()
+    val catalog = NexusFeatureCatalog
+    val features = ids.flatMap(catalog::forStatus).distinctBy { it.id }
+    val colors = MaterialTheme.colorScheme
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 2f)
+    val cardWidth = (142f * minOf(fontScale, 1.4f)).dp
+    val cardHeight = (86f * fontScale).dp
+    val stepY = cardHeight + 14.dp
+    val gap = 38.dp
+    val inset = 8.dp
+    val middleX = inset + cardWidth + gap
+    val rightX = middleX + cardWidth + gap
+    val rows = maxOf(ids.size, features.size, 1)
+    val height = inset * 2 + cardHeight + stepY * (rows-1)
+    fun top(index: Int, count: Int) = inset + stepY * (index + (rows-count)/2f)
+    val rootTop = top(0,1)
+    val tone = when (observation.state) {
+        NexusResources.State.RESTRICTED -> OpticalStatusTone.ACTION
+        NexusResources.State.ACTIVE -> OpticalStatusTone.ACTIVE
+        NexusResources.State.WAITING -> OpticalStatusTone.WAITING
+        else -> OpticalStatusTone.NEUTRAL
+    }
+    val rootInk = when (tone) {
+        OpticalStatusTone.ACTION -> colors.tertiary
+        OpticalStatusTone.ACTIVE -> colors.primary
+        else -> colors.outline
+    }
+    Note("자원 — 등록 상태 — 관련 기능 · 점선은 상태 연결이며 점유·충돌 판정이 아님")
+    Box(Modifier.fillMaxWidth().clip(OpticalControlShape).border(1.dp, colors.outlineVariant, OpticalControlShape)
+        .horizontalScroll(rememberScrollState()).testTag("nexus-resource-topology")) {
+        Box(Modifier.size(rightX+cardWidth+inset,height).drawBehind {
+            val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(),3.dp.toPx()))
+            fun link(x1: Float,y1: Float,x2: Float,y2: Float,ink: Color) {
+                val mid = (x1+x2)/2f
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(x1,y1); lineTo(mid,y1); lineTo(mid,y2); lineTo(x2,y2)
+                }
+                drawPath(path,ink,style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.2.dp.toPx(),pathEffect=dash))
+            }
+            ids.forEachIndexed { i,id ->
+                val y = (top(i,ids.size)+cardHeight/2).toPx()
+                link((inset+cardWidth).toPx(),(rootTop+cardHeight/2).toPx(),middleX.toPx(),y,rootInk)
+                features.forEachIndexed { j,f ->
+                    if (id in f.statusIds) link((middleX+cardWidth).toPx(),y,rightX.toPx(),
+                        (top(j,features.size)+cardHeight/2).toPx(),colors.outline)
+                }
+            }
+        }) {
+            Column(Modifier.offset(x=inset,y=rootTop).size(cardWidth,cardHeight)
+                .clip(OpticalControlShape).background(colors.surface)
+                .border(2.dp,rootInk,OpticalControlShape).padding(8.dp),verticalArrangement=Arrangement.Center) {
+                Text(observation.kind.label,style=MaterialTheme.typography.labelLarge,maxLines=2,
+                    overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                OpticalStateLine(label,tone)
+            }
+            ids.forEachIndexed { i,id ->
+                val row = snapshot.row(id)
+                Column(Modifier.offset(x=middleX,y=top(i,ids.size)).size(cardWidth,cardHeight)
+                    .clip(OpticalControlShape).background(colors.surface)
+                    .border(1.dp,colors.outlineVariant,OpticalControlShape).padding(8.dp),verticalArrangement=Arrangement.Center) {
+                    Text(row?.title ?: id,style=MaterialTheme.typography.labelLarge,maxLines=2,
+                        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    if (row != null) OpticalStateLine(row.status.label,statusTone(row.status.phase))
+                    else Note("현재 상태 행 없음")
+                }
+            }
+            features.forEachIndexed { i,f ->
+                Column(Modifier.offset(x=rightX,y=top(i,features.size)).size(cardWidth,cardHeight)
+                    .clip(OpticalControlShape).background(colors.surface)
+                    .border(1.dp,colors.outlineVariant,OpticalControlShape)
+                    .clickable(role=Role.Button) { selectFeature(f.id) }
+                    .testTag("nexus-resource-feature-${f.id}").padding(8.dp),verticalArrangement=Arrangement.Center) {
+                    Text(f.id,style=MaterialTheme.typography.labelMedium,color=colors.primary)
+                    Text(f.title,style=MaterialTheme.typography.labelLarge,maxLines=2,
+                        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+    Note("등록 상태 ${ids.size}개 · 관련 기능 ${features.size}개 · 관련 기능을 누르면 설계 지도로 이동")
+}
+
 /** Real observed boundaries remain distinct from the roadmap's design edges. */
 @Composable
 private fun NexusBoundaryMonitor(snapshot: NexusSnapshot, related: Set<String>? = null,
@@ -765,7 +1512,8 @@ private fun NexusBoundaryMonitor(snapshot: NexusSnapshot, related: Set<String>? 
     val selected = snapshot.boundaries.filter { e -> (only == null || e.kind == only) &&
         (related == null || e.kind.related.any { it in related }) }
     val colors = MaterialTheme.colorScheme
-    Text("휴대폰 관측 경계", style = MaterialTheme.typography.titleSmall)
+    Text("휴대폰 관측 경계", style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.testTag("nexus-boundary-detail"))
     Note("각 단계의 독립 관측 · 동일 실행의 종단 간 성공이나 실제 HUD 표시를 의미하지 않습니다.")
     if (selected.isEmpty()) Note("이 기능의 관측 경계는 아직 연결되지 않았습니다.")
     selected.forEach { e ->
@@ -857,7 +1605,8 @@ private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, 
     val rows = snapshot.resources.filter { e -> (only == null || e.kind == only) &&
         (related == null || e.kind.related.any { it in related }) }
     val colors = MaterialTheme.colorScheme
-    Text("자원·전환 상태", style = MaterialTheme.typography.titleSmall)
+    Text("자원·전환 상태", style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.testTag("nexus-resource-detail"))
     Note("앱 활동과 실제 전환 조건 기준 · ASR 엔진·안경 마이크의 독점 소유권은 별도")
     rows.forEach { e ->
         val (label, tone) = when (e.state) {
@@ -926,27 +1675,93 @@ private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, 
 
 
 
+/** A membership map, not a call graph. One status node is shown once,
+ * and each branch is an exact catalog statusIds membership. No arrows. */
+@Composable
+private fun NexusSharedStatusTopology(snapshot: NexusSnapshot, id: String,
+                                      selectFeature: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val features = NexusFeatureCatalog.forStatus(id)
+    val row = snapshot.row(id)
+    val issues = snapshot.issues.filter { it.nodeId == id }.distinctBy { it.id }
+    val errors = issues.count { it.kind == NexusKind.ERROR }
+    val checks = issues.count { it.kind == NexusKind.ACTION_REQUIRED || it.kind == NexusKind.RESTRICTION }
+    val gaps = issues.count { it.kind == NexusKind.OBSERVATION_GAP }
+    val tone = when {
+        errors > 0 -> OpticalStatusTone.ERROR
+        checks > 0 -> OpticalStatusTone.ACTION
+        gaps > 0 || row == null -> OpticalStatusTone.NEUTRAL
+        else -> statusTone(row.status.phase)
+    }
+    Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+        .border(1.dp, colors.outlineVariant, OpticalControlShape)
+        .padding(10.dp).testTag("nexus-shared-topology")) {
+        Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+            .background(colors.surfaceVariant.copy(alpha = 0.42f))
+            .border(1.dp, colors.outline, OpticalControlShape).padding(10.dp)
+            .testTag("nexus-shared-status-$id"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(row?.title ?: id, style = MaterialTheme.typography.titleSmall)
+            Note("상태 ID · $id")
+            OpticalStateLine(row?.status?.label ?: "현재 상태 행 없음", tone)
+            Text("고유 문제 ${issues.size}건 · 직접 연결 기능 ${features.size}개",
+                style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("nexus-shared-summary"))
+            Note("오류 $errors · 확인·제한 $checks · 관측 공백 $gaps")
+        }
+        // A neutral dashed spine deliberately has no direction or error
+        // propagation color. Cards remain individually selectable and readable.
+        val ink = colors.outline
+        features.forEachIndexed { index, feature ->
+            Row(Modifier.fillMaxWidth().drawBehind {
+                val x = 12.dp.toPx()
+                val y = size.height / 2
+                val end = 28.dp.toPx()
+                val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                drawLine(ink, Offset(x, 0f), Offset(x, if (index == features.lastIndex) y else size.height),
+                    strokeWidth = 1.5.dp.toPx(), pathEffect = dash)
+                drawLine(ink, Offset(x, y), Offset(end, y), strokeWidth = 1.5.dp.toPx(), pathEffect = dash)
+            }, verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(28.dp))
+                Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(OpticalControlShape)
+                    .border(1.dp, colors.outlineVariant, OpticalControlShape)
+                    .clickable(role = Role.Button) { selectFeature(feature.id) }
+                    .testTag("nexus-shared-feature-${feature.id}").padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("${feature.id} ${feature.title}", style = MaterialTheme.typography.titleSmall)
+                    Note("등록 상태 공유 · 설계 지도 열기")
+                }
+            }
+        }
+        Note("점선은 같은 상태 ID의 등록 관계입니다. 기능별 실행·실패나 장애 전파를 나타내지 않습니다.")
+    }
+}
+
 /** Cross-reference existing independent evidence; never promote design dependencies
  * into measured transport edges, or shared status into a root-cause verdict. */
 @Composable
 private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
                                  focusId: String?, clearFocus: () -> Unit, selectFeature: (String) -> Unit,
-                                 openTimeline: (String?) -> Unit) {
+                                 openTimeline: (String?) -> Unit, returnToDesign: () -> Unit,
+                                 initialSharedId: String? = null) {
     val catalog = NexusFeatureCatalog
     val focus = focusId?.let(catalog.byId::get)
     val scope = focus?.statusIds?.toSet()
-    var section by rememberSaveable { mutableStateOf("boundary") }
-    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
+    var section by rememberSaveable { mutableStateOf(if (initialSharedId != null) "shared" else "boundary") }
+    var spatial by rememberSaveable { mutableStateOf(true) }
+    var chosen by rememberSaveable { mutableStateOf(initialSharedId) }
     var attentionOnly by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     fun inScope(ids: List<String>) = scope == null || ids.any { it in scope }
     val boundaries = snapshot.boundaries.filter { inScope(it.kind.related) }
     val resources = snapshot.resources.filter { inScope(it.kind.related) }
-    val shared = snapshot.issues.groupBy { it.nodeId }.filter { (id, _) ->
-        inScope(listOf(id)) && catalog.forStatus(id).size > 1
-    }.entries.sortedWith(compareBy(
-        { (_, issues) -> if (issues.any { it.kind == NexusKind.ERROR }) 0 else if (issues.any { it.kind != NexusKind.OBSERVATION_GAP }) 1 else 2 },
-        { (id, _) -> id }))
+    val issuesByStatus = snapshot.issues.groupBy { it.nodeId }
+    // Use the registry, not the presence of a current issue, as the membership
+    // source. Missing status rows and zero issues are not a healthy verdict.
+    val shared = catalog.features.flatMap { it.statusIds }.distinct()
+        .filter { id -> inScope(listOf(id)) && catalog.forStatus(id).size > 1 }
+        .map { id -> id to issuesByStatus[id].orEmpty().distinctBy { it.id } }
+        .sortedWith(compareBy(
+            { (_, issues) -> if (issues.any { it.kind == NexusKind.ERROR }) 0 else if (issues.any { it.kind != NexusKind.OBSERVATION_GAP }) 1 else if (issues.isNotEmpty()) 2 else 3 },
+            { (id, _) -> id }))
     fun boundaryLabel(outcome: NexusBoundaries.Outcome) = when (outcome) {
         NexusBoundaries.Outcome.OBSERVED -> "관측됨"
         NexusBoundaries.Outcome.WAITING -> "대기"
@@ -1010,25 +1825,36 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
     }
     Text("관측 연결망", style = MaterialTheme.typography.titleSmall)
     Note("현재 휴대폰 관측 경계·자원·공유 상태입니다. 동일 실행의 연속 경로나 인과관계는 확인되지 않았습니다.")
+    ToolOutlinedButton(onClick = returnToDesign, modifier = Modifier.fillMaxWidth()) { Text("설계 관계도 전환") }
     if (focus != null) {
         Text("범위: ${focus.id} ${focus.title}", style = MaterialTheme.typography.titleSmall)
         ToolOutlinedButton(onClick = { chosen = null; clearFocus() }) { Text("전체 관측 보기") }
     }
-    Note("전달 경계 ${boundaries.size}개 · 자원 ${resources.size}개 · 공유 문제 상태 ${shared.size}개")
+    Note("전달 경계 ${boundaries.size}개 · 자원 ${resources.size}개 · 공유 상태 ${shared.size}개 / 문제 관측 ${shared.count { it.second.isNotEmpty() }}개")
     ToolOutlinedButton(onClick = { openTimeline(focusId) }, modifier = Modifier.fillMaxWidth()) { Text("관련 관측 이력") }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        listOf("boundary" to "전달 경계", "resource" to "자원 연결", "shared" to "공유 문제").forEach { (id, label) ->
-            ToolOutlinedButton(onClick = { section = id; chosen = null }) { Text(if (section == id) "✓ $label" else label) }
+        listOf("boundary" to "전달 경계", "resource" to "자원 연결", "shared" to "공유 상태").forEach { (id, label) ->
+            ToolOutlinedButton(onClick = { section = id; chosen = null },
+                modifier = Modifier.testTag("nexus-evidence-section-$id")) { Text(if (section == id) "✓ $label" else label) }
         }
         ToolOutlinedButton(onClick = { attentionOnly = !attentionOnly; chosen = null }) {
             Text(if (attentionOnly) "✓ 오류·제한만" else "오류·제한만")
         }
     }
+    if (section != "shared") ToolOutlinedButton(onClick = { spatial = !spatial }, modifier = Modifier.fillMaxWidth()) {
+        Text(if (spatial) "보기: 공간형 지도 · 목록으로 전환" else "보기: 목록 · 공간형 지도로 전환")
+    }
     if (section == "boundary") {
         Note("실선은 해당 경계에서 관측된 사실, 점선은 그 밖의 상태입니다. 실선도 종단 간 전달 성공을 뜻하지 않습니다.")
         val visible = boundaries.filter { !attentionOnly || it.outcome in setOf(NexusBoundaries.Outcome.ERROR, NexusBoundaries.Outcome.RESTRICTED) }
         if (visible.isEmpty()) Note("이 범위에 표시할 전달 경계 없음")
-        visible.forEach { e ->
+        if (spatial && visible.isNotEmpty()) {
+            NexusBoundaryTopology(visible, chosen, ::endpoint, ::boundaryLabel, ::boundaryTone) {
+                chosen = if (chosen == it) null else it
+            }
+            if (chosen == null) Note("지도에서 전달 경계를 선택하면 원래 판정 근거가 열립니다.")
+        }
+        visible.filter { !spatial || chosen == it.kind.name }.forEach { e ->
             val key = e.kind.name
             val selected = chosen == key
             val tone = boundaryTone(e.outcome)
@@ -1068,7 +1894,35 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
         Note("자원과 관련 상태의 연결입니다. 독점 점유나 실제 충돌은 기존 검사 근거가 있는 경우에만 표시합니다.")
         val visible = resources.filter { !attentionOnly || it.state == NexusResources.State.RESTRICTED }
         if (visible.isEmpty()) Note("이 범위에 표시할 자원 관측 없음")
-        visible.forEach { e ->
+        if (spatial && visible.isNotEmpty()) {
+            // Select an actual resource, then show its registered state-to-feature
+            // associations. A dashed association is never an exclusive lease.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                visible.forEach { e ->
+                    val ink = when (e.state) {
+                        NexusResources.State.RESTRICTED -> OpticalStatusTone.ACTION
+                        NexusResources.State.ACTIVE -> OpticalStatusTone.ACTIVE
+                        NexusResources.State.WAITING -> OpticalStatusTone.WAITING
+                        else -> OpticalStatusTone.NEUTRAL
+                    }
+                    Column(Modifier.widthIn(min = 132.dp, max = 180.dp).heightIn(min = 60.dp)
+                        .clip(OpticalControlShape)
+                        .border(if (chosen == e.kind.name) 2.dp else 1.dp,
+                            if (chosen == e.kind.name) colors.primary else colors.outlineVariant, OpticalControlShape)
+                        .selectable(selected = chosen == e.kind.name, role = Role.Button) {
+                            chosen = if (chosen == e.kind.name) null else e.kind.name
+                        }.testTag("nexus-resource-map-${e.kind.name}").padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(e.kind.label, style = MaterialTheme.typography.labelLarge)
+                        OpticalStateLine(resourceLabel(e.state), ink)
+                    }
+                }
+            }
+            val selectedResource = visible.firstOrNull { it.kind.name == chosen }
+            if (selectedResource == null) Note("자원을 선택하면 관련 상태와 설계 기능의 연결 지도가 열립니다.")
+            else NexusResourceTopology(snapshot, selectedResource, resourceLabel(selectedResource.state), selectFeature)
+        }
+        visible.filter { !spatial || chosen == it.kind.name }.forEach { e ->
             val key = e.kind.name
             val selected = chosen == key
             Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
@@ -1089,11 +1943,9 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
         }
     } else {
         Note("하나의 등록 상태를 여러 설계 기능이 공유하는 경우입니다. 같은 문제 ID를 기능별로 중복 집계하지 않으며 원인 확정이 아닙니다.")
-        val visible = shared.mapNotNull { (id, issues) ->
-            val filtered = issues.distinctBy { it.id }.filter { !attentionOnly || it.kind != NexusKind.OBSERVATION_GAP }
-            if (filtered.isEmpty()) null else id to filtered
-        }
-        if (visible.isEmpty()) Note("이 범위에 공유 문제 관측 없음")
+        val visible = shared.filter { (_, issues) -> !attentionOnly || issues.any { it.kind != NexusKind.OBSERVATION_GAP } }
+            .sortedBy { (id, _) -> if (id == initialSharedId) 0 else 1 }
+        if (visible.isEmpty()) Note("이 범위에 표시할 공유 상태 없음")
         visible.forEach { (id, issues) ->
             val selected = chosen == id
             Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
@@ -1106,8 +1958,10 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
                     OpticalStateLine("고유 문제 ${issues.size}건 · 연결 기능 ${catalog.forStatus(id).size}개",
                         if (issues.any { it.kind == NexusKind.ERROR }) OpticalStatusTone.ERROR
                         else if (issues.any { it.kind != NexusKind.OBSERVATION_GAP }) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
+                    if (issues.isEmpty()) Note(if (snapshot.row(id) == null) "현재 상태 행 없음" else "등록 문제 관측 없음 · 정상 보장 아님")
                 }
                 if (selected) {
+                    NexusSharedStatusTopology(snapshot, id, selectFeature)
                     issues.forEach { issue ->
                         OpticalStateLine(issue.label, when (issue.kind) {
                             NexusKind.ERROR -> OpticalStatusTone.ERROR
@@ -1116,7 +1970,9 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
                         })
                         Note(issue.reason + if (issue.facts.isBlank()) "" else " · " + issue.facts)
                     }
-                    linkedFeatures(listOf(id))
+                    snapshot.row(id)?.let { row ->
+                        ToolOutlinedButton(onClick = { go(row.route) }) { Text("관련 기능 열기") }
+                    }
                 }
             }
         }
@@ -1214,14 +2070,104 @@ private fun nexusTimelineChange(event: NexusTimeline.Event): NexusTimelineChange
     )
 }
 
+/** Historical projection of one retained event. No carry-forward, wall-clock
+ * interpolation, current-state substitution, causal edge or recovery verdict. */
 @Composable
-private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: String?, clearFocus: () -> Unit,
-                                 selectFeature: (String) -> Unit) {
-    var view by remember { mutableStateOf<NexusTimeline.View?>(null) }
-    var loaded by remember { mutableStateOf(false) }
+private fun NexusHistoricalMap(view: NexusTimeline.View, ordinal: Int, focusId: String?,
+                               selectOrdinal: (Int) -> Unit, returnToTimeline: () -> Unit,
+                               returnToLiveMap: () -> Unit) {
+    val event = view.events.firstOrNull { it.ordinal == ordinal } ?: return
+    val catalog = NexusFeatureCatalog
+    val related = nexusTimelineStatusIds(event.lane).flatMap(catalog::forStatus).distinctBy { it.id }
+    val relatedIds = related.map { it.id }.toSet()
+    val change = nexusTimelineChange(event)
+    val kinds = (change.present + listOfNotNull(change.terminal)).distinct()
+    val classifierAvailable = event.lane == NexusTimeline.Lane.MEDIA_END ||
+        nexusTimelineConditions(event.lane,event.facts) != null
+    var navigationMode by remember { mutableStateOf("all") }
+    val mode = if (navigationMode == "run" && event.mediaRun == null) "all" else navigationMode
+    val candidates = view.events.filter {
+        when (mode) {
+            "lane" -> it.lane == event.lane
+            "run" -> event.mediaRun != null && it.mediaRun == event.mediaRun
+            else -> true
+        }
+    }
+    val index = candidates.indexOfFirst { it.ordinal == ordinal }
+    var chosen by remember(ordinal) {
+        mutableStateOf(focusId?.takeIf { it in relatedIds } ?: related.firstOrNull()?.id ?: catalog.features.first().id)
+    }
+    val epochs = view.events.mapNotNull { it.scope?.epoch }.distinct()
+    val runs = view.events.mapNotNull { it.mediaRun }.distinct()
+    Text("과거 관측 표본 · 현재 상태 아님", style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.semantics { heading() }.testTag("nexus-past-map"))
+    Note("원장 행 ${event.ordinal}/${view.retained} · " +
+        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(event.at)) + " · " + event.lane.label)
+    Note("해당 시각의 단일 보존 표본만 강조합니다. 다른 기능의 과거 상태는 미관측이며, 전체 시스템의 동시 상태를 복원하지 않습니다.")
+    if (view.dropped > 0 || view.malformed > 0 || view.events.size < view.transitions)
+        Note("원장 제외 ${view.dropped}행 · 형식 미지원 ${view.malformed}행 · 요약 제외 ${view.transitions-view.events.size}건")
+    event.scope?.let { s -> Note("서비스 ${epochs.indexOf(s.epoch)+1} · BLE ${s.generation} · SPP ${s.spp}") }
+        ?: Note("연결 범위 미식별")
+    event.mediaRun?.let { Note("미디어 캡처 시도 ${runs.indexOf(it)+1} · 동일 시도 내에서도 각 관측은 독립 표본") }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ToolOutlinedButton(onClick = returnToTimeline, modifier = Modifier.testTag("nexus-past-return")) { Text("시간축 돌아가기") }
+        ToolOutlinedButton(onClick = returnToLiveMap, modifier = Modifier.testTag("nexus-past-live")) { Text("현재 지도 돌아가기") }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ToolOutlinedButton(onClick = { navigationMode = "all" }) { Text(if (mode == "all") "✓ 전체 표본" else "전체 표본") }
+        ToolOutlinedButton(onClick = { navigationMode = "lane" }) { Text(if (mode == "lane") "✓ 같은 기록 유형" else "같은 기록 유형") }
+        if (event.mediaRun != null) ToolOutlinedButton(onClick = { navigationMode = "run" }) {
+            Text(if (mode == "run") "✓ 같은 캡처 시도" else "같은 캡처 시도")
+        }
+    }
+    Note("보존 요약의 기록 순서 ${index+1}/${candidates.size} · 시각 역행 ${view.clockBackwards}회")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ToolOutlinedButton(onClick = { candidates.getOrNull(index-1)?.let { selectOrdinal(it.ordinal) } }) {
+            Text(if (index > 0) "이전 표본" else "이전 표본 없음")
+        }
+        ToolOutlinedButton(onClick = { candidates.getOrNull(index+1)?.let { selectOrdinal(it.ordinal) } }) {
+            Text(if (index < candidates.lastIndex) "다음 표본" else "다음 표본 없음")
+        }
+    }
+    if (kinds.isNotEmpty()) kinds.forEach { OpticalStateLine("표본의 문제 표식 · " + it.label, OpticalStatusTone.ACTION) }
+    else Note(if (classifierAvailable) "이 표본에서 등록 문제 표식 미분류 · 정상 증명 아님" else "이 기록 유형의 상태 문제 분류 미지원")
+    change.noLongerReported.forEach { Note("이전 대비 미분류 · " + it.label + " · 복구 미확인") }
+    if (event.previous != null) {
+        val prior = event.previous.split(' ').associateBy { it.substringBefore('=') }
+        val differences = event.facts.split(' ').filter { prior[it.substringBefore('=')] != it }
+        Text("이전 보존 표본 대비", style = MaterialTheme.typography.labelLarge)
+        differences.forEach { token ->
+            val old = prior[token.substringBefore('=')]
+            Note(if (old == null) timelineFact(token) else timelineFact(old) + " → " + timelineFact(token))
+        }
+    } else Note("비교 가능한 이전 표본 없음 · 실행 시작을 의미하지 않음")
+    Text("선택 표본의 실제 기록 필드", style = MaterialTheme.typography.labelLarge)
+    Note(event.facts.split(' ').joinToString(" · ", transform = ::timelineFact))
+    Text("관련 대표 기능 ${related.size}/${catalog.features.size}", style = MaterialTheme.typography.labelLarge)
+    Note("등록 상태 연결을 공유하는 기능입니다. 특정 기능이 당시 실행됐다는 증거는 아닙니다.")
+    related.forEach { feature ->
+        ToolOutlinedButton(onClick = { chosen = feature.id }, modifier = Modifier.fillMaxWidth()) {
+            Text((if (chosen == feature.id) "✓ " else "") + feature.id + " " + feature.title)
+        }
+    }
+    NexusDesignGraph(chosen, null, { feature ->
+        when {
+            feature.id !in relatedIds -> "이 표본에서 미관측" to OpticalStatusTone.NEUTRAL
+            kinds.isNotEmpty() -> "관련 과거 문제 표식" to OpticalStatusTone.ACTION
+            event.lane == NexusTimeline.Lane.MEDIA_END -> "관련 종료 관측" to OpticalStatusTone.NEUTRAL
+            else -> "관련 과거 표본" to OpticalStatusTone.NEUTRAL
+        }
+    }, { chosen = it }, {}, historicalIds = relatedIds)
+}
+
+@Composable
+private fun NexusTimelineMonitor(view: NexusTimeline.View?, loaded: Boolean, reload: () -> Unit,
+                                 focusId: String?, clearFocus: () -> Unit,
+                                 selectFeature: (String) -> Unit, openHistoricalMap: (Int) -> Unit) {
     var filter by rememberSaveable { mutableStateOf("ALL") }
     var limit by rememberSaveable { mutableStateOf(12) }
     var problemsOnly by rememberSaveable { mutableStateOf(false) }
+    var selectedMediaRun by remember { mutableStateOf<String?>(null) }
     val colors = MaterialTheme.colorScheme
     val focus = focusId?.let(NexusFeatureCatalog.byId::get)
     val lanes = NexusTimeline.Lane.entries.filter { lane ->
@@ -1234,11 +2180,14 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
         Note("연결된 기록 유형 ${lanes.size}개 · 다른 기능의 공유 관측이 포함될 수 있습니다.")
         ToolOutlinedButton(onClick = clearFocus) { Text("전체 시간축") }
     }
-    ToolOutlinedButton(onClick = { view = read(); loaded = true; limit = 12 }, modifier = Modifier.fillMaxWidth()) {
+    ToolOutlinedButton(onClick = { reload(); limit = 12; selectedMediaRun = null },
+        modifier = Modifier.fillMaxWidth().testTag("nexus-timeline-read")) {
         Text(if (loaded) "시간축 새로 읽기" else "시간축 읽기")
     }
     val data = view
-    if (loaded && data == null) Note("보존 기록의 범위 또는 형식을 확인할 수 없습니다.")
+    if (loaded && data == null) Text("보존 기록의 범위 또는 형식을 확인할 수 없습니다.",
+        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+        modifier = Modifier.testTag("nexus-timeline-unavailable"))
     if (data != null) {
         Note("원본 ${data.retained}행 · 원장 제외 ${data.dropped}행 · 상태 변화·종료 관측 ${data.transitions}건")
         Note("표시 후보 ${data.events.size}건 · 요약 제외 ${data.transitions-data.events.size}건 · 기타 ${data.ignored}행 · 반복 상태 ${data.duplicates}행 · 형식 미지원 ${data.malformed}행")
@@ -1246,9 +2195,11 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
         if (data.dropped > 0 || data.malformed > 0) Note("누락 가능 · 상태 변화의 정확한 시작·종료 시각은 알 수 없음")
         val scoped = data.events.filter { it.lane in lanes }
         val epochs = data.events.mapNotNull { it.scope?.epoch }.distinct()
+        val mediaRuns = data.events.mapNotNull { it.mediaRun }.distinct()
         val changes = scoped.associate { it.ordinal to nexusTimelineChange(it) }
         Note("연결 범위 식별 ${scoped.count { it.scope != null }}건 · 미식별 ${scoped.count { it.scope == null }}건")
-        Note("서비스 세대·BLE 세대·SPP 시도 범위만 일치 확인 · 기능 실행 ID는 별도")
+        Note("서비스·BLE·SPP 범위와 미디어 캡처 시도 식별 · 다른 기능의 동일 실행은 미확인")
+        if (selectedMediaRun != null) ToolOutlinedButton(onClick = { selectedMediaRun = null; limit = 12 }) { Text("캡처 시도 필터 해제") }
         Note("범위 내 보존 관측 ${scoped.size}건 · 문제 상태·종료·조건 변화 관측 ${changes.values.count { it.relevant }}건")
         Note("누적 장애 건수와 별개 · 요약된 상태 표본 기준이며 종료나 재설정으로도 문제 표식이 사라질 수 있습니다.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1264,8 +2215,11 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
         }
         val effectiveFilter = filter.takeIf { candidate -> lanes.any { it.name == candidate } } ?: "ALL"
         val matches = scoped.filter { (effectiveFilter == "ALL" || it.lane.name == effectiveFilter) &&
+            (selectedMediaRun == null || it.mediaRun == selectedMediaRun) &&
             (!problemsOnly || changes.getValue(it.ordinal).relevant) }.asReversed()
-        if (matches.isEmpty()) Note("선택한 범위의 보존 관측 없음 · 미발생을 의미하지 않습니다.")
+        if (matches.isEmpty()) Text("선택한 범위의 보존 관측 없음 · 미발생을 의미하지 않습니다.",
+            style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+            modifier = Modifier.testTag("nexus-timeline-empty"))
         matches.take(limit).forEach { e ->
             val change = changes.getValue(e.ordinal)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1280,8 +2234,16 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
                     val scope = e.scope
                     if (scope != null) Note("서비스 ${epochs.indexOf(scope.epoch) + 1} · BLE ${scope.generation} · SPP ${scope.spp}")
                     else Note("연결 범위 미식별")
+                    e.mediaRun?.let { run ->
+                        Note("미디어 캡처 시도 ${mediaRuns.indexOf(run) + 1} · 보존 요약 ${data.events.count { it.mediaRun == run }}건")
+                        ToolOutlinedButton(onClick = {
+                            selectedMediaRun = if (selectedMediaRun == run) null else run
+                            filter = "ALL"; problemsOnly = false; limit = 12
+                        }) { Text(if (selectedMediaRun == run) "시도 필터 해제" else "같은 캡처 시도 보기") }
+                    }
                     Note(when {
-                        e.lane == NexusTimeline.Lane.MEDIA_END -> "종료 관측"
+                        e.lane == NexusTimeline.Lane.MEDIA_END -> "종료 관측 · 실제 HUD 확인 별도"
+                        e.mediaRunChanged -> "캡처 시도 변경 · 이전 표본과 비교하지 않음"
                         e.scopeChanged -> "연결 범위 변경 · 이전 표본과 비교하지 않음"
                         e.previous == null -> "기준 관측 · 시작 여부 미확인"
                         scope == null -> "이전 보존 상태와 다름 · 동일 연결 미확인"
@@ -1305,6 +2267,8 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
                         }, style = MaterialTheme.typography.bodyMedium)
                         Note("현재 관측: " + e.facts.split(' ').joinToString(" · ", transform = ::timelineFact))
                     } else Text(e.facts.split(' ').joinToString(" · ", transform = ::timelineFact), style = MaterialTheme.typography.bodyMedium)
+                    ToolOutlinedButton(onClick = { openHistoricalMap(e.ordinal) },
+                        modifier = Modifier.fillMaxWidth().testTag("nexus-timeline-map-${e.ordinal}")) { Text("이 과거 표본을 지도에서 보기") }
                     val related = nexusTimelineStatusIds(e.lane).flatMap(NexusFeatureCatalog::forStatus).distinctBy { it.id }
                     if (related.isNotEmpty()) {
                         var linksOpen by remember(e.ordinal, e.at, e.lane) { mutableStateOf(false) }
@@ -1330,14 +2294,35 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
     var viewMode by rememberSaveable { mutableStateOf("issues") }
     var featureId by rememberSaveable { mutableStateOf("B01") }
     var evidenceFocus by rememberSaveable { mutableStateOf<String?>(null) }
+    var evidenceSharedId by rememberSaveable { mutableStateOf<String?>(null) }
     var timelineFocus by rememberSaveable { mutableStateOf<String?>(null) }
+    // Keep the exact immutable read across timeline/map navigation. Do not
+    // re-read the changing journal while an ordinal is selected.
+    var timelineView by remember { mutableStateOf<NexusTimeline.View?>(null) }
+    var timelineLoaded by remember { mutableStateOf(false) }
+    var historicalOrdinal by remember { mutableStateOf<Int?>(null) }
     var pathId by rememberSaveable { mutableStateOf("voice-ai") }
     var selectedNode by rememberSaveable { mutableStateOf<String?>(null) }
     var history by remember { mutableStateOf<DiagnosticIncidentJournal.View?>(null) }
     var historyRead by remember { mutableStateOf(false) }
     fun selectMode(mode: String) { viewMode = mode; returnToMonitor() }
-    fun openEvidence(id: String?) { evidenceFocus = id; selectMode("boundaries") }
+    fun openEvidence(id: String?) { evidenceFocus = id; evidenceSharedId = null; selectMode("boundaries") }
+    fun openSharedStatus(id: String) {
+        evidenceFocus = null
+        evidenceSharedId = id
+        selectMode("boundaries")
+    }
     fun openTimeline(id: String?) { timelineFocus = id; selectMode("timeline") }
+    fun reloadTimeline() {
+        timelineView = readTimeline()
+        timelineLoaded = true
+        historicalOrdinal = null
+    }
+    fun openHistoricalMap(ordinal: Int) {
+        if (timelineView?.events?.any { it.ordinal == ordinal } != true) return
+        historicalOrdinal = ordinal
+        selectMode("past-map")
+    }
     fun selectFeature(id: String) {
         featureId = id
         if (viewMode != "catalog") selectMode("catalog")
@@ -1357,22 +2342,43 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
                     if (issue.kind == NexusKind.ERROR) OpticalStatusTone.ERROR else OpticalStatusTone.ACTION)
             }
         }
-        ToolOutlinedButton(onClick = { expanded = !expanded; if (expanded) returnToMonitor() }, modifier = Modifier.fillMaxWidth()) {
+        ToolOutlinedButton(onClick = { expanded = !expanded; if (expanded) returnToMonitor() },
+            modifier = Modifier.fillMaxWidth().testTag("nexus-expand")) {
             Text(if (expanded) "연결망 접기" else "연결망·문제 상세 보기")
         }
         if (expanded) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("issues" to "현재 문제", "catalog" to "전체 기능 지도", "paths" to "실행 참고 경로", "boundaries" to "관측 연결망", "resources" to "자원·전환", "timeline" to "시간축", "history" to "누적 문제").forEach { (mode, label) ->
-                    ToolOutlinedButton(onClick = { when (mode) { "boundaries" -> openEvidence(null); "timeline" -> openTimeline(null); else -> selectMode(mode) } }) { Text(if (viewMode == mode) "✓ $label" else label) }
+                    ToolOutlinedButton(onClick = { when (mode) { "boundaries" -> openEvidence(null); "timeline" -> openTimeline(null); else -> selectMode(mode) } },
+                        modifier = Modifier.testTag("nexus-tab-$mode")) {
+                        Text(if (viewMode == mode || (mode == "timeline" && viewMode == "past-map") ||
+                            (mode == "catalog" && viewMode == "components")) "✓ $label" else label)
+                    }
                 }
             }
-            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence, ::openTimeline)
-            else if (viewMode == "boundaries") key(evidenceFocus) {
-                NexusEvidenceNetwork(snapshot, go, evidenceFocus, { evidenceFocus = null }, ::selectFeature, ::openTimeline)
+            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence, ::openTimeline, ::openSharedStatus,
+                { selectMode("components") })
+            else if (viewMode == "components") {
+                val feature = NexusFeatureCatalog.byId[featureId] ?: NexusFeatureCatalog.features.first()
+                NexusFeatureComponents(snapshot, feature, go, ::openSharedStatus, ::openTimeline) { selectMode("catalog") }
+            }
+            else if (viewMode == "boundaries") key(evidenceFocus, evidenceSharedId) {
+                NexusEvidenceNetwork(snapshot, go, evidenceFocus, { evidenceFocus = null; evidenceSharedId = null }, ::selectFeature, ::openTimeline,
+                    { selectMode("catalog") }, initialSharedId = evidenceSharedId)
             }
             else if (viewMode == "resources") NexusResourceMonitor(snapshot, go)
             else if (viewMode == "timeline") key(timelineFocus) {
-                NexusTimelineMonitor(readTimeline, timelineFocus, { timelineFocus = null }, ::selectFeature)
+                NexusTimelineMonitor(timelineView, timelineLoaded, ::reloadTimeline, timelineFocus,
+                    { timelineFocus = null }, ::selectFeature, ::openHistoricalMap)
+            }
+            else if (viewMode == "past-map") {
+                val retained = timelineView
+                val ordinal = historicalOrdinal
+                if (retained == null || ordinal == null || retained.events.none { it.ordinal == ordinal }) {
+                    Note("선택된 과거 표본을 유지할 수 없습니다. 시간축에서 다시 읽어 주세요.")
+                    ToolOutlinedButton(onClick = { selectMode("timeline") }) { Text("시간축 돌아가기") }
+                } else NexusHistoricalMap(retained, ordinal, timelineFocus, { historicalOrdinal = it },
+                    { selectMode("timeline") }, { selectMode("catalog") })
             }
             else if (viewMode == "paths") {
             val path = nexusPaths.firstOrNull { it.id == pathId } ?: nexusPaths.first()
@@ -1437,6 +2443,10 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
                     if (r != null) ToolOutlinedButton(onClick = { go(r.route) }) { Text("관련 기능 열기") }
                     val features = NexusFeatureCatalog.forStatus(id)
                     if (features.isNotEmpty()) {
+                        if (features.size > 1) ToolOutlinedButton(onClick = { openSharedStatus(id) },
+                            modifier = Modifier.fillMaxWidth().testTag("nexus-issue-shared-$id")) {
+                            Text("공유 상태 지도 · ${features.size}개 기능")
+                        }
                         Text("관련 설계 기능", style = MaterialTheme.typography.labelMedium)
                         features.forEach { feature ->
                             ToolOutlinedButton(onClick = { selectFeature(feature.id) }, modifier = Modifier.fillMaxWidth()) {
@@ -1688,6 +2698,7 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
         }
     }
 }
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable internal fun SystemStatusScreen(model: AppModel, phoneInput: String?, navigate: (Int)->Unit, open: (String)->Unit, connect: ()->Unit) {
     var filter by rememberSaveable { mutableStateOf("전체") }
     val listState = rememberLazyListState()
@@ -1717,7 +2728,8 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
         "records" -> navigate(2)
         else -> open(route)
     } }
-    LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("nexus-status-scroll")) {
         item(key = "status-filter-header") {
             OpticalHeroPanel {
                 Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge,
