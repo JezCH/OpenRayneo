@@ -43,6 +43,17 @@ internal class GlassesVoiceTransport(
     private var nativeCode = 0
     private var sequence = 0x7100
     private var lifeTask: String? = null
+    // A5 ends a speech round, not the consented all-day record. A4 may
+    // arrive after that round. Retain only bounded local task identities
+    // for this capture/link, never cached audio, paths or capture timestamps.
+    private val retiredLifeTasks = linkedSetOf<String>()
+    private fun retireLifeTask() {
+        lifeTask?.let {
+            retiredLifeTasks.add(it)
+            if (retiredLifeTasks.size > 64) retiredLifeTasks.remove(retiredLifeTasks.first())
+        }
+        lifeTask = null
+    }
     private var lastReply: String? = null
     private var advancedReply: String? = null
     private var replyCompletion: NativeReplyCompletion? = null
@@ -113,7 +124,10 @@ internal class GlassesVoiceTransport(
     fun start(next: ConversationSource) {
         check(source == null || source == next) { "먼저 기존 오디오 기능을 종료하세요" }
         if (next == ConversationSource.NATIVE) check(nativeActive && nativeCode in 1..6) { "먼저 깨우기 명령어(Hey RayNeo 등)로 안경을 깨우고 자동 응답을 켜세요" }
-        if (source != next) lifeWrites.captureChanged()
+        if (source != next) {
+            lifeWrites.captureChanged()
+            retiredLifeTasks.clear()
+        }
         source = next
         when (next) {
             ConversationSource.NATIVE -> {
@@ -128,6 +142,7 @@ internal class GlassesVoiceTransport(
     }
     fun stop() {
         val previous = source; source = null; lifeTask = null
+        retiredLifeTasks.clear()
         lifeWrites.captureChanged()
         if (previous == ConversationSource.NATIVE) {
             val capturedWake = captureWakeId
@@ -163,7 +178,7 @@ internal class GlassesVoiceTransport(
         nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null; replyCompletion = null
         return true
     }
-    fun disconnected() { lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null; replyCompletion = null }
+    fun disconnected() { retiredLifeTasks.clear(); lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null; replyCompletion = null }
     fun receive(frame: ProtocolCodec.Frame) {
         if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
@@ -261,16 +276,30 @@ internal class GlassesVoiceTransport(
                 }
                 packets.forEachIndexed { index, packet -> taggedAudio(packet, flags[index]) }
             }
-            // Stock classes4.dex z1.c (0x4be8e8) routes A4 separately to
-            // qm0/b$b.a (0x5b723c), then a cached file keyed by taskId.
-            // No fallback to a new/current task or raw live decoder.
-            164 -> if (hasActiveLifeRound() && body.opt("taskId") == lifeTask &&
-                message.audio?.isNotEmpty() == true) {
-                unverifiedLifeContinuity()
+            // Stock A4 completion is a distinct file callback (taskId,
+            // filePath, sizeBytes), not PCM or a capture-time mapping.
+            // Unlike its recent/placeholder-ID fallback, require a locally
+            // issued identity. A retired round in this same consented record
+            // can establish uncertainty, never authorize replay or a splice.
+            164 -> if (source == ConversationSource.ALWAYS_ON) {
+                val task = body.opt("taskId")
+                val bytes = message.audio?.isNotEmpty() == true
+                val finish = body.opt("isFinish") == true
+                val owner = when {
+                    task !is String || task.isBlank() -> "unidentified"
+                    task == lifeTask -> "active"
+                    task in retiredLifeTasks -> "retired-current-record"
+                    else -> "foreign-or-expired"
+                }
+                if (bytes || finish) {
+                    diagnostic("rx life_log_cache owner=$owner bytesPresent=$bytes finish=$finish recovery=unverified")
+                    if (bytes && (owner == "active" || owner == "retired-current-record"))
+                        unverifiedLifeContinuity()
+                }
             }
             165 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null && (body.optString("taskId").isBlank() || body.optString("taskId") == lifeTask)) {
                 lifeWrites.roundChanged()
-                lifeTask = null; endRound(false)
+                retireLifeTask(); endRound(false)
             }
         }
     }

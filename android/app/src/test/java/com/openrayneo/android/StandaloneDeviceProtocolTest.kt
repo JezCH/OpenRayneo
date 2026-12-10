@@ -170,7 +170,7 @@ class StandaloneDeviceProtocolTest {
         assertEquals(listOf(null, null), VoicePacketActivity.batch(List(2) { 60_000L }, null, 0L, true))
 
         // Replay the actual transport: cached bytes are never live PCM, and
-        // only an exact active round can mark its recording unverified.
+        // only an exact locally issued round in this capture can mark its recording unverified.
         var task = ""
         var cache = 0
         var live = 0
@@ -219,21 +219,43 @@ class StandaloneDeviceProtocolTest {
         peer(165, org.json.JSONObject().put("taskId", task))
         assertFalse(transport.hasActiveLifeRound())
         peer(164, org.json.JSONObject().put("taskId", task), byteArrayOf(1))
-        assertEquals(3, cache)
+        assertEquals(4, cache) // late A4, same still-consented all-day record
         val retired = task
         // Immediate next wake after a tail burst/exit must have a distinct
         // identity. The actual decoder's worker drain needs device validation.
         peer(161, org.json.JSONObject())
         assertTrue(transport.hasActiveLifeRound())
         assertNotEquals(retired, task)
+        peer(164, org.json.JSONObject().put("taskId", retired).put("isFinish", true))
+        assertEquals(4, cache) // terminal marker alone does not prove bytes
+        peer(164, org.json.JSONObject().put("taskId", retired), byteArrayOf(2))
+        assertEquals(5, cache)
+        assertEquals(3, live)
         peer(163, batch(1).put("taskId", retired), packet)
         peer(165, org.json.JSONObject().put("taskId", retired))
         assertTrue(transport.hasActiveLifeRound())
         peer(163, batch(0).put("taskId", task), packet)
         peer(165, org.json.JSONObject().put("taskId", task))
         assertEquals(listOf("A1", "audio", "audio", "audio", "A5", "A1", "audio", "A5"), roundEvents)
+        val stopped = task
         transport.stop()
         assertFalse(transport.hasActiveLifeRound())
+        peer(164, org.json.JSONObject().put("taskId", stopped), byteArrayOf(1))
+        assertEquals(5, cache)
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(161, org.json.JSONObject())
+        peer(164, org.json.JSONObject().put("taskId", stopped), byteArrayOf(1))
+        peer(164, org.json.JSONObject().put("taskId", retired), byteArrayOf(1))
+        assertEquals(5, cache) // prior record cannot mark the new one
+        val disconnected = task
+        peer(165, org.json.JSONObject().put("taskId", disconnected))
+        transport.disconnected()
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(161, org.json.JSONObject())
+        peer(164, org.json.JSONObject().put("taskId", disconnected), byteArrayOf(1))
+        assertEquals(5, cache)
+        assertEquals(4, live)
+        transport.stop()
     }
     @Test fun lifeLogTailWatermarkCannotSettleLaterRoundOrUnfinishedStop() {
         val tail = LifeLogTailFence()
