@@ -774,6 +774,53 @@ private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, 
 }
 
 
+
+/** Keep user-facing state words separate from the stable export vocabulary. */
+private fun timelineFact(token: String): String {
+    val key = token.substringBefore('=')
+    val value = token.substringAfter('=', "")
+    val label = when (key) {
+        "link" -> "연결"; "disconnecting" -> "연결 해제"; "foreground" -> "서비스"
+        "readback" -> "기기 응답"; "mic" -> "안경 마이크"; "phase" -> "단계"
+        "firstPacket" -> "첫 패킷"; "firstPCM" -> "첫 PCM"; "dropped", "mediaDropped" -> "누락"
+        "error" -> "오류"; "owner" -> "화면 제어"; "written" -> "내용 쓰기"
+        "active" -> "세션"; "caption" -> "자막 모드"; "partial" -> "중간 인식"; "final", "mediaFinal" -> "확정 인식"
+        "asrStarted" -> "인식 시작"; "retries" -> "재시도"; "media" -> "재생음 캡처"
+        "mediaSamples", "samples" -> "PCM 샘플"; "mediaHeard", "heard" -> "비무음 PCM"
+        "accepted" -> if (value in setOf("true","false","null")) "시작 수락" else "수락 샘플"
+        "end" -> "종료 사유"; "running" -> "기록 실행"; "stopping" -> "종료 중"
+        "modelReady" -> "기록 모델 준비"; "decoded" -> "디코딩"; "activeRecord" -> "기록 존재"
+        "transcriptOnly" -> "전사 전용"; "firstFinalMs" -> "첫 확정 전사"
+        "prepared" -> "경로 준비"; "calculating" -> "경로 계산"; "waiting" -> "내비 대기"
+        "ready" -> "기기 준비"; "closing" -> "종료"; "guidanceWrite" -> "안내 쓰기"
+        "hudFrame" -> "프레임 응답"; "mapCommit" -> "지도 커밋 관측"
+        "phoneRunning" -> "휴대폰 AI"; "computerRunning" -> "PC AI"; "voicePending" -> "음성 응답 대기"
+        "hintPending" -> "힌트 대기"; "stream" -> "스트림"; "preview" -> "미리보기"; "answerPresent" -> "답변 존재"
+        "failure" -> "실패 유형"; "exchangeFailed" -> "기록 교환 실패"; "audioFailed" -> "음성 전송 실패"
+        "previewFailed" -> "미리보기 실패"; "transferFailed" -> "이전 실패"
+        else -> key
+    }
+    val state = when (value) {
+        "true", "present" -> "있음"; "false", "none" -> "없음"; "unknown", "null" -> "미확인"
+        "FULL" -> "전체 연결"; "BLE_ONLY" -> "BLE만 연결"; "DISCONNECTED" -> "미연결"; "SCANNING" -> "검색 중"
+        "CONNECTING" -> "연결 중"; "RETRY_WAIT" -> "재연결 대기"; "CLOSING" -> "종료 중"
+        "NONE" -> if (key == "failure") "등록 실패 없음" else "미확인"
+        "PENDING" -> "대기"; "STATUS_ONLY" -> "상태만 확인"; "SETTINGS_ONLY" -> "설정만 확인"
+        "VERIFIED" -> "상태·설정 회신"; "FAILED" -> "실패"; "STOPPED" -> "중지"
+        "WAITING_PACKET" -> "패킷 대기"; "WAITING_PCM" -> "PCM 대기"; "RECEIVING" -> "수신 중"; "STALLED" -> "PCM 지연"
+        "APP" -> "앱"; "YIELDED" -> "양보"; "STARTING" -> "시작 중"; "LAYOUT" -> "레이아웃 준비"
+        "SETTLING" -> "내용 전송"; "READY" -> "준비"; "IDLE" -> "유휴"; "CAPTURING" -> "캡처 중"; "STOPPING" -> "종료 중"; "ERROR" -> "오류"
+        "user-stop" -> "정상 종료 분류"; "peer-closed" -> "기기 종료 응답"; "peer-interrupted" -> "기기 측 중단"
+        "system-revoke" -> "시스템 회수"; "start-timeout" -> "시작 시간 초과"; "supply-stalled" -> "PCM 공급 중단"
+        "teardown-timeout" -> "종료 확인 시간 초과"; "service-end", "link-service-end" -> "서비스 종료"
+        "link-changed" -> "연결 변경"; "start-cancelled" -> "시작 취소"; "error" -> "기타 오류"
+        "BIND_FAILED" -> "포트 열기 실패"; "SETTINGS_FAILED" -> "설정 저장 실패"; "LISTENER_FAILED" -> "리스너 실패"
+        "LAN_BIND_FAILED" -> "LAN 열기 실패"; "LOOPBACK_RESTORE_FAILED" -> "로컬 연결 복귀 실패"
+        else -> value
+    }
+    return "$label: $state"
+}
+
 @Composable
 private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?) {
     var view by remember { mutableStateOf<NexusTimeline.View?>(null) }
@@ -811,12 +858,16 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?) {
                 })
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(e.lane.label + " · " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(e.at)), style = MaterialTheme.typography.titleSmall)
-                    Note(if (e.lane == NexusTimeline.Lane.MEDIA_END) "종료 관측" else if (e.previous == null) "첫 보존 상태 · 시작 여부 미확인" else "이전 보존 상태와 다름")
+                    Note(if (e.lane == NexusTimeline.Lane.MEDIA_END) "종료 관측" else if (e.previous == null) "기준 관측 · 시작 여부 미확인" else "이전 보존 상태와 다름")
                     if (e.previous != null) {
                         val prior = e.previous.split(' ').associateBy { it.substringBefore('=') }
                         val changed = e.facts.split(' ').filter { prior[it.substringBefore('=')] != it }
-                        Text(changed.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
-                    } else Text(e.facts, style = MaterialTheme.typography.bodyMedium)
+                        Text(changed.joinToString(" · ") { token ->
+                            val old = prior[token.substringBefore('=')]
+                            if (old == null) timelineFact(token) else timelineFact(old) + " → " + timelineFact(token)
+                        }, style = MaterialTheme.typography.bodyMedium)
+                        Note("현재 관측: " + e.facts.split(' ').joinToString(" · ", transform = ::timelineFact))
+                    } else Text(e.facts.split(' ').joinToString(" · ", transform = ::timelineFact), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }

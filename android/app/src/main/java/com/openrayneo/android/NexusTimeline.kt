@@ -44,6 +44,11 @@ internal object NexusTimeline {
             selected.add("$k=" + when { v < 0 -> "unknown"; v == 0L -> "none"; else -> "present" })
             return true
         }
+        fun firstFinal(): Boolean {
+            val v = values["firstFinalMs"]?.toLongOrNull()?.takeIf { it >= -1L } ?: return false
+            selected.add("firstFinalMs=" + if (v < 0) "unknown" else "present")
+            return true
+        }
         fun flags(vararg keys: String) = keys.all { take(it,bool) }
         val valid = when(lane) {
             Lane.LINK -> take("link",setOf("DISCONNECTED","SCANNING","CONNECTING","BLE_ONLY","FULL","RETRY_WAIT","CLOSING")) &&
@@ -55,7 +60,7 @@ internal object NexusTimeline {
                 take("media",setOf("IDLE","STARTING","CAPTURING","STOPPING","ERROR")) && number("mediaSamples") &&
                 number("mediaDropped") && take("mediaHeard",bool) && number("mediaFinal",true)
             Lane.MEDIA_END -> take("end",ends) && number("samples") && number("dropped") && number("accepted") && take("heard",bool) && number("final")
-            Lane.RECORD -> flags("running","stopping","modelReady","decoded","activeRecord","transcriptOnly","error") && number("firstFinalMs",true)
+            Lane.RECORD -> flags("running","stopping","modelReady","decoded","activeRecord","transcriptOnly","error") && firstFinal()
             Lane.NAV -> flags("prepared","calculating","waiting") && take("accepted",optionalBool) && take("ready",optionalBool) &&
                 take("closing",optionalBool) && flags("guidanceWrite","hudFrame","mapCommit")
             Lane.AI -> flags("phoneRunning","computerRunning","voicePending","hintPending","stream","preview","answerPresent")
@@ -85,12 +90,12 @@ internal object NexusTimeline {
         for ((index,line) in source.withIndex()) {
             val v = row.matchEntire(line)!!.groupValues
             val time = v[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
-            if (lastAt?.let { time < it } == true) backwards++
+            if (lastAt?.let { time < it } == true) { backwards++; previous.clear() }
             lastAt = time
             val lane = Lane.entries.firstOrNull { it.category == v[2] }
             if (lane == null) { ignored++; continue }
             val f = facts(lane,v[3])
-            if (f == null) { malformed++; continue }
+            if (f == null) { malformed++; previous.remove(lane); continue }
             val prior = if (lane == Lane.MEDIA_END) null else previous.put(lane,f)
             if (prior == f) { duplicates++; continue }
             all.add(Event(index+1,time,lane,f,prior))
@@ -107,7 +112,7 @@ internal object NexusTimeline {
         else {
             appendLine("coverage=retained-service-window order=journal clock=wall-ms sameRun=unknown recovery=unverified retained=${view.retained} windowDropped=${view.dropped} transitions=${view.transitions} shown=${view.events.size} omittedTransitions=${view.transitions-view.events.size} ignored=${view.ignored} duplicateStates=${view.duplicates} malformed=${view.malformed} clockBackwards=${view.clockBackwards}")
             view.events.forEach { e ->
-                appendLine("ordinal=${e.ordinal} at=${e.at} lane=${e.lane.name} kind=${if(e.lane == Lane.MEDIA_END) "terminal-observation" else if(e.previous == null) "first-retained-state" else "state-change"} ${e.facts}")
+                appendLine("ordinal=${e.ordinal} at=${e.at} lane=${e.lane.name} kind=${if(e.lane == Lane.MEDIA_END) "terminal-observation" else if(e.previous == null) "baseline-observation" else "state-change"} ${e.facts}")
             }
         }
         appendLine("[Nexus retained transitions end]")
