@@ -175,7 +175,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         s.teleprompter.active != null -> "프롬프터 사용 중"
         s.teleprompter.busy -> "프롬프터 준비 중"
         s.glasses.navigation.enabled -> "길 안내 중"
-        s.phoneRunning || s.computerRunning -> "AI 응답 대기 중"
+        s.aiQuestionStatus.phase == SystemStatusPolicy.Phase.BUSY -> s.aiQuestionStatus.label
+        s.computerRunning -> "PC 작업 처리 중"
         s.migration.busy -> "기록 이전 중"
         s.mediaTranslation.preparing || s.offlinePreparing -> "번역 엔진 준비 중"
         s.speechPlaying -> "음성 재생 중"
@@ -197,8 +198,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             add(HomeActivityAction(if (s.teleprompter.active != null) "프롬프터 사용 중" else "프롬프터 준비 중", "프롬프터 제어") { open("teleprompter") })
         if (s.glasses.navigation.enabled)
             add(HomeActivityAction("길 안내 세션", "길 안내 제어") { open("navigation") })
-        if (s.phoneRunning || s.computerRunning)
-            add(HomeActivityAction("AI 응답 대기", "AI 작업 확인") { navigate(1) })
+        if (s.aiQuestionStatus.phase == SystemStatusPolicy.Phase.BUSY || s.computerRunning)
+            add(HomeActivityAction(if (s.aiQuestionStatus.phase == SystemStatusPolicy.Phase.BUSY) s.aiQuestionStatus.label else "PC 작업 처리 중",
+                "AI 작업 확인") { navigate(1) })
         if (s.migration.busy)
             add(HomeActivityAction("기록 이전 중", "기록 이전 확인") { open("record-migration") })
         if (s.mediaTranslation.preparing || s.offlinePreparing)

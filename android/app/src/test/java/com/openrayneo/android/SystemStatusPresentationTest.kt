@@ -267,4 +267,24 @@ class SystemStatusPresentationTest {
         assertEquals(SystemStatusPolicy.Status(Phase.WAITING, "읽지 못한 작업 3건 보관"),
             SystemStatusPolicy.outbox(RelayOutboxRecovery(skippedRows = 3)))
     }
+    @Test fun sharedAiLiveStatusUsesObservedRequestsNotReadinessOrSpeechPlayback() {
+        val unknown = SystemStatusPolicy.aiQuestion(false, true, true, true)
+        assertEquals(Phase.UNKNOWN, unknown.phase)
+        assertEquals(emptyList<SystemStatusPolicy.Status>(), SystemStatusPolicy.aiActivities(false, unknown, 2, 3, 4, true))
+        val idle = SystemStatusPolicy.aiQuestion(true, null, false, false)
+        assertEquals(Phase.OFF, idle.phase)
+        assertEquals(emptyList<SystemStatusPolicy.Status>(), SystemStatusPolicy.aiActivities(true, idle, 0, 0, 0, false))
+        assertEquals("안경 AI 응답 처리 중", SystemStatusPolicy.aiQuestion(true, true, false, false).label)
+        assertEquals("안경 AI 응답 처리 중", SystemStatusPolicy.aiQuestion(true, null, false, true).label)
+        assertEquals("휴대폰 AI 요청 처리 중", SystemStatusPolicy.aiQuestion(true, false, false, false).label)
+        assertEquals("휴대폰 AI 요청 처리 중", SystemStatusPolicy.aiQuestion(true, null, true, false).label)
+        val both = SystemStatusPolicy.aiQuestion(true, true, true, false)
+        assertEquals("휴대폰·안경 AI 처리 중", both.label)
+        val live = SystemStatusPolicy.aiActivities(true, both, 2, 1, 3, true)
+        assertEquals(listOf(Phase.WAITING, Phase.ACTIVE, Phase.BUSY, Phase.BUSY), live.map { it.phase })
+        assertEquals(listOf("승인 대기 2건", "AI 도구 실행 1건", both.label, "PC 작업 처리 중"), live.map { it.label })
+        assertEquals(listOf("AI 업무 대기·재확인 3건"), SystemStatusPolicy.aiActivities(true, idle, 0, 0, 3, false).map { it.label })
+        assertEquals(listOf("AI 도구 실행 1건"), SystemStatusPolicy.aiActivities(true, idle, 0, 1, 0, false).map { it.label })
+    }
+
 }

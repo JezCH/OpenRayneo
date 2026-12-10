@@ -123,6 +123,9 @@ internal data class CompanionState(
     val aiActiveToolCount get() = agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
     val aiAttentionCount get() = agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
     val aiHasWorkAttention get() = available && (aiApprovalCount > 0 || aiActiveToolCount > 0 || aiAttentionCount > 0)
+    val aiQuestionStatus get() = SystemStatusPolicy.aiQuestion(available, assistantQuestion?.fromVoice, phoneRunning, voiceAiPending)
+    val aiLiveStatuses get() = SystemStatusPolicy.aiActivities(available, aiQuestionStatus, aiApprovalCount,
+        aiActiveToolCount, aiAttentionCount, computerRunning)
     val realtimeCaptionActive get() = translationActive && !wakeActive
     val playbackObservation get() = SystemStatusPolicy.playback(mediaCaption.phase.name, mediaCaption.samples.toLong(), mediaCaption.heardNonzero)
     val captionNeedsAudioCheck get() = available && realtimeCaptionActive && mediaCaption.busy &&
