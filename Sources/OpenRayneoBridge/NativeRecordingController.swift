@@ -258,6 +258,9 @@ private final class NativeRecordingCapture {
 
     func export() throws {
         if entry.finalized { return }
+        if requiresExactOfflineCoverage && entry.offlineIntegrityConflict == true {
+            throw BridgeError(status: 409, message: "Offline recording requires conflict recovery; raw audio preserved")
+        }
         try openAudio(); try drain()
         if entry.completed { try finishIfCovered() }
         try save(force: true)
@@ -658,8 +661,20 @@ final class NativeRecordingController {
         do {
             if type == 12, let items = json["items"] as? [[String: Any]] { offlineItems = items }
             let suppliedID = (json["uuid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            // A prepared transfer owns explicit UUIDs only. Never create a
-            // new recording from unexpected or late offline data.
+            // The user may start a native recording on the glasses during
+            // an import. Retire the local batch without stopping the peer.
+            if offlineImportBatch?.pendingUUIDs.isEmpty == false {
+                let action = json["action"] as? Int
+                let code = json["code"] as? Int
+                let newStart = type == 1 && (action == 1 || action == 2) && (code == nil || code == 1)
+                let occupied = type == 5 && action == 2 && [1, 2].contains(json["state"] as? Int ?? 0)
+                if newStart || occupied {
+                    interruptOfflineImport()
+                    error = "眼镜已开始或恢复录音，离线传输已暂停；本地范围保留。"
+                }
+            }
+            // During an explicit offline transfer, accept only prepared UUIDs.
+            // Once it retires, known offline UUIDs do not resume by themselves.
             if type == 3 || type == 6 {
                 if let batch = offlineImportBatch, !batch.pendingUUIDs.isEmpty {
                     guard let suppliedID, batch.pendingUUIDs.contains(suppliedID) else { return }
