@@ -6315,6 +6315,10 @@ internal class BridgeService : Service() {
             .put("wakeArchiveTurns", chatContinuity.state.wakeTurns.size)
             .put("recentNativeTurns", nativeChatHistory.size)
             .put("sharedChatError", chatContinuity.error.isNotBlank())
+            .put("retainedProblems", NexusSelfStatus.history(
+                if (::diagnosticTrace.isInitialized && !destroyed && Looper.myLooper() == Looper.getMainLooper())
+                    runCatching { diagnosticTrace.retainedProblemView() }.getOrNull()
+                else null))
             .put("scope", "phone-side observations; configured/ready does not prove model response; no physical HUD verification")
     }
 
@@ -6342,6 +6346,7 @@ internal class BridgeService : Service() {
             append("\n기록: ").append(if (s.getBoolean("recording")) "작동 중" else "대기")
             append(" · 순정 내비 시작 조건: ").append(if (s.getBoolean("nativeStartCanRun")) "충족" else "미충족")
             if (attention.isNotEmpty()) append("\n확인 필요: ").append(attention.joinToString(", "))
+            append("\n").append(NexusSelfStatus.answer(s.getJSONObject("retainedProblems")))
             append("\n실제 HUD·AI 응답은 별도 확인. 전체 증거는 휴대폰 진단 보고서.")
         }
     }

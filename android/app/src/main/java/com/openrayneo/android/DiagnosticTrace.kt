@@ -657,6 +657,11 @@ internal class DiagnosticTrace(context: Context) {
     fun export() = synchronized(appHistoryLock) {
         timeline.windowSummary() + "\n" + incidents.export(appHistory(prefs.all)) + timeline.entries().joinToString("\n")
     }
+    /** Same bounded, validated index used by the unified diagnostic report.
+     * Read on the service's main thread, without raw logs or new persistence. */
+    fun retainedProblemView(): DiagnosticIncidentJournal.View? = synchronized(appHistoryLock) {
+        DiagnosticIncidentJournal.readReport(incidents.export(appHistory(prefs.all)))
+    }
     fun exportLinkTrials() = trials.export()
     fun exportLinkHistory() = timeline.entries().filter { LinkTrialJournal.relevant(it.substringAfter(" | ").substringBefore(" | ")) }.takeLast(100).joinToString("\n")
     fun clear() {
