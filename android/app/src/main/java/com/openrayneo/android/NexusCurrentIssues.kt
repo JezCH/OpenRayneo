@@ -20,6 +20,40 @@ internal object NexusCurrentIssues {
         val navigationClosePending: Boolean, val mediaInterrupted: Boolean, val mediaError: Boolean,
         val hudError: Boolean, val recordError: Boolean, val chatError: Boolean
     )
+    /** Independent delivery and execution observations; no causal inference. */
+    data class Guards(
+        val linked: Boolean, val readback: String, val audioPhase: String,
+        val navigationEnabled: Boolean, val notificationsEnabled: Boolean, val focused: Boolean,
+        val notificationAllowed: Boolean?, val listenerConnected: Boolean,
+        val captionAudioCheck: Boolean, val mediaSamples: Long,
+        val approvals: Int, val attention: Int
+    )
+    fun evaluateGuards(i: Guards): List<NexusIssue> = buildList {
+        fun issue(node: String, kind: NexusKind, reason: String, label: String, facts: String = "") {
+            add(NexusIssue("$node.$reason", node, kind, reason, label, facts))
+        }
+        if (i.linked && i.readback == "FAILED") issue("link", NexusKind.ERROR, "DEVICE_READBACK_FAILED", "기기 응답 실패")
+        if (i.audioPhase == "FAILED") issue("glasses-audio", NexusKind.ERROR, "AUDIO_DECODER_FAILED", "오디오 디코더 오류")
+        if (i.audioPhase == "STALLED") issue("glasses-audio", NexusKind.RESTRICTION, "PCM_STALLED", "최근 PCM 출력 지연")
+        fun delivery(node: String) {
+            when (i.notificationAllowed) {
+                false -> issue(node, NexusKind.RESTRICTION, "NOTIFICATION_PERMISSION", "알림 접근 권한 필요")
+                null -> issue(node, NexusKind.OBSERVATION_GAP, "NOTIFICATION_PERMISSION_UNKNOWN", "알림 접근 권한 확인 불가")
+                true -> Unit
+            }
+            if (!i.listenerConnected) issue(node, NexusKind.RESTRICTION, "NOTIFICATION_LISTENER_UNAVAILABLE", "알림 리스너 연결 대기")
+            if (!i.linked) issue(node, NexusKind.RESTRICTION, "LINK_NOT_FULL", "안경 전체 연결 필요")
+        }
+        if (i.navigationEnabled) delivery("navigation")
+        if (i.notificationsEnabled) {
+            if (i.focused) issue("notifications", NexusKind.RESTRICTION, "FOCUS_POLICY", "집중 모드 전달 제한")
+            delivery("notifications")
+        }
+        if (i.captionAudioCheck) issue("caption", NexusKind.ACTION_REQUIRED, "CAPTION_AUDIO_CHECK", "재생음 PCM 무음 관측", "samples=${i.mediaSamples}")
+        if (i.approvals > 0) issue("approval", NexusKind.ACTION_REQUIRED, "APPROVAL_PENDING", "명시 승인 대기", "count=${i.approvals}")
+        if (i.attention > 0) issue("ai-work", NexusKind.ACTION_REQUIRED, "AI_WORK_ATTENTION", "작업 재확인 필요", "count=${i.attention}")
+    }
+
     fun evaluate(i: Input): List<NexusIssue> = buildList {
         fun addIssue(node: String, kind: NexusKind, reason: String, label: String, facts: String = "") {
             add(NexusIssue("$node.$reason",node,kind,reason,label,facts))

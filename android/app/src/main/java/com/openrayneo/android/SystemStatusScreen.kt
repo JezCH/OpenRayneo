@@ -303,20 +303,14 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
                 mediaError = s.mediaCaption.phase == MediaCapturePhase.ERROR, hudError = s.glasses.error != null,
                 recordError = s.conversation.error != null, chatError = s.chatContinuityError.isNotBlank()
             )))
-            if (s.glasses.navigation.enabled) {
-                if (!model.notificationAllowed) addIssue("navigation", NexusKind.RESTRICTION, "NOTIFICATION_PERMISSION", "알림 접근 권한 필요")
-                if (!s.notificationConnected) addIssue("navigation", NexusKind.RESTRICTION, "NOTIFICATION_LISTENER_UNAVAILABLE", "알림 리스너 연결 대기")
-                if (!s.hasFullLink) addIssue("navigation", NexusKind.RESTRICTION, "LINK_NOT_FULL", "안경 전체 연결 필요")
-            }
-            if (s.appNotificationsEnabled) {
-                if (s.focusMode) addIssue("notifications", NexusKind.RESTRICTION, "FOCUS_POLICY", "집중 모드 전달 제한")
-                if (!model.notificationAllowed) addIssue("notifications", NexusKind.RESTRICTION, "NOTIFICATION_PERMISSION", "알림 접근 권한 필요")
-                if (!s.notificationConnected) addIssue("notifications", NexusKind.RESTRICTION, "NOTIFICATION_LISTENER_UNAVAILABLE", "알림 리스너 연결 대기")
-                if (!s.hasFullLink) addIssue("notifications", NexusKind.RESTRICTION, "LINK_NOT_FULL", "안경 전체 연결 필요")
-            }
-            if (s.captionNeedsAudioCheck) addIssue("caption", NexusKind.ACTION_REQUIRED, "CAPTION_AUDIO_CHECK", "재생음 PCM 무음 관측", "samples=${s.mediaCaption.samples}")
-            if (s.aiApprovalCount > 0) addIssue("approval", NexusKind.ACTION_REQUIRED, "APPROVAL_PENDING", "명시 승인 대기", "count=${s.aiApprovalCount}")
-            if (s.aiAttentionCount > 0) addIssue("ai-work", NexusKind.ACTION_REQUIRED, "AI_WORK_ATTENTION", "작업 재확인 필요", "count=${s.aiAttentionCount}")
+            addAll(NexusCurrentIssues.evaluateGuards(NexusCurrentIssues.Guards(
+                linked = s.hasFullLink, readback = s.deviceSettings.readback.name,
+                audioPhase = s.audioLevels.coordinatorState().phase.name,
+                navigationEnabled = s.glasses.navigation.enabled, notificationsEnabled = s.appNotificationsEnabled,
+                focused = s.focusMode, notificationAllowed = model.notificationAllowed, listenerConnected = s.notificationConnected,
+                captionAudioCheck = s.captionNeedsAudioCheck, mediaSamples = s.mediaCaption.samples.toLong(),
+                approvals = s.aiApprovalCount, attention = s.aiAttentionCount
+            )))
         }
         if (AppUpdate.supported) {
             if (AppUpdateInstall.stage == UpdateInstallStage.INTERRUPTED) addIssue("update", NexusKind.ACTION_REQUIRED, "INSTALL_INTERRUPTED", "설치 결과 미확인 · 이전 세션 중단")

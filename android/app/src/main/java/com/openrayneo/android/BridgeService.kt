@@ -6305,6 +6305,19 @@ internal class BridgeService : Service() {
                 navigationClosePending = g.nativeNavigationClosePending, mediaInterrupted = g.mediaSubtitleInterrupted,
                 mediaError = media.phase == MediaCapturePhase.ERROR, hudError = g.error != null,
                 recordError = conversations.state.error != null, chatError = chatContinuity.error.isNotBlank()
+            )) + NexusCurrentIssues.evaluateGuards(NexusCurrentIssues.Guards(
+                linked = g.link.phase == LinkPhase.FULL && !g.disconnecting, readback = deviceSettings.state.readback.name,
+                audioPhase = audio.coordinatorState().phase.name,
+                navigationEnabled = g.navigation.enabled, notificationsEnabled = appNotificationsEnabled, focused = focusMode,
+                notificationAllowed = runCatching {
+                    getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(
+                        android.content.ComponentName(this, NavigationNotifications::class.java))
+                }.getOrNull(), listenerConnected = navigation.connected,
+                captionAudioCheck = media.busy && !translator.wakeActive &&
+                    SystemStatusPolicy.playbackNeedsCheck(SystemStatusPolicy.playback(media.phase.name, media.samples.toLong(), media.heardNonzero), media.samples.toLong()),
+                mediaSamples = media.samples.toLong(),
+                approvals = codex.requests.size + agentServer.reviews.size,
+                attention = agentServer.receipts.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
             ))
         }.getOrNull()
     }
