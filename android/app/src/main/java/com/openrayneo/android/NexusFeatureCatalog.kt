@@ -63,6 +63,8 @@ internal object NexusFeatureCatalog {
     )
     val byId = features.associateBy { it.id }
     val edgeCount = features.sumOf { it.prerequisites.size }
+    /** One status can belong to several design features. Never pick one as the cause. */
+    fun forStatus(id: String): List<Feature> = features.filter { id in it.statusIds }
     fun upstream(id: String): List<Feature> = byId[id]?.prerequisites.orEmpty().mapNotNull(byId::get)
     fun downstream(id: String): List<Feature> = features.filter { id in it.prerequisites }
     fun descendants(id: String): Set<String> {

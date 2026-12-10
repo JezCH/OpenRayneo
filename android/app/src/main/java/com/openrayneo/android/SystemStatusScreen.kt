@@ -457,14 +457,12 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
  * don't squeeze 51 nodes onto one phone screen. Use the same issue projection
  * as the report, never infer downstream failure from a design dependency. */
 @Composable
-private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit) {
+private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, selectedId: String, select: (String) -> Unit) {
     val catalog = NexusFeatureCatalog
     val titles = snapshot.rows.associate { it.id to it.title }
     val issuesByNode = snapshot.issues.groupBy { it.nodeId }
     fun issues(f: NexusFeatureCatalog.Feature) = f.statusIds.flatMap { issuesByNode[it].orEmpty() }.distinctBy { it.id }
     fun present(f: NexusFeatureCatalog.Feature) = f.statusIds.mapNotNull(snapshot::row)
-    val initial = catalog.features.firstOrNull { f -> issues(f).any { it.kind == NexusKind.ERROR } }?.id ?: "B01"
-    var selectedId by rememberSaveable { mutableStateOf(initial) }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("all") }
     var catalogOpen by rememberSaveable { mutableStateOf(false) }
@@ -525,7 +523,7 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit) {
         shown.forEach { f ->
             val (label, tone) = flag(f)
             Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
-                .clickable(role = Role.Button) { selectedId = f.id; catalogOpen = false }
+                .clickable(role = Role.Button) { catalogOpen = false; select(f.id) }
                 .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
                 OpticalStateLine(label, tone)
@@ -559,7 +557,7 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit) {
             Spacer(Modifier.width(24.dp))
             Column(Modifier.weight(1f).padding(vertical = 3.dp).heightIn(min = 48.dp).clip(OpticalControlShape)
                 .border(1.dp, colors.outlineVariant, OpticalControlShape)
-                .clickable(role = Role.Button) { selectedId = f.id; catalogOpen = false }
+                .clickable(role = Role.Button) { catalogOpen = false; select(f.id) }
                 .padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
                 OpticalStateLine(label, tone)
@@ -876,13 +874,16 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?) {
 }
 
 @Composable
-private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readTimeline: () -> NexusTimeline.View?, readHistory: () -> DiagnosticIncidentJournal.View?) {
+private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnToMonitor: () -> Unit, readTimeline: () -> NexusTimeline.View?, readHistory: () -> DiagnosticIncidentJournal.View?) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var viewMode by rememberSaveable { mutableStateOf("catalog") }
+    var viewMode by rememberSaveable { mutableStateOf("issues") }
+    var featureId by rememberSaveable { mutableStateOf("B01") }
     var pathId by rememberSaveable { mutableStateOf("voice-ai") }
     var selectedNode by rememberSaveable { mutableStateOf<String?>(null) }
     var history by remember { mutableStateOf<DiagnosticIncidentJournal.View?>(null) }
     var historyRead by remember { mutableStateOf(false) }
+    fun selectMode(mode: String) { viewMode = mode; returnToMonitor() }
+    fun selectFeature(id: String) { featureId = id; selectMode("catalog") }
     val errors = snapshot.issues.count { it.kind == NexusKind.ERROR }
     val checks = snapshot.issues.count { it.kind == NexusKind.ACTION_REQUIRED || it.kind == NexusKind.RESTRICTION }
     val gaps = snapshot.issues.count { it.kind == NexusKind.OBSERVATION_GAP }
@@ -898,22 +899,20 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readTime
                     if (issue.kind == NexusKind.ERROR) OpticalStatusTone.ERROR else OpticalStatusTone.ACTION)
             }
         }
-        ToolOutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+        ToolOutlinedButton(onClick = { expanded = !expanded; if (expanded) returnToMonitor() }, modifier = Modifier.fillMaxWidth()) {
             Text(if (expanded) "연결망 접기" else "연결망·문제 상세 보기")
         }
         if (expanded) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                ToolOutlinedButton(onClick = { viewMode = "catalog" }) { Text(if (viewMode == "catalog") "✓ 전체 기능 지도" else "전체 기능 지도") }
-                ToolOutlinedButton(onClick = { viewMode = "paths" }) { Text(if (viewMode == "paths") "✓ 실행 참고 경로" else "실행 참고 경로") }
-                ToolOutlinedButton(onClick = { viewMode = "boundaries" }) { Text(if (viewMode == "boundaries") "✓ 실제 관측" else "실제 관측") }
-                ToolOutlinedButton(onClick = { viewMode = "resources" }) { Text(if (viewMode == "resources") "✓ 자원·전환" else "자원·전환") }
-                ToolOutlinedButton(onClick = { viewMode = "timeline" }) { Text(if (viewMode == "timeline") "✓ 시간축" else "시간축") }
+                listOf("issues" to "현재 문제", "catalog" to "전체 기능 지도", "paths" to "실행 참고 경로", "boundaries" to "실제 관측", "resources" to "자원·전환", "timeline" to "시간축", "history" to "누적 문제").forEach { (mode, label) ->
+                    ToolOutlinedButton(onClick = { selectMode(mode) }) { Text(if (viewMode == mode) "✓ $label" else label) }
+                }
             }
-            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go)
+            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature)
             else if (viewMode == "boundaries") NexusBoundaryMonitor(snapshot)
             else if (viewMode == "resources") NexusResourceMonitor(snapshot, go)
             else if (viewMode == "timeline") NexusTimelineMonitor(readTimeline)
-            else {
+            else if (viewMode == "paths") {
             val path = nexusPaths.firstOrNull { it.id == pathId } ?: nexusPaths.first()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 nexusPaths.forEach { candidate ->
@@ -955,10 +954,13 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readTime
                 }
             }
             }
+            if (viewMode == "issues") {
             HorizontalDivider(color = colors.outlineVariant)
             Text("모든 현재 문제·제약·관측 공백", style = MaterialTheme.typography.titleSmall)
             if (snapshot.issues.isEmpty()) Note("등록 상태에서 발견된 문제 없음 · 전체 기능 성공을 의미하지 않습니다.")
-            snapshot.issues.groupBy { it.nodeId }.forEach { (id, issues) ->
+            snapshot.issues.groupBy { it.nodeId }.entries.sortedBy { (_, entries) ->
+                when { entries.any { it.kind == NexusKind.ERROR } -> 0; entries.any { it.kind != NexusKind.OBSERVATION_GAP } -> 1; else -> 2 }
+            }.forEach { (id, issues) ->
                 val r = snapshot.row(id)
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(r?.title ?: "앱 상태", style = MaterialTheme.typography.titleSmall)
@@ -971,8 +973,19 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readTime
                         Text(issue.reason + if (issue.facts.isBlank()) "" else " · " + issue.facts, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     }
                     if (r != null) ToolOutlinedButton(onClick = { go(r.route) }) { Text("관련 기능 열기") }
+                    val features = NexusFeatureCatalog.forStatus(id)
+                    if (features.isNotEmpty()) {
+                        Text("관련 설계 기능", style = MaterialTheme.typography.labelMedium)
+                        features.forEach { feature ->
+                            ToolOutlinedButton(onClick = { selectFeature(feature.id) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("지도 · " + feature.title)
+                            }
+                        }
+                    } else Note("연결망에 등록된 관련 기능 없음")
                 }
             }
+            }
+            if (viewMode == "history") {
             HorizontalDivider(color = colors.outlineVariant)
             Text("누적 문제 관측", style = MaterialTheme.typography.titleSmall)
             ToolOutlinedButton(onClick = { history = readHistory(); historyRead = true }, modifier = Modifier.fillMaxWidth()) {
@@ -1002,6 +1015,7 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readTime
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -1266,7 +1280,7 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
                 UiDetails("상태 표시 기준", "켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
             }
         }
-        item(key = "nexus-monitor") { NexusMonitor(nexus, ::go,
+        item(key = "nexus-monitor") { NexusMonitor(nexus, ::go, returnToMonitor = { listState.requestScrollToItem(1) },
             readTimeline = { runCatching { NexusTimeline.read(model.diagnosticReport(false, false)) }.getOrNull() }) {
             runCatching { DiagnosticIncidentJournal.readReport(model.diagnosticReport(false, false)) }.getOrNull()
         } }
