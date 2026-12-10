@@ -812,6 +812,18 @@ def check_nexus(root, size, out, case):
             m = re.search(r"X (\d+)% Y (\d+)%",nexus_text(node))
             assert m, "minimap accessible position missing"
             return tuple(map(int,m.groups()))
+        def map_height(node):
+            m = re.search(r"실제 지도 높이 (\d+)px",nexus_text(node))
+            assert m, "measured graph height missing"
+            return int(m.group(1))
+        normal_height = map_height(mini)
+        root = nexus_tap(root,"nexus-graph-large",size,-1)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        large_height = map_height(mini)
+        assert large_height > normal_height > 0, "expanded graph viewport did not grow"
+        root = nexus_tap(root,"nexus-graph-large",size,-1)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        assert map_height(mini) == normal_height, "normal graph viewport not restored"
         root = nexus_tap(root,"nexus-trace-toggle",size,-1)
         trace,root = nexus_seek(root,["nexus-trace-label"],size)
         assert "B07 → U01" in nexus_text(trace), "first direct design edge not selected"
@@ -876,6 +888,8 @@ def check_nexus(root, size, out, case):
                 "minimap_after":after,"zoom_transition":"100-125-150-125","upper_zoom_guard":True,
                 "boundary_detail":True,"resource_map":True,
                 "design_edge_trace":True,"trace_from":trace_from,"trace_to":trace_to,
+                "graph_height_normal":normal_height,"graph_height_large":large_height,
+                "pinch_verified":False,
                 "history_path":history,"hardware_verified":False}
     finally:
         back_to_root(out,case,"nexus")

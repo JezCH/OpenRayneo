@@ -647,7 +647,7 @@ private fun NexusDesignGraph(
             // position is the real scroll offset, not the last requested tap.
             val x = horizontal.maxValue.takeIf { it in 1 until Int.MAX_VALUE }?.let { horizontal.value * 100L / it } ?: 0L
             val y = vertical.maxValue.takeIf { it in 1 until Int.MAX_VALUE }?.let { vertical.value * 100L / it } ?: 0L
-            contentDescription = "전체 기능 지도 위치 X ${x}% Y ${y}%. 선택 위치 버튼과 기능 검색으로도 이동할 수 있습니다."
+            contentDescription = "전체 기능 지도 위치 X ${x}% Y ${y}% · 실제 지도 높이 ${viewport.height}px. 선택 위치 버튼과 기능 검색으로도 이동할 수 있습니다."
         }
         .testTag("nexus-graph-minimap")
         .pointerInput(canvasWidth, canvasHeight, viewport) {
@@ -714,7 +714,7 @@ private fun NexusDesignGraph(
                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 var multi = false
                 var ratio = 1f
-                var anchor = Offset.Unspecified
+                var anchor: Offset? = null
                 do {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val pressed = event.changes.count { it.pressed }
@@ -739,16 +739,17 @@ private fun NexusDesignGraph(
                 } while (event.changes.any { it.pressed })
                 // Change real node dimensions only once per gesture; avoids
                 // relayout and scroll-extent races for every pointer sample.
-                if (multi && anchor.x.isFinite() && anchor.y.isFinite() &&
+                val focus = anchor
+                if (multi && focus != null &&
                     viewport.width > 0 && viewport.height > 0 &&
                     horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) {
                     val target = (zoom * ratio).coerceIn(levels.first(), levels.last())
                     val next = levels.indices.minByOrNull { kotlin.math.abs(levels[it] - target) } ?: zoomIndex
                     if (next != zoomIndex) {
                         pinchAnchor = Offset(
-                            ((horizontal.value + anchor.x) / canvasWidth.coerceAtLeast(1f)).coerceIn(0f, 1f),
-                            ((vertical.value + anchor.y) / canvasHeight.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        ) to anchor
+                            ((horizontal.value + focus.x) / canvasWidth.coerceAtLeast(1f)).coerceIn(0f, 1f),
+                            ((vertical.value + focus.y) / canvasHeight.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        ) to focus
                         zoomIndex = next
                     }
                 }
