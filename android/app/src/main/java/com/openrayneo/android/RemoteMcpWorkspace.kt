@@ -18,7 +18,7 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         const val MAX_CONNECTIONS = 4
     }
     data class State(val id: String = "", val endpoint: String = "", val tools: List<RemoteMcpClient.Tool> = emptyList(),
-                     val busy: Boolean = false, val status: String = "외부 MCP 미연결")
+                     val busy: Boolean = false, val status: String = "외부 MCP 미연결", val webhook: Boolean = false)
     data class ConnectionRow(val key: String, val number: Int, val state: State)
     private class Slot(val key: String, val number: Int, val connection: RemoteMcpConnection)
     private data class Target(val owner: RemoteMcpConnection, val childOfferId: String,
@@ -29,7 +29,8 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
     @Volatile private var eligibleOwners: List<RemoteMcpConnection> = emptyList()
     private fun updateScope() {
         combinedOffers.clear()
-        eligibleOwners = if (multiCatalog) slots.map { it.connection } else listOfNotNull(selectedOwner)
+        eligibleOwners = (if (multiCatalog) slots.map { it.connection } else listOfNotNull(selectedOwner))
+            .filterNot { it.state.webhook }
     }
     private var slots by mutableStateOf(emptyList<Slot>())
     private var selected by mutableStateOf<Slot?>(null)
@@ -62,7 +63,7 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
     fun setMultiCatalog(expectedId: String, enabled: Boolean) {
         check(state.id == expectedId && slots.none { it.connection.state.busy }) { "현재 MCP 연결 상태를 확인하세요." }
         if (multiCatalog == enabled) return
-        require(!enabled || slots.size >= 2) { "두 서버 이상 연결하세요." }
+        require(!enabled || slots.count { !it.connection.state.webhook } >= 2) { "두 MCP 서버 이상 연결하세요." }
         eligibleOwners = emptyList()
         combinedOffers.clear()
         // Changing the disclosure scope never carries old tool consent forward.
@@ -89,7 +90,12 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         changed()
     }
 
-    fun connect(address: String, token: String) {
+    fun connect(address: String, token: String) = addConnection(address) { it.connect(address, token) }
+
+    fun registerWebhook(draft: RemoteMcpClient.WebhookDraft) =
+        addConnection(draft.url) { it.registerWebhook(draft) }
+
+    private fun addConnection(address: String, initialize: (RemoteMcpConnection) -> Unit) {
         check(selected == null && slots.size < MAX_CONNECTIONS) { "새 서버를 선택하거나 기존 연결을 종료하세요." }
         val endpoint = RemoteMcpClient.endpoint(address)
         check(slots.none { it.connection.state.endpoint == endpoint }) { "이미 연결한 주소입니다. 기존 서버를 선택하세요." }
@@ -102,7 +108,7 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         selectedOwner = connection
         updateScope()
         try {
-            connection.connect(endpoint, token)
+            initialize(connection)
         } catch (e: Exception) {
             slots = slots - slot
             selectedOwner = null
@@ -118,7 +124,7 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
     fun ownsGrant(args: JSONObject, profile: AiModelSelection.Profile?): Boolean =
         eligibleOwners.any { it.ownsGrant(args, profile) }
     fun aiToolsFor(profile: AiModelSelection.Profile?): Set<String> =
-        selectedOwner?.aiToolsFor(profile).orEmpty()
+        selectedOwner?.takeIf { it in eligibleOwners }?.aiToolsFor(profile).orEmpty()
     fun approvedToolsFor(key: String, profile: AiModelSelection.Profile?): Set<String> =
         slots.singleOrNull { it.key == key }?.connection?.takeIf { it in eligibleOwners }
             ?.aiToolsFor(profile).orEmpty()
@@ -126,19 +132,24 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         eligibleOwners.sumOf { it.aiToolsFor(profile).size }
     fun setAiTool(expectedId: String, name: String, enabled: Boolean, profile: AiModelSelection.Profile?) {
         val owner = active()
+        check(owner in eligibleOwners && !owner.state.webhook) { "웹훅은 수동 승인 전용입니다." }
         if (enabled && name !in owner.aiToolsFor(profile))
             require(approvedCount(profile) < 4) { "선택 AI에 허용할 외부 도구는 전체 최대 4개입니다." }
         owner.setAiTool(expectedId, name, enabled, profile)
     }
     fun aiOffer(profile: AiModelSelection.Profile?, origin: SelectedTurnWork.Origin): JSONObject {
-        if (!multiCatalog) return active().aiOffer(profile, origin)
+        if (!multiCatalog) {
+            val owner = active()
+            check(owner in eligibleOwners && !owner.state.webhook) { "MCP 서버를 선택하세요. 웹훅은 수동 승인 전용입니다." }
+            return owner.aiOffer(profile, origin)
+        }
         combinedOffers.remove(origin)
         check(slots.none { it.connection.state.busy }) { "외부 MCP 연결 상태를 확인하세요." }
         val catalog = JSONArray()
         val targets = linkedMapOf<String, Target>()
         for (slot in slots.sortedBy { it.number }) {
             val owner = slot.connection
-            if (owner.aiToolsFor(profile).isEmpty()) continue
+            if (owner !in eligibleOwners || owner.state.webhook || owner.aiToolsFor(profile).isEmpty()) continue
             val child = owner.aiOffer(profile, origin)
             val tools = child.getJSONArray("tools")
             for (i in 0 until tools.length()) {
@@ -163,7 +174,11 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         return JSONObject().put("offer_id", id).put("tools", catalog)
     }
     fun aiProposal(args: JSONObject, profile: AiModelSelection.Profile?, origin: SelectedTurnWork.Origin): JSONObject {
-        if (!multiCatalog) return active().aiProposal(args, profile, origin)
+        if (!multiCatalog) {
+            val owner = active()
+            check(owner in eligibleOwners && !owner.state.webhook) { "MCP 서버를 선택하세요." }
+            return owner.aiProposal(args, profile, origin)
+        }
         val expected = combinedOffers[origin]
         check(expected != null && expected.id == args.getString("offer_id")) { "현재 대화의 외부 MCP 제안이 만료되었습니다." }
         // One proposal from the combined offer, even if the selected target rejects.
@@ -284,11 +299,21 @@ private class RemoteMcpConnection(private val main: Handler, private val changed
             }
         }
     }
+    fun registerWebhook(draft: RemoteMcpClient.WebhookDraft) {
+        check(client == null && !state.busy)
+        val owner = RemoteMcpClient(draft.url, draft.token, draft.tool)
+        val id = UUID.randomUUID().toString()
+        client = owner; connectionId = id
+        state = RemoteMcpWorkspace.State(id, owner.url, listOf(draft.tool),
+            status = "웹훅 등록됨 · 아직 전송하지 않음", webhook = true)
+        changed()
+    }
+
     /** A refreshed catalog is a new reviewed identity, even with identical names.
      * Retire all grants and offers before any server request. */
     fun refreshCatalog(expectedId: String) {
         val owner = checkNotNull(client) { "MCP 서버를 먼저 연결하세요." }
-        check(!state.busy && state.id == expectedId && owns(expectedId)) { "현재 MCP 연결을 확인하세요." }
+        check(!state.webhook && !state.busy && state.id == expectedId && owns(expectedId)) { "현재 MCP 연결을 확인하세요." }
         val id = UUID.randomUUID().toString()
         connectionId = id
         grant = null; offers.clear(); aiTools = emptySet()
@@ -315,13 +340,16 @@ private class RemoteMcpConnection(private val main: Handler, private val changed
         owner.validate(tool, arguments)
         return JSONObject().put("connection_id", state.id).put("endpoint", state.endpoint)
             .put("tool", tool.name).put("arguments", JSONObject(arguments.toString()))
+            .apply { if (state.webhook) put("transport", "webhook-post") }
             .put("request_id", "remote-mcp:" + UUID.randomUUID())
     }
     fun execute(args: JSONObject, allowed: () -> Boolean, finish: (Result<JSONObject>) -> Unit) {
         val owner = checkNotNull(client) { "MCP 연결 종료 · 실행하지 않음" }
         val id = args.getString("connection_id")
         check(allowed() && owns(id) && args.getString("endpoint") == state.endpoint && !state.busy) { "MCP 연결 또는 승인 변경 · 실행하지 않음" }
-        val tool = state.tools.singleOrNull { it.name == args.getString("tool") } ?: error("검토한 MCP 도구가 없습니다.")
+        check(if (owner.isWebhook) args.optString("transport") == "webhook-post" && !args.has("grant_id")
+            else !args.has("transport")) { "검토한 외부 도구 전송 방식이 변경되었습니다." }
+        val tool = state.tools.singleOrNull { it.name == args.getString("tool") } ?: error("검토한 외부 도구가 없습니다.")
         val arguments = JSONObject(args.getJSONObject("arguments").toString())
         owner.validate(tool, arguments)
         val requestId = args.getString("request_id")

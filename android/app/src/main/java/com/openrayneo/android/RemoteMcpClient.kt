@@ -17,7 +17,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /** One explicitly selected endpoint and one negotiated session. No retry or implicit fallback. */
-internal class RemoteMcpClient(address: String, private val bearer: String) {
+internal class RemoteMcpClient(address: String, private val bearer: String, private val webhook: Tool? = null) {
     companion object {
         private const val MAX_BYTES = 256 * 1024L
         private const val MAX_TOOLS = 64
@@ -110,6 +110,70 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
             }.also { require(it.isNotEmpty()) { "사용 가능한 활성 MCP 서버가 없습니다." } }
         }
 
+        /** One reviewed POST skill. No automatic probe, invocation or prompt injection.
+         * Support only a closed, flat argument schema; do not pretend to validate arbitrary JSON Schema. */
+        fun importWebhook(raw: String): WebhookDraft {
+            require(raw.length in 1..MAX_IMPORT_CHARS) { "웹훅 설정 길이를 확인하세요." }
+            try {
+                val clean = raw.trim()
+                val root = if (clean.startsWith("[")) JSONObject().put("skills", StrictCommandJson.arrayValue(clean, MAX_IMPORT_CHARS))
+                    else StrictCommandJson.objectValue(clean, MAX_IMPORT_CHARS)
+                val row = if (root.has("skills")) {
+                    require(root.length() == 1)
+                    val rows = root.getJSONArray("skills")
+                    require(rows.length() == 1)
+                    rows.getJSONObject(0)
+                } else root
+                require(row.keys().asSequence().all { it in setOf("name", "description", "webhookUrl", "url",
+                    "method", "headers", "parameters", "inputSchema", "enabled") })
+                require(!row.has("enabled") || row.opt("enabled") == true)
+                fun field(key: String): String? = if (!row.has(key)) null else
+                    (row.opt(key) as? String ?: error("문자열 설정 필요"))
+                val name = field("name") ?: error("스킬 이름 필요")
+                require(name.length in 1..64 && name.none { it.isWhitespace() || it.isISOControl() ||
+                    Character.getType(it) == Character.FORMAT.toInt() })
+                val description = field("description").orEmpty()
+                require(description.length <= 500)
+                require((field("method") ?: "POST").equals("POST", ignoreCase = true))
+                val addresses = listOfNotNull(field("webhookUrl"), field("url"))
+                require(addresses.size == 1)
+                val url = endpoint(addresses.single())
+                val headers = if (row.has("headers")) row.getJSONObject("headers") else JSONObject()
+                require(headers.length() <= 1)
+                val token = headers.keys().asSequence().singleOrNull()?.let { key ->
+                    require(key.equals("Authorization", ignoreCase = true))
+                    val value = headers.opt(key) as? String ?: error("인증 형식 오류")
+                    require(value.startsWith("Bearer ") && value.length > 7)
+                    value.removePrefix("Bearer ")
+                }.orEmpty()
+                validateBearer(token)
+                require(!token.contains("$"+"{") && !token.contains("{{"))
+                val schemaKeys = listOf("parameters", "inputSchema").filter { row.has(it) }
+                require(schemaKeys.size == 1)
+                val schema = row.getJSONObject(schemaKeys.single())
+                require(schema.toString().length <= 8192 && schema.opt("type") == "object" &&
+                    schema.keys().asSequence().all { it in setOf("type", "properties", "required", "additionalProperties", "description") })
+                require(!schema.has("additionalProperties") || schema.opt("additionalProperties") == false)
+                require(!schema.has("description") || schema.opt("description") is String)
+                val properties = schema.getJSONObject("properties")
+                require(properties.length() <= 32)
+                for (key in properties.keys()) {
+                    require(key.length in 1..128 && key.none { it.isISOControl() })
+                    val field = properties.getJSONObject(key)
+                    require(field.keys().asSequence().all { it in setOf("type", "description") })
+                    require(field.opt("type") in setOf("string", "integer", "number", "boolean"))
+                    require(!field.has("description") || field.opt("description") is String)
+                }
+                val required = if (schema.has("required")) schema.getJSONArray("required") else JSONArray()
+                val names = (0 until required.length()).map { required.opt(it) as? String ?: error("필수 인자 오류") }
+                require(names.distinct().size == names.size && names.all { properties.has(it) })
+                schema.put("additionalProperties", false)
+                return WebhookDraft(url, token, Tool(name, description, schema.toString()))
+            } catch (_: Exception) {
+                throw IllegalArgumentException("웹훅 설정 오류 · 활성 POST 스킬 1개, HTTPS/로컬 HTTP, Bearer 인증 및 단순 객체 입력 규격만 지원합니다.")
+            }
+        }
+
         private fun validateBearer(value: String) {
             require(value.length <= 4096 && value.all { it.code in 33..126 }) { "MCP 토큰 형식을 확인하세요." }
         }
@@ -117,7 +181,11 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
     class ImportedServer(val name: String, val url: String, val token: String) {
         override fun toString(): String = "Imported MCP connection draft"
     }
+    class WebhookDraft(val url: String, val token: String, val tool: Tool) {
+        override fun toString(): String = "Reviewed webhook draft"
+    }
     data class Tool(val name: String, val description: String, val schema: String)
+    val isWebhook: Boolean get() = webhook != null
     val url = endpoint(address)
     init { validateBearer(bearer) }
     private val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
@@ -134,7 +202,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
     private var active: Call? = null
     private var protocol: String? = null
     private var session: String? = null
-    private var catalog: Map<String, Tool> = emptyMap()
+    private var catalog: Map<String, Tool> = webhook?.let { mapOf(it.name to it) } ?: emptyMap()
 
     @Synchronized fun close() {
         closed = true
@@ -213,7 +281,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
 
     /** Handshake then bounded pagination; reject a changed/ambiguous name rather than overwrite it. */
     fun discover(): List<Tool> {
-        check(protocol == null && !closed)
+        check(protocol == null && !closed && !isWebhook)
         val init = checkNotNull(rpc("initialize", JSONObject().put("protocolVersion", VERSION)
             .put("capabilities", JSONObject()).put("clientInfo", JSONObject().put("name", "EDITH").put("version", "1.0"))))
         val negotiated = init.getString("protocolVersion")
@@ -227,7 +295,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
     /** Explicit refresh of the negotiated session. Discard the old catalog
      * before I/O; publish only the complete validated replacement. */
     fun refreshCatalog(): List<Tool> {
-        check(protocol != null && !closed) { "MCP 연결을 먼저 확인하세요." }
+        check(protocol != null && !closed && !isWebhook) { "MCP 연결을 먼저 확인하세요." }
         catalog = emptyMap()
         val found = linkedMapOf<String, Tool>()
         var cursor: String? = null
@@ -284,6 +352,38 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
     fun call(tool: Tool, arguments: JSONObject): JSONObject {
         check(catalog[tool.name] == tool) { "MCP 도구 목록이 변경되었습니다." }
         validate(tool, arguments)
-        return checkNotNull(rpc("tools/call", JSONObject().put("name", tool.name).put("arguments", arguments)))
+        return if (isWebhook) callWebhook(arguments)
+            else checkNotNull(rpc("tools/call", JSONObject().put("name", tool.name).put("arguments", arguments)))
+    }
+
+    private fun callWebhook(arguments: JSONObject): JSONObject {
+        val request = Request.Builder().url(url)
+            .tag(AtomicBoolean::class.java, AtomicBoolean(false))
+            .apply { if (bearer.isNotEmpty()) header("Authorization", "Bearer $bearer") }
+            .post(arguments.toString().toRequestBody(JSON)).build()
+        val call = begin(request)
+        try {
+            call.execute().use { response ->
+                val result = JSONObject().put("httpStatus", response.code).put("isError", !response.isSuccessful)
+                val body = response.body
+                val type = response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
+                if (body != null && (type.startsWith("text/") || type == "application/json" || type.endsWith("+json"))) {
+                    val source = body.source()
+                    if (source.request(16_385)) result.put("bodyOmitted", "응답 크기 제한")
+                    else {
+                        val decoded = runCatching { StrictCommandJson.decodeUtf8(source.readByteArray()) }.getOrNull()
+                        if (decoded == null) result.put("bodyOmitted", "UTF-8 형식 미확인")
+                        else {
+                            val redacted = if (bearer.isEmpty()) decoded else decoded.replace(bearer, "[인증 정보 제외]")
+                            val preview = redacted.take(4096).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
+                            result.put("body", preview).put("bodyTruncated", redacted.length > preview.length)
+                        }
+                    }
+                } else result.put("bodyOmitted", "지원되지 않는 응답 형식 또는 본문 없음")
+                // HTTP status and body are remote reports, not independent effect evidence.
+                return JSONObject().put("isError", !response.isSuccessful).put("structuredContent", result)
+            }
+        } finally { finished(call) }
     }
 }
+

@@ -99,6 +99,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
         remoteMcp.select(expectedId, key, targetId)
     }
+    fun registerRemoteWebhook(draft: RemoteMcpClient.WebhookDraft) {
+        check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 도구 작업을 먼저 확인하세요." }
+        remoteMcp.registerWebhook(draft)
+    }
     fun setRemoteMcpMultiCatalog(expectedId: String, enabled: Boolean) {
         check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
         remoteMcp.setMultiCatalog(expectedId, enabled)
