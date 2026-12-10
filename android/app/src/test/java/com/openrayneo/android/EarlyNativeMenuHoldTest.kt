@@ -152,10 +152,19 @@ class EarlyNativeMenuHoldTest {
         val second = queue.offer(request(sid = "s-2", at = 1_000L))
         assertTrue(second is EarlyMenuStep.Hold)
         assertEquals("s-2", (second as EarlyMenuStep.Hold).request.sid)
+        val late = request(sid = "s-1", at = 1_500L)
+        assertEquals(EarlyMenuRefusal.SUPERSEDED, queue.refusalFor(late))
+        assertEquals(EarlyMenuRefusal.SUPERSEDED, (queue.offer(late) as EarlyMenuStep.Refuse).reason)
+        assertEquals("s-2", queue.current()?.sid)
+        assertEquals(1_000L, queue.current()?.receivedAt)
         val admit = queue.step(facts(now = 2_000L, mic = true, full = true))
         assertTrue(admit is EarlyMenuStep.Admit)
         assertEquals("s-2", (admit as EarlyMenuStep.Admit).request.sid)
         assertNull(queue.current())
+        assertEquals(EarlyMenuRefusal.SUPERSEDED, queue.refusalFor(late))
+        queue.linkChanged(2L)
+        assertNull(queue.refusalFor(request(sid = "s-1", epoch = 2L)))
+        assertTrue(queue.offer(request(sid = "s-1", epoch = 2L)) is EarlyMenuStep.Hold)
     }
 
     @Test fun peerCancelBeforeReadinessLeavesNothingToAdmit() {

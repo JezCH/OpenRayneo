@@ -42,6 +42,8 @@ internal enum class EarlyMenuRefusal {
     SESSION_ACTIVE,
     /** Both facts were finally available, but the bounded start window already ended. */
     WINDOW_EXPIRED,
+    /** A newer held menu start replaced this request on the same connection. */
+    SUPERSEDED,
     /** The request belongs to an earlier connection epoch. */
     STALE_EPOCH,
 }
@@ -91,10 +93,14 @@ internal class EarlyNativeMenuQueue(private val windowMs: Long = HOLD_WINDOW_MS)
 
     private fun key(request: EarlyMenuRequest) = request.epoch.toString() + "|" + request.protocol + "|" + request.sid
 
-    private fun refuse(request: EarlyMenuRequest, reason: EarlyMenuRefusal): EarlyMenuStep {
-        held = null
+    private fun rememberRefusal(request: EarlyMenuRequest, reason: EarlyMenuRefusal) {
         refusals[key(request)] = reason
         while (refusals.size > 32) refusals.remove(refusals.keys.first())
+    }
+
+    private fun refuse(request: EarlyMenuRequest, reason: EarlyMenuRefusal): EarlyMenuStep {
+        held = null
+        rememberRefusal(request, reason)
         return EarlyMenuStep.Refuse(request, reason)
     }
 
@@ -116,12 +122,17 @@ internal class EarlyNativeMenuQueue(private val windowMs: Long = HOLD_WINDOW_MS)
     /**
      * Hold this request. A retransmission of the request already held keeps the original receive
      * time, so a retry cannot extend the window; a different SID replaces the held one.
+     * Remember the displaced request as terminal: a late duplicate must not reclaim the queue
+     * or bypass it through the direct ready path (which checks refusalFor).
      */
     @Synchronized fun offer(request: EarlyMenuRequest): EarlyMenuStep {
         refusals[key(request)]?.let { return EarlyMenuStep.Refuse(request, it) }
         val previous = held
         if (previous != null && previous.epoch == request.epoch && previous.protocol == request.protocol &&
             previous.sid == request.sid) return EarlyMenuStep.Hold(previous)
+        if (previous != null && previous.epoch == request.epoch) {
+            rememberRefusal(previous, EarlyMenuRefusal.SUPERSEDED)
+        }
         held = request
         return EarlyMenuStep.Hold(request)
     }
@@ -166,6 +177,7 @@ internal fun earlyMenuRefusalLabel(reason: EarlyMenuRefusal): String = when (rea
     EarlyMenuRefusal.LINK_NOT_READY -> "시작 보류 · 안경 연결이 준비되지 않음"
     EarlyMenuRefusal.SESSION_ACTIVE -> "시작 보류 · 다른 화면·기록·AI 작업 진행 중"
     EarlyMenuRefusal.WINDOW_EXPIRED -> "시작 보류 · 요청 대기 시간 초과, 다시 시작하세요"
+    EarlyMenuRefusal.SUPERSEDED -> "시작 보류 · 더 최근 시작 요청으로 대체됨"
     EarlyMenuRefusal.STALE_EPOCH -> "시작 보류 · 이전 연결의 요청"
 }
 
