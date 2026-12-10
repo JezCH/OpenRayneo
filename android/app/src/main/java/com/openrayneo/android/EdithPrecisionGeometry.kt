@@ -72,7 +72,30 @@ internal object EdithPrecisionGeometry {
         panel("lower-right",1,true,24,0,0,174,197,59,197,99,0,214))
     private fun lift(x:Double,y:Double,z:Double)=V(x*(F-z)/F,y*(F-z)/F,z)
     // A continuous projected coating, independent of the panel triangulation.
-    private data class Coating(val x:Double,val y:Double,val dx:Double,val dy:Double,val front:Boolean) {
+    // Reflection lies inside the projected panel face, never on the background.
+    // The first reference used clipped 10/4/2-unit edge highlights; smooth
+    // their transitions so a small native raster does not turn them into stripes.
+    private data class EdgeReflection(val x:Double,val y:Double,val ux:Double,val uy:Double,
+                                      val length:Double,val light:Boolean,val color:C) {
+        fun alpha(px:Double,py:Double):Double {
+            val dx=px-x;val dy=py-y
+            val along=(dx*ux+dy*uy)/length
+            if(along<0.0||along>1.0)return 0.0
+            val distance=abs(dx*uy-dy*ux)
+            if(distance>=5.0)return 0.0
+            fun fade(width:Double):Double {
+                val t=(1-distance/width).coerceIn(0.0,1.0)
+                return t*t*(3-2*t)
+            }
+            val peak=if(along<.45).15+(.88-.15)*along/.45 else .88+(.23-.88)*(along-.45)/.55
+            val broad=(if(light).08 else .10)*fade(5.0)
+            val shoulder=(if(light).12 else .22)*fade(2.0)
+            val highlight=peak*fade(1.0)
+            return 1-(1-broad)*(1-shoulder)*(1-highlight)
+        }
+    }
+    private data class Coating(val x:Double,val y:Double,val dx:Double,val dy:Double,val front:Boolean,
+                               val reflection:EdgeReflection?=null) {
         fun alpha(px:Double,py:Double):Double {
             val t=((px-x)*dx+(py-y)*dy).coerceIn(0.0,1.0)
             val start=if(front).27 else .12
@@ -159,9 +182,13 @@ internal object EdithPrecisionGeometry {
             val A=projected(pts[b.edge]);val B=projected(pts[(b.edge+1)%pts.size])
             val E=projected(pts[(b.edge+2)%pts.size]);val M=(A+B)*.5
             val dx=E.x-M.x;val dy=E.y-M.y;val length=(dx*dx+dy*dy).coerceAtLeast(1.0)
-            val coating=Coating(M.x,M.y,dx/length,dy/length,b.front)
+            val ex=B.x-A.x;val ey=B.y-A.y;val edgeLength=hypot(ex,ey)
+            val reflection=if(!compact&&(b.front||b.id=="rear-top")&&edgeLength>1e-6)
+                EdgeReflection(A.x,A.y,ex/edgeLength,ey/edgeLength,edgeLength,light,if(light)p.high else p.silver)
+                else null
+            val coating=Coating(M.x,M.y,dx/length,dy/length,b.front,reflection)
             b.faces.forEach{ val x=pts[it[0]];val y=pts[it[1]];val z=pts[it[2]];tri(x,y,z,p.glass,coating=coating) }
-            pts.indices.forEach { j -> val k=(j+1)%pts.size;quad(pts[j],pts[k],back[k],back[j],(if(j==b.edge)p.silver else p.shadow).alpha(if(j==b.edge).22+.27*shine else .085));strip(pts[j],pts[k],if(compact)5.5 else if(b.front).85 else .65,p.edge.alpha(if(b.front).63 else .26));if(j==b.edge&&(b.front||b.id=="rear-top"))strip(pts[j]+V(0.0,0.0,.15),pts[k]+V(0.0,0.0,.15),if(compact)6.0 else 1.45,(if(light)p.edge else p.high).alpha(.65+.23*shine)) }
+            pts.indices.forEach { j -> val k=(j+1)%pts.size;quad(pts[j],pts[k],back[k],back[j],(if(j==b.edge)p.silver else p.shadow).alpha(if(j==b.edge).22+.27*shine else .085));strip(pts[j],pts[k],if(compact)5.5 else if(b.front).85 else .65,p.edge.alpha(if(b.front).63 else .26));if(j==b.edge&&(b.front||b.id=="rear-top"))strip(pts[j]+V(0.0,0.0,.15),pts[k]+V(0.0,0.0,.15),if(compact)6.0 else 1.05,(if(light)p.edge else p.high).alpha(if(compact).65+.23*shine else if(light).38 else .77)) }
         }
         ring(r(44.6,1.15,0,360,.84),0)
         if(!compact){ring(r(48.8,.8,12,174,.40),0);for(i in 0..71){if(i !in 5..20&&i !in 39..49&&i !in 57..68)continue;val a=i*5*RAD;val endRadius=167+(if(i%6==0)5.0 else 2.1);strip(lift(167*cos(a),167*sin(a),-31.0),lift(endRadius*cos(a),endRadius*sin(a),-31.0),.72,p.edge.alpha(.26))}}
@@ -179,8 +206,22 @@ internal object EdithPrecisionGeometry {
             val x0=max(0,floor(minOf(a.x,b.x,c.x)).toInt());val x1=min(size-1,ceil(maxOf(a.x,b.x,c.x)).toInt());val y0=max(0,floor(minOf(a.y,b.y,c.y)).toInt());val y1=min(size-1,ceil(maxOf(a.y,b.y,c.y)).toInt());val da=(b.y-c.y)/den;val db=(c.y-a.y)/den
             for(y in y0..y1){var l=((b.y-c.y)*(x0+.5-c.x)+(c.x-b.x)*(y+.5-c.y))/den;var m=((c.y-a.y)*(x0+.5-c.x)+(a.x-c.x)*(y+.5-c.y))/den
                 for(x in x0..x1){val n=1-l-m;val k=y*size+x;val z=l*a.z+m*b.z+n*c.z
-                    if(l>=0&&m>=0&&n>=0&&z>=depth[k]-1e-5){val inv=1/(l*a.inv+m*b.inv+n*c.inv);val A=l*a.inv*inv;val B=m*b.inv*inv;val C=n*c.inv*inv;val al=if(t.solid)1.0 else (t.coating?.alpha((x+.5-size/2.0)/u,(y+.5-size/2.0)/u) ?: (A*t.ca.a+B*t.cb.a+C*t.cc.a).coerceIn(0.0,1.0));val j=k*4;val rem=(1-al).toFloat()
-                        rgba[j]=((A*t.ca.r+B*t.cb.r+C*t.cc.r)*al).toFloat()+rgba[j]*rem;rgba[j+1]=((A*t.ca.g+B*t.cb.g+C*t.cc.g)*al).toFloat()+rgba[j+1]*rem;rgba[j+2]=((A*t.ca.b+B*t.cb.b+C*t.cc.b)*al).toFloat()+rgba[j+2]*rem;rgba[j+3]=al.toFloat()+rgba[j+3]*rem;if(t.solid)depth[k]=z.toFloat()
+                    if(l>=0&&m>=0&&n>=0&&z>=depth[k]-1e-5){
+                        val inv=1/(l*a.inv+m*b.inv+n*c.inv);val A=l*a.inv*inv;val B=m*b.inv*inv;val C=n*c.inv*inv
+                        val coating=t.coating
+                        val px=(x+.5-size/2.0)/u;val py=(y+.5-size/2.0)/u
+                        val al=if(t.solid)1.0 else (coating?.alpha(px,py) ?: (A*t.ca.a+B*t.cb.a+C*t.cc.a).coerceIn(0.0,1.0))
+                        // Composite the reflection over its own glass before the
+                        // panel is blended into the scene; it shares panel depth.
+                        val reflection=coating?.reflection
+                        val reflected=reflection?.alpha(px,py)?:0.0
+                        val base=al*(1-reflected)
+                        val opacity=base+reflected
+                        val j=k*4;val rem=(1-opacity).toFloat()
+                        rgba[j]=((A*t.ca.r+B*t.cb.r+C*t.cc.r)*base+(reflection?.color?.r?:0.0)*reflected).toFloat()+rgba[j]*rem
+                        rgba[j+1]=((A*t.ca.g+B*t.cb.g+C*t.cc.g)*base+(reflection?.color?.g?:0.0)*reflected).toFloat()+rgba[j+1]*rem
+                        rgba[j+2]=((A*t.ca.b+B*t.cb.b+C*t.cc.b)*base+(reflection?.color?.b?:0.0)*reflected).toFloat()+rgba[j+2]*rem
+                        rgba[j+3]=opacity.toFloat()+rgba[j+3]*rem;if(t.solid)depth[k]=z.toFloat()
                     };l+=da;m+=db
                 }
             }
