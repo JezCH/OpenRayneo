@@ -196,9 +196,17 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                         val tone = statusTone(ai.phase)
                         // The precision artwork expands only on tall idle layouts.
                         // Approval, recovery, draft editing and the IME keep task controls first.
-                        val expanded = wide && LocalConfiguration.current.screenHeightDp >= 800 &&
-                            tone == OpticalStatusTone.READY && !s.aiHasWorkAttention &&
+                        val unencumbered = wide && !s.aiHasWorkAttention &&
                             model.phoneDraft.isBlank() && WindowInsets.ime.getBottom(LocalDensity.current) == 0
+                        val expanded = unencumbered && LocalConfiguration.current.screenHeightDp >= 800 &&
+                            tone == OpticalStatusTone.READY
+                        // A disconnected or unconfigured AI still has a visual identity.
+                        // On an ordinary idle phone, show the full Precision 03 geometry
+                        // beside the command, not the reduced 64dp status glyph.
+                        // Keep compact artwork when editing, constrained or resolving an issue.
+                        val expressiveInline = unencumbered && !expanded &&
+                            maxWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 640 &&
+                            tone != OpticalStatusTone.ACTION && tone != OpticalStatusTone.ERROR
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -207,7 +215,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                                         modifier = Modifier.semantics { heading() })
                                     OpticalStateLine("AI · " + ai.label, tone)
                                 }
-                                if (wide && !expanded) EdithPrecisionCore(Modifier.size(64.dp), tone, coreVisible, compact = true)
+                                if (wide && !expanded) EdithPrecisionCore(
+                                    Modifier.size(if (expressiveInline) 96.dp else 64.dp),
+                                    tone, coreVisible, compact = !expressiveInline)
                             }
                             if (expanded) EdithPrecisionCore(Modifier.fillMaxWidth().height(112.dp), tone, coreVisible)
                         }
