@@ -4909,7 +4909,8 @@ internal class BridgeService : Service() {
                     if (isRealtimeStreamCurrent(input)) {
                         realtimePreviewRequest = input.optLong("realtimeRequest")
                         realtimePreviewRevision = state.revision
-                        dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트 · 작성 중", text)))
+                        // Stock hint results distinguish provisional and finished text.
+                        dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트 · 작성 중", text, final = false)))
                     }
                 }) else null) { result -> finishRealtimeStream(input, result) }
             return true
