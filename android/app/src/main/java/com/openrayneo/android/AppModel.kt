@@ -194,6 +194,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     // permission dialog). Keep the protocol's resumed flag independent.
     var opticalArtworkVisible by mutableStateOf(false)
         private set
+    // Keep the main-branch observer contract on the same visibility state.
+    private val uiVisible: Boolean get() = opticalArtworkVisible
     fun setUiVisible(visible: Boolean) {
         opticalArtworkVisible = visible
         if (visible) refresh()
