@@ -14,6 +14,9 @@ internal class BridgeService : Service() {
     private val binder = LocalBinder()
     private val main = Handler(Looper.getMainLooper())
     val observers = mutableSetOf<() -> Unit>()
+    // Optional lightweight handler for an existing observer. Full notifications
+    // and consumers that do not opt in keep the original contract.
+    val captionContentObservers = mutableMapOf<() -> Unit, () -> Unit>()
     val devices = linkedMapOf<String, RayneoConnection.Device>()
     val logs = ArrayDeque<String>()
     private lateinit var diagnosticTrace: DiagnosticTrace
@@ -2979,7 +2982,7 @@ internal class BridgeService : Service() {
             state.session?.phase == PagePhase.READY && !stopAfterDisconnect) {
             // The normal 1 s service tick still samples diagnostics; finals,
             // startup, errors, stop and all other transitions publish immediately.
-            observers.toList().forEach { it() }
+            observers.toList().forEach { observer -> (captionContentObservers[observer] ?: observer)() }
         } else notifyUI()
         if (stopAfterDisconnect && state.link.phase == LinkPhase.DISCONNECTED && !state.disconnecting) {
             stopAfterDisconnect = false
@@ -7636,7 +7639,7 @@ internal class BridgeService : Service() {
             destroyed = true
             if (::diagnosticTrace.isInitialized) runCatching { diagnosticTrace.flush() }
         }
-        memoryReferenceWorker.shutdownNow(); observers.clear(); main.removeCallbacksAndMessages(null)
+        memoryReferenceWorker.shutdownNow(); observers.clear(); captionContentObservers.clear(); main.removeCallbacksAndMessages(null)
         clearVoiceNavigation()
         NaverVoiceLaunch.onOpened = null
         NaverVoiceLaunch.authorizeHandoff = null
