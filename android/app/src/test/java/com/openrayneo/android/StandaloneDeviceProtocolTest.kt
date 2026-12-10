@@ -1021,6 +1021,27 @@ class StandaloneDeviceProtocolTest {
         assertFalse(CrownWakePolicy.canSelect(6, 0, "1.0.7.22", true))
         assertFalse(CrownWakePolicy.choices(0, null, true).any { it.first == 6 })
     }
+    @Test fun rewindRetiredIdAndQueuedResultStayBoundToTheOriginalSession() {
+        val ids = NativeLiveRewind.RetiredIds()
+        fun control(id: String, type: Int = 4): ProtocolCodec.Message =
+            ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(NativeLiveRewind.BUSINESS, 1, type,
+                org.json.JSONObject().put("id", id).toString())).single().decodedMessage
+        val cancelled = NativeLiveRewind.cancelId(control("cancelled-before-audio"))
+        assertEquals("cancelled-before-audio", cancelled)
+        ids.remember(checkNotNull(cancelled))
+        assertTrue("cancelled-before-audio" in ids)
+        assertFalse("different-task" in ids)
+        assertNull(NativeLiveRewind.cancelId(control("invalid id")))
+        assertNull(NativeLiveRewind.cancelId(control("different-task", type = 2)))
+        assertTrue(NativeLiveRewind.resultCurrent(false, 24_999L, 25_000L))
+        assertFalse(NativeLiveRewind.resultCurrent(false, 25_000L, 25_000L))
+        assertFalse(NativeLiveRewind.resultCurrent(true, 1L, 25_000L))
+        repeat(32) { ids.remember("later-$it") }
+        assertFalse("cancelled-before-audio" in ids)
+        assertTrue("later-31" in ids)
+        ids.clear()
+        assertFalse("later-31" in ids)
+    }
     @Test fun stockScheduleSuggestionMatchesOneTypedUidAndDoesNotTreatOtherActionsAsApproval() {
         val uid = "0123456789abcdef0123456789abcdef"
         val policy = NativeScheduleSuggestion

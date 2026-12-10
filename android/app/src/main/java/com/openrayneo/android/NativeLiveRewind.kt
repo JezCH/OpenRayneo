@@ -46,6 +46,17 @@ internal class NativeLiveRewind(
             return selected.takeIf { SpeechRounds.model(it)?.installed(context) == true }
         }
         private fun id(body: JSONObject): String? = (body.opt("id") as? String)?.takeIf(idPattern::matches)
+
+        fun cancelId(message: ProtocolCodec.Message): String? {
+            if (message.type != 4 || message.version != 1 || message.audio != null) return null
+            return runCatching { id(JSONObject(message.json ?: "")) }.getOrNull()
+        }
+
+        // Stock LiveRewindController invalidates queued callbacks by epoch on
+        // destroy/release. The socket worker must also reject an expired result
+        // even if the main-thread watchdog has not yet observed the deadline.
+        fun resultCurrent(cancelled: Boolean, now: Long, deadline: Long): Boolean =
+            !cancelled && now < deadline
         private fun integer(value: Any?, range: IntRange): Int? {
             val n = (value as? Number)?.toDouble() ?: return null
             return n.toInt().takeIf { n == it.toDouble() && it in range }
@@ -111,9 +122,20 @@ internal class NativeLiveRewind(
         var watch: Runnable? = null
         val text = ArrayList<String>()
     }
+    /** Terminal IDs are scoped to the current link, including a cancel that
+     * arrives before the first audio packet. The next distinct ID stays usable. */
+    class RetiredIds {
+        private val ids = linkedSetOf<String>()
+        operator fun contains(id: String): Boolean = id in ids
+        fun remember(id: String) {
+            ids.add(id)
+            while (ids.size > 32) ids.remove(ids.first())
+        }
+        fun clear() = ids.clear()
+    }
     private var session: Session? = null
     private val decoderActive = AtomicBoolean(false)
-    private val retired = linkedSetOf<String>()
+    private val retired = RetiredIds()
     private var sequence = 0x7400
 
     fun cancel(resetLink: Boolean = false) {
@@ -127,18 +149,20 @@ internal class NativeLiveRewind(
         s.watch?.let(main::removeCallbacks)
         s.round?.cancel(); s.round = null
         s.batch.clear(); s.text.clear()
-        retired.add(s.id)
-        while (retired.size > 32) retired.remove(retired.first())
+        retired.remember(s.id)
         session = null
     }
     private fun current(s: Session): Boolean =
-        session === s && !s.cancelled && admitted() && SystemClock.elapsedRealtime() < s.deadline
+        session === s && resultCurrent(s.cancelled, SystemClock.elapsedRealtime(), s.deadline) && admitted()
 
     fun receive(frame: ProtocolCodec.Frame, source: String) {
         if (frame.acknowledgement || frame.protocol != BUSINESS || source != "SPP") return
         val message = runCatching { ProtocolCodec.message(frame.payload) }.getOrNull() ?: return
         if (message.type == 4 && message.version == 1 && message.audio == null) {
-            val id = runCatching { id(JSONObject(message.json ?: "")) }.getOrNull()
+            val id = cancelId(message) ?: return
+            // A terminal control can be dispatched before a delayed first
+            // batch. Do not revive that ID or cancel an unrelated active ID.
+            retired.remember(id)
             session?.takeIf { it.id == id }?.let(::retire)
             return
         }
@@ -300,7 +324,7 @@ internal class NativeLiveRewind(
         s.replying = true
         val packet = ProtocolCodec.display(BUSINESS, sequence++ and 65535, type, body.toString())
         try {
-            write(packet, { !s.cancelled }) { result -> main.post {
+            write(packet, { resultCurrent(s.cancelled, SystemClock.elapsedRealtime(), s.deadline) }) { result -> main.post {
                 if (session === s) {
                     trace(if (result.isSuccess) "result write submitted; physical HUD unconfirmed" else "result write failed")
                     retire(s)
