@@ -166,4 +166,101 @@ class PresenceWatchLedgerTest {
             assertTrue(outcome, PresenceWatchLedger.reportable(row(outcome, 1), outcome))
         }
     }
+
+    // RecoveryScanFallback decides when one exhausted passive-connection budget may be
+    // reopened. A foreground return is a new opportunity, not a scan callback, so it may
+    // reopen only an already-used budget that is backed by fresh silent windows.
+    private fun silent(watch: Int, windows: Int = 1) =
+        PresenceWatchLedger.Window(outcome = "no-advertisement", windows = windows, summary = "",
+            watch = watch, recoveryOutcome = "no-advertisement")
+
+    private fun observed(watch: Int) =
+        PresenceWatchLedger.Window(outcome = "no-match", windows = 1, summary = "",
+            watch = watch, recoveryOutcome = "observed")
+
+    private fun exhausted(): RecoveryScanFallback {
+        val fallback = RecoveryScanFallback()
+        fallback.observe(silent(1)); fallback.observe(silent(2))
+        assertTrue("two silent windows must admit the single budget", fallback.eligible)
+        assertTrue("claim must take the budget", fallback.claim())
+        return fallback
+    }
+
+    @Test fun budgetNeedsTwoSilentWindowsAndIsGrantedOnce() {
+        val fallback = RecoveryScanFallback()
+        assertFalse("no evidence is not eligible", fallback.eligible)
+        fallback.observe(silent(1))
+        assertFalse("one silent window is not enough", fallback.eligible)
+        fallback.observe(silent(2))
+        assertTrue("two silent windows admit the budget", fallback.eligible)
+        assertTrue(fallback.claim())
+        assertFalse("the budget is single use", fallback.eligible || fallback.claim())
+        // A cumulative repeat of the same window is one missed registration, not two.
+        fallback.observe(silent(2, windows = 2))
+        fallback.observe(silent(2, windows = 2))
+        assertFalse("a repeated cumulative window is not new silence", fallback.eligible)
+    }
+
+    @Test fun foregroundReopensOnlyAnExhaustedBudgetWithNewSilence() {
+        val neverUsed = RecoveryScanFallback()
+        neverUsed.observe(silent(1)); neverUsed.observe(silent(2))
+        assertFalse("an unused budget is not a re-arm", neverUsed.rearmOnForeground())
+
+        val fallback = exhausted()
+        assertFalse("foreground alone is not new silence", fallback.rearmOnForeground())
+        fallback.observe(silent(3))
+        assertFalse("one new silent window reopens nothing", fallback.rearmOnForeground())
+        fallback.observe(silent(4))
+        assertTrue("two new silent windows reopen the budget once", fallback.rearmOnForeground())
+        assertFalse("the same evidence cannot reopen it again", fallback.rearmOnForeground())
+        assertTrue("the reopened budget admits exactly one attempt", fallback.claim())
+        assertFalse("the reopened and spent budget is not eligible", fallback.eligible)
+        assertFalse("a spent budget is not reopened by silence alone", fallback.rearmOnForeground())
+        fallback.observe(silent(5)); fallback.observe(silent(6))
+        assertFalse("silence alone never re-admits a spent budget", fallback.claim())
+        // One passive attempt per foreground opportunity: the next one needs its own return.
+        assertTrue("only a further foreground return reopens it", fallback.rearmOnForeground())
+        assertTrue("the second reopen admits one attempt", fallback.claim())
+    }
+
+    @Test fun anObservedAdvertisementBreaksTheSilencePremise() {
+        val fallback = exhausted()
+        fallback.observe(silent(3))
+        fallback.observedDuringWatch()
+        fallback.observe(silent(4))
+        assertFalse("an observation is not silence", fallback.rearmOnForeground())
+
+        val seen = exhausted()
+        seen.observe(observed(3))
+        seen.observe(silent(4))
+        assertFalse("a window with advertisements is not a silent window", seen.rearmOnForeground())
+    }
+
+    @Test fun scanAndRegistrationFailuresCountAsSilence() {
+        for (outcome in listOf("scan-failed", "registration-failed")) {
+            val fallback = exhausted()
+            fallback.observe(PresenceWatchLedger.Window(outcome, 1, "", 3, outcome))
+            fallback.observe(PresenceWatchLedger.Window(outcome, 1, "", 4, outcome))
+            assertTrue(outcome, fallback.rearmOnForeground())
+        }
+    }
+
+    @Test fun stableLinkAndOlderWindowsDoNotReopenTheBudget() {
+        val fallback = exhausted()
+        // A window older than the one already counted cannot replenish the premise.
+        fallback.observe(silent(2, windows = 1))
+        fallback.observe(silent(1))
+        assertFalse("an out-of-order window is not new silence", fallback.rearmOnForeground())
+        fallback.reset()
+        assertFalse("reset drops the reopening right", fallback.rearmOnForeground())
+        fallback.observe(silent(7)); fallback.observe(silent(8))
+        assertTrue("a reset budget still admits one silent-backed attempt", fallback.claim())
+        // A short-lived link is not a reset; a stable one is.
+        val shortLived = exhausted()
+        shortLived.lost(5_000L)
+        assertFalse("a short connection is not a reset", shortLived.rearmOnForeground())
+        val stable = exhausted()
+        stable.lost(120_000L)
+        assertFalse("a stable link clears the exhausted budget", stable.rearmOnForeground())
+    }
 }

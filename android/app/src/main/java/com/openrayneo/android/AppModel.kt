@@ -60,6 +60,8 @@ internal data class CompanionState(
     val nativeStartTestCanRun: Boolean = false,
     val nativeRouteCanPrepare: Boolean = false,
     val nativeStartTestPending: Boolean = false,
+    /** A pending start that already owns the route, unlike the read-only capability wait. */
+    val nativeRoutePending: Boolean = false,
     val nativeCandidateProvider: String = "",
     val kakaoCandidateToken: String = "",
     val phoneNavigationCandidateToken: String = "",
@@ -678,7 +680,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     var basemapEnabled by mutableStateOf(OfflineBasemap.enabled(context)); private set
     var basemapBusy by mutableStateOf(false); private set
     fun selectBasemap(uri: android.net.Uri) = attempt {
-        check(!basemapBusy && !state.nativeStartTestPending) { "길 안내 종료 후 지도를 선택하세요." }
+        check(!basemapBusy && !state.nativeRoutePending) { "길 안내 종료 후 지도를 선택하세요." }
         basemapBusy = true
         files.execute {
             val result = runCatching { OfflineBasemap.importPack(context, uri) }
@@ -691,7 +693,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
     }
     fun enableBasemap(value: Boolean) = attempt {
-        check(!basemapBusy && !state.nativeStartTestPending) { "길 안내 종료 후 지도를 변경하세요." }
+        check(!basemapBusy && !state.nativeRoutePending) { "길 안내 종료 후 지도를 변경하세요." }
         OfflineBasemap.setEnabled(context, value)
         basemapEnabled = OfflineBasemap.enabled(context)
     }
@@ -961,6 +963,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 nativeStartTestCanRun = s.nativeStartTestCanRun,
                 nativeRouteCanPrepare = s.nativeRouteCanPrepare,
                 nativeStartTestPending = s.nativeStartTestPending,
+                nativeRoutePending = s.nativeRoutePending,
                 nativeCandidateProvider = s.nativeCandidateProvider,
                 kakaoCandidateToken = s.kakaoCandidateToken,
                 phoneNavigationCandidateToken = s.phoneNavigationCandidateToken,

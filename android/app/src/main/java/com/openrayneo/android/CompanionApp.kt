@@ -1190,13 +1190,13 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
         Text("도보 경로 데이터", style = MaterialTheme.typography.titleMedium)
         Text("오프라인 도로 배경지도", style = MaterialTheme.typography.titleSmall)
         ToolOutlinedButton(onClick = { mapPicker.launch("*/*") },
-            enabled = !model.basemapBusy && !model.state.nativeStartTestPending,
+            enabled = !model.basemapBusy && !model.state.nativeRoutePending,
             modifier = Modifier.fillMaxWidth()) {
             Text(if (model.basemapAvailable) "오프라인 지도 교체" else "오프라인 .map 파일 가져오기")
         }
         if (model.basemapBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         OpticalCheckRow(model.basemapEnabled, enabled = model.basemapAvailable &&
-            !model.basemapBusy && !model.state.nativeStartTestPending,
+            !model.basemapBusy && !model.state.nativeRoutePending,
             onCheckedChange = { model.enableBasemap(it) }) {
             Text("새 BRouter·GPX 안경 안내에서 배경지도 사용")
         }

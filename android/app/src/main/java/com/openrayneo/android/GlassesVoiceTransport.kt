@@ -162,7 +162,7 @@ internal class GlassesVoiceTransport(
     fun receive(frame: ProtocolCodec.Frame) {
         if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
-            val message = ProtocolCodec.message(frame.payload); val body = message.json?.let(::JSONObject) ?: return
+            val message = frame.decodedMessage; val body = message.json?.let(::JSONObject) ?: return
             if (message.type == 21 && source == ConversationSource.ALWAYS_ON && body.optString("cmd") == "life_log_switch_result") {
                 val code = body.optJSONObject("payload")?.optInt("value", -1) ?: -1
                 diagnostic("rx life_log_switch_result code=$code")
@@ -171,7 +171,7 @@ internal class GlassesVoiceTransport(
             return
         }
         if (frame.protocol != 0x0d) return
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         val body = message.json?.let(::JSONObject) ?: JSONObject()
         if (message.type in setOf(1, 8, 11, 161, 165)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
         when (message.type) {
