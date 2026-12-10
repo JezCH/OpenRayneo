@@ -36,7 +36,7 @@ internal object NexusBoundaries {
     fun evaluate(i: Input): List<Observation> {
         fun observation(k: Kind, state: Outcome, code: String, facts: String = "") = Observation(k,state,code,facts)
         if (!i.available) return Kind.entries.map { observation(it, Outcome.UNKNOWN, "SERVICE_UNAVAILABLE") }
-        val full = i.linkPhase == "FULL" && !i.disconnecting
+        val full = i.bluetoothAllowed && i.linkPhase == "FULL" && !i.disconnecting
         val audioFacts = "packets=${i.audioPackets} samples=${i.audioSamples} dropped=${i.audioDropped} scope=decoder-generation"
         val mediaFacts = "samples=${i.mediaSamples} nonzero=${i.mediaNonzero} dropped=${i.mediaDropped} scope=capture-attempt"
         val mediaRunning = i.mediaSession && i.mediaPhase in setOf("STARTING","CAPTURING","STOPPING")
