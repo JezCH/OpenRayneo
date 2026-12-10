@@ -900,6 +900,18 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-resource-map-VOICE_TRANSPORT",size)
         _,root = nexus_seek(root,["nexus-resource-topology"],size)
         save_check(out,case+"-nexus-resource",tree()[0])
+        # Registered sharing must remain discoverable even without an active issue.
+        root = nexus_tap(root,"nexus-evidence-section-shared",size,-1)
+        root = nexus_tap(root,"nexus-evidence-shared-caption",size)
+        _,root = nexus_seek(root,["nexus-shared-topology"],size)
+        summary,root = nexus_seek(root,["nexus-shared-summary"],size)
+        assert "직접 연결 기능 2개" in nexus_text(summary), "caption status should map to exactly two features"
+        _,root = nexus_seek(root,["nexus-shared-feature-U02"],size)
+        _,root = nexus_seek(root,["nexus-shared-feature-U03"],size)
+        save_check(out,case+"-nexus-shared-caption",tree()[0])
+        root = nexus_tap(root,"nexus-shared-feature-U03",size)
+        node,root = nexus_seek(root,["nexus-graph-selection"],size)
+        assert "U03" in nexus_text(node), "shared membership did not open the selected design feature"
         root = nexus_tap(root,"nexus-tab-timeline",size,-1)
         root = nexus_tap(root,"nexus-timeline-read",size)
         node,root = nexus_seek(root,["nexus-timeline-map-*","nexus-timeline-empty","nexus-timeline-unavailable"],size)
@@ -920,6 +932,7 @@ def check_nexus(root, size, out, case):
                 "boundary_detail":True,"resource_map":True,
                 "design_edge_trace":True,"trace_from":trace_from,"trace_to":trace_to,
                 "design_path_branches":True,
+                "shared_status_membership":True,
                 "graph_height_normal":normal_height,"graph_height_large":large_height,
                 "pinch_verified":False,
                 "history_path":history,"hardware_verified":False}
