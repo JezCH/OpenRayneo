@@ -5621,7 +5621,7 @@ internal class BridgeService : Service() {
         mediaCaptionState = cleared
         mediaCaptureEpoch = 0L
         if (translator.mediaSessionId == id) translator.stop(reason)
-        diagnosticEvent("caption-session", summary)
+        diagnosticEvent("caption-session", summary + NexusTimeline.mediaRunTag(id))
         if (state.mediaCaptionMode) dispatch(GlassesEvent.PauseDisplay)
         notifyUI()
     }
@@ -7527,7 +7527,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
-            diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount), true)
+            diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount) + NexusTimeline.mediaRunTag(mediaCaptionState.id), true)
             if (translator.active) diagnosticEvent("caption-latency", translator.diagnosticCaptionTiming, true)
             if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
             // Existing state owners publish typed outcomes; never export notice,
