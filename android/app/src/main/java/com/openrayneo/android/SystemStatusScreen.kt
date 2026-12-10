@@ -3,6 +3,12 @@ package com.openrayneo.android
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -480,7 +486,9 @@ private fun NexusDesignGraph(
     // Keep the node hit target and text readable even at the smallest zoom and large font.
     val fontScale = density.fontScale.coerceIn(1f, 2f)
     val screenHeight = LocalConfiguration.current.screenHeightDp
-    val mapHeight = (screenHeight * 0.48f).coerceIn(220f, 460f).dp
+    var largeMap by rememberSaveable { mutableStateOf(false) }
+    val mapHeight = if (largeMap) (screenHeight * 0.78f).coerceIn(220f, 720f).dp
+        else (screenHeight * 0.48f).coerceIn(220f, 460f).dp
     val nodeWidth = (176f * zoom * minOf(fontScale, 1.4f)).dp
     val nodeHeight = (100f * zoom * fontScale).dp
     val stepX = nodeWidth + (44f * zoom).dp
@@ -492,6 +500,11 @@ private fun NexusDesignGraph(
     val vertical = rememberScrollState()
     val scope = rememberCoroutineScope()
     var viewport by remember { mutableStateOf(IntSize.Zero) }
+    // Ephemeral pinch anchor: normalized canvas coordinate and viewport pixel.
+    // It is not persisted across a selected feature change or process recreation.
+    var pinchAnchor by remember(selectedId) { mutableStateOf<Pair<Offset, Offset>?>(null) }
+    val canvasWidth = with(density) { width.toPx() }
+    val canvasHeight = with(density) { height.toPx() }
     val selected = catalog.byId[selectedId]
     val direct = (selected?.prerequisites.orEmpty() + catalog.downstream(selectedId).map { it.id }).toSet()
     val ancestors = remember(selectedId) {
@@ -552,7 +565,23 @@ private fun NexusDesignGraph(
     // Search, issue links, node selection and zoom share the same selected ID.
     // Wait until scroll extents reflect the measured canvas; dragging itself does not restart this.
     LaunchedEffect(selectedId, zoomIndex, viewport, horizontal.maxValue, vertical.maxValue) {
-        if (horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) centerSelection()
+        if (viewport.width == 0 || viewport.height == 0 ||
+            horizontal.maxValue == Int.MAX_VALUE || vertical.maxValue == Int.MAX_VALUE) return@LaunchedEffect
+        val anchor = pinchAnchor
+        if (anchor == null) centerSelection()
+        else {
+            // Do not apply the new anchor to stale scroll bounds before remeasure.
+            val expectedX = (canvasWidth.toInt() - viewport.width).coerceAtLeast(0)
+            val expectedY = (canvasHeight.toInt() - viewport.height).coerceAtLeast(0)
+            if (kotlin.math.abs(horizontal.maxValue - expectedX) <= 2 &&
+                kotlin.math.abs(vertical.maxValue - expectedY) <= 2) {
+                horizontal.scrollTo((anchor.first.x * canvasWidth - anchor.second.x).toInt()
+                    .coerceIn(0, horizontal.maxValue))
+                vertical.scrollTo((anchor.first.y * canvasHeight - anchor.second.y).toInt()
+                    .coerceIn(0, vertical.maxValue))
+                pinchAnchor = null
+            }
+        }
     }
     Text(if (historicalIds == null) "공간형 설계 지도" else "과거 표본 · 공간형 설계 지도",
         style = MaterialTheme.typography.titleSmall)
@@ -563,14 +592,16 @@ private fun NexusDesignGraph(
         OpticalStateLine(label, tone)
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ToolOutlinedButton(onClick = { zoomIndex-- }, enabled = zoomIndex > 0,
+        ToolOutlinedButton(onClick = { pinchAnchor = null; zoomIndex-- }, enabled = zoomIndex > 0,
             modifier = Modifier.testTag("nexus-graph-zoom-out")) { Text("축소") }
         Text("${(zoom * 100).toInt()}%", modifier = Modifier.padding(10.dp).testTag("nexus-graph-zoom-level"),
             style = MaterialTheme.typography.labelLarge)
-        ToolOutlinedButton(onClick = { zoomIndex++ }, enabled = zoomIndex < levels.lastIndex,
+        ToolOutlinedButton(onClick = { pinchAnchor = null; zoomIndex++ }, enabled = zoomIndex < levels.lastIndex,
             modifier = Modifier.testTag("nexus-graph-zoom-in")) { Text("확대") }
-        ToolOutlinedButton(onClick = { scope.launch { centerSelection() } },
+        ToolOutlinedButton(onClick = { pinchAnchor = null; scope.launch { centerSelection() } },
             modifier = Modifier.testTag("nexus-graph-center")) { Text("선택 위치") }
+        ToolOutlinedButton(onClick = { pinchAnchor = null; largeMap = !largeMap },
+            modifier = Modifier.testTag("nexus-graph-large")) { Text(if (largeMap) "기본 지도" else "지도 크게 보기") }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf("direct" to "직접", "upstream" to "전체 선행", "downstream" to "전체 후속", "all" to "전체 지도").forEach { (id,label) ->
@@ -605,8 +636,6 @@ private fun NexusDesignGraph(
                 modifier = Modifier.testTag("nexus-trace-to")) { Text("후속 위치") }
         }
     }
-    val canvasWidth = with(density) { width.toPx() }
-    val canvasHeight = with(density) { height.toPx() }
     // Independent axes preserve scroll fractions in the compressed overview.
     // A tap moves the viewport; it never selects or runs a feature.
     Text("전체 위치 · 탭하여 이동", style = MaterialTheme.typography.labelMedium)
@@ -673,9 +702,58 @@ private fun NexusDesignGraph(
                 drawRect(colors.primary,Offset(left,top),rect,style=androidx.compose.ui.graphics.drawscope.Stroke(width=2.dp.toPx()))
             }
         })
+    Note("두 손가락으로 지도 이동 · 핀치 후 배율 단계 적용 · 한 손가락 스크롤·선택 유지")
     Box(Modifier.fillMaxWidth().height(mapHeight).clip(OpticalControlShape)
         .border(1.dp, colors.outlineVariant, OpticalControlShape)
         .onSizeChanged { viewport = it }
+        .pointerInput(zoomIndex, canvasWidth, canvasHeight, viewport) {
+            // Observe one-finger gestures without consuming them. Once two
+            // pointers are down, claim the gesture before child scroll/click
+            // handlers, including the last finger until all are released.
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                var multi = false
+                var ratio = 1f
+                var anchor = Offset.Unspecified
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val pressed = event.changes.count { it.pressed }
+                    if (pressed >= 2) multi = true
+                    if (multi) {
+                        if (pressed >= 2 && event.changes.count { it.pressed && it.previousPressed } >= 2) {
+                            val delta = event.calculatePan()
+                            if (delta.x.isFinite() && delta.y.isFinite() &&
+                                horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) {
+                                // Dispatch only on the dedicated multi-touch path;
+                                // single-finger scroll retains normal nested scroll.
+                                horizontal.dispatchRawDelta(-delta.x)
+                                vertical.dispatchRawDelta(-delta.y)
+                            }
+                            val factor = event.calculateZoom()
+                            if (factor.isFinite() && factor > 0f) ratio = (ratio * factor).coerceIn(0.4f, 2.5f)
+                            val center = event.calculateCentroid()
+                            if (center.x.isFinite() && center.y.isFinite()) anchor = center
+                        }
+                        event.changes.forEach { it.consume() }
+                    }
+                } while (event.changes.any { it.pressed })
+                // Change real node dimensions only once per gesture; avoids
+                // relayout and scroll-extent races for every pointer sample.
+                if (multi && anchor.x.isFinite() && anchor.y.isFinite() &&
+                    viewport.width > 0 && viewport.height > 0 &&
+                    horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) {
+                    val target = (zoom * ratio).coerceIn(levels.first(), levels.last())
+                    val next = levels.indices.minByOrNull { kotlin.math.abs(levels[it] - target) } ?: zoomIndex
+                    if (next != zoomIndex) {
+                        pinchAnchor = Offset(
+                            ((horizontal.value + anchor.x) / canvasWidth.coerceAtLeast(1f)).coerceIn(0f, 1f),
+                            ((vertical.value + anchor.y) / canvasHeight.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        ) to anchor
+                        zoomIndex = next
+                    }
+                }
+            }
+        }
         .horizontalScroll(horizontal).verticalScroll(vertical).testTag("nexus-design-graph")) {
         Box(Modifier.size(width, height).drawBehind {
             val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
