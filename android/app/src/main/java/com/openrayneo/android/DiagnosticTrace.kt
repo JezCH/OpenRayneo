@@ -583,7 +583,13 @@ internal class DiagnosticTrace(context: Context) {
     private var pending = false
     private val write = Runnable { pending = false; save() }
     // Only the actual service lifecycle owner closes a previous active trial.
-    fun onServiceStarted() { if (trials.closeRestoredActive()) save() }
+    // Random, process-local capture epoch: no device ID, address, account or request ID.
+    // A service restart (including a reboot with the same elapsed clock value) gets a new epoch.
+    private var nexusCaptureEpoch: String? = null
+    fun onServiceStarted() {
+        nexusCaptureEpoch = java.util.UUID.randomUUID().toString().replace("-", "")
+        if (trials.closeRestoredActive()) save()
+    }
 
     /** Persisted-report readers receive immutable text, never a journal writer
      * or a Handler. Both sections come from one preferences snapshot. */
@@ -643,7 +649,9 @@ internal class DiagnosticTrace(context: Context) {
     // Coalesce bursts of state changes into one private metadata write.
     fun event(category: String, detail: String, snapshot: Boolean = false, scope: String = "") {
         val at = System.currentTimeMillis()
-        val added = timeline.add(at, category, detail, snapshot)
+        val scopedDetail = NexusTimeline.scopedSnapshot(category, detail, snapshot, nexusCaptureEpoch, scope)
+        val added = timeline.add(at, category, scopedDetail, snapshot)
+        // Keep the established incident vocabulary and trial data unchanged.
         if (added) incidents.observe(at, category, detail, BuildConfig.VERSION_CODE, snapshot)
         val captured = trials.add(at, category, detail, scope, snapshot)
         if ((added || captured) && !pending) {
