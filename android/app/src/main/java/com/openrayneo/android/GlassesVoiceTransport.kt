@@ -16,6 +16,9 @@ internal class GlassesVoiceTransport(
     /** App log for assistant control messages we send (live partials excluded). */
     private val trace: (String) -> Unit = {},
     private val diagnostic: (String) -> Unit = {},
+    /** A real peer exit before local capture is admitted must still close
+     * the wake ledger; it must not stop an unrelated always-on recording. */
+    private val uncapturedPeerExit: () -> Unit = {},
 ) {
     var source: ConversationSource? = null; private set
     var wakeId: String? = null; private set
@@ -145,17 +148,21 @@ internal class GlassesVoiceTransport(
     /** The same release for a wake this app refused while another audio source
      * (captions, always-on) still uses the transport: only the wake claim goes,
      * the other source's session is untouched. No wire bytes are sent. */
-    fun releaseUnclaimedWake() {
-        if (source == ConversationSource.NATIVE) return
+    fun releaseUnclaimedWake(expectedWake: String? = wakeId): Boolean {
+        // A native source may still belong to a *different*, retiring wake.
+        // Never let that source keep an unadmitted new wake claimed, or let a
+        // delayed refusal revoke the currently admitted turn.
+        if (expectedWake == null || wakeId != expectedWake || ownsCurrentNativeCapture()) return false
         nativeWrites.invalidateSession()
         resetNavigationExit()
         nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null; replyCompletion = null
+        return true
     }
     fun disconnected() { lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null; replyCompletion = null }
     fun receive(frame: ProtocolCodec.Frame) {
         if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
-            val message = ProtocolCodec.message(frame.payload); val body = message.json?.let(::JSONObject) ?: return
+            val message = frame.decodedMessage; val body = message.json?.let(::JSONObject) ?: return
             if (message.type == 21 && source == ConversationSource.ALWAYS_ON && body.optString("cmd") == "life_log_switch_result") {
                 val code = body.optJSONObject("payload")?.optInt("value", -1) ?: -1
                 diagnostic("rx life_log_switch_result code=$code")
@@ -164,7 +171,7 @@ internal class GlassesVoiceTransport(
             return
         }
         if (frame.protocol != 0x0d) return
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         val body = message.json?.let(::JSONObject) ?: JSONObject()
         if (message.type in setOf(1, 8, 11, 161, 165)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
         when (message.type) {
@@ -179,15 +186,19 @@ internal class GlassesVoiceTransport(
                 lastReply = null; advancedReply = null; finalSent = null; replyCompletion = null
                 wake()
             }
-            3 -> if (source == ConversationSource.NATIVE && !navigationExit.owns(wakeId) &&
+            3 -> if (ownsCurrentNativeCapture() && !navigationExit.owns(wakeId) &&
                 NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply))
                 message.audio?.let(audio)
             8 -> {
+                val hadPeerPage = peerVoiceOpen
                 if (navigationExit.owns(wakeId)) diagnostic("navigation handoff: peer exit observed")
                 replyCompletion = null
                 nativeWrites.invalidateSession(); resetNavigationExit(); nativeActive = false
                 peerVoiceOpen = false
-                if (source == ConversationSource.NATIVE) endRound(true)
+                if (hadPeerPage) {
+                    if (source == ConversationSource.NATIVE) endRound(true)
+                    else uncapturedPeerExit()
+                }
             }
             11 -> {
                 val completion = replyCompletion ?: return

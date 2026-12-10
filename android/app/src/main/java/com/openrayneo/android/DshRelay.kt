@@ -285,7 +285,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         else request.evidence.startTool(name, name in ToolSchemaScope.ALL ||
                             name in setOf(PcDelegation.TASK, RemoteMcpTurn.OFFER, RemoteMcpTurn.CALL))
                     }
-                    selectedTool(name, origin.attach(args), { allowed() && owner() }) { result ->
+                    val returned = java.util.concurrent.atomic.AtomicBoolean(false)
+                    selectedTool(name, origin.attach(args), { allowed() && owner() }, callback@{ result ->
+                        // A duplicate callback must not revive a result observer or replace
+                        // the first settled tool answer. The receipt owner settles separately.
+                        if (!returned.compareAndSet(false, true)) return@callback
                         synchronized(lock) {
                             if (current() && requests[id] === request) {
                                 val flags = RelayDiagnosticExport.FLAG_NAMES.mapNotNull { key ->
@@ -302,7 +306,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             }.onFailure { diagnostic("selected-tool-observer-failed") }
                         }
                         completion(result)
-                    }
+                    })
                 }
             }
             // Only connections the user saved can take over a free turn whose provider ran out of
@@ -313,7 +317,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 else runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
                     .getOrDefault(emptyList<AiModelSelection.Profile>())
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
-                alternates = alternates) { rawResult ->
+                alternates = alternates, timing = request.evidence.modelTiming) { rawResult ->
                 main.post {
                     // The repository/consent can change after the inference worker finishes
                     // but before this posted callback delivers a reply to the phone or HUD.
@@ -329,6 +333,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         else {
                             val completed = result.getOrNull()
                             request.state = if (result.isSuccess) "completed" else "failed"
+                            request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
                             result.exceptionOrNull()?.let(request.evidence::failed)
                             // Link the answer to the row exactly where the external-Agent branch
                             // keeps it. A direct row is never persisted, so this stays in memory
@@ -391,7 +396,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     } }
     // Call only under lock. Transient hints never survive a service restart.
     private fun cancelHint(request: Request, reason: String = "선제 힌트 만료 또는 대체") {
-        if (request.direct) directInference.cancel(request.id)
+        if (request.direct) {
+            request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
+            directInference.cancel(request.id)
+        }
         request.state = "cancelled"
         request.automaticContext = null
         request.memoryAllowed = null
@@ -697,7 +705,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         buildString {
             appendLine("[AI request evidence] retained=${requests.size} window=${rows.size} exported=${selected.size} " +
                 "outsideWindow=${requests.size - rows.size}; older pruned requests unavailable; " +
-                "tool callbacks and delivered do not prove device execution or physical HUD; live tool trace is not persisted")
+                "tool callbacks and delivered do not prove device execution or physical HUD; live tool and model timing traces are not persisted")
             selected.forEach { r ->
                 val metadata = r.diagnosticMetadata()
                 if (includeText) appendLine(RelayDiagnosticExport.turn(r.createdAt, r.kind, r.state, r.direct, r.delivered,
@@ -744,7 +752,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     // unknown outcome instead of being reported as cancelled.
     private fun stop(request: Request, failure: IllegalStateException) {
         val claimed = request.state == RelayOutboxPolicy.RUNNING
-        if (request.direct) directInference.cancel(request.id)
+        if (request.direct) {
+            request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
+            directInference.cancel(request.id)
+        }
         if (request.hintDeadline == 0L && request.kind == "task")
             receipts().ended(request.id, executed = claimed)
         // A transient hint has no durable task outcome to reconcile. Once stopped,
