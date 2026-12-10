@@ -846,6 +846,37 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-trace-toggle",size,-1)
         summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
         assert "표시 설계선 1/" not in nexus_text(summary), "full edge scope did not return"
+        root = nexus_tap(root,"nexus-path-picker",size)
+        # The popup has its own scroll area. Do not swipe the underlying graph.
+        for _ in range(12):
+            target = nexus_tag(root,"nexus-path-target-U06",size)
+            if target is not None:
+                break
+            popup = nexus_tag(root,"nexus-path-menu",size)
+            assert popup is not None, "path chooser popup not accessible"
+            x1,y1,x2,y2 = bounds(popup)
+            x = (x1+x2)//2
+            adb("shell","input","swipe",str(x),str(y1+int((y2-y1)*.78)),
+                str(x),str(y1+int((y2-y1)*.25)),"550")
+            time.sleep(.5)
+            _,root = tree()
+        assert target is not None, "U06 path destination not reachable"
+        tap_node(target)
+        _,root = tree()
+        label,root = nexus_seek(root,["nexus-path-label"],size)
+        assert "최단 설계 경로" in nexus_text(label) and "2선" in nexus_text(label), "shortest design chain not shown"
+        root = nexus_tap(root,"nexus-path-branches",size,-1)
+        label,root = nexus_seek(root,["nexus-path-label"],size)
+        assert "5개 기능" in nexus_text(label) and "6선" in nexus_text(label), "all registered B07-U06 branches not shown"
+        summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
+        assert "표시 설계선 6/" in nexus_text(summary), "branch graph and label disagree"
+        save_check(out,case+"-nexus-path-branches",tree()[0])
+        root = nexus_tap(root,"nexus-path-shortest",size)
+        label,root = nexus_seek(root,["nexus-path-label"],size)
+        assert "최단 설계 경로" in nexus_text(label) and "2선" in nexus_text(label), "shortest mode not restored"
+        root = nexus_tap(root,"nexus-path-clear",size,-1)
+        summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
+        assert "표시 설계선 2/" not in nexus_text(summary) and "표시 설계선 6/" not in nexus_text(summary), "path clear did not restore scope"
         mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
         before = position(mini)
         x1,y1,x2,y2 = bounds(mini)
@@ -888,6 +919,7 @@ def check_nexus(root, size, out, case):
                 "minimap_after":after,"zoom_transition":"100-125-150-125","upper_zoom_guard":True,
                 "boundary_detail":True,"resource_map":True,
                 "design_edge_trace":True,"trace_from":trace_from,"trace_to":trace_to,
+                "design_path_branches":True,
                 "graph_height_normal":normal_height,"graph_height_large":large_height,
                 "pinch_verified":False,
                 "history_path":history,"hardware_verified":False}
