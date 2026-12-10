@@ -28,10 +28,12 @@ function defaultDecision(p){
   return {action:"include",reason:"Open non-draft main candidate; independent review and CI still required"};
 }
 
-function makePlan(repo,main,prs){return {schema:1,repo,base:main,createdAt:new Date().toISOString(),rows:prs.map(p=>({...p,...defaultDecision(p)}))}}
+function makePlan(repo,main,prs){return {schema:1,repo,base:main,createdAt:new Date().toISOString(),approvedDeletions:[],rows:prs.map(p=>({...p,...defaultDecision(p)}))}}
 
 function validatePlan(plan){
   if(plan.schema!==1||!/^[-\w.]+\/[-\w.]+$/.test(plan.repo??"")||!/^[a-f0-9]{40}$/.test(plan.base??"")||!Array.isArray(plan.rows))fail("Invalid batch plan");
+  const deletions=plan.approvedDeletions??[];
+  if(!Array.isArray(deletions)||deletions.some(p=>typeof p!=="string"||!p.length||p.includes("\0"))||new Set(deletions).size!==deletions.length)fail("Invalid explicit deletion scope");
   const ids=new Set();
   for(const p of plan.rows){
     if(!Number.isSafeInteger(p.number)||ids.has(p.number)||!/^[a-f0-9]{40}$/.test(p.head??""))fail("Invalid or duplicate plan row");
@@ -132,6 +134,27 @@ function coverageIssues(plan,contains,ignoreBatch=null){
   }
   return issues;
 }
+function diffPaths(cwd,from,to,deletedOnly=false){
+  const args=["diff","--no-renames","--name-only","-z",...(deletedOnly?["--diff-filter=D"]:[]),from,to,"--"];
+  const raw=execFileSync("git",args,{cwd,encoding:"utf8",maxBuffer:64*1024*1024});
+  return raw?raw.slice(0,-1).split("\0"):[];
+}
+function assertTreeScope(plan,cwd,chosen,tip=null){
+  const approved=new Set(plan.approvedDeletions??[]),allowed=new Set();
+  for(const p of chosen){
+    const bases=git(cwd,"merge-base","--all",plan.base,p.head).split("\n");
+    if(bases.length!==1||!/^[a-f0-9]{40}$/.test(bases[0]))fail("Ambiguous source merge base #"+p.number);
+    for(const path of diffPaths(cwd,bases[0],p.head))allowed.add(path);
+    const removed=diffPaths(cwd,bases[0],p.head,true).filter(path=>!approved.has(path));
+    if(removed.length)fail("Unapproved source deletions #"+p.number+": "+JSON.stringify(removed));
+  }
+  if(tip!==null){
+    const unexpected=diffPaths(cwd,plan.base,tip).filter(path=>!allowed.has(path));
+    const removed=diffPaths(cwd,plan.base,tip,true).filter(path=>!approved.has(path));
+    if(unexpected.length||removed.length)fail("Candidate tree outside approved scope: "+JSON.stringify({unexpected,removed}));
+  }
+}
+
 function verifyLocal(plan,worktree,batchNumber=null){
   const s=liveCheck(plan,batchNumber),chosen=validatePlan(plan);
   checkRepo(plan.repo,worktree);
@@ -142,6 +165,7 @@ function verifyLocal(plan,worktree,batchNumber=null){
   if(!ancestor(worktree,plan.base,tip))fail("Candidate does not contain the pinned main");
   ensureObjects(worktree,plan.rows.filter(p=>p.action!=="merged"));
   for(const p of chosen)if(!ancestor(worktree,p.head,tip))fail("Candidate lacks exact source head #"+p.number);
+  assertTreeScope(plan,worktree,chosen,tip);
   const issues=coverageIssues(plan,(head,target)=>ancestor(worktree,head,target==="candidate"?tip:target==="base"?plan.base:target),batchNumber);
   if(issues.length)fail("Unexpected or unproved source coverage: "+JSON.stringify(issues));
   if(batchNumber!==null){
@@ -162,6 +186,7 @@ function stage(plan,worktree,branch){
   git(cwd,"check-ref-format","--branch",branch);
   fetchRef(cwd,"refs/heads/main",plan.base);
   for(const p of chosen)fetchRef(cwd,"refs/pull/"+p.number+"/head",p.head);
+  assertTreeScope(plan,cwd,chosen);
   git(cwd,"worktree","add","-b",branch,dst,plan.base);
   for(const p of chosen){
     if(ancestor(dst,p.head,"HEAD"))continue;
@@ -196,6 +221,7 @@ function reconcile(plan,batchNumber){
   const selected=plan.rows.filter(p=>p.action==="include"||p.action==="covered");
   ensureObjects(cwd,selected);
   if(!ancestor(cwd,plan.base,b.head)||selected.some(p=>!ancestor(cwd,p.head,b.head)))fail("Merged batch does not prove the pinned plan coverage");
+  assertTreeScope(plan,cwd,validatePlan(plan),b.head);
   const included=new Map(selected.map(p=>[p.number,p.head]));
   ensureObjects(cwd,s.prs.filter(p=>!(p.mergedAt&&p.base==="main")));
   const records=[];
