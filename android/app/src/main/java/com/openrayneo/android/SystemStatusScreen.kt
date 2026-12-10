@@ -607,8 +607,9 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
                 "관련 확인·제한 ${found.count { it.kind == NexusKind.RESTRICTION || it.kind == NexusKind.ACTION_REQUIRED }}건" to OpticalStatusTone.ACTION
             f.statusIds.isEmpty() -> "상태 연결 전" to OpticalStatusTone.NEUTRAL
             observed.isEmpty() -> "현재 상태 행 없음" to OpticalStatusTone.NEUTRAL
-            observed.size < f.statusIds.distinct().size || found.any { it.kind == NexusKind.OBSERVATION_GAP } || observed.any { it.status.phase == Phase.UNKNOWN } ->
+            found.any { it.kind == NexusKind.OBSERVATION_GAP } || observed.any { it.status.phase == Phase.UNKNOWN } ->
                 "관측 공백 있음" to OpticalStatusTone.NEUTRAL
+            observed.size < f.statusIds.distinct().size -> "상태 행 ${observed.size}/${f.statusIds.distinct().size}개" to OpticalStatusTone.NEUTRAL
             else -> "상태 ${observed.size}개 연결" to OpticalStatusTone.NEUTRAL
         }
     }
@@ -698,7 +699,12 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
             Spacer(Modifier.width(24.dp))
             Column(Modifier.weight(1f).padding(vertical = 3.dp).heightIn(min = 48.dp).clip(OpticalControlShape)
                 .border(1.dp, colors.outlineVariant, OpticalControlShape)
-                .clickable(role = Role.Button) { catalogOpen = false; select(f.id) }
+                .clickable(role = Role.Button) {
+                    catalogOpen = false
+                    graphOpen = false
+                    select(f.id)
+                    returnToMonitor()
+                }
                 .padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
                 OpticalStateLine(label, tone)
@@ -719,12 +725,15 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
                 HorizontalDivider(color = colors.outlineVariant)
                 Text(row.title, style = MaterialTheme.typography.titleSmall)
                 OpticalStateLine(row.status.label, statusTone(row.status.phase))
+                Note(row.detail)
                 issuesByNode[id].orEmpty().forEach { issue ->
                     OpticalStateLine(issue.label, when (issue.kind) {
                         NexusKind.ERROR -> OpticalStatusTone.ERROR
                         NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION -> OpticalStatusTone.ACTION
                         NexusKind.OBSERVATION_GAP -> OpticalStatusTone.NEUTRAL
                     })
+                    Text(issue.reason + if (issue.facts.isBlank()) "" else " · " + issue.facts,
+                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 }
                 ToolOutlinedButton(onClick = { go(row.route) }) { Text("관련 기능 열기") }
             }
@@ -733,20 +742,14 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
     Text("직접 선행 ${before.size}개", style = MaterialTheme.typography.labelLarge)
     if (before.isEmpty()) Note("원장에 직접 선행 관계가 명시되지 않음")
     else Column { before.forEachIndexed { index, f -> branch(f, true, index == 0, index == before.lastIndex) } }
-    if (before.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        Text("↓", color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
-    }
+    Text("직접 후속 ${after.size}개", style = MaterialTheme.typography.labelLarge)
+    if (after.isEmpty()) Note("원장에 직접 후속 관계가 명시되지 않음")
+    else Column { after.forEachIndexed { index, f -> branch(f, false, index == 0, index == after.lastIndex) } }
     if (current.statusIds.isNotEmpty()) {
         NexusBoundaryMonitor(snapshot, current.statusIds.toSet())
         if (snapshot.resources.any { e -> e.kind.related.any { it in current.statusIds } })
             NexusResourceMonitor(snapshot, go, current.statusIds.toSet())
     }
-    if (after.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        Text("↓", color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
-    }
-    Text("직접 후속 ${after.size}개", style = MaterialTheme.typography.labelLarge)
-    if (after.isEmpty()) Note("원장에 직접 후속 관계가 명시되지 않음")
-    else Column { after.forEachIndexed { index, f -> branch(f, false, index == 0, index == after.lastIndex) } }
 }
 
 
