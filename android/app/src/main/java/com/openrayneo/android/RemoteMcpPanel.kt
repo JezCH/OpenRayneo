@@ -21,7 +21,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
     var token by remember { mutableStateOf("") }
     var toolName by remember(state.id) { mutableStateOf("") }
     var arguments by remember(state.id, toolName) { mutableStateOf("{}") }
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(state.id) { mutableStateOf(false) }
     // Observe the shared queue too; the receipt and review remain owned by the service.
     val reviews = model.state.agentReviews
     val receipts = model.state.agentReceipts
@@ -70,7 +70,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 val allowedTools = workspace.aiToolsFor(profile)
                 val enabledForAi = tool.name in allowedTools
                 OpticalSwitchRow(checked = enabledForAi, enabled = !state.busy && !taskRunning && (profile != null || enabledForAi),
-                    onCheckedChange = { value -> model.attempt { workspace.setAiTool(tool.name, value, profile) } }) {
+                    onCheckedChange = { value -> model.attempt { workspace.setAiTool(state.id, tool.name, value, profile) } }) {
                     Text("선택 AI에 이 도구 허용")
                 }
                 Note("대상 AI: ${profile?.let { it.label + " · " + it.model } ?: "모델 설정 필요"}")
@@ -79,9 +79,14 @@ internal fun RemoteMcpPanel(model: AppModel) {
                     enabled = !state.busy && !taskRunning, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
                 Note("외부 도구는 데이터를 보내거나 변경·결제할 수 있습니다. 전송 대상과 인자를 확인하고 승인해야 실행합니다.")
                 ToolButton(onClick = {
-                    model.attempt { agent.submitRemoteMcp(tool.name, RemoteMcpClient.objectJson(arguments)) }
+                    model.attempt { agent.submitRemoteMcp(state.id, tool.name, RemoteMcpClient.objectJson(arguments)) }
                 }, enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("업무 승인 요청") }
             }
+            ToolOutlinedButton(onClick = { model.attempt { agent.refreshRemoteMcp(state.id) } },
+                enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) {
+                Text("도구 목록 새로고침")
+            }
+            Note("새로고침하면 기존 AI 도구 허용과 입력이 초기화됩니다. 도구를 다시 선택하고 허용하세요.")
             ToolOutlinedButton(onClick = { model.attempt { agent.disconnectRemoteMcp() } }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (taskRunning) "연결 및 남은 작업 중지" else "외부 MCP 연결 종료")
             }

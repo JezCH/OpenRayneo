@@ -132,7 +132,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
 
     /** Handshake then bounded pagination; reject a changed/ambiguous name rather than overwrite it. */
     fun discover(): List<Tool> {
-        check(protocol == null)
+        check(protocol == null && !closed)
         val init = checkNotNull(rpc("initialize", JSONObject().put("protocolVersion", VERSION)
             .put("capabilities", JSONObject()).put("clientInfo", JSONObject().put("name", "EDITH").put("version", "1.0"))))
         val negotiated = init.getString("protocolVersion")
@@ -140,6 +140,14 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
         check(init.optJSONObject("capabilities")?.optJSONObject("tools") != null) { "서버가 MCP 도구 기능을 제공하지 않습니다." }
         protocol = negotiated
         rpc("notifications/initialized", JSONObject(), notification = true)
+        return refreshCatalog()
+    }
+
+    /** Explicit refresh of the negotiated session. Discard the old catalog
+     * before I/O; publish only the complete validated replacement. */
+    fun refreshCatalog(): List<Tool> {
+        check(protocol != null && !closed) { "MCP 연결을 먼저 확인하세요." }
+        catalog = emptyMap()
         val found = linkedMapOf<String, Tool>()
         var cursor: String? = null
         val seen = mutableSetOf<String>()
