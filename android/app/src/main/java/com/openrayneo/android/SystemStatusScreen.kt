@@ -1512,28 +1512,93 @@ private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, 
 
 
 
+/** A membership map, not a call graph. One status node is shown once,
+ * and each branch is an exact catalog statusIds membership. No arrows. */
+@Composable
+private fun NexusSharedStatusTopology(snapshot: NexusSnapshot, id: String,
+                                      selectFeature: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val features = NexusFeatureCatalog.forStatus(id)
+    val row = snapshot.row(id)
+    val issues = snapshot.issues.filter { it.nodeId == id }.distinctBy { it.id }
+    val errors = issues.count { it.kind == NexusKind.ERROR }
+    val checks = issues.count { it.kind == NexusKind.ACTION_REQUIRED || it.kind == NexusKind.RESTRICTION }
+    val gaps = issues.count { it.kind == NexusKind.OBSERVATION_GAP }
+    val tone = when {
+        errors > 0 -> OpticalStatusTone.ERROR
+        checks > 0 -> OpticalStatusTone.ACTION
+        gaps > 0 || row == null -> OpticalStatusTone.NEUTRAL
+        else -> statusTone(row.status.phase)
+    }
+    Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+        .border(1.dp, colors.outlineVariant, OpticalControlShape)
+        .padding(10.dp).testTag("nexus-shared-topology"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+            .background(colors.surfaceVariant.copy(alpha = 0.42f))
+            .border(1.dp, colors.outline, OpticalControlShape).padding(10.dp)
+            .testTag("nexus-shared-status-$id"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(row?.title ?: id, style = MaterialTheme.typography.titleSmall)
+            Note("상태 ID · $id")
+            OpticalStateLine(row?.status?.label ?: "현재 상태 행 없음", tone)
+            Text("고유 문제 ${issues.size}건 · 직접 연결 기능 ${features.size}개",
+                style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("nexus-shared-summary"))
+            Note("오류 $errors · 확인·제한 $checks · 관측 공백 $gaps")
+        }
+        // A neutral dashed spine deliberately has no direction or error
+        // propagation color. Cards remain individually selectable and readable.
+        val ink = colors.outline
+        features.forEachIndexed { index, feature ->
+            Row(Modifier.fillMaxWidth().drawBehind {
+                val x = 12.dp.toPx()
+                val y = size.height / 2
+                val end = 28.dp.toPx()
+                val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                drawLine(ink, Offset(x, 0f), Offset(x, if (index == features.lastIndex) y else size.height),
+                    strokeWidth = 1.5.dp.toPx(), pathEffect = dash)
+                drawLine(ink, Offset(x, y), Offset(end, y), strokeWidth = 1.5.dp.toPx(), pathEffect = dash)
+            }, verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(28.dp))
+                Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(OpticalControlShape)
+                    .border(1.dp, colors.outlineVariant, OpticalControlShape)
+                    .clickable(role = Role.Button) { selectFeature(feature.id) }
+                    .testTag("nexus-shared-feature-${feature.id}").padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("${feature.id} ${feature.title}", style = MaterialTheme.typography.titleSmall)
+                    Note("등록 상태 공유 · 설계 지도 열기")
+                }
+            }
+        }
+        Note("점선은 같은 상태 ID의 등록 관계입니다. 기능별 실행·실패나 장애 전파를 나타내지 않습니다.")
+    }
+}
+
 /** Cross-reference existing independent evidence; never promote design dependencies
  * into measured transport edges, or shared status into a root-cause verdict. */
 @Composable
 private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
                                  focusId: String?, clearFocus: () -> Unit, selectFeature: (String) -> Unit,
-                                 openTimeline: (String?) -> Unit, returnToDesign: () -> Unit) {
+                                 openTimeline: (String?) -> Unit, returnToDesign: () -> Unit,
+                                 initialSharedId: String? = null) {
     val catalog = NexusFeatureCatalog
     val focus = focusId?.let(catalog.byId::get)
     val scope = focus?.statusIds?.toSet()
-    var section by rememberSaveable { mutableStateOf("boundary") }
+    var section by rememberSaveable { mutableStateOf(if (initialSharedId != null) "shared" else "boundary") }
     var spatial by rememberSaveable { mutableStateOf(true) }
-    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
+    var chosen by rememberSaveable { mutableStateOf(initialSharedId) }
     var attentionOnly by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     fun inScope(ids: List<String>) = scope == null || ids.any { it in scope }
     val boundaries = snapshot.boundaries.filter { inScope(it.kind.related) }
     val resources = snapshot.resources.filter { inScope(it.kind.related) }
-    val shared = snapshot.issues.groupBy { it.nodeId }.filter { (id, _) ->
-        inScope(listOf(id)) && catalog.forStatus(id).size > 1
-    }.entries.sortedWith(compareBy(
-        { (_, issues) -> if (issues.any { it.kind == NexusKind.ERROR }) 0 else if (issues.any { it.kind != NexusKind.OBSERVATION_GAP }) 1 else 2 },
-        { (id, _) -> id }))
+    val issuesByStatus = snapshot.issues.groupBy { it.nodeId }
+    // Use the registry, not the presence of a current issue, as the membership
+    // source. Missing status rows and zero issues are not a healthy verdict.
+    val shared = catalog.features.flatMap { it.statusIds }.distinct()
+        .filter { id -> inScope(listOf(id)) && catalog.forStatus(id).size > 1 }
+        .map { id -> id to issuesByStatus[id].orEmpty().distinctBy { it.id } }
+        .sortedWith(compareBy(
+            { (_, issues) -> if (issues.any { it.kind == NexusKind.ERROR }) 0 else if (issues.any { it.kind != NexusKind.OBSERVATION_GAP }) 1 else if (issues.isNotEmpty()) 2 else 3 },
+            { (id, _) -> id }))
     fun boundaryLabel(outcome: NexusBoundaries.Outcome) = when (outcome) {
         NexusBoundaries.Outcome.OBSERVED -> "관측됨"
         NexusBoundaries.Outcome.WAITING -> "대기"
@@ -1602,10 +1667,10 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
         Text("범위: ${focus.id} ${focus.title}", style = MaterialTheme.typography.titleSmall)
         ToolOutlinedButton(onClick = { chosen = null; clearFocus() }) { Text("전체 관측 보기") }
     }
-    Note("전달 경계 ${boundaries.size}개 · 자원 ${resources.size}개 · 공유 문제 상태 ${shared.size}개")
+    Note("전달 경계 ${boundaries.size}개 · 자원 ${resources.size}개 · 공유 상태 ${shared.size}개 / 문제 관측 ${shared.count { it.second.isNotEmpty() }}개")
     ToolOutlinedButton(onClick = { openTimeline(focusId) }, modifier = Modifier.fillMaxWidth()) { Text("관련 관측 이력") }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        listOf("boundary" to "전달 경계", "resource" to "자원 연결", "shared" to "공유 문제").forEach { (id, label) ->
+        listOf("boundary" to "전달 경계", "resource" to "자원 연결", "shared" to "공유 상태").forEach { (id, label) ->
             ToolOutlinedButton(onClick = { section = id; chosen = null },
                 modifier = Modifier.testTag("nexus-evidence-section-$id")) { Text(if (section == id) "✓ $label" else label) }
         }
@@ -1715,11 +1780,8 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
         }
     } else {
         Note("하나의 등록 상태를 여러 설계 기능이 공유하는 경우입니다. 같은 문제 ID를 기능별로 중복 집계하지 않으며 원인 확정이 아닙니다.")
-        val visible = shared.mapNotNull { (id, issues) ->
-            val filtered = issues.distinctBy { it.id }.filter { !attentionOnly || it.kind != NexusKind.OBSERVATION_GAP }
-            if (filtered.isEmpty()) null else id to filtered
-        }
-        if (visible.isEmpty()) Note("이 범위에 공유 문제 관측 없음")
+        val visible = shared.filter { (_, issues) -> !attentionOnly || issues.any { it.kind != NexusKind.OBSERVATION_GAP } }
+        if (visible.isEmpty()) Note("이 범위에 표시할 공유 상태 없음")
         visible.forEach { (id, issues) ->
             val selected = chosen == id
             Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
@@ -1732,8 +1794,10 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
                     OpticalStateLine("고유 문제 ${issues.size}건 · 연결 기능 ${catalog.forStatus(id).size}개",
                         if (issues.any { it.kind == NexusKind.ERROR }) OpticalStatusTone.ERROR
                         else if (issues.any { it.kind != NexusKind.OBSERVATION_GAP }) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
+                    if (issues.isEmpty()) Note(if (snapshot.row(id) == null) "현재 상태 행 없음" else "등록 문제 관측 없음 · 정상 보장 아님")
                 }
                 if (selected) {
+                    NexusSharedStatusTopology(snapshot, id, selectFeature)
                     issues.forEach { issue ->
                         OpticalStateLine(issue.label, when (issue.kind) {
                             NexusKind.ERROR -> OpticalStatusTone.ERROR
@@ -1742,7 +1806,9 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
                         })
                         Note(issue.reason + if (issue.facts.isBlank()) "" else " · " + issue.facts)
                     }
-                    linkedFeatures(listOf(id))
+                    snapshot.row(id)?.let { row ->
+                        ToolOutlinedButton(onClick = { go(row.route) }) { Text("관련 기능 열기") }
+                    }
                 }
             }
         }
@@ -2064,6 +2130,7 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
     var viewMode by rememberSaveable { mutableStateOf("issues") }
     var featureId by rememberSaveable { mutableStateOf("B01") }
     var evidenceFocus by rememberSaveable { mutableStateOf<String?>(null) }
+    var evidenceSharedId by rememberSaveable { mutableStateOf<String?>(null) }
     var timelineFocus by rememberSaveable { mutableStateOf<String?>(null) }
     // Keep the exact immutable read across timeline/map navigation. Do not
     // re-read the changing journal while an ordinal is selected.
@@ -2075,7 +2142,12 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
     var history by remember { mutableStateOf<DiagnosticIncidentJournal.View?>(null) }
     var historyRead by remember { mutableStateOf(false) }
     fun selectMode(mode: String) { viewMode = mode; returnToMonitor() }
-    fun openEvidence(id: String?) { evidenceFocus = id; selectMode("boundaries") }
+    fun openEvidence(id: String?) { evidenceFocus = id; evidenceSharedId = null; selectMode("boundaries") }
+    fun openSharedStatus(id: String) {
+        evidenceFocus = null
+        evidenceSharedId = id
+        selectMode("boundaries")
+    }
     fun openTimeline(id: String?) { timelineFocus = id; selectMode("timeline") }
     fun reloadTimeline() {
         timelineView = readTimeline()
@@ -2120,9 +2192,9 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
                 }
             }
             if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence, ::openTimeline)
-            else if (viewMode == "boundaries") key(evidenceFocus) {
-                NexusEvidenceNetwork(snapshot, go, evidenceFocus, { evidenceFocus = null }, ::selectFeature, ::openTimeline,
-                    { selectMode("catalog") })
+            else if (viewMode == "boundaries") key(evidenceFocus, evidenceSharedId) {
+                NexusEvidenceNetwork(snapshot, go, evidenceFocus, { evidenceFocus = null; evidenceSharedId = null }, ::selectFeature, ::openTimeline,
+                    { selectMode("catalog") }, initialSharedId = evidenceSharedId)
             }
             else if (viewMode == "resources") NexusResourceMonitor(snapshot, go)
             else if (viewMode == "timeline") key(timelineFocus) {
@@ -2201,6 +2273,10 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
                     if (r != null) ToolOutlinedButton(onClick = { go(r.route) }) { Text("관련 기능 열기") }
                     val features = NexusFeatureCatalog.forStatus(id)
                     if (features.isNotEmpty()) {
+                        if (features.size > 1) ToolOutlinedButton(onClick = { openSharedStatus(id) },
+                            modifier = Modifier.fillMaxWidth().testTag("nexus-issue-shared-$id")) {
+                            Text("공유 상태 지도 · ${features.size}개 기능")
+                        }
                         Text("관련 설계 기능", style = MaterialTheme.typography.labelMedium)
                         features.forEach { feature ->
                             ToolOutlinedButton(onClick = { selectFeature(feature.id) }, modifier = Modifier.fillMaxWidth()) {
