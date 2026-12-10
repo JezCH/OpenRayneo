@@ -35,20 +35,22 @@ internal fun EdithPrecisionCore(
     tone: OpticalStatusTone,
     visible: Boolean,
     compact: Boolean = false,
+    motionAllowed: Boolean = true,
     requesting: Boolean = false,
     audioModel: AppModel? = null,
     audioSession: Long = 0L,
 ) {
     val light = MaterialTheme.colorScheme.background.luminance() >= .5f
-    val blocked = tone == OpticalStatusTone.ACTION || tone == OpticalStatusTone.ERROR
-    var artwork by remember(light, compact, blocked) { mutableStateOf<ImageBitmap?>(null) }
+    // Geometry density follows available space, not whether a real session may move.
+    val staticOnly = !motionAllowed || tone == OpticalStatusTone.ACTION || tone == OpticalStatusTone.ERROR
+    var artwork by remember(light, compact, staticOnly, visible, audioSession) { mutableStateOf<ImageBitmap?>(null) }
     // Preserve only the current pose between effect restarts; never retain PCM.
-    val pose = remember(light, compact, blocked, visible, audioSession) { DoubleArray(9) }
-    val alignment = remember(light, compact, blocked, visible) { EdithSpectrum.Motion() }
-    LaunchedEffect(light, compact, visible, requesting, audioModel, audioSession, blocked) {
+    val pose = remember(light, compact, staticOnly, visible, audioSession) { DoubleArray(9) }
+    val alignment = remember(light, compact, staticOnly, visible) { EdithSpectrum.Motion() }
+    LaunchedEffect(light, compact, visible, requesting, audioModel, audioSession, staticOnly) {
         if (!visible) return@LaunchedEffect
-        val motion = ValueAnimator.areAnimatorsEnabled() && !blocked && !compact
-        val qTarget = if(blocked) 0.0 else if(requesting) 1.0 else 0.0
+        val motion = ValueAnimator.areAnimatorsEnabled() && !staticOnly
+        val qTarget = if(staticOnly) 0.0 else if(requesting) 1.0 else 0.0
         var last = SystemClock.elapsedRealtime()
         var previousKey: List<Int>? = null
         while (true) {
@@ -74,7 +76,7 @@ internal fun EdithPrecisionCore(
             val settling = motion && (!alignment.settled(qTarget) || (1 until pose.size).any { abs(target[it]-pose[it]) >= .012 })
             val dynamic = motion && (live || settling)
             // Quantization avoids rebuilding the same image while a decoder is silent.
-            val key = pose.map { (it*64).roundToInt() } + (if(compact)144 else if(dynamic)240 else 384)
+            val key = pose.map { (it*64).roundToInt() } + (if(compact) { if(dynamic) 144 else 192 } else if(dynamic) 240 else 384)
             if(key!=previousKey){
                 val size=key.last()
                 artwork=withContext(Dispatchers.Default){
@@ -91,7 +93,7 @@ internal fun EdithPrecisionCore(
                 // Finish once in the static state rather than leaving a moving pose.
                 alignment.snap(qTarget);pose.fill(0.0);pose[0]=qTarget
                 artwork=withContext(Dispatchers.Default){
-                    val size=if(compact)144 else 384
+                    val size=if(compact)192 else 384
                     Bitmap.createBitmap(EdithPrecisionGeometry.render(size,light,qTarget,compact=compact),size,size,Bitmap.Config.ARGB_8888).asImageBitmap()
                 }
                 break
@@ -101,6 +103,6 @@ internal fun EdithPrecisionCore(
     }
     Box(modifier) {
         artwork?.let { Image(it,contentDescription=null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit,
-            alpha=if(tone==OpticalStatusTone.ERROR).5f else if(tone==OpticalStatusTone.NEUTRAL).82f else 1f) }
+            alpha=if(tone==OpticalStatusTone.ERROR).72f else 1f) }
     }
 }
