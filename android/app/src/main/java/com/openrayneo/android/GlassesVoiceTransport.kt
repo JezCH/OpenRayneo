@@ -65,6 +65,22 @@ internal class GlassesVoiceTransport(
         unverifiedLifeContinuity()
         if (lifeBoundaryReasons.add(reason)) diagnostic("rx life_log_continuity reason=$reason")
     }
+    private fun exactLifeCode(code: Any?): Int? = when (code) {
+        is Int -> code
+        is Long -> code.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
+        else -> null
+    }
+    // AP1.0.7.15 sendAbort (0x1078414c) sends rc without taskId.
+    // Stock APK handles nonzero A5 separately; zero is not a receipt
+    // of every audio frame. Missing rc remains compatible with legacy peers.
+    private fun noteLifeExit(body: JSONObject, retired: Boolean) {
+        if (!body.has("rc")) return
+        val code = exactLifeCode(body.opt("rc"))
+        if (code == null || code != 0) {
+            diagnostic("rx life_log_exit owner=${if (retired) "retired-current-record" else "active"} rc=${code ?: "invalid"}")
+            noteLifeBoundary(if (code == null) "invalid_exit_code" else "peer_abnormal_exit")
+        }
+    }
     private fun retireLifeTask() {
         lifeTask?.let {
             retiredLifeTasks.add(it)
@@ -216,12 +232,7 @@ internal class GlassesVoiceTransport(
                 // AP 1.0.7.15 DeviceStatusManager 0x105dffc8 returns the
                 // public result, not its separate internal telemetry reason.
                 // No numeric-string coercion or missing value may imply success.
-                val code = body.optJSONObject("payload")?.opt("value")
-                val exact = when (code) {
-                    is Int -> code
-                    is Long -> code.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
-                    else -> null
-                }
+                val exact = exactLifeCode(body.optJSONObject("payload")?.opt("value"))
                 diagnostic("rx life_log_switch_result code=${exact ?: "invalid"}")
                 if (exact != 0) failure("안경이 종일 기록을 거부함: " + when (exact) {
                     1 -> "마이크 권한 꺼짐"
@@ -237,7 +248,8 @@ internal class GlassesVoiceTransport(
         if (frame.protocol != 0x0d) return
         val message = ProtocolCodec.message(frame.payload)
         val body = message.json?.let(::JSONObject) ?: JSONObject()
-        if (message.type in setOf(1, 8, 11, 161, 165)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
+        if (message.type in setOf(1, 8, 11, 161)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
+        if (message.type == 165) diagnostic("rx 0x0d type=165 rc=${if (!body.has("rc")) "absent" else exactLifeCode(body.opt("rc")) ?: "invalid"}")
         when (message.type) {
             1 -> {
                 val code = body.optInt("rc")
@@ -374,8 +386,14 @@ internal class GlassesVoiceTransport(
                 }
             }
             165 -> if (source == ConversationSource.ALWAYS_ON) {
-                val current = lifeTask ?: return
                 val task = body.opt("taskId")
+                // Exact retired identity may still establish uncertainty for
+                // this record, but must never terminate a subsequent round.
+                if (task is String && task in retiredLifeTasks) {
+                    noteLifeExit(body, retired = true)
+                    return
+                }
+                val current = lifeTask ?: return
                 // Do not let JSON coercion or an explicitly invalid identity
                 // end the current round. Preserve the legacy absent/blank-ID
                 // contract, but do not substitute a supplied malformed value.
@@ -383,6 +401,7 @@ internal class GlassesVoiceTransport(
                     if (task !is String) noteLifeBoundary("invalid_exit_identity")
                     return
                 }
+                noteLifeExit(body, retired = false)
                 lifeWrites.roundChanged()
                 retireLifeTask(); endRound(false)
             }

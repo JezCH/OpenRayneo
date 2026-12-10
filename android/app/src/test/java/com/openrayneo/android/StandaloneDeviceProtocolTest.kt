@@ -409,6 +409,54 @@ class StandaloneDeviceProtocolTest {
         tail.reset()
         assertFalse(tail.pending()) // new generation, no inherited evidence
     }
+    @Test fun lifeLogExitResultPreservesUncertaintyWithoutStoppingAnotherRound() {
+        var task = ""
+        val events = mutableListOf<String>()
+        val diagnostics = mutableListOf<String>()
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                if (m.type == 162) task = org.json.JSONObject(m.json!!).getString("taskId")
+                done(Result.success(Unit))
+            }
+        }, {}, { events += "begin" }, { events += "end" }, {}, { _, _ -> }, { fail(it) },
+            diagnostic = { if (it.startsWith("rx life_log_continuity ")) diagnostics += it },
+            unverifiedLifeContinuity = { events += "uncertain" })
+        fun peer(type: Int, body: org.json.JSONObject = org.json.JSONObject()) {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, type, body.toString())).single())
+        }
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(161)
+        peer(165, org.json.JSONObject().put("taskId", "foreign").put("rc", 9))
+        assertEquals(listOf("begin"), events)
+        // AP sendAbort payload is rc-only. Preserve the owned legacy exit.
+        peer(165, org.json.JSONObject().put("rc", 9))
+        assertEquals(listOf("begin", "uncertain", "end"), events)
+        assertFalse(transport.hasActiveLifeRound())
+        assertEquals(ConversationSource.ALWAYS_ON, transport.source)
+        val retired = task
+        peer(161)
+        peer(165, org.json.JSONObject().put("taskId", retired).put("rc", 9))
+        assertTrue(transport.hasActiveLifeRound())
+        assertEquals(listOf("begin", "uncertain", "end", "begin", "uncertain"), events)
+        peer(165, org.json.JSONObject().put("taskId", task).put("rc", 0))
+        assertEquals("end", events.last())
+        peer(161)
+        peer(165, org.json.JSONObject().put("taskId", task).put("rc", "0"))
+        assertEquals(listOf("begin", "uncertain", "end", "begin", "uncertain", "end",
+            "begin", "uncertain", "end"), events)
+        peer(161)
+        peer(165) // absent rc is a legacy terminal observation, not proof of loss
+        assertEquals(listOf("rx life_log_continuity reason=peer_abnormal_exit",
+            "rx life_log_continuity reason=invalid_exit_code"), diagnostics)
+        val beforeStop = events.toList()
+        transport.stop()
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(165, org.json.JSONObject().put("taskId", retired).put("rc", 9))
+        assertEquals(beforeStop, events)
+        transport.stop()
+    }
     @Test fun invalidLifeLogFrameMarksContinuityBeforeTerminalFailure() {
         var task = ""
         val events = mutableListOf<String>()
