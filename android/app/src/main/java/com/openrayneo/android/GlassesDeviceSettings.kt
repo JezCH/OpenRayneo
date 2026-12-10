@@ -74,8 +74,8 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     private var recorderAttempts = 0
     private var recorderReadbackScheduled = false
     private val recorderDemand = RecorderReadbackDemand()
-    private var offlineInventoryRevision = 0L
-    private var closed = false
+    @Volatile private var offlineInventoryRevision = 0L
+    @Volatile private var closed = false
     /** Two independent, correlated business replies from this connection.
      * A rejected or timed-out read does not make the transport disconnect,
      * and a successful socket write does not become device-readback success. */
@@ -232,12 +232,20 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         val inventory = ++offlineInventoryRevision
         state = state.copy(busy = true, offlineRecordings = null, offlineRecordingNotice = "녹음 상태와 목록 조회 중…")
         changed()
-        requests.perform({
+        // Use the same request-window admission at the actual transport submission.
+        // A lifecycle hint/disconnect invalidates this whole read, including a type12
+        // request queued after IDLE but not yet submitted. Never replay it automatically.
+        val parentPermission = requests.permission()
+        val allowed = { parentPermission() && !closed && inventory == offlineInventoryRevision }
+        requests.withPermission(allowed) { requests.perform({
             val reply = requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
                 NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
             }
             check(reply != null && NativeRecorderState.fromReport(5, reply.opt("action"), reply.opt("state")) == NativeRecorderState.IDLE) {
                 "안경 녹음 대기 상태를 확인하지 못했습니다. 녹음을 종료한 뒤 다시 조회하세요."
+            }
+            check(allowed() && state.initialization.recorder == NativeRecorderState.IDLE) {
+                "녹음 상태 변경 · 목록 다시 조회 필요"
             }
             val response = requests.request(0x0e, 12, JSONObject().put("action", 1)) { type, body ->
                 NativeOfflineRecordingList.parse(type, body) != null
@@ -252,13 +260,13 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 val notice = when {
                     list != null && list.reportedTotal != null -> "보고 수량 일치 · 음성 파일은 가져오지 않음"
                     list != null -> "보고된 항목 · 전체 수량 미확인"
-                    result.isFailure -> "목록 조회 실패 · 안경 녹음 상태와 연결을 확인하세요"
-                    else -> "조회 중 녹음 상태 변경 · 다시 조회하세요"
+                    !current -> "조회 중 녹음 상태 변경 · 다시 조회하세요"
+                    else -> "목록 조회 실패 · 안경 녹음 상태와 연결을 확인하세요"
                 }
                 state = state.copy(busy = false, offlineRecordings = list, offlineRecordingNotice = notice)
                 changed()
             }
-        }
+        } }
     }
 
     fun disconnected() {
