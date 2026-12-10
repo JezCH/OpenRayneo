@@ -208,6 +208,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String) {
     fun validate(tool: Tool, args: JSONObject) {
         if (pickleBridge) {
             PickleBridgeProtocol.validate(tool.name, args)
+            PickleBridgeProtocol.validateEndpoint(tool.name, args, url)
             return
         }
         val schema = JSONObject(tool.schema)
