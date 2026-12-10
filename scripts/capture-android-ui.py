@@ -713,40 +713,79 @@ def check_optical_system(root, size, out, case):
         save_check(out, case + "-optical-status-before-back", raw)
         back_to_root(out, case, "optical-status")
 
-def nexus_tag(root, token, size, prefix=False):
+def nexus_viewport(root, size):
+    width, height = map(int, size.split("x"))
+    for node in root.iter("node"):
+        if (node.get("package") == PACKAGE
+                and node.get("resource-id", "").split("/")[-1] == "nexus-status-scroll"):
+            x1,y1,x2,y2 = bounds(node)
+            if x2-x1 > width*.5 and y2-y1 > height*.15:
+                return x1,y1,x2,y2
+    return 0,int(height*.18),width,int(height*.92)
+
+def nexus_tag(root, token, size, prefix=False, action=False, viewport=None):
     width, height = map(int, size.split("x"))
     for node in root.iter("node"):
         rid = node.get("resource-id", "").split("/")[-1]
         if node.get("package") != PACKAGE or not (rid.startswith(token) if prefix else rid == token):
             continue
-        x1, y1, x2, y2 = bounds(node)
-        if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height and x2-x1 >= width*.06 and y2-y1 >= width*.035:
-            return node
+        x1,y1,x2,y2 = bounds(node)
+        if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height
+                and x2-x1 >= width*.06 and y2-y1 >= width*.035):
+            continue
+        if action:
+            vx1,vy1,vx2,vy2 = viewport or nexus_viewport(root,size)
+            # UIAutomator reports clipped bounds. Never click a thin sliver
+            # along the toolbar, navigation bar, or scroll viewport edge.
+            inset = max(2,int(width*.012))
+            if (node.get("clickable") != "true" or node.get("enabled") != "true"
+                    or y2-y1 < width*.09 or y1 < vy1+inset or y2 > vy2-inset
+                    or (x1+x2)//2 < vx1+inset or (x1+x2)//2 > vx2-inset):
+                continue
+        return node
     return None
 
-def nexus_seek(root, tokens, size, direction=1, steps=18):
-    """Use the outer padding gutter, not a nested graph or horizontal canvas.
-    Match actual resource IDs; the evidence must come from the app hierarchy."""
+def nexus_seek(root, tokens, size, direction=1, steps=30, action=False):
+    """Scroll only the outer Nexus surface using short overlapping movements.
+    If a target is clipped, first bring that same target into the viewport."""
     width, height = map(int, size.split("x"))
+    def target(root, action):
+        for token in tokens:
+            node = nexus_tag(root,token.rstrip("*"),size,token.endswith("*"),action=action)
+            if node is not None:
+                return node
+        return None
+    partial = target(root,False)
+    if action and partial is not None and target(root,True) is None:
+        _,vy1,_,vy2 = nexus_viewport(root,size)
+        _,y1,_,y2 = bounds(partial)
+        if y1 <= vy1+width*.012:
+            direction = -1
+        elif y2 >= vy2-width*.012:
+            direction = 1
     for sign in (direction, -direction):
+        unchanged = 0
         for _ in range(steps):
-            for token in tokens:
-                node = nexus_tag(root, token.rstrip("*"), size, token.endswith("*"))
-                if node is not None:
-                    return node, root
-            parent = nexus_tag(root, "nexus-status-scroll", size)
-            x1,y1,x2,y2 = bounds(parent) if parent is not None else (0,int(height*.20),width,int(height*.90))
-            x = x1 + max(2, int((x2-x1)*.015))
-            start = y1 + int((y2-y1)*.78)
-            end = y1 + int((y2-y1)*.30)
+            node = target(root,action)
+            if node is not None:
+                return node,root
+            x1,y1,x2,y2 = nexus_viewport(root,size)
+            # Inside the outer padding, outside the nested graph canvas.
+            x = x1 + max(3,int((x2-x1)*.045))
+            start = y1 + int((y2-y1)*.67)
+            end = y1 + int((y2-y1)*.38)
             if sign < 0:
                 start,end = end,start
             before = ET.tostring(root)
-            adb("shell","input","swipe",str(x),str(start),str(x),str(end),"550")
-            time.sleep(.5)
+            adb("shell","input","swipe",str(x),str(start),str(x),str(end),"650")
+            time.sleep(.7)
             _,root = tree()
-            if ET.tostring(root) == before:
+            unchanged = unchanged+1 if ET.tostring(root) == before else 0
+            if unchanged >= 2:
                 break
+        node = target(root,action)
+        if node is not None:
+            return node,root
     raise RuntimeError("Nexus control not reachable: " + ", ".join(tokens))
 
 def nexus_text(node):
@@ -754,8 +793,7 @@ def nexus_text(node):
                     (child.get("text",""),child.get("content-desc","")) if v)
 
 def nexus_tap(root, token, size, direction=1):
-    node,root = nexus_seek(root,[token],size,direction)
-    assert node.get("enabled") == "true" and node.get("clickable") == "true", "Nexus action unavailable: " + token
+    node,root = nexus_seek(root,[token],size,direction,action=True)
     tap_node(node)
     return tree()[1]
 
@@ -769,7 +807,7 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-tab-catalog",size)
         root = nexus_tap(root,"nexus-catalog-toggle",size)
         root = nexus_tap(root,"nexus-catalog-feature-B07",size)
-        node,root = nexus_seek(root,["nexus-graph-selection"],size)
+        node,root = nexus_seek(root,["nexus-graph-selection"],size,-1)
         assert "B07" in nexus_text(node), "selected graph feature did not change"
         root = nexus_tap(root,"nexus-graph-mode-downstream",size)
         summary,root = nexus_seek(root,["nexus-graph-summary"],size)
@@ -829,16 +867,17 @@ def check_nexus(root, size, out, case):
         assert "표시 설계선 1/" not in nexus_text(summary), "full edge scope did not return"
         root = nexus_tap(root,"nexus-path-picker",size)
         # The popup has its own scroll area. Do not swipe the underlying graph.
-        for _ in range(12):
-            target = nexus_tag(root,"nexus-path-target-U06",size)
-            if target is not None:
-                break
+        target = None
+        for _ in range(18):
             popup = nexus_tag(root,"nexus-path-menu",size)
             assert popup is not None, "path chooser popup not accessible"
             x1,y1,x2,y2 = bounds(popup)
+            target = nexus_tag(root,"nexus-path-target-U06",size,action=True,viewport=(x1,y1,x2,y2))
+            if target is not None:
+                break
             x = (x1+x2)//2
-            adb("shell","input","swipe",str(x),str(y1+int((y2-y1)*.78)),
-                str(x),str(y1+int((y2-y1)*.25)),"550")
+            adb("shell","input","swipe",str(x),str(y1+int((y2-y1)*.68)),
+                str(x),str(y1+int((y2-y1)*.38)),"650")
             time.sleep(.5)
             _,root = tree()
         assert target is not None, "U06 path destination not reachable"
@@ -872,9 +911,7 @@ def check_nexus(root, size, out, case):
         assert before != after, "minimap tap did not move actual viewport"
         save_check(out,case+"-nexus-minimap",tree()[0])
         root = nexus_tap(root,"nexus-to-observed",size,-1)
-        node,root = nexus_seek(root,["nexus-boundary-map-LINK"],size)
-        tap_node(node)
-        _,root = tree()
+        root = nexus_tap(root,"nexus-boundary-map-LINK",size)
         _,root = nexus_seek(root,["nexus-boundary-detail"],size)
         save_check(out,case+"-nexus-boundary",tree()[0])
         root = nexus_tap(root,"nexus-evidence-section-resource",size,-1)
@@ -927,8 +964,7 @@ def check_nexus(root, size, out, case):
         node,root = nexus_seek(root,["nexus-timeline-map-*","nexus-timeline-empty","nexus-timeline-unavailable"],size)
         rid = node.get("resource-id","").split("/")[-1]
         if rid.startswith("nexus-timeline-map-"):
-            tap_node(node)
-            _,root = tree()
+            root = nexus_tap(root,rid,size)
             _,root = nexus_seek(root,["nexus-past-map"],size)
             save_check(out,case+"-nexus-past",tree()[0])
             root = nexus_tap(root,"nexus-past-return",size)
@@ -937,7 +973,11 @@ def check_nexus(root, size, out, case):
         else:
             history = "empty" if rid.endswith("-empty") else "unavailable"
             save_check(out,case+"-nexus-history-"+history,tree()[0])
-        return {"selected_feature":"B07","downstream_count":37,"minimap_before":before,
+        # Closing the dedicated monitor must return to the actual status screen.
+        root = nexus_tap(root,"nexus-expand",size,-1)
+        collapsed,root = nexus_seek(root,["nexus-expand"],size)
+        assert "연결망·문제 상세 보기" in nexus_text(collapsed), "Nexus return did not restore status list"
+        return {"selected_feature":"B07","downstream_count":37,"dedicated_monitor_return":True,"minimap_before":before,
                 "minimap_after":after,"zoom_transition":"100-125-150-125","upper_zoom_guard":True,
                 "boundary_detail":True,"resource_map":True,
                 "design_edge_trace":True,"trace_from":trace_from,"trace_to":trace_to,
