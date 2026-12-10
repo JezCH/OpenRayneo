@@ -2259,6 +2259,35 @@ internal class BridgeService : Service() {
     val focusMode get() = focusPolicy.focused
     val appNotificationsEnabled get() = focusPolicy.notificationsEnabled
     private val reconnectCapture = AlwaysOnReconnectPolicy()
+    private val reconnectLifeWake = LifeReconnectWake<ProtocolCodec.Frame>()
+    private var reconnectLifeOpening = -1
+    private fun clearReconnectLifeWake() {
+        reconnectLifeWake.clear()
+        reconnectLifeOpening = -1
+    }
+    // Called only for authenticated business ingress, before the early
+    // assistant path drops non-native controls. No audio is retained.
+    private fun observeReconnectLifeWake(frame: ProtocolCodec.Frame, source: String) {
+        if (frame.protocol != 0x0d || frame.acknowledgement || destroyed || !foreground ||
+            state.disconnecting || voiceTransport.source != null) return
+        if (state.link.phase != LinkPhase.FULL &&
+            !(state.link.phase == LinkPhase.CONNECTING && source == "BLE")) return
+        val opening = reconnectLifeOpening == conversations.activityGeneration &&
+            conversations.state.running && !conversations.state.stopping &&
+            conversations.state.source == ConversationSource.ALWAYS_ON
+        if (!reconnectCapture.pending && !opening) return
+        val message = ProtocolCodec.message(frame.payload)
+        when (message.type) {
+            161 -> if ((message.audio == null || message.audio.isEmpty()) && frame.payload.size <= 128 &&
+                (message.json.isNullOrBlank() || message.json == "{}")) {
+                reconnectLifeWake.offer(linkEpoch, SystemClock.elapsedRealtime(), frame)
+                diagnosticEvent("voice-wire", "rx life_log_resume_wake held", true)
+            }
+            // No owned new round exists yet; a terminal event invalidates
+            // the held observation even if its task identity is unavailable.
+            165 -> reconnectLifeWake.clear()
+        }
+    }
     val alwaysOnResumePending: Boolean get() = reconnectCapture.pending
     private var notificationText = ""
     private var notificationCaptureKey: String? = null
@@ -2405,6 +2434,7 @@ internal class BridgeService : Service() {
                         notifyUI()
                     }
                 }
+                observeReconnectLifeWake(frame, source)
                 if (receiveEarlyAssistant(frame, source)) return@runCatching
                 // Our own document's start/control response must not be
                 // mistaken for a firmware-owned takeover of an idle HUD.
@@ -2767,6 +2797,7 @@ internal class BridgeService : Service() {
                 if (previous.link.phase != state.link.phase) diagnosticEvent("link-phase", "from=${previous.link.phase.name} to=${state.link.phase.name} recovery=${state.link.reconnectWaiting}")
                 if (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING) {
                     initialAssistantWake = null
+                    clearReconnectLifeWake()
                     // A hold belongs to the connection that received it.
                     linkEpoch++
                     earlyMenuQueue.linkChanged(linkEpoch)
@@ -2785,6 +2816,7 @@ internal class BridgeService : Service() {
                     state.link.phase !in setOf(LinkPhase.CONNECTING, LinkPhase.FULL, LinkPhase.BLE_ONLY)) {
                     // A failed attempt must not retain its partial readback or wake.
                     initialAssistantWake = null
+                    clearReconnectLifeWake()
                     clearEarlyNativeMenu("connection failed")
                     requests.disconnected()
                     deviceSettings.disconnected()
@@ -2792,6 +2824,7 @@ internal class BridgeService : Service() {
                 if (voiceAlwaysOnStart.pending && (state.intent != DisplayIntent.Idle || state.session != null)) cancelVoiceAlwaysOnStart()
                 if (previous.link.phase == LinkPhase.FULL && state.link.phase != LinkPhase.FULL) {
                     initialAssistantWake = null
+                    clearReconnectLifeWake()
                     clearEarlyNativeMenu("link lost")
                     pendingNativeHint = null
                     nativeMenuEvidence.clear()
@@ -3690,6 +3723,7 @@ internal class BridgeService : Service() {
     }
     fun cancelAlwaysOnRecovery(preserveSuspendedConsent: Boolean = false) {
         val wasPending = reconnectCapture.pending
+        clearReconnectLifeWake()
         reconnectCapture.cancel()
         if (!preserveSuspendedConsent) resumeAlwaysOn = resumeAlwaysOn?.copy(reconnect = false)
         if (wasPending) { updateNotification(); notifyUI() }
@@ -3748,9 +3782,19 @@ internal class BridgeService : Service() {
         // transient read or unfinished old-record/page closure remains pending.
         if (deviceSettings.state.busy) return
         if (!reconnectCapture.take(true, !conversations.state.running && !conversations.state.stopping && voiceTransport.source == null && state.session == null)) return
+        val observed = reconnectLifeWake.take(linkEpoch, SystemClock.elapsedRealtime())
         runCatching { startConversation(ConversationMode.DAILY, ConversationSource.ALWAYS_ON, resumeOnReconnect = true) }
-            .onSuccess { onLog("종일 기록 재연결 복구 요청") }
-            .onFailure { conversations.report(it.message ?: "종일 기록 재개 실패") }
+            .onSuccess {
+                // startConversation retires the old consent ticket before
+                // opening the new record. Transfer only this consumed,
+                // link-scoped control, never audio or an old task ID.
+                reconnectLifeOpening = conversations.activityGeneration
+                reconnectLifeWake.restore(observed)
+                conversations.noteLifeContinuityUnverified()
+                diagnosticEvent("voice-wire", "life_log_reconnect new_record_continuity_unverified", true)
+                onLog("종일 기록 재연결 복구 요청")
+            }
+            .onFailure { clearReconnectLifeWake(); conversations.report(it.message ?: "종일 기록 재개 실패") }
         updateNotification(); notifyUI()
     }
     // Keep only a fresh, real Assistant wake arriving on authenticated BLE
@@ -4128,10 +4172,21 @@ internal class BridgeService : Service() {
                             (nativeRouteWaiting || nativeVoiceOnRetiredNavigation(voiceTransport.wakeId))))
                         dispatch(GlassesEvent.PauseDisplay)
                     voiceAudio.start(1, lifeCapture = source == ConversationSource.ALWAYS_ON); voiceTransport.start(source)
+                    if (source == ConversationSource.ALWAYS_ON &&
+                        reconnectLifeOpening == conversations.activityGeneration) {
+                        val held = reconnectLifeWake.take(linkEpoch, SystemClock.elapsedRealtime())
+                        clearReconnectLifeWake()
+                        if (held != null && !conversations.state.stopping && !voiceTransport.hasActiveLifeRound() &&
+                            reconnectCapture.armed && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
+                            diagnosticEvent("voice-wire", "life_log_resume_wake delivered", true)
+                            voiceTransport.receive(held.control)
+                        }
+                    }
                 }
             }
         } else {
             reconnectCapture.captureStopped()
+            if (!reconnectCapture.pending) clearReconnectLifeWake()
             cancelRealtimeStream()
             if (source == ConversationSource.NATIVE && voiceTransport.nativeActive &&
                 voiceTransport.ownsCurrentNativeCapture()) {

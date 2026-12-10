@@ -278,6 +278,28 @@ class StandaloneDeviceProtocolTest {
         assertFalse(transport.hasActiveLifeRound())
         transport.stop()
     }
+    @Test fun reconnectLifeWakeIsOneShotFreshAndLinkScoped() {
+        val hold = LifeReconnectWake<String>()
+        hold.offer(7L, 100L, "actual A1")
+        hold.offer(7L, 19_900L, "duplicate")
+        assertNull(hold.take(7L, 20_100L)) // duplicate cannot extend deadline
+        hold.offer(7L, 21_000L, "actual A1")
+        assertNull(hold.take(8L, 21_001L))
+        assertNull(hold.take(7L, 21_002L)) // wrong-link consumption retires it
+        hold.offer(8L, 30_000L, "observed")
+        val opening = requireNotNull(hold.take(8L, 30_001L))
+        hold.clear() // prior consent ticket cancelled during start
+        hold.restore(opening)
+        assertEquals("observed", hold.take(8L, 30_100L)?.control)
+        assertNull(hold.take(8L, 30_101L))
+        hold.offer(8L, 31_000L, "revoked")
+        hold.clear()
+        assertNull(hold.take(8L, 31_001L))
+        hold.offer(8L, 40_000L, "stale opening")
+        val stale = hold.take(8L, 40_001L)
+        hold.restore(stale)
+        assertNull(hold.take(8L, 60_000L))
+    }
     @Test fun lifeLogTailWatermarkCannotSettleLaterRoundOrUnfinishedStop() {
         val tail = LifeLogTailFence()
         assertFalse(tail.pending()) // armed but no admitted audio
