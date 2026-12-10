@@ -29,10 +29,11 @@ internal fun OrdinaryContextButton(prominent: Boolean = false) {
 }
 
 @Composable
-private fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Unit) {
+internal fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val loaded = remember(store) { runCatching {
-        Triple(store.read(), AboutYouPolicy.shareableFields(AboutYouStore(context).read()), TopicStore(context).read())
+        val user = AboutYouStore(context)
+        Pair(Triple(store.read(), user.readSnapshot(), TopicStore(context).read()), user.readRules())
     } }
     if (loaded.isFailure) {
         AlertDialog(onDismissRequest = dismiss, title = { Text("자동 기억 참조") },
@@ -40,22 +41,30 @@ private fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Un
             confirmButton = { TextButton(onClick = dismiss) { Text("닫기") } })
         return
     }
-    val (grant, profile, topics) = loaded.getOrThrow()
-    var fields by remember { mutableStateOf(OrdinaryContextPolicy.profile(grant, profile).keys.toSet()) }
+    val (scope, rules) = loaded.getOrThrow()
+    val (grant, snapshot, topics) = scope
+    val approvedRules = ScopedRulePolicy.approved(rules, grant.ruleRevisions).map { it.id }.toSet()
+    var selectedRules by remember { mutableStateOf(approvedRules) }
+    val profile = AboutYouPolicy.shareableFields(snapshot.profile)
+    val approvedFields = OrdinaryContextPolicy.profile(grant, profile, snapshot.revisions).keys
+    val expiredFields = grant.profileHashes.keys - approvedFields
+    var fields by remember { mutableStateOf(approvedFields.toSet()) }
     var ids by remember { mutableStateOf(grant.topicIds.intersect(topics.map { it.id }.toSet())) }
     var glasses by remember { mutableStateOf(grant.glasses) }
     var error by remember { mutableStateOf("") }
-    val labels = mapOf("about" to "나에 대한 소개", "interests" to "관심 주제 및 프로젝트", "preferences" to "답변 및 지원 방식 선호")
+    val labels = mapOf("about" to "나에 대한 소개", "interests" to "관심 주제 및 프로젝트", "preferences" to "답변·업무 방식·교정 기준")
     AlertDialog(onDismissRequest = dismiss, title = { Text("일반 질문 자동 기억 참조") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("현재 저장된 범위", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(if (grant.enabled) "자동 참조 켜짐" else "자동 참조 꺼짐", style = MaterialTheme.typography.titleMedium)
+            val active = approvedRules.isNotEmpty() || approvedFields.isNotEmpty() || grant.topicIds.any { id -> topics.any { it.id == id } }
+            Text(if (active) "자동 참조 켜짐" else "자동 참조 꺼짐", style = MaterialTheme.typography.titleMedium)
+            if (expiredFields.isNotEmpty() || (grant.ruleRevisions.keys - approvedRules).isNotEmpty()) Note("변경되거나 공유가 해제된 개인화 항목은 자동 참조에서 제외됩니다. 다시 사용할 항목만 선택하고 동의하세요.")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             OpticalPanel {
                 Text("저장할 범위", style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.semantics { heading() })
-                Text(if (fields.isEmpty() && ids.isEmpty()) "자동 첨부 끄기" else "개인화 ${fields.size}개 · 기록 주제 ${ids.size}개", style = MaterialTheme.typography.titleSmall)
-                if (fields.isNotEmpty() || ids.isNotEmpty())
+                Text(if (fields.isEmpty() && ids.isEmpty() && selectedRules.isEmpty()) "자동 첨부 끄기" else "개인화 ${fields.size}개 · 업무 기준 ${selectedRules.size}개 · 기록 주제 ${ids.size}개", style = MaterialTheme.typography.titleSmall)
+                if (fields.isNotEmpty() || ids.isNotEmpty() || selectedRules.isNotEmpty())
                     Note(if (glasses) "휴대폰과 안경의 명시적 일반 질문" else "휴대폰의 일반 질문만")
             }
             Note("한 번 허용한 항목만 다음 일반 질문에서 연결된 AI에 자동 첨부합니다. 기존 수동 첨부와는 별개이며 기본은 꺼짐입니다.")
@@ -68,6 +77,17 @@ private fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Un
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("업무별 기준", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+            if (rules.isEmpty()) Note("대화의 맥락에서 업무별 기준을 먼저 저장하세요.")
+            rules.forEach { rule ->
+                OpticalCheckRow(checked = rule.id in selectedRules,
+                    onCheckedChange = { selectedRules = if (it) selectedRules + rule.id else selectedRules - rule.id; error = "" }) {
+                    Text(rule.trigger, style = MaterialTheme.typography.titleSmall)
+                    Text(rule.instruction, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (rules.isNotEmpty()) Note("선택한 업무 기준 중 질문과 적용 키워드가 일치하는 최대 3개만 외부 AI에 첨부합니다. 별도 Agent 읽기 허용과 무관합니다.")
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("자동 검색할 기록 주제", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
             if (topics.isEmpty()) Note("기억 화면에서 주제를 만들고 공유 가능한 기록을 직접 연결하세요.")
             topics.forEach { topic ->
@@ -79,7 +99,7 @@ private fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Un
             Note("선택한 주제에 직접 연결한 기록만 대상으로 최근 30일의 완료된 안정 전사 중 관련 후보를 최대 3개 첨부합니다. 앞으로 해당 주제에 직접 연결하는 기록도 범위에 포함됩니다. 전체 기록을 자동 검색하지 않습니다.")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("호출 및 전송 범위", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-            OpticalCheckRow(checked = glasses, enabled = fields.isNotEmpty() || ids.isNotEmpty(), onCheckedChange = { glasses = it }) {
+            OpticalCheckRow(checked = glasses, enabled = fields.isNotEmpty() || ids.isNotEmpty() || selectedRules.isNotEmpty(), onCheckedChange = { glasses = it }) {
                 Text("안경의 명시적 일반 호출에도 사용", style = MaterialTheme.typography.titleSmall)
                 Note("기본 꺼짐. 겹친 발화는 제외하지만 음성 호출은 본인 인증이 아닙니다. 주변인이 접근할 수 있는 상황에서는 끄세요.")
             }
@@ -88,8 +108,9 @@ private fun OrdinaryContextDialog(store: OrdinaryContextStore, dismiss: () -> Un
         }
     }, confirmButton = {
         TextButton(onClick = {
-            runCatching { store.save(profile.filterKeys { it in fields }, ids, glasses) }
+            runCatching { store.save(profile.filterKeys { it in fields }, ids, glasses, snapshot.revisions,
+                rules.filter { it.id in selectedRules }.associate { it.id to it.revision }) }
                 .onSuccess { dismiss() }.onFailure { error = "저장 실패 · 개인화 정보와 주제를 다시 확인하세요" }
-        }) { Text(if (fields.isEmpty() && ids.isEmpty()) "자동 참조 끄기" else "선택한 범위에 동의하고 저장") }
+        }) { Text(if (fields.isEmpty() && ids.isEmpty() && selectedRules.isEmpty()) "자동 참조 끄기" else "선택한 범위에 동의하고 저장") }
     }, dismissButton = { TextButton(onClick = dismiss) { Text("취소") } })
 }

@@ -52,6 +52,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var memoryQuestion by remember { mutableStateOf(false) }
     var autoMemory by remember { mutableStateOf(false) }
     var continuityDialog by remember { mutableStateOf(false) }
+    var correctionCandidate by remember { mutableStateOf<String?>(null) }
+    var scopedRuleCandidate by remember { mutableStateOf<String?>(null) }
+    var correctionConsent by remember { mutableStateOf(false) }
+    var correctionRevision by remember { mutableIntStateOf(0) }
+    val correctionContext = LocalContext.current.applicationContext
+    val correctionStore = remember(correctionContext) { OrdinaryContextStore(correctionContext) }
     var showPhoneSession by rememberSaveable { mutableStateOf(false) }
     var confirmNewChat by remember { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
@@ -215,6 +221,28 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             val count = list.layoutInfo.totalItemsCount
             if (count > 0) list.scrollToItem(count - 1)
         }
+    }
+    // Keep these modals outside the keyboard-dependent composer branch so IME
+    // visibility cannot dispose the editor and lose an uncommitted correction.
+    correctionCandidate?.let { candidate ->
+        PreferenceCorrectionDialog(candidate, onDismiss = { correctionCandidate = null }) { saved ->
+            correctionCandidate = null
+            correctionRevision++
+            model.notice = "교정 기준 저장됨 · 자동 첨부는 별도 동의"
+            correctionConsent = saved.shareWithAgent && saved.preferences.isNotBlank()
+        }
+    }
+    scopedRuleCandidate?.let { candidate ->
+        ScopedRuleDialog(candidate, onDismiss = { scopedRuleCandidate = null }) {
+            scopedRuleCandidate = null
+            correctionRevision++
+            model.notice = "업무별 기준 변경됨 · 자동 첨부는 별도 동의"
+            correctionConsent = true
+        }
+    }
+    if (correctionConsent) OrdinaryContextDialog(correctionStore) {
+        correctionConsent = false
+        correctionRevision++
     }
     if (memoryQuestion) MemoryQuestionDialog(model, model.phoneDraft, autoMemory) { memoryQuestion = false; autoMemory = false }
     if (continuityDialog) OpticalDecisionDialog(
@@ -542,7 +570,11 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     TextButton(onClick = { continuityDialog = true }, enabled = s.available) {
                         Text(if (s.chatContinuity.enabled) "대화 이어가기 켜짐 · ${s.chatContinuity.turns.size}턴" else "대화 이어가기 꺼짐 · 설정")
                     }
-                    OrdinaryContextButton()
+                    key(correctionRevision) { OrdinaryContextButton() }
+                    TextButton(onClick = { correctionCandidate = model.phoneDraft },
+                        enabled = !assistantBusy && !s.migration.busy) { Text("교정 기준 편집") }
+                    TextButton(onClick = { scopedRuleCandidate = model.phoneDraft },
+                        enabled = !assistantBusy && !s.migration.busy) { Text("업무별 기준") }
                 }
                 if (!keyboardVisible || executeTask) Text(
                     if (localReplay) "공유 대화 저장본 조회 · AI 재호출 없음" else if (localReport) "개발 리포트 · 원문 및 저장은 휴대폰에서 확인" else if (localSelfStatus) "EDITH 시스템 상태 조회 · AI 호출 및 기억 전송 없음" else if (localPhoneRead) "휴대폰 상태 조회 · 외부 전송 없음" else if (mobile && executeTask) "업무 실행 · 쓰기 작업 승인 필요" else if (mobile && !model.aiLegacy) "$destinationLabel · " + if (directQuestionOnly) "도구 없는 대화" else "필요 시 앱 도구 사용" else if (mobile) "$destinationLabel · 도구 없는 대화" else if (model.aiLegacy) "컴퓨터 Codex로 보내기" else "EDITH 대화에서 PC 위임",
