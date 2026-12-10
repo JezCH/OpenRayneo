@@ -260,7 +260,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 val notice = when {
                     list != null && list.reportedTotal != null -> "보고 수량 일치 · 음성 파일은 가져오지 않음"
                     list != null -> "보고된 항목 · 전체 수량 미확인"
-                    !current -> "조회 중 녹음 상태 변경 · 다시 조회하세요"
+                    inventory != offlineInventoryRevision -> "조회 중 녹음 상태 변경 · 다시 조회하세요"
                     else -> "목록 조회 실패 · 안경 녹음 상태와 연결을 확인하세요"
                 }
                 state = state.copy(busy = false, offlineRecordings = list, offlineRecordingNotice = notice)
