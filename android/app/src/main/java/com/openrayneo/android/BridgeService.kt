@@ -2465,6 +2465,8 @@ internal class BridgeService : Service() {
                 if (frame.protocol == 0x0d) {
                     val message = frame.decodedMessage
                     val wake = StockAssistantWake.decode(message)
+                    if (wake?.code == 7 && wake.mode == 1 && state.link.phase == LinkPhase.FULL &&
+                        !state.disconnecting) deviceSettings.noteRecorderActivity()
                     // Shared caption audio is distinct from an Assistant wake.
                     // Do not cancel the matching held 0x13 request on its account.
                     if (message.type == 1 && wake?.preservesHeldMenu(earlyNativeMenu?.request?.protocol) != true)

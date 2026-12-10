@@ -36,6 +36,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     // Read-only recorder (0x0e) re-reads for this connection; main-thread bookkeeping only.
     private var recorderAttempts = 0
     private var recorderReadbackScheduled = false
+    private val recorderDemand = RecorderReadbackDemand()
     private var closed = false
     /** Two independent, correlated business replies from this connection.
      * A rejected or timed-out read does not make the transport disconnect,
@@ -65,10 +66,9 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             // query result when the remaining initialization finishes.
             val recorder = runCatching {
                 requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
-                    type == 5 && body.optInt("action", -1) == 2 &&
-                        NativeRecorderState.from(body.deviceInt("state")) != NativeRecorderState.UNKNOWN
+                    NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
                 }
-            }.getOrNull()?.let { NativeRecorderState.from(it.deviceInt("state")) }?.takeIf { it.confirmed }
+            }.getOrNull()?.let { NativeRecorderState.fromReport(5, it.opt("action"), it.opt("state")) }?.takeIf { it.confirmed }
             report(InitializationFact.RECORDER, if (recorder != null) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
             val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }.getOrNull()
             val battery = (status?.opt("battery") as? Number)?.toDouble()
@@ -115,14 +115,18 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
      * Bounded by [RecorderReadbackPolicy]; a confirmed state ends the sequence. */
     fun refreshRecorderIfUnconfirmed() {
         if (closed || recorderReadbackScheduled) return
-        val delay = RecorderReadbackPolicy.nextDelayMs(state.initialization.recorder, recorderAttempts) ?: return
+        val observed = if (recorderDemand.pending) NativeRecorderState.UNKNOWN else state.initialization.recorder
+        val delay = RecorderReadbackPolicy.nextDelayMs(observed, recorderAttempts) ?: return
         recorderReadbackScheduled = true
         val epoch = connectionEpoch
         main.postDelayed({
             if (closed || epoch != connectionEpoch) return@postDelayed
-            if (state.initialization.recorder.confirmed) { recorderReadbackScheduled = false; return@postDelayed }
+            if (state.initialization.recorder.confirmed && !recorderDemand.pending) {
+                recorderReadbackScheduled = false; return@postDelayed
+            }
             recorderAttempts++
-            runCatching { queryRecorderState(epoch) }.onFailure {
+            val ticket = recorderDemand.revision
+            runCatching { queryRecorderState(epoch, ticket) }.onFailure {
                 recorderReadbackScheduled = false
                 refreshRecorderIfUnconfirmed()
             }
@@ -130,26 +134,42 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     }
 
     /** Firmware 0x0e type 5 action 1 is a read-only query; the report is action 2. */
-    private fun queryRecorderState(epoch: Long) {
+    private fun queryRecorderState(epoch: Long, ticket: Long) {
         requests.perform({
             requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
-                type == 5 && body.optInt("action", -1) == 2 &&
-                    NativeRecorderState.from(body.deviceInt("state")) != NativeRecorderState.UNKNOWN
+                NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
             }
-        }) {
+        }) { result ->
             if (!closed && epoch == connectionEpoch) {
                 recorderReadbackScheduled = false
-                // GlassesRequests.receive invokes observeRecorder before matching a reply.
-                // A completion may arrive after a newer recorder report: never reapply it.
+                // Do not reapply query results over the observational cache.
+                // Only a fresh correlated read can settle a lifecycle demand.
+                val confirmed = result.getOrNull()?.let {
+                    NativeRecorderState.fromReport(5, it.opt("action"), it.opt("state")).confirmed
+                } == true
+                recorderDemand.complete(ticket, confirmed)
+                if (ticket != recorderDemand.revision) recorderAttempts = 0
                 refreshRecorderIfUnconfirmed()
             }
         }
     }
 
+    /** Observed activity invalidates freshness, not the last reported state.
+     * Coalesce concurrent hints and use the existing bounded readback budget. */
+    fun noteRecorderActivity() {
+        if (closed) return
+        recorderDemand.hint()
+        if (!recorderReadbackScheduled) recorderAttempts = 0
+        refreshRecorderIfUnconfirmed()
+    }
+
     /** Only explicit device state reports, not transport writes or start ACKs. */
     fun observeRecorder(type: Int, body: JSONObject) {
-        if (type != 5 || body.optInt("action", -1) != 2) return
-        val actual = NativeRecorderState.from(body.deviceInt("state"))
+        if (NativeRecorderState.controlHint(type, body.opt("action"))) {
+            noteRecorderActivity()
+            return
+        }
+        val actual = NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state"))
         if (actual == NativeRecorderState.UNKNOWN) return
         state = state.copy(initialization = state.initialization.copy(recorder = actual))
         report(InitializationFact.RECORDER, FactOutcome.REPORTED)
@@ -158,7 +178,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     fun disconnected() {
         connectionEpoch++
         revision++; state = DeviceSettingsState(); reported.clear()
-        recorderAttempts = 0; recorderReadbackScheduled = false
+        recorderAttempts = 0; recorderReadbackScheduled = false; recorderDemand.reset()
         main.removeCallbacksAndMessages(null)
         changed()
     }

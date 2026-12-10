@@ -250,6 +250,7 @@ type 3 不另造逐包业务 ACK；type 6 也没有已恢复的额外完成 ACK�
 `offline_size` 外层字段与列表项 `offlineSize` 不同；后者被官方用于进度总量，真实固件非空列表的完整大小语义仍待确认。
 不以推测总量/进度 100%/可播放前缀冒充完整录音，不用静音填补丢包。
 重连先查状态和离线列表，不自动另开录音；保留 UUID、范围及 writer 以继续。
+Android 仅作状态观察：已认证 FULL 收到共享录音唤醒 rc7/mode1 或录音 type1/4/8/9 action1/2 时，以现有有界预算合并触发 type5 action1 只读查询；不从控制事件推断空闲或启动，不覆盖较新事件的查询需求，type5 action2 精确数值报告才更新观察状态。
 
 syncList 项为 `{uuid,offlineSize}`；`items` 省略与空数组不能擅自视为等价。
 导入未知录音必须先持久建立 protocol UUID → 新 local UUID 与 writer/cache，再复核设备 generation。

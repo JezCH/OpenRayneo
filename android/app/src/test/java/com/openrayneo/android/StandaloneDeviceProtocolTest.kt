@@ -642,6 +642,44 @@ class StandaloneDeviceProtocolTest {
                 assertEquals(accepted == false && ble && started && !ready,
                     ProtocolCodec.shouldRejectInitialPairing(accepted, ble, started, ready))
     }
+    @Test fun recorderControlIsOnlyARefreshHintAndReportRequiresExactNumbers() {
+        for (type in listOf(1, 4, 8, 9)) {
+            for (action in listOf(1, 2)) {
+                assertTrue(NativeRecorderState.controlHint(type, action))
+                assertEquals(NativeRecorderState.UNKNOWN, NativeRecorderState.fromReport(type, action, 3))
+            }
+        }
+        for (action in listOf(null, "2", true, 1.5, 2.5, 0, 3)) {
+            assertFalse(NativeRecorderState.controlHint(1, action))
+            assertEquals(NativeRecorderState.UNKNOWN, NativeRecorderState.fromReport(5, action, 3))
+        }
+        for (type in listOf(3, 5, 6, 7, 10, 12, 14))
+            assertFalse(NativeRecorderState.controlHint(type, 2))
+        for (state in listOf(null, "3", true, 3.5, 4294967299L, -1, 4))
+            assertEquals(NativeRecorderState.UNKNOWN, NativeRecorderState.fromReport(5, 2, state))
+        assertEquals(NativeRecorderState.RECORDING, NativeRecorderState.fromReport(5, 2, 1))
+        assertEquals(NativeRecorderState.PAUSED, NativeRecorderState.fromReport(5, 2, 2))
+        assertEquals(NativeRecorderState.IDLE, NativeRecorderState.fromReport(5, 2, 3))
+    }
+
+    @Test fun recorderReadbackDemandCannotBeSettledByAnOlderControlRound() {
+        val demand = RecorderReadbackDemand()
+        assertFalse(demand.pending)
+        demand.hint()
+        val first = demand.revision
+        demand.hint()
+        demand.complete(first, true)
+        assertTrue(demand.pending)
+        demand.complete(demand.revision, false)
+        assertTrue(demand.pending)
+        demand.complete(demand.revision, true)
+        assertFalse(demand.pending)
+        demand.hint()
+        assertTrue(demand.pending)
+        demand.reset()
+        assertFalse(demand.pending)
+    }
+
     @Test fun nativeRecorderStateIsNotLifeLogOrSocketState() {
         assertEquals(NativeRecorderState.RECORDING, NativeRecorderState.from(1))
         assertEquals(NativeRecorderState.PAUSED, NativeRecorderState.from(2))
