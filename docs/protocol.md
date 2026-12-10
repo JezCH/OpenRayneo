@@ -178,6 +178,7 @@ SID 必须贯穿 start/audio/update/exit；只有收到匹配 SID 的成功配�
 字幕文本 mode 3，提示文本 mode 4，status 0 中间/1 最终，内容包含 `source_transcript` 和可选翻译。
 提示开始常用 `{sid,trigger:1,force:false,code:0,settings:{mode:"conversation",source_language:"zh-CN",target_language:"zh-CN",save_audio:false,direction:"ahead"}}`。
 成功结果 code 1 带 final_settings；字幕退出 reason_code 10，提示退出 reason_code 2。
+Android 眼镜麦克风字幕在同一 SID 暂停时停止 ASR round、清空待发送结果及待翻译工作，恢复时以原配置新开 round；不改变手机播放字幕或提示模式。
 `save_audio:false` 不会关闭 type-4 音频，也不决定本机是否保存。
 打开页面只是音频/显示入口，ASR、speaker 和语义 Agent 处理由本机软件提供。
 

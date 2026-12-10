@@ -138,7 +138,8 @@ internal class GlassesDisplay(
 
     fun update(id: Long, content: PageContent) {
         val active = session ?: return
-        if (active.id != id || failed || closingNativePage) return
+        if (active.id != id || failed || closingNativePage ||
+            (nativePaused && active.nativeSubtitle != null && active.receivesGlassesAudio)) return
         validate(active.mode, content)
         // Identical state publications must not invalidate the same pending write.
         if (active.nativeSubtitle != null && content == lastOffered) return
@@ -223,7 +224,8 @@ internal class GlassesDisplay(
                             writing = false
                             lastOffered = null // An invalidated queued write is not a delivered duplicate.
                             // Do not replay a saved final backlog after the peer resumes.
-                            pending.discardDeferredFinal()
+                            if (active.nativeSubtitle != null && active.receivesGlassesAudio) pending.clear()
+                            else pending.discardDeferredFinal()
                             discardEarlyAudio()
                             cancel(settle)
                             settled = false

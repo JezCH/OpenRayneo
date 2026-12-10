@@ -371,6 +371,49 @@ class StandaloneDeviceProtocolTest {
         }
     }
 
+    @Test fun nativeMicSubtitlePauseDropsQueuedContentAndResumesSameSid() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val writes = java.util.ArrayDeque<Pending>()
+        val scheduled = mutableListOf<Runnable>()
+        val signals = mutableListOf<PageSignal>()
+        val subtitle = NativeSubtitleStart("pause-sid", "classic", "ko-KR", "", "ahead")
+        val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("caption", ""),
+            nativeSubtitle = subtitle)
+        val display = GlassesDisplay({ bytes, claim, done ->
+            writes.addLast(Pending(ProtocolCodec.StreamDecoder().append(bytes).single().decodedMessage.type, claim, done))
+        }, { task, _ -> scheduled.add(task) }, { scheduled.remove(it) }, {},
+            { _, signal -> signals.add(signal) }, { _, _ -> }, { fail(it) })
+        display.mayResumeNativeAudio = { it == page.id }
+        fun control(reason: Int) = display.receive(ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x13, 1, 3, """{"sid":"pause-sid","reason_code":$reason}""")).single(), "SPP")
+        fun settle() { val tasks = scheduled.toList(); scheduled.clear(); tasks.forEach { it.run() } }
+        display.start(page)
+        val start = writes.removeFirst()
+        assertEquals(2, start.type)
+        assertTrue(start.claim())
+        start.done(Result.success(Unit))
+        settle()
+        display.update(page.id, PageContent("caption", "before pause", final = false))
+        val prior = writes.removeFirst()
+        assertEquals(5, prior.type)
+        display.update(page.id, PageContent("caption", "queued before pause", final = true))
+        control(8)
+        assertTrue(signals.contains(PageSignal.NativePaused))
+        assertFalse(prior.claim())
+        display.update(page.id, PageContent("caption", "late paused text", final = true))
+        control(9)
+        assertTrue(signals.any { it is PageSignal.NativeResumed })
+        settle()
+        assertTrue(writes.isEmpty())
+        prior.done(Result.failure(IllegalStateException("superseded")))
+        display.update(page.id, PageContent("caption", "new speech", final = true))
+        val fresh = writes.removeFirst()
+        assertEquals(5, fresh.type)
+        assertTrue(fresh.claim())
+        fresh.done(Result.success(Unit))
+        assertTrue(writes.isEmpty())
+    }
+
     @Test fun nativeReplyTailWaitsForSuccessAndNeverCrossesWakeBoundary() {
         data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
         for (failedType in listOf(2, 9, 32, 12)) {
