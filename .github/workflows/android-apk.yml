@@ -56,6 +56,8 @@ jobs:
       VALIDATION_SIGNER_CONFIRMATION: ${{ inputs.validation_signer || '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # A delivery ref must point at the current reviewed main commit. Check before reading any signing secret.
       - name: Verify explicit validation promotion
@@ -82,12 +84,12 @@ jobs:
       - name: Install Android SDK Platform 36 / Build-Tools 36.0.0
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
 
-      # Main/PR runs compile only. Explicit main dispatch or reviewed validation promotion refs distribute.
+      # Main/PR runs compile only and never need the distribution signing key.
+      # Explicit main dispatch or reviewed validation promotion refs distribute.
       # Store base64 of ~/.android/debug.keystore as repository secret ANDROID_DEBUG_KEYSTORE_B64.
-      # Trusted main pushes also inspect the registered key without distributing an APK.
-      # PRs never receive the signing secret. Report only the public certificate fingerprint.
-      - name: Restore and diagnose signing keystore
-        if: env.DISTRIBUTE_APK == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      # Report only the public certificate fingerprint; verify the fixed lineage before assembly.
+      - name: Restore and verify distribution signing keystore
+        if: env.DISTRIBUTE_APK == 'true'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
@@ -98,14 +100,6 @@ jobs:
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$signing_file"
             restored_signer=$(keytool -exportcert -keystore "$signing_file" -storepass android -alias androiddebugkey | sha256sum | awk '{print $1}')
             echo "Restored signing certificate SHA-256: $restored_signer"
-            if [ "$DISTRIBUTE_APK" != "true" ]; then
-              if [ "$restored_signer" != "$VALIDATION_BASELINE_SIGNER" ]; then
-                echo "::warning::Registered key differs from #144 validation baseline; validation distribution blocked until restored."
-              fi
-              echo "Registered signing certificate inspected; no APK distribution requested."
-              rm -f "$signing_file"
-              exit 0
-            fi
             if [ "$APK_TARGET" = "validation" ]; then
               expected="$VALIDATION_BASELINE_SIGNER"
               confirmation=$(printf '%s' "$VALIDATION_SIGNER_CONFIRMATION" | tr -d ':' | tr '[:upper:]' '[:lower:]')
@@ -134,7 +128,7 @@ jobs:
             echo "Using explicitly selected distribution keystore"
           else
             echo "::error::Fixed signing key missing. Distribution blocked; configure ANDROID_DEBUG_KEYSTORE_B64 before publishing."
-            if [ "$DISTRIBUTE_APK" = "true" ]; then exit 1; fi
+            exit 1
           fi
 
       - uses: gradle/actions/setup-gradle@v4
