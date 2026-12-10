@@ -221,6 +221,7 @@ internal class GlassesDisplay(
                             // ending the accepted peer SID. Resume may send fresh content.
                             writeFence.invalidateContent()
                             writing = false
+                            lastOffered = null // An invalidated queued write is not a delivered duplicate.
                             // Do not replay a saved final backlog after the peer resumes.
                             pending.discardDeferredFinal()
                             discardEarlyAudio()

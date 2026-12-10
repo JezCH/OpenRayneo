@@ -1126,7 +1126,9 @@ internal class BridgeService : Service() {
             retirePhoneCapabilityWait(ticket)
             nativeStartTestStatus = if (invalid) "길 안내 대기 취소 · 연결, 설정 또는 다른 기능 상태 변경"
                 else if (verifiedNativeNavCapabilities?.raster != null)
-                    "길 안내 시작 조건 대기 시간 초과 · " + nativeRouteStartWaitReason(null)
+                    "길 안내 시작 조건 대기 시간 초과 · " +
+                        (if (!nativeNavCoreReadbackReady) initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).reason
+                        else "다른 기기 작업 종료 또는 녹음 상태 확인 필요")
                 else "길 안내 규격 확인 실패 · $nativeNavCapabilityStatus"
             notifyUI(); return
         }
@@ -1842,7 +1844,12 @@ internal class BridgeService : Service() {
             val code = reply.opt("code")
             val actual = NativeNavigationCapabilities.parse(message, expected.requestId)
             nativeNavReceipt.accept(actual)
-            val retryPartial = actual?.shouldRetryIncompleteRaster(nativeNavQueryAttempts) == true
+            // A positively acknowledged v1 envelope can itself be incomplete.
+            // Give it the same one read-only retry as a missing raster subset;
+            // explicit unsupported/error responses and repeated malformed data
+            // remain terminal, never authorizing START.
+            val retryPartial = actual?.shouldRetryIncompleteRaster(nativeNavQueryAttempts) == true ||
+                (nativeNavQueryAttempts == 1 && actual == null && code == 0 && reply.opt("protocol_version") == 1)
             nativeNavQuerySettled = !retryPartial
             nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
             diagnosticEvent("navigation-reply", "accepted envelope; supportedSchema=${actual != null} raster=${actual?.raster != null} retryPartial=$retryPartial")

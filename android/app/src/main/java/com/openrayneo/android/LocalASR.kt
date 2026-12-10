@@ -515,6 +515,11 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     var detectedSentence: ((String, String) -> Unit)? = null
     var detectedInterim: ((String, String) -> Unit)? = null
     private val adaptiveMediaInterim = config.optBoolean("mediaAdaptiveInterim")
+    // Live glass captions share the inference owner but must not block the
+    // PCM/VAD worker on every speculative SenseVoice decode. Recording and
+    // wake rounds keep their existing contracts.
+    private val liveAsyncInterim = config.optBoolean("liveCaptionAsyncInterim") &&
+        !adaptiveMediaInterim && interim != null
     private val mediaTwoPass = config.optBoolean("mediaTwoPass")
     private val rawPlayback = adaptiveMediaInterim && config.optBoolean("mediaRawPcm")
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -656,7 +661,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 if (speaking && !nativeSpeaking) { nativeSpeaking = true; nativeActivity?.invoke(true) }
                 // A ready final has priority over an expensive speculative re-decode.
                 if (interim != null) {
-                    if (!adaptiveMediaInterim || detector.empty()) track(detector, chunk)
+                    if ((!adaptiveMediaInterim && !liveAsyncInterim) || detector.empty()) track(detector, chunk)
                     else {
                         // A streaming hypothesis already available at the boundary must reach
                         // the HUD before the expensive full-segment correction. Do not run a
@@ -683,6 +688,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 // Long previous utterances must not delay the first partial of a new one.
                 // Keep the queue guard and recalculate the cadence from actual inference cost.
                 if (adaptiveMediaInterim) adaptiveStep = MEDIA_FIRST_STEP
+                else if (liveAsyncInterim) adaptiveStep = INTERIM_STEP
                 // Do not create a second recognizer stream or replay its lead-in when already behind.
                 if (streamingModel != null && queued.get() >= STREAMING_BACKLOG_LIMIT) streamingSuppressed = true
                 // Korean-only preview starts only after actual language identification.
@@ -709,7 +715,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             // Confirm language with SenseVoice, not guessed script or removed Nemotron tags.
             // Recheck occasionally for language changes; final always decodes the entire VAD segment.
             val useStreaming = streamingPass != null && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank()
-            val step = if (useStreaming) maxOf(adaptiveStep, LANGUAGE_RECHECK_STEP) else if (adaptiveMediaInterim) adaptiveStep else INTERIM_STEP
+            val step = if (useStreaming) maxOf(adaptiveStep, LANGUAGE_RECHECK_STEP)
+                else if (adaptiveMediaInterim || liveAsyncInterim) adaptiveStep else INTERIM_STEP
             val queueLimit = if (adaptiveMediaInterim) MEDIA_QUEUE_LIMIT else INTERIM_STEP
             // A delayed language check must not leave the preview silent for another
             // full four-second interval. Fall back to a fresh full-window interim.
@@ -724,10 +731,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             val due = if (checkLanguageOnly) liveSize - languageCheckedAt >= checkInterval
                 else liveSize - liveDecodedAt >= if (koreanPreview) adaptiveStep else step
             if (due && queued.get() < queueLimit) {
-                if (koreanPreview) {
-                    // All automatic playback interim inference runs on the model owner;
-                    // PCM/VAD can keep advancing. Only one optional job is outstanding.
-                    requestMediaInterim(checkLanguageOnly)
+                if (koreanPreview || liveAsyncInterim) {
+                    // Only one optional inference job is outstanding; PCM/VAD
+                    // advances independently on its existing worker.
+                    requestAsyncInterim(checkLanguageOnly)
                     remember(chunk)
                     return
                 }
@@ -773,7 +780,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
 
     /** Only one optional decode can be in flight. A boundary invalidates it before
      * queued native work starts, and prevents a late result from replacing a new segment. */
-    private fun requestMediaInterim(languageOnly: Boolean) {
+    private fun requestAsyncInterim(languageOnly: Boolean) {
         if (interimInFlight || pendingFinal != null) return
         val model = checkNotNull(recognizer)
         val epoch = previewEpoch
@@ -797,7 +804,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             backgroundWork.addAndGet(elapsed)
             executor.execute {
                 interimInFlight = false
-                if (!ended && previewEpoch != epoch && !languageOnly) {
+                if (koreanPreview && !ended && previewEpoch != epoch && !languageOnly) {
                     // A real Korean hypothesis from the just-closed utterance is still
                     // displayable while its correction is pending. No newer utterance
                     // can publish a partial until that ordered final has been delivered.
@@ -810,7 +817,15 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     }
                 }
                 if (!ended && previewEpoch == epoch) attempt {
-                    if (languageOnly) {
+                    if (liveAsyncInterim) {
+                        // Preserve the existing one-second first hypothesis; back
+                        // off only when the actual inference cost requires it.
+                        // No preview-model load or change of language authority.
+                        val samplesPerMs = if (queued.get() < MEDIA_QUEUE_LIMIT) 32L else 48L
+                        adaptiveStep = (elapsed / 1_000_000L * samplesPerMs)
+                            .coerceIn(INTERIM_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                        result.getOrThrow()?.let { publishInterim(it, freshDecode = true) }
+                    } else if (languageOnly) {
                         if (streamingPass != null && confirmedLanguage == "ko") {
                             val recognized = result.getOrNull()
                             val detected = recognized?.second
@@ -997,7 +1012,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 else -> boundary
             }
             val audio = if (overlap.isEmpty()) segment.samples else overlap + segment.samples
-            if (koreanPreview && !finishing) {
+            if ((koreanPreview || liveAsyncInterim) && !finishing) {
                 val model = checkNotNull(recognizer)
                 val task = FutureTask<Pair<String, String>?> {
                     val started = System.nanoTime()

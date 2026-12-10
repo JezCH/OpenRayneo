@@ -364,7 +364,11 @@ internal class LiveTranslator(
             mediaSessionId = mediaId
             captionOnly = captions
             offlineMode = local && !captions
-            config = speech
+            // These ephemeral live subtitle/translation rounds can keep
+            // feeding PCM during a SenseVoice hypothesis/final decode.
+            // Wake and playback already have their own admission policies.
+            config = JSONObject(speech.toString()).put("liveCaptionAsyncInterim",
+                mediaId == null && wakeOptions == null && !keywordWake)
             generation++
             active = true
             resampler = ConversationAudio()
