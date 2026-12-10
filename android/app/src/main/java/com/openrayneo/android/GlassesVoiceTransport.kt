@@ -246,14 +246,14 @@ internal class GlassesVoiceTransport(
      * Do not extend that window when the record or the SPP queue becomes ready. */
     fun receiveReconnectWake(frame: ProtocolCodec.Frame, writeDeadline: Long) {
         if (frame.acknowledgement || frame.protocol != 0x0d ||
-            ProtocolCodec.message(frame.payload).type != 161 || lifeClock() >= writeDeadline) return
+            frame.decodedMessage.type != 161 || lifeClock() >= writeDeadline) return
         receive(frame, writeDeadline)
     }
 
     private fun receive(frame: ProtocolCodec.Frame, resumeWriteDeadline: Long?) {
         if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
-            val message = ProtocolCodec.message(frame.payload); val body = message.json?.let(::JSONObject) ?: return
+            val message = frame.decodedMessage; val body = message.json?.let(::JSONObject) ?: return
             if (message.type == 21 && source == ConversationSource.ALWAYS_ON && body.optString("cmd") == "life_log_switch_result") {
                 // AP 1.0.7.15 DeviceStatusManager 0x105dffc8 returns the
                 // public result, not its separate internal telemetry reason.
@@ -272,7 +272,7 @@ internal class GlassesVoiceTransport(
             return
         }
         if (frame.protocol != 0x0d) return
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         val body = message.json?.let(::JSONObject) ?: JSONObject()
         if (message.type in setOf(1, 8, 11, 161)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
         if (message.type == 165) diagnostic("rx 0x0d type=165 rc=${if (!body.has("rc")) "absent" else exactLifeCode(body.opt("rc")) ?: "invalid"}")

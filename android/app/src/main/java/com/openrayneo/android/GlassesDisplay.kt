@@ -102,6 +102,7 @@ internal class GlassesDisplay(
     // SPP sees only this volatile revision, not the main-thread pending queue.
     @Volatile private var liveContentRevision = 0L
     private var lastWritten: PageContent? = null
+    private var lastOffered: PageContent? = null
     private val recentAudioSequences = ArrayDeque<Long>()
     private var audioReported = false
     private var unmatchedAudioReported = false
@@ -114,7 +115,8 @@ internal class GlassesDisplay(
         validate(next.mode, next.content)
         session = next
         val id = next.nativeSubtitle?.sid ?: next.nativeHint?.sid ?: UUID.randomUUID().toString().replace("-", "")
-        sid = id; pending.offer(next.content, retainFinal = next.nativeSubtitle != null && next.receivesGlassesAudio)
+        sid = id; lastOffered = next.content
+        pending.offer(next.content, retainFinal = next.nativeSubtitle != null && next.receivesGlassesAudio)
         val incoming = next.nativeSubtitle?.takeUnless { it.phoneOriginated }?.reply() ?: next.nativeHint?.reply()
         if (incoming != null) {
             val ownerGeneration = generation
@@ -161,6 +163,9 @@ internal class GlassesDisplay(
         if (active.id != id || failed || closingNativePage ||
             (nativePaused && active.nativeSubtitle != null && active.receivesGlassesAudio)) return
         validate(active.mode, content)
+        // Repeated state publication must not invalidate an identical pending write.
+        if (active.nativeSubtitle != null && content == lastOffered) return
+        lastOffered = content
         liveContentRevision++
         // Preserve a fresh correction if possible, but never build a playback
         // backlog of old finals. Ambient subtitles keep their original policy.
@@ -177,7 +182,7 @@ internal class GlassesDisplay(
 
     fun receive(frame: ProtocolCodec.Frame, source: String) {
         if (frame.protocol == 0x14) {
-            val message = ProtocolCodec.message(frame.payload)
+            val message = frame.decodedMessage
             val json = message.json?.let(::JSONObject)
             val activity = message.type == 9 && message.audio?.isNotEmpty() == true ||
                 (message.type in setOf(2, 3, 5, 8) && !json?.optString("did").isNullOrBlank() && json?.optInt("code", 1) == 1)
@@ -187,7 +192,7 @@ internal class GlassesDisplay(
         val active = session ?: return
         val receivingGeneration = generation
         if (frame.protocol != protocol(active) || sid == null || (failed && !closingNativePage)) return
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         val json = message.json?.let(::JSONObject) ?: return
         if (json.optString("sid") != sid) {
             if (message.type == 3) diagnostic("peer-control ignored: session mismatch source=$source")
@@ -245,6 +250,7 @@ internal class GlassesDisplay(
                             // ending the accepted peer SID. Resume may send fresh content.
                             writeFence.invalidateContent()
                             writing = false
+                            lastOffered = null // Invalidated content is not a delivered duplicate.
                             // Do not replay a saved final backlog after the peer resumes.
                             if (active.nativeSubtitle != null && active.receivesGlassesAudio) {
                                 pending.clear()
@@ -413,6 +419,8 @@ internal class GlassesDisplay(
             else JSONObject().put("sid", id).put("mode", 4).put("status", 1).put("content", JSONObject()
                 .put("source_transcript", text).put("target_translation", content.answer.orEmpty()).put("keyword_info", JSONObject.NULL).put("label", 0))
         val revision = liveContentRevision
+        // Ambient subtitles already have a bounded mailbox: invalidating every
+        // pending partial could starve the physical display during continuous speech.
         val replaceable = active.nativeSubtitle != null && !active.receivesGlassesAudio && !content.final
         val superseded = AtomicBoolean(false)
         send(protocol(active), if (segmented) 12 else 5, payload, beforeWrite = {
@@ -489,7 +497,7 @@ internal class GlassesDisplay(
         writeFence.invalidateSession()
         cancel(timeout); cancel(settle)
         session = null; sid = null; audioAccepted = false; accepted = false; settled = false; writing = false; failed = false
-        navigationFrameSent = false; pending.clear(); lastWritten = null
+        navigationFrameSent = false; pending.clear(); lastWritten = null; lastOffered = null
         nativePresentation = NativeCaptionPresentation()
         nativePaused = false; closingNativePage = false
         discardEarlyAudio()

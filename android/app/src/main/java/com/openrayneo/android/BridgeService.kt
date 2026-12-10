@@ -1624,7 +1624,7 @@ internal class BridgeService : Service() {
     private fun receiveNativeNavigation(frame: ProtocolCodec.Frame, source: String) {
         if (frame.acknowledgement || frame.payload.size !in 1..65531 ||
             destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL) return
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         if (message.version != 1) {
             noteNativeMenu(0x20, "지원 범위 외 PbMsg version")
             return
@@ -1984,6 +1984,7 @@ internal class BridgeService : Service() {
     fun setHostVisible(visible: Boolean) {
         if (hostVisible == visible) return
         hostVisible = visible
+        if (visible && ::supervisor.isInitialized) supervisor.foregroundResumed()
         syncHostVisibility()
         if (visible && configuredNativeProvider()) refreshNativeNavigationSetup()
     }
@@ -2277,7 +2278,7 @@ internal class BridgeService : Service() {
             conversations.state.running && !conversations.state.stopping &&
             conversations.state.source == ConversationSource.ALWAYS_ON
         if (!reconnectCapture.pending && !opening) return
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         when (message.type) {
             161 -> if ((message.audio == null || message.audio.isEmpty()) && frame.payload.size <= 128 &&
                 (message.json.isNullOrBlank() || message.json == "{}")) {
@@ -2420,7 +2421,7 @@ internal class BridgeService : Service() {
                 if (frame.protocol == NativeScheduleSuggestion.BUSINESS &&
                     receiveScheduleSuggestion(frame, source)) return@runCatching
                 if (frame.protocol == 0x0d) {
-                    val message = ProtocolCodec.message(frame.payload)
+                    val message = frame.decodedMessage
                     if (message.type == 1) {
                         liveRewind.cancel()
                         clearEarlyNativeMenu("new assistant wake")
@@ -2449,7 +2450,7 @@ internal class BridgeService : Service() {
                 teleprompter.observe(frame)
                 requests.receive(frame, source)
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
-                if (frame.protocol == 0x0d) ProtocolCodec.message(frame.payload).let { m ->
+                if (frame.protocol == 0x0d) frame.decodedMessage.let { m ->
                     if (m.type !in setOf(3, 163, 164)) onLog("음성 이벤트 수신 type=${m.type} · binary=${m.audio?.size ?: 0}")
                 }
                 voiceTransport.receive(frame)
@@ -2458,7 +2459,7 @@ internal class BridgeService : Service() {
                 // Its local releaseUnclaimedWake/timeout paths cannot reach here.
                 if (frame.protocol == 0x0d && !frame.acknowledgement &&
                     state.link.phase == LinkPhase.FULL && !state.disconnecting &&
-                    ProtocolCodec.message(frame.payload).type == 8) {
+                    frame.decodedMessage.type == 8) {
                     releaseConfirmedNativeClose()
                 }
             }.onFailure { onLog("안경 메시지 파싱 실패: $source") } }, ::onLog,
@@ -3806,7 +3807,7 @@ internal class BridgeService : Service() {
         // RayneoConnection forwards BLE business frames only after authentication.
         if (source != "BLE" || state.link.phase != LinkPhase.CONNECTING ||
             destroyed || state.disconnecting || !foreground) return true
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         if (message.type == 8) {
             initialAssistantWake = null
         } else if (message.type == 1) {
@@ -5419,7 +5420,7 @@ internal class BridgeService : Service() {
     /** A native menu request is a bounded foreground feature session, never an automatic reconnect recording. */
     private fun handleNativeMenuFrame(frame: ProtocolCodec.Frame, source: String): Boolean {
         if (frame.protocol !in setOf(0x13, 0x17) || frame.acknowledgement) return false
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
         // A device exit before the deferred request is admitted invalidates
         // that SID. Use the same terminal reasons as GlassesDisplay.
         if (message.type == 3) {
@@ -7478,7 +7479,7 @@ internal class BridgeService : Service() {
     }
     private fun receiveScheduleSuggestion(frame: ProtocolCodec.Frame, source: String): Boolean {
         if (frame.acknowledgement) return false
-        val message = runCatching { ProtocolCodec.message(frame.payload) }.getOrNull() ?: return false
+        val message = runCatching { frame.decodedMessage }.getOrNull() ?: return false
         if (message.type != NativeScheduleSuggestion.ACTION) return false
         if (source != "SPP") return true
         val action = NativeScheduleSuggestion.parse(message) ?: return true
@@ -7775,7 +7776,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("wire-capability", "rx=$source " + DiagnosticCapabilityShape.describe(frame.payload), true)
             return
         }
-        val message = runCatching { ProtocolCodec.message(frame.payload) }.getOrElse {
+        val message = runCatching { frame.decodedMessage }.getOrElse {
             diagnosticEvent("wire-parse", "protocol=0x${frame.protocol.toString(16)} rx=$source bytes=${frame.payload.size} result=malformed-envelope")
             return
         }
