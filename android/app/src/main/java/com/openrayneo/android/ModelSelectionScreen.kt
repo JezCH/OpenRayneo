@@ -48,6 +48,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
     var key by remember { mutableStateOf("") }
     var protocol by remember { mutableStateOf(AiModelSelection.ApiProtocol.CHAT) }
     var effort by remember { mutableStateOf(AiModelSelection.ReasoningEffort.DEFAULT) }
+    var coachModel by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<PendingModelChoice?>(null) }
     var chooseProfileId by remember { mutableStateOf<String?>(null) }
     var legacy by remember { mutableStateOf(false) }
@@ -76,6 +77,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
         key = profile?.key.orEmpty()
         protocol = profile?.apiProtocol ?: AiModelSelection.ApiProtocol.CHAT
         effort = profile?.reasoningEffort ?: AiModelSelection.ReasoningEffort.DEFAULT
+        coachModel = profile?.replyCoachModel.orEmpty()
         editId = id
     }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
@@ -224,7 +226,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
         }
     }
     editId?.let { id ->
-        val candidate = AiModelSelection.Profile(id, label.trim(), url.trim(), name.trim(), key.trim(), protocol, effort)
+        val candidate = AiModelSelection.Profile(id, label.trim(), url.trim(), name.trim(), key.trim(), protocol, effort, coachModel)
         var showErrors by remember(id) { mutableStateOf(false) }
         val initialProfile = remember(id) { candidate }
         val initialSettings = remember(id) { settingsSnapshot }
@@ -248,14 +250,17 @@ internal fun ModelSelectionScreen(model: AppModel) {
         val selectedModels = (listOf(candidate.model).filter(AiModelSelection::validModelId) + draftModels).distinct()
         fun toggleSaved(modelId: String) {
             if (modelId == candidate.model) return
-            if (modelId in draftModels) draftModels = draftModels - modelId
+            if (modelId in draftModels) {
+                draftModels = draftModels - modelId
+                if (coachModel == modelId) coachModel = ""
+            }
             else if (selectedModels.size < AiModelSelection.MAX_SAVED_MODELS) draftModels = draftModels + modelId
         }
         fun chooseDraft(modelId: String) {
             val next = (selectedModels + modelId).distinct()
             if (next.size <= AiModelSelection.MAX_SAVED_MODELS) {
                 draftModels = next
-                if (name.trim() != modelId) effort = AiModelSelection.ReasoningEffort.DEFAULT
+                if (name.trim() != modelId) { effort = AiModelSelection.ReasoningEffort.DEFAULT; coachModel = "" }
                 name = modelId
             }
         }
@@ -290,8 +295,14 @@ internal fun ModelSelectionScreen(model: AppModel) {
         val protocolError = if (candidate.usesResponses && urlError == null && modelError == null &&
             SelectedModelTransport.routeOf(candidate).kind != FreeModelAdmission.Kind.UNMANAGED)
             "현재 공급자의 Responses API 이용 조건을 확인할 수 없습니다." else null
+        val coachError = if (coachModel.isNotEmpty() && (!candidate.validCoachModel ||
+            coachModel !in selectedModels || runCatching {
+                val primaryRoute = SelectedModelTransport.routeOf(candidate)
+                val coachRoute = SelectedModelTransport.routeOf(candidate.selectModel(coachModel))
+                primaryRoute.kind == FreeModelAdmission.Kind.BLOCKED || coachRoute.kind != primaryRoute.kind
+            }.getOrDefault(true))) "응답 제안 모델의 저장 목록 및 이용 조건을 확인하세요." else null
         val valid = labelError == null && urlError == null && modelError == null && keyError == null &&
-            protocolError == null && candidate.configured
+            protocolError == null && coachError == null && candidate.configured
         val dirty = candidate != initialProfile || (selectedModels.toSet() - initialProfile.model) != (initialModels - initialProfile.model)
         fun closeEditor() { editId = null; key = ""; importRaw = ""; discardDraft = false }
         fun requestClose() { if (dirty || importRaw.isNotEmpty()) discardDraft = true else closeEditor() }
@@ -320,7 +331,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                                     val draft = AiModelSelection.importLovelyConnection(importRaw)
                                     label = label.ifBlank { "Lovely API" }
                                     url = draft.address; name = draft.model; key = draft.key; protocol = draft.protocol
-                                    effort = AiModelSelection.ReasoningEffort.DEFAULT
+                                    effort = AiModelSelection.ReasoningEffort.DEFAULT; coachModel = ""
                                     imported = true; importOpen = false; importRaw = ""
                                     importNotice = "연결 초안만 가져옴 · 나머지 ${draft.ignoredCount}개 필드 미적용 · 저장/전송하지 않음"
                                 } catch (_: Exception) {
@@ -337,7 +348,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             helperText = "최대 60자", errorText = labelError.takeIf { showErrors })
                         OpticalOutlinedField(url, {
-                            if (it.trim() != url.trim()) effort = AiModelSelection.ReasoningEffort.DEFAULT
+                            if (it.trim() != url.trim()) { effort = AiModelSelection.ReasoningEffort.DEFAULT; coachModel = "" }
                             if (it.trim() != url.trim() && imported) {
                                 key = ""; importNotice = "주소 변경 · 가져온 키를 제거했습니다. 새 주소의 인증 정보를 직접 입력하세요."
                             }
@@ -351,7 +362,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                     AiModelSelection.ApiProtocol.entries.forEach { option ->
                         OpticalCheckRow(checked = protocol == option, onCheckedChange = {
                             if (it && !catalogBusy && protocol != option) {
-                                protocol = option; effort = AiModelSelection.ReasoningEffort.DEFAULT
+                                protocol = option; effort = AiModelSelection.ReasoningEffort.DEFAULT; coachModel = ""
                             }
                         }) {
                             Text(option.label)
@@ -360,14 +371,14 @@ internal fun ModelSelectionScreen(model: AppModel) {
                     if (candidate.usesResponses) Note("일반 API 연결이며 구독 인증과 별개입니다. 이용료가 발생할 수 있습니다. 기존 모델 전환·도구 승인 정책을 유지합니다.")
                     protocolError?.let { OpticalStateLine(it, OpticalStatusTone.ERROR) }
                     OpticalOutlinedField(name, {
-                        if (it.trim() != name.trim()) effort = AiModelSelection.ReasoningEffort.DEFAULT
+                        if (it.trim() != name.trim()) { effort = AiModelSelection.ReasoningEffort.DEFAULT; coachModel = "" }
                         name = it
                     }, "모델 이름",
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                         helperText = "제공자가 지정한 모델 ID · 최대 256자", errorText = modelError.takeIf { showErrors })
                     OpticalOutlinedField(key, {
-                        if (it.trim() != key.trim()) effort = AiModelSelection.ReasoningEffort.DEFAULT
+                        if (it.trim() != key.trim()) { effort = AiModelSelection.ReasoningEffort.DEFAULT; coachModel = "" }
                         key = it
                     }, "개인 API Key",
                         modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !catalogBusy,
@@ -384,6 +395,14 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         }
                         Note("공급자 기본값은 추론 옵션을 보내지 않습니다. Low/Medium/High는 지원하는 모델에서만 선택하세요. 지연·비용이 증가하거나 기존 출력 한도에서 답변이 잘릴 수 있습니다. 한도·타임아웃을 늘리거나 오류 후 다른 모델로 재호출하지 않습니다. 선택 모델의 질문·요약 등 같은 API 요청에 적용됩니다.")
                     }
+                    if (candidate.supportsCoachModel) {
+                        SectionLabel("실시간 응답 제안 모델")
+                        Text(coachModel.ifBlank { "기본 모델 사용" }, style = MaterialTheme.typography.bodyMedium)
+                        if (coachModel.isNotEmpty()) ToolOutlinedButton(onClick = { coachModel = "" },
+                            enabled = !catalogBusy) { Text("기본 모델로 복귀") }
+                        Note("별도 모델은 아래 저장 목록에서 선택하세요. 같은 공급자에 실시간 대화·응답 제안 참고 정보가 전달되며 이용료가 발생할 수 있습니다. 일반 질문·기억·도구에는 적용하지 않습니다.")
+                        coachError?.let { OpticalStateLine(it, OpticalStatusTone.ERROR) }
+                    }
                     if (previous != null && !sameConnection) Note("주소·인증 정보가 달라 기존 저장 모델 목록을 다시 구성합니다.")
                     ToolOutlinedButton(onClick = { showSavedModels = !showSavedModels }, modifier = Modifier.fillMaxWidth()) {
                         Text("저장할 모델 ${selectedModels.size}/${AiModelSelection.MAX_SAVED_MODELS}개" + if (showSavedModels) " · 접기" else " · 관리")
@@ -397,6 +416,10 @@ internal fun ModelSelectionScreen(model: AppModel) {
                                 if (modelId != candidate.model) TextButton(onClick = { toggleSaved(modelId) },
                                     modifier = Modifier.heightIn(min = 48.dp)) { Text("제거") }
                             }
+                            if (candidate.supportsCoachModel && modelId != candidate.model)
+                                OpticalCheckRow(checked = coachModel == modelId, onCheckedChange = {
+                                    if (!catalogBusy) coachModel = if (it) modelId else ""
+                                }) { Text("이 모델을 응답 제안에 사용") }
                         }
                         if (selectedModels.isEmpty()) Note("직접 입력하거나 공급자 목록에서 추가하세요.")
                     }
@@ -479,6 +502,10 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         if (profile.reasoningEffort != AiModelSelection.ReasoningEffort.DEFAULT)
                             Note("선택한 모델의 API 요청에 추론 강도를 전달합니다. 비용·응답 시간 및 출력 한도에 영향을 줄 수 있습니다.")
                         Text("실제 요청 주소: " + profile.requestUrl(), style = MaterialTheme.typography.bodySmall)
+                        if (profile.replyCoachModel.isNotEmpty()) {
+                            Text("실시간 응답 제안: " + profile.replyCoachModel)
+                            Note("이 모델에 실시간 대화·응답 제안 참고 정보를 보내는 데 동의합니다. 같은 주소와 키를 사용하며 별도 이용료가 발생할 수 있습니다. 추론 강도는 공급자 기본값, 실패 시 다른 모델로 다시 요청하지 않습니다.")
+                        }
                     }
                     choice.modelIds?.let { Text("저장 모델 ${it.size}개 · 자동 사용 대상에 추가되지 않음", style = MaterialTheme.typography.bodySmall) }
                     Text(if (profile.id == AiModelSelection.CHATGPT_PLAN) "이후 승인한 AI 요청은 ChatGPT 구독 사용량을 소비할 수 있습니다. 일반 채팅방·기억은 공유되지 않으며 별도 유료 API로 자동 전환하지 않습니다. 기존 기록과 자동 녹음 설정은 유지합니다." else "이후 앱에서 승인하여 사용하는 AI 기능의 질문·전사·참조 자료가 선택한 서비스에 전달될 수 있고 이용료가 발생할 수 있습니다. 무료 한도에 걸리면 저장한 다른 무료 모델로도 전달될 수 있으며, 유료 모델로는 전환하지 않습니다. 기존 기록은 유지되며 자동 녹음이나 자동 AI 요청은 켜지지 않습니다.")
