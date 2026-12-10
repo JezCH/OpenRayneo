@@ -270,16 +270,28 @@ internal class ToolTaskReceipts(
 
     fun trackedPickleTasks(endpoint: String): List<TrackedPickle> {
         if (!pickleTrackingReady() || !PickleBridgeProtocol.matches(endpoint)) return emptyList()
-        val rows = book.receipts().filter(::isRemoteReceipt)
+        return trackedPickleTasks(book.receipts(), endpoint)
+    }
+
+    private fun trackedPickleTasks(snapshot: List<TaskReceiptBook.Receipt>, endpoint: String?): List<TrackedPickle> {
+        val rows = snapshot.filter(::isRemoteReceipt)
         val observations = latestPickleObservations(rows)
         return rows.asSequence().filter {
             it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
         }.sortedByDescending { it.createdAt }.mapNotNull { receipt ->
             val reference = PickleBridgeProtocol.parseReference(receipt.resultRef) ?: return@mapNotNull null
-            if (!reference.matchesEndpoint(endpoint)) return@mapNotNull null
+            if (endpoint != null && !reference.matchesEndpoint(endpoint)) return@mapNotNull null
             val observed = observations[reference.encoded]
             TrackedPickle(reference, receipt.createdAt, observed?.observation?.status, observed?.at, observed?.settled == false)
         }.distinctBy { it.reference.encoded }.toList()
+    }
+
+    // Explicit work-status reads include retained submissions across disconnected endpoints.
+    // Counts only, derived from the same distinct references as the remote workspace.
+    // The result is historical evidence, not a new remote call or a live job count.
+    fun pickleStatusSummary(): String? {
+        if (!pickleTrackingReady()) return null
+        return pickleStatusLine(trackedPickleTasks(book.receipts(), null).map { it.lastReported })
     }
 
     /** The tool answered; null means the completion and its evidence were committed. */
@@ -397,6 +409,24 @@ internal class ToolTaskReceipts(
 
     companion object {
         private const val EXECUTOR = "phone-tools"
+
+        fun pickleStatusLine(states: List<PickleBridgeProtocol.ReportedStatus?>): String? {
+            if (states.isEmpty()) return null
+            val counts = states.groupingBy { it }.eachCount()
+            val categories = listOf(
+                null to "미조회",
+                PickleBridgeProtocol.ReportedStatus.PENDING to "대기",
+                PickleBridgeProtocol.ReportedStatus.RUNNING to "진행",
+                PickleBridgeProtocol.ReportedStatus.NEEDS_CONFIRMATION to "확인 필요",
+                PickleBridgeProtocol.ReportedStatus.DONE to "완료 보고",
+                PickleBridgeProtocol.ReportedStatus.FAILED to "실패 보고",
+                PickleBridgeProtocol.ReportedStatus.UNKNOWN to "미확인",
+                PickleBridgeProtocol.ReportedStatus.NOT_FOUND to "미발견")
+            val detail = categories.mapNotNull { (status, label) ->
+                counts[status]?.let { "$label $it" }
+            }.joinToString(" · ")
+            return "피클 보관 업무 ${states.size}건(마지막 기록): $detail · 실시간 상태 및 효과 미검증"
+        }
 
         private fun integer(value: Any?): Long? = when (value) {
             is Long -> value

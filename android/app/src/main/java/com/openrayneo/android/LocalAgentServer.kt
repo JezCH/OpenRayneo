@@ -281,7 +281,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             active.map { SelectedToolApproval.label(it.name) + " · " + it.status } +
             attention.map { SelectedToolApproval.label(it.name) + " · " + it.status }).take(3)
         return AiWorkQueuePolicy.statusText(pending.size, active.size, attention.size, recent,
-            latest?.let { SelectedToolApproval.label(it.name) + " · " + it.status })
+            latest?.let { SelectedToolApproval.label(it.name) + " · " + it.status },
+            remoteSummary = taskReceipts.pickleStatusSummary())
     }
     // Lookup only the exact admitted operation IDs. Never substitute the
     // globally newest receipt or recover a mutation from the summary.
