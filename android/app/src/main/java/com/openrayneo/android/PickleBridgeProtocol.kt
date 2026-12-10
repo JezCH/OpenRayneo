@@ -15,6 +15,8 @@ import org.json.JSONObject
 internal object PickleBridgeProtocol {
     private val deployment = Regex("^/macros/s/[A-Za-z0-9_-]+/exec$")
     private val taskId = Regex("^[0-9a-fA-F]{8}$")
+    private const val RECOVERY_LIMIT = 10
+    private val sheetTime = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$")
     fun matches(address: String): Boolean = address.trim().toHttpUrlOrNull()?.let {
         it.scheme == "https" && it.host == "script.google.com" && it.port == 443 &&
             it.username.isEmpty() && it.password.isEmpty() && it.query == null &&
@@ -35,12 +37,15 @@ internal object PickleBridgeProtocol {
             """{"type":"object","properties":{"task":{"type":"string","description":"피클에게 전달할 요청 (2000자 이하)"}},"required":["task"],"additionalProperties":false}"""),
         RemoteMcpClient.Tool("pickle_status",
             "피클 작업 ID 한 건의 상태와 답변을 조회합니다. 시트의 완료 표시는 실제 업무 효과를 검증하지 않습니다.",
-            """{"type":"object","properties":{"id":{"type":"string","description":"접수 시 반환된 8자리 ID"}},"required":["id"],"additionalProperties":false}""")
+            """{"type":"object","properties":{"id":{"type":"string","description":"접수 시 반환된 8자리 ID"}},"required":["id"],"additionalProperties":false}"""),
+        RemoteMcpClient.Tool("pickle_recover",
+            "ID를 잃은 경우 명시 승인 후 작업함 최근 10개 행의 원문을 휴대폰에서 읽어 입력한 업무와 정확히 같은 후보 ID·상태·시트 시각만 반환합니다. 다른 업무 본문이나 답변은 반환하지 않습니다. 후보 선택이 필요하며 자동 접수하지 않습니다.",
+            """{"type":"object","properties":{"task":{"type":"string","description":"이전에 접수한 업무의 정확한 원문 (2000자 이하)"}},"required":["task"],"additionalProperties":false}""")
     )
 
     fun validate(name: String, args: JSONObject) {
         when (name) {
-            "pickle_submit" -> {
+            "pickle_submit", "pickle_recover" -> {
                 val task = args.opt("task") as? String ?: error("피클 요청을 입력하세요.")
                 val clean = task.trim()
                 require(args.length() == 1 && clean.length in 1..2000 && task == clean &&
@@ -58,9 +63,12 @@ internal object PickleBridgeProtocol {
         val body = JSONObject().put("token", token)
         if (name == "ping") return body.put("action", "ping")
         validate(name, args)
-        return if (name == "pickle_submit")
-            body.put("action", "add").put("task", args.getString("task")).put("category", "task")
-        else body.put("action", "get").put("id", args.getString("id"))
+        return when (name) {
+            "pickle_submit" -> body.put("action", "add").put("task", args.getString("task")).put("category", "task")
+            // The recovery search text stays on the phone; the existing server only supports list.
+            "pickle_recover" -> body.put("action", "list").put("limit", RECOVERY_LIMIT)
+            else -> body.put("action", "get").put("id", args.getString("id"))
+        }
     }
 
     fun verifyPing(response: JSONObject) {
@@ -70,6 +78,10 @@ internal object PickleBridgeProtocol {
 
     fun result(name: String, args: JSONObject, response: JSONObject): JSONObject {
         check(response.opt("ok") == true) { "피클 브리지 오류 · 요청 결과를 확인하세요. 자동 재전송하지 않습니다." }
+        if (name == "pickle_recover") {
+            validate(name, args)
+            return recover(args, response)
+        }
         val row = response.optJSONObject("row")
         if (name == "pickle_status" && response.has("row") && response.isNull("row")) {
             return envelope(JSONObject().put("id", args.getString("id")).put("status", "not_found")
@@ -80,14 +92,7 @@ internal object PickleBridgeProtocol {
         check(taskId.matches(id)) { "피클 작업 ID 형식 오류" }
         if (name == "pickle_status") check(id == args.getString("id")) { "피클 응답 ID 불일치" }
         if (name == "pickle_submit") check(row.opt("task") == args.getString("task")) { "피클 접수 내용 불일치" }
-        val status = when (row.optString("status").trim().lowercase()) {
-            "pending", "대기", "대기중", "대기 중" -> "pending"
-            "running", "진행중", "진행 중" -> "running"
-            "done", "완료" -> "done"
-            "failed", "실패" -> "failed"
-            "needs_confirmation", "확인 필요", "확인필요" -> "needs_confirmation"
-            else -> "unknown"
-        }
+        val status = statusOf(row)
         val data = JSONObject().put("id", id).put("status", status)
             .put("message", if (name == "pickle_submit") "작업함 접수 응답 · 피클 실행 완료 아님"
                 else "작업함 상태 조회 · 실제 업무 효과 미확인")
@@ -100,6 +105,46 @@ internal object PickleBridgeProtocol {
         }
         if (truncated.length() > 0) data.put("truncatedFields", truncated)
         return envelope(data, includeOutcome = name == "pickle_status")
+    }
+
+    private fun statusOf(row: JSONObject): String = when (row.optString("status").trim().lowercase()) {
+        "pending", "대기", "대기중", "대기 중" -> "pending"
+        "running", "진행중", "진행 중" -> "running"
+        "done", "완료" -> "done"
+        "failed", "실패" -> "failed"
+        "needs_confirmation", "확인 필요", "확인필요" -> "needs_confirmation"
+        else -> "unknown"
+    }
+
+    private fun recover(args: JSONObject, response: JSONObject): JSONObject {
+        val rows = checkNotNull(response.optJSONArray("rows")) { "피클 최근 작업 응답 형식 오류" }
+        check(rows.length() <= RECOVERY_LIMIT) { "피클 최근 작업 조회 범위 초과" }
+        val all = (0 until rows.length()).map { checkNotNull(rows.optJSONObject(it)) { "피클 작업 행 형식 오류" } }
+        val ids = all.mapNotNull { (it.opt("id") as? String)?.takeIf(taskId::matches)?.lowercase() }
+            .groupingBy { it }.eachCount()
+        val matches = all.filter { it.opt("task") == args.getString("task") }
+        val candidates = JSONArray()
+        val lines = mutableListOf<String>()
+        var invalid = 0
+        for (row in matches) {
+            val id = (row.opt("id") as? String)?.takeIf(taskId::matches)
+            if (id == null || ids[id.lowercase()] != 1) { invalid++; continue }
+            val status = statusOf(row)
+            val time = (row.opt("createdAt") as? String)?.takeIf(sheetTime::matches)
+            val item = JSONObject().put("id", id).put("status", status)
+            if (time != null) item.put("sheetTime", time)
+            candidates.put(item)
+            lines += "ID $id · $status" + (time?.let { " · 시트 시각 $it" } ?: "")
+        }
+        val summary = "최근 ${rows.length()}개 행 · 동일 요청 후보 ${candidates.length()}개 · 확인 불가 ${invalid}개"
+        val message = when {
+            candidates.length() == 0 -> "조회 범위에서 선택 가능한 ID 없음 · 미접수 증거 아님"
+            else -> "후보 ID를 직접 확인한 뒤 상태 조회하세요 · 접수 성공 확정 아님"
+        }
+        val text = (listOf(summary, message) + lines + "자동 재접수하지 않습니다.").joinToString("\n")
+        return JSONObject().put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
+            .put("structuredContent", JSONObject().put("scanned", rows.length()).put("limit", RECOVERY_LIMIT)
+                .put("candidates", candidates).put("unusableMatches", invalid).put("message", message))
     }
 
     // RemoteMcpTurn.answer reads text content only (1000 chars). Keep both bounded
