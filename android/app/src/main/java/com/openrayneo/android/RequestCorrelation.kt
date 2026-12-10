@@ -24,13 +24,13 @@ package com.openrayneo.android
  *    its frame was dispatched stays "unanswered" for a bounded lease,
  *  - while an unanswered attempt of the same request exists, a single matching reply may
  *    belong to either attempt: it is held, not used,
- *  - the held value is used only when the same value arrives again (both replies then
- *    report one value), and two different values leave the attempt unconfirmed,
+ *  - with N live earlier debts, N + 1 agreeing replies are required for confirmation;
+ *    differing values leave the attempt unconfirmed,
  *  - after the lease a reply is not exceeded by the documented request window any more,
  *    so the entry expires and a genuinely lost reply cannot block later reads forever.
  *
- * Residual: a device that repeats a stale report twice would confirm that stale value.
- * Nothing at this layer can tell such a duplicate from two current reports.
+ * Residual: the bounded lease and one reply per request are host assumptions, not
+ * firmware guarantees; duplicates and replies beyond the lease remain ambiguous.
  */
 internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
 
@@ -57,28 +57,33 @@ internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
         val unanswered = ArrayDeque<Long>()
         /** Value of the first reply that could not be attributed to the waiting attempt. */
         var held: String? = null
+        var conflicting = false
+        fun resetHeld() { held = null; conflicting = false }
     }
 
     private val classes = HashMap<Key, RequestClass>()
 
     /** A new attempt of [key] starts waiting; it does not inherit a previous attempt's held value. */
     fun begin(key: Key) {
-        classes.getOrPut(key) { RequestClass() }.held = null
+        classes.getOrPut(key) { RequestClass() }.resetHeld()
     }
 
     /**
      * The attempt of [key] was dispatched but its window closed without a reply. Its reply may
      * still arrive, so the request stays unanswered until [now] + lease.
      */
-    fun unanswered(key: Key, now: Long) {
+    fun unanswered(key: Key, now: Long, sawReply: Boolean = false) {
         val state = classes.getOrPut(key) { RequestClass() }
-        state.held = null
+        state.unanswered.removeAll { it <= now }
+        // A partial reply may be old or current. Renew one possible current debt.
+        if (sawReply && state.unanswered.isNotEmpty()) state.unanswered.removeLast()
+        state.resetHeld()
         state.unanswered.addLast(now + leaseMs)
     }
 
     /** The waiting attempt of [key] got its answer; nothing of this class is held afterwards. */
     fun accepted(key: Key) {
-        classes[key]?.held = null
+        classes[key]?.resetHeld()
     }
 
     /** A reply of [key] with the given comparable value arrived at [now]. */
@@ -87,19 +92,20 @@ internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
         state.unanswered.removeAll { it <= now }
         if (state.unanswered.isNotEmpty()) {
             val held = state.held
-            return when {
-                held == null -> { state.held = value; Decision.HELD }
-                held == value -> {
-                    // One of the two replies may be the unanswered attempt's; they agree.
-                    state.unanswered.removeFirst(); state.held = null; Decision.CONFIRMED
-                }
-                else -> {
-                    // Two values for one attempt: the current one cannot be identified.
-                    state.unanswered.removeFirst(); state.held = null; Decision.CONFLICTED
-                }
+            if (held == null) {
+                state.held = value
+                return Decision.HELD
             }
+            // N older attempts can account for N old replies. Only the
+            // additional reply after every live debt is accounted for can confirm.
+            if (held != value) state.conflicting = true
+            state.unanswered.removeFirst()
+            if (state.unanswered.isNotEmpty()) return Decision.HELD
+            val decision = if (state.conflicting) Decision.CONFLICTED else Decision.CONFIRMED
+            state.resetHeld()
+            return decision
         }
-        state.held = null
+        state.resetHeld()
         return Decision.CURRENT
     }
 
