@@ -2269,7 +2269,8 @@ internal class BridgeService : Service() {
     // assistant path drops non-native controls. No audio is retained.
     private fun observeReconnectLifeWake(frame: ProtocolCodec.Frame, source: String) {
         if (frame.protocol != 0x0d || frame.acknowledgement || destroyed || !foreground ||
-            state.disconnecting || voiceTransport.source != null) return
+            state.disconnecting || !::voiceTransport.isInitialized || !::conversations.isInitialized ||
+            voiceTransport.source != null) return
         if (state.link.phase != LinkPhase.FULL &&
             !(state.link.phase == LinkPhase.CONNECTING && source == "BLE")) return
         val opening = reconnectLifeOpening == conversations.activityGeneration &&
@@ -3782,7 +3783,7 @@ internal class BridgeService : Service() {
         // transient read or unfinished old-record/page closure remains pending.
         if (deviceSettings.state.busy) return
         if (!reconnectCapture.take(true, !conversations.state.running && !conversations.state.stopping && voiceTransport.source == null && state.session == null)) return
-        val observed = reconnectLifeWake.take(linkEpoch, SystemClock.elapsedRealtime())
+        val observed = reconnectLifeWake.detach()
         runCatching { startConversation(ConversationMode.DAILY, ConversationSource.ALWAYS_ON, resumeOnReconnect = true) }
             .onSuccess {
                 // startConversation retires the old consent ticket before
@@ -4177,7 +4178,8 @@ internal class BridgeService : Service() {
                         val held = reconnectLifeWake.take(linkEpoch, SystemClock.elapsedRealtime())
                         clearReconnectLifeWake()
                         if (held != null && !conversations.state.stopping && !voiceTransport.hasActiveLifeRound() &&
-                            reconnectCapture.armed && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
+                            reconnectCapture.armed && foreground && supervisor.recoveryPermissions() &&
+                            state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                             diagnosticEvent("voice-wire", "life_log_resume_wake delivered", true)
                             voiceTransport.receive(held.control)
                         }

@@ -296,9 +296,10 @@ class StandaloneDeviceProtocolTest {
         hold.clear()
         assertNull(hold.take(8L, 31_001L))
         hold.offer(8L, 40_000L, "stale opening")
-        val stale = hold.take(8L, 40_001L)
+        val stale = hold.detach()
         hold.restore(stale)
-        assertNull(hold.take(8L, 60_000L))
+        hold.offer(8L, 60_001L, "duplicate during opening")
+        assertNull(hold.take(8L, 60_002L))
     }
     @Test fun lifeLogTailWatermarkCannotSettleLaterRoundOrUnfinishedStop() {
         val tail = LifeLogTailFence()

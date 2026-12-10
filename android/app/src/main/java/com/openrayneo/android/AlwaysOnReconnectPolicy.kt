@@ -46,11 +46,12 @@ internal class LifeReconnectWake<T> {
         if (held?.link == link) return
         held = Observation(link, now, control)
     }
-    fun take(link: Long, now: Long): Observation<T>? {
-        val item = held
-        held = null
-        return item?.takeIf { it.link == link && now >= it.at && now - it.at < 20_000L }
-    }
+    // Move the original observation across record setup without deciding
+    // freshness yet. Even an expired observation blocks duplicate refresh
+    // during that opening; only final delivery consumes the deadline.
+    fun detach(): Observation<T>? = held.also { held = null }
+    fun take(link: Long, now: Long): Observation<T>? =
+        detach()?.takeIf { it.link == link && now >= it.at && now - it.at < 20_000L }
     fun restore(item: Observation<T>?) { held = item }
     fun clear() { held = null }
 }
