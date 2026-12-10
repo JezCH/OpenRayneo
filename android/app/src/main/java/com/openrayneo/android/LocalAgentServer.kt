@@ -387,6 +387,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         }
         val originalContentTarget = if (ContentReceiptIdentity.type(task.name) != null) contentTarget() else null
         val pickleSubmit = task.name == RemoteMcpWorkspace.TASK && PickleBridgeProtocol.isSubmission(task.args)
+        val pickleObserve = task.name == RemoteMcpWorkspace.TASK && PickleBridgeProtocol.isSavedStatus(task.args)
         fun finish(result: Result<JSONObject>) {
             if (task.state != "running") return
             val maySettle = if (task.name == PcDelegation.TASK && task.pcSubmittedAt != null)
@@ -399,9 +400,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             // A returned tool value is not a committed receipt. If settlement
             // fails, stop this turn without reporting success or running the tool again.
             val settlementError = if (result.isSuccess) {
-                if (pickleSubmit && task.receiptId == null) "receipt-required"
+                if ((pickleSubmit || pickleObserve) && task.receiptId == null) "receipt-required"
                 else task.receiptId?.let { id ->
                     if (pickleSubmit && !taskReceipts.bindPickleSubmission(id, task.args, result.getOrNull()))
+                        "result-reference"
+                    else if (pickleObserve && !taskReceipts.bindPickleObservation(id, task.args, result.getOrNull()))
                         "result-reference"
                     else {
                         val ref = if (originalContentTarget != null) ToolTaskReceipts.contentReference(
@@ -444,6 +447,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         if (pickleSubmit && (task.receiptId == null || !taskReceipts.pickleTrackingReady())) {
             task.phase = "not_executed"
             end(task, "피클 업무 영수증을 저장할 수 없어 실행하지 않습니다.")
+            return
+        }
+        if (pickleObserve && (task.receiptId == null || !taskReceipts.canObservePickle(task.args))) {
+            task.phase = "not_executed"
+            end(task, "저장된 피클 업무를 확인할 수 없습니다. 기존 ID 또는 복구 도구를 선택하세요.")
             return
         }
         val refused = task.receiptId?.let { taskReceipts.started(it) }

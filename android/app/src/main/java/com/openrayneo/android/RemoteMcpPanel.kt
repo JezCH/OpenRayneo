@@ -143,9 +143,15 @@ internal fun RemoteMcpPanel(model: AppModel) {
                             DropdownMenu(expanded = savedMenu, onDismissRequest = { savedMenu = false }) {
                                 trackedPickle.forEach { item ->
                                     DropdownMenuItem(text = {
-                                        val time = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
-                                            java.text.DateFormat.SHORT).format(java.util.Date(item.createdAt))
-                                        Text("${item.reference.id} · $time")
+                                        val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
+                                            java.text.DateFormat.SHORT)
+                                        val time = format.format(java.util.Date(item.reportedAt ?: item.createdAt))
+                                        val label = item.lastReported?.label ?: "상태 미조회"
+                                        val timeLabel = if (item.reportedAt != null) "마지막 조회" else "접수 기록"
+                                        Column {
+                                            Text("${item.reference.id} · $label")
+                                            Text("$timeLabel $time", style = MaterialTheme.typography.bodySmall)
+                                        }
                                     }, onClick = {
                                         arguments = item.reference.statusArguments().toString()
                                         savedMenu = false
@@ -154,7 +160,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
                             }
                         }
                     } else Note("현재 연결 대상에 보관된 업무가 없습니다. 알고 있는 ID 또는 복구 도구를 사용하세요.")
-                    Note("선택한 업무는 다시 승인한 뒤 조회합니다. 저장 기간과 용량은 기존 작업 영수증을 따릅니다.")
+                    Note("선택한 업무는 다시 승인한 뒤 조회합니다. 표시 상태는 마지막 서버 보고이며 실시간 상태나 효과 확인이 아닙니다. 기존 영수증 보존 한도가 적용됩니다.")
                 }
                 if (pickle && tool.name == "pickle_submit") Note("접수 ID를 기존 영수증에 보관합니다. 오류 또는 시간 초과 시 작업함을 먼저 확인하세요. 자동 재접수하지 않습니다.")
                 if (pickle && tool.name == "pickle_recover") Note("승인하면 최근 10개 행의 원문이 휴대폰에 수신됩니다. 일치하는 후보만 표시하며 자동 선택하지 않습니다.")

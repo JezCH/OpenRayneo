@@ -61,6 +61,56 @@ internal object PickleBridgeProtocol {
             require(reference != null && reference.matchesEndpoint(endpoint)) { "저장된 피클 업무의 연결 대상이 다릅니다. 실행하지 않습니다." }
         }
     }
+    // A status query is a separate receipt, not a rewrite of the original submission.
+    // Keep only the exact reference and a fixed server-reported status, never its body.
+    enum class ReportedStatus(val wire: String, val label: String) {
+        PENDING("pending", "대기"), RUNNING("running", "진행 중"),
+        DONE("done", "완료 보고 · 효과 미검증"), FAILED("failed", "실패 보고"),
+        NEEDS_CONFIRMATION("needs_confirmation", "사용자 확인 필요"),
+        UNKNOWN("unknown", "상태 미확인"), NOT_FOUND("not_found", "조회에서 미발견")
+    }
+    data class Observation(val reference: TaskReference, val status: ReportedStatus) {
+        val encoded: String get() = reference.encoded + "_o1_" + status.wire
+    }
+    fun parseObservation(value: String?): Observation? {
+        val raw = value ?: return null
+        val cut = raw.lastIndexOf("_o1_")
+        if (cut < 0) return null
+        val reference = parseReference(raw.substring(0, cut)) ?: return null
+        val status = ReportedStatus.entries.singleOrNull { it.wire == raw.substring(cut + 4) } ?: return null
+        return Observation(reference, status)
+    }
+    fun isSavedStatus(proposal: JSONObject): Boolean = proposal.opt("tool") == "pickle_status" &&
+        proposal.optString("transport").isEmpty() && matches(proposal.optString("endpoint")) &&
+        proposal.optJSONObject("arguments")?.has("saved_reference") == true
+
+    fun savedStatusReference(proposal: JSONObject): TaskReference? {
+        if (!isSavedStatus(proposal)) return null
+        val args = proposal.optJSONObject("arguments") ?: return null
+        if (runCatching {
+                validate("pickle_status", args)
+                validateEndpoint("pickle_status", args, proposal.getString("endpoint"))
+            }.isFailure) return null
+        return parseReference(args.opt("saved_reference") as? String)
+    }
+
+    fun observedStatus(proposal: JSONObject, result: JSONObject?): Observation? {
+        val reference = savedStatusReference(proposal) ?: return null
+        if (result?.opt("remoteToolError") != false || result.opt("readBack") != false) return null
+        val response = result.optJSONObject("remoteResponse") ?: return null
+        if (response.has("isError") && response.opt("isError") != false) return null
+        val data = response.optJSONObject("structuredContent") ?: return null
+        if (data.opt("id") != reference.id) return null
+        val status = ReportedStatus.entries.singleOrNull { it.wire == data.opt("status") } ?: return null
+        // A miss is only a report about this lookup, never proof the task did not run.
+        if (status == ReportedStatus.NOT_FOUND) {
+            if (data.has("task")) return null
+        } else {
+            val task = data.opt("task") as? String ?: return null
+            if (!reference.matchesTask(task)) return null
+        }
+        return Observation(reference, status)
+    }
     private val sheetTime = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$")
     fun matches(address: String): Boolean = address.trim().toHttpUrlOrNull()?.let {
         it.scheme == "https" && it.host == "script.google.com" && it.port == 443 &&

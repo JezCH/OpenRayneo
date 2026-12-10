@@ -162,7 +162,8 @@ internal class ToolTaskReceipts(
         check(book.bindContentIntent(id, name, reference)) { "작업의 대상 참조를 저장하지 못했습니다. 변경을 전송하지 않습니다." }
     }
 
-    data class TrackedPickle(val reference: PickleBridgeProtocol.TaskReference, val createdAt: Long)
+    data class TrackedPickle(val reference: PickleBridgeProtocol.TaskReference, val createdAt: Long,
+        val lastReported: PickleBridgeProtocol.ReportedStatus? = null, val reportedAt: Long? = null)
 
     fun pickleTrackingReady(): Boolean = book.durable && !book.broken
 
@@ -179,16 +180,46 @@ internal class ToolTaskReceipts(
         return book.bindResultRef(id, reference.encoded)
     }
 
-    // Local phone UI only. No raw endpoint, task text, token or remote response is restored.
+    private fun isRemoteReceipt(receipt: TaskReceiptBook.Receipt): Boolean =
+        receipt.executor == EXECUTOR &&
+            receipt.contextId in setOf("agent:" + RemoteMcpWorkspace.TASK, "model:" + RemoteMcpWorkspace.TASK)
+
+    fun canObservePickle(proposal: JSONObject): Boolean {
+        if (!pickleTrackingReady()) return false
+        val reference = PickleBridgeProtocol.savedStatusReference(proposal) ?: return false
+        return book.receipts().any { isRemoteReceipt(it) && it.resultRef == reference.encoded &&
+            it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN) }
+    }
+
+    fun bindPickleObservation(id: String, proposal: JSONObject, result: JSONObject?): Boolean {
+        if (!canObservePickle(proposal)) return false
+        val current = book.receipt(id) ?: return false
+        if (!isRemoteReceipt(current) || current.execution != TaskReceiptBook.Execution.RUNNING ||
+            current.fingerprint != TaskReceiptBook.fingerprint(RemoteMcpWorkspace.TASK, canonical(proposal))) return false
+        val observation = PickleBridgeProtocol.observedStatus(proposal, result) ?: return false
+        return book.bindResultRef(id, observation.encoded)
+    }
+
+    // Local phone UI only. Read the newest committed observation from the same existing book.
+    // The stored order is admission order; remote calls are serialized. An interrupted lookup
+    // or a failed settlement never publishes its provisional observation.
     fun trackedPickleTasks(endpoint: String): List<TrackedPickle> {
         if (!pickleTrackingReady() || !PickleBridgeProtocol.matches(endpoint)) return emptyList()
-        return book.receipts().asSequence().filter {
-            it.executor == EXECUTOR &&
-                it.contextId in setOf("agent:" + RemoteMcpWorkspace.TASK, "model:" + RemoteMcpWorkspace.TASK) &&
-                it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
+        val rows = book.receipts().filter(::isRemoteReceipt)
+        val observations = linkedMapOf<String, Pair<PickleBridgeProtocol.ReportedStatus, Long>>()
+        for (row in rows.asReversed()) {
+            if (row.execution != TaskReceiptBook.Execution.COMPLETED) continue
+            val at = row.finishedAt ?: continue
+            val observation = PickleBridgeProtocol.parseObservation(row.resultRef) ?: continue
+            observations.putIfAbsent(observation.reference.encoded, observation.status to at)
+        }
+        return rows.asSequence().filter {
+            it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
         }.sortedByDescending { it.createdAt }.mapNotNull { receipt ->
-            val reference = PickleBridgeProtocol.parseReference(receipt.resultRef)
-            reference?.takeIf { it.matchesEndpoint(endpoint) }?.let { TrackedPickle(it, receipt.createdAt) }
+            val reference = PickleBridgeProtocol.parseReference(receipt.resultRef) ?: return@mapNotNull null
+            if (!reference.matchesEndpoint(endpoint)) return@mapNotNull null
+            val observed = observations[reference.encoded]
+            TrackedPickle(reference, receipt.createdAt, observed?.first, observed?.second)
         }.distinctBy { it.reference.encoded }.toList()
     }
 
