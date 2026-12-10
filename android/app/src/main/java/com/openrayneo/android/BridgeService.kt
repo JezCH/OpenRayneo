@@ -2443,13 +2443,16 @@ internal class BridgeService : Service() {
                 }
                 if (frame.protocol == 0x0d) {
                     val message = frame.decodedMessage
-                    if (message.type == 1) clearEarlyNativeMenu("new assistant wake")
+                    val wake = StockAssistantWake.decode(message)
+                    // Shared caption audio is distinct from an Assistant wake.
+                    // Do not cancel the matching held 0x13 request on its account.
+                    if (message.type == 1 && wake?.preservesHeldMenu(earlyNativeMenu?.request?.protocol) != true)
+                        clearEarlyNativeMenu("new assistant wake")
                     // A detached answer no longer has a capture source. Terminal control
                     // frames must invalidate it even before FULL or any new capture.
                     if (nativeChatDetached && (state.link.phase == LinkPhase.FULL ||
                             (source == "BLE" && state.link.phase == LinkPhase.CONNECTING)) &&
-                        (message.type == 8 || (message.type == 1 &&
-                            runCatching { JSONObject(message.json ?: "").optInt("rc") }.getOrDefault(0) in 1..6))) {
+                        (message.type == 8 || wake?.admitsExistingAssistant == true)) {
                         cancelNativeChat()
                         notifyUI()
                     }
@@ -3808,8 +3811,8 @@ internal class BridgeService : Service() {
             initialAssistantWake = null
         } else if (message.type == 1) {
             initialAssistantWake = null
-            val code = runCatching { JSONObject(message.json ?: "").optInt("rc") }.getOrDefault(0)
-            if (code in 1..6 && settings.read().optBoolean("nativeAutoAnswer")) {
+            val wake = StockAssistantWake.decode(message)
+            if (wake?.admitsExistingAssistant == true && settings.read().optBoolean("nativeAutoAnswer")) {
                 initialAssistantWake = frame to SystemClock.elapsedRealtime()
                 diagnosticEvent("voice-wire", "authenticated BLE wake received before FULL")
             }

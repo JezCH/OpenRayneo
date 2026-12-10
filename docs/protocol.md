@@ -141,9 +141,9 @@ GUI 根据 `NSApp.isActive` 同步，而不是仅看窗口可见；headless 默�
 
 | type | 方向/含义 |
 | --- | --- |
-| 1 | 眼镜唤醒 `{rc,mode,linkType}`；rc 1/2 语音、3 按钮、4 单次、5 Agent、6 LiveAI、7 共享音频 |
+| 1 | 眼镜唤醒 `{rc,mode,linkType}`；rc 1/2 语音、3 按钮、4 单次、5 Agent、6 LiveAI、7 共享音频（mode 1录音/2字幕/3提词）、8 Watch；Android 仅保留 rc1–6 既有 Assistant 准入，不将共享字幕事件误当作同一 held 0x13 请求的竞争唤醒 |
 | 2 | 主机开始/停止收音 `{rc:1}` / `{rc:2}` |
-| 3 | 眼镜 Opus，protobuf 二进制 field 4 |
+| 3 | 眼镜 Opus，protobuf 二进制 field 4；不依赖 JSON message 字段，仍需当前已准入的收音 wake |
 | 4 | 主机 VAD：START 1、STOP 2、TIMEOUT 3 |
 | 5 | 主机 ASR `{text,final}` |
 | 6/9 | TTS 状态 / SpeechStatus：LISTENING 1、RESPONDING 2、THINKING 3 |

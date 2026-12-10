@@ -5,6 +5,24 @@ package com.openrayneo.android
 import org.json.JSONObject
 import java.util.UUID
 
+/** Stock WakeBean dispatch distinguishes shared audio from ordinary Assistant
+ * calls. Retain the established rc1..6 admission policy; classifying rc7/8
+ * does not implement their capture/response contracts. */
+internal data class StockAssistantWake(val code: Int, val mode: Int) {
+    val admitsExistingAssistant get() = code in 1..6
+    // A caption-mode shared-audio event is not a new Assistant request.
+    // Preserve only the corresponding held subtitle start; other pages and
+    // unrecognized shared modes retain the existing conservative cancellation.
+    fun preservesHeldMenu(protocol: Int?) = code == 7 && mode == 2 && protocol == 0x13
+
+    companion object {
+        fun from(body: JSONObject) = StockAssistantWake(body.optInt("rc"), body.optInt("mode"))
+        fun decode(message: ProtocolCodec.Message): StockAssistantWake? =
+            if (message.type != 1) null
+            else runCatching { from(JSONObject(message.json ?: "")) }.getOrNull()
+    }
+}
+
 /** Native assistant and LifeLog wire ownership. No account login or official cloud relay. */
 internal class GlassesVoiceTransport(
     private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
@@ -172,12 +190,25 @@ internal class GlassesVoiceTransport(
         }
         if (frame.protocol != 0x0d) return
         val message = frame.decodedMessage
+        // Stock z1.c type3 consumes AssistantMsg.data directly. Its message
+        // string is optional/non-semantic here, unlike wake and LifeLog controls.
+        // Keep the exact existing local capture/wake/final/route gates.
+        if (message.type == 3) {
+            if (ownsCurrentNativeCapture() && !navigationExit.owns(wakeId) &&
+                NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply))
+                message.audio?.takeIf { it.isNotEmpty() }?.let(audio)
+            return
+        }
         val body = message.json?.let(::JSONObject) ?: JSONObject()
         if (message.type in setOf(1, 8, 11, 161, 165)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
         when (message.type) {
             1 -> {
-                val code = body.optInt("rc")
-                if (code !in 1..6) { trace("지원되지 않는 안경 깨우기 이벤트 rc=$code"); return }
+                val request = StockAssistantWake.from(body)
+                val code = request.code
+                if (!request.admitsExistingAssistant) {
+                    trace("일반 Assistant 호출 미지원 rc=$code mode=${request.mode}")
+                    return
+                }
                 nativeWrites.invalidateSession()
                 resetNavigationExit()
                 nativeWakeObserved = true
@@ -186,9 +217,6 @@ internal class GlassesVoiceTransport(
                 lastReply = null; advancedReply = null; finalSent = null; replyCompletion = null
                 wake()
             }
-            3 -> if (ownsCurrentNativeCapture() && !navigationExit.owns(wakeId) &&
-                NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply))
-                message.audio?.let(audio)
             8 -> {
                 val hadPeerPage = peerVoiceOpen
                 if (navigationExit.owns(wakeId)) diagnostic("navigation handoff: peer exit observed")

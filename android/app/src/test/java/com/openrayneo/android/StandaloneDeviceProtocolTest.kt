@@ -216,6 +216,54 @@ class StandaloneDeviceProtocolTest {
         assertTrue(transport.ownsCurrentNativeCapture())
         assertEquals(current, transport.wakeId)
     }
+    @Test fun stockSharedCaptionWakeDoesNotReplaceOrdinaryAssistantOrMatchingHeldMenu() {
+        fun request(code: Int, mode: Int) = StockAssistantWake.decode(
+            ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, 1,
+                """{"rc":$code,"mode":$mode}""")).single().decodedMessage)!!
+        for (code in 1..6) {
+            assertTrue(request(code, 2).admitsExistingAssistant)
+            assertFalse(request(code, 2).preservesHeldMenu(0x13))
+        }
+        assertFalse(request(7, 2).admitsExistingAssistant)
+        assertTrue(request(7, 2).preservesHeldMenu(0x13))
+        assertFalse(request(7, 2).preservesHeldMenu(0x17))
+        assertFalse(request(7, 2).preservesHeldMenu(null))
+        for (mode in listOf(0, 1, 3, 99)) assertFalse(request(7, mode).preservesHeldMenu(0x13))
+        assertFalse(request(8, 2).admitsExistingAssistant)
+    }
+
+    @Test fun nativeTypeThreeUsesBinaryWithoutJsonButStillRequiresCurrentCapture() {
+        var wakes = 0
+        val packets = mutableListOf<ByteArray>()
+        val transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            { wakes++ }, {}, {}, { packets.add(it) }, {}, { fail(it) })
+        fun peer(type: Int, json: String, bytes: ByteArray? = null) {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, type, json, bytes)).single())
+        }
+        val packet = byteArrayOf(1, 2, 3)
+        peer(3, "", packet)
+        assertTrue(packets.isEmpty())
+        peer(1, """{"rc":1}""")
+        val id = checkNotNull(transport.wakeId)
+        transport.start(ConversationSource.NATIVE)
+        peer(1, """{"rc":7,"mode":2}""")
+        assertEquals(1, wakes)
+        assertEquals(id, transport.wakeId)
+        peer(3, "", packet)
+        peer(3, "{}", packet)
+        peer(3, "opaque metadata", packet)
+        peer(3, "", byteArrayOf())
+        assertEquals(3, packets.size)
+        packets.forEach { assertArrayEquals(packet, it) }
+        transport.asr("finished", id)
+        peer(3, "", packet)
+        assertEquals(3, packets.size)
+        peer(8, "{}")
+        peer(3, "", packet)
+        assertEquals(3, packets.size)
+    }
+
     @Test fun nativeTransportReplayOldExitThenNewWakeBeforeCaptureStop() {
         val writes = mutableListOf<Pair<Int, Int>>()
         var exits = 0
