@@ -14,6 +14,9 @@ internal class BridgeService : Service() {
     private val binder = LocalBinder()
     private val main = Handler(Looper.getMainLooper())
     val observers = mutableSetOf<() -> Unit>()
+    // Optional lightweight handler for an existing observer. Full notifications
+    // and consumers that do not opt in keep the original contract.
+    val captionContentObservers = mutableMapOf<() -> Unit, () -> Unit>()
     val devices = linkedMapOf<String, RayneoConnection.Device>()
     val logs = ArrayDeque<String>()
     private lateinit var diagnosticTrace: DiagnosticTrace
@@ -1680,10 +1683,14 @@ internal class BridgeService : Service() {
         // The initial connection probe stays early. Explicit re-queries and
         // the one retry wait briefly for a pending/dirty host registration.
         // A missing registry response cannot indefinitely block a read-only probe.
-        if (nativeNavRetryAt > 0L && now < nativeNavRetryAt + 8_000L &&
-            (nativeHostCapabilityPending || nativeHostCapabilityDirty ||
+        if (nativeNavRetryAt > 0L && now < nativeNavRetryAt + 8_000L) {
+            // Reconcile the desired registry even when this callback precedes
+            // the periodic service tick (for example, readback completion).
+            syncNativeHostCapability()
+            if (nativeHostCapabilityPending || nativeHostCapabilityDirty ||
                 (nativeNavQueryAttempts == 1 &&
-                    initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).state == ReadinessState.WAITING))) return
+                    initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).state == ReadinessState.WAITING)) return
+        }
         sendNativeNavigationProbe()
     }
     fun probeNativeNavigation() {
@@ -1706,6 +1713,11 @@ internal class BridgeService : Service() {
         nativeNavQuerySettled = false
         nativeNavRetryAt = SystemClock.elapsedRealtime()
         nativeNavCapabilityStatus = "순정 내비 규격 조회 대기 · 휴대폰 기능 등록 확인 중"
+        // A completed local registry write is not proof that the glasses still
+        // retain it. A fresh explicit probe must refresh the actual registry,
+        // even when the provider and cached successful write are unchanged.
+        // Reuse an already pending publication; setup refresh may have queued it.
+        if (!nativeHostCapabilityPending) nativeHostCapabilityDirty = true
         syncNativeHostCapability()
         negotiateNativeNavigation()
         notifyUI()
@@ -1737,6 +1749,11 @@ internal class BridgeService : Service() {
             nativeNavCapabilitiesQuerying = false
             nativeNavQuerySettled = !retry || nativeNavQueryAttempts >= 2
             nativeNavRetryAt = SystemClock.elapsedRealtime() + 2_000L
+            // A missing correlated reply is not proof the previous registry
+            // was retained. Refresh once before the existing bounded retry,
+            // rather than repeating the query with identical cached state.
+            if (!nativeNavQuerySettled && !nativeHostCapabilityPending)
+                nativeHostCapabilityDirty = true
             nativeNavCapabilityStatus = reason + if (nativeNavQuerySettled)
                 " · 수동 조회 가능" else " · 1회 재시도 대기"
             if (nativeNavCapabilities != null) nativeNavCapabilityStatus +=
@@ -2126,6 +2143,10 @@ internal class BridgeService : Service() {
             if (success) {
                 nativeHostCapabilitySent = supported
                 nativeHostCapabilityRetryAt = 0L
+                // The configured provider may have changed while this write
+                // was queued. Keep reconciliation pending until the current
+                // desired snapshot is written; never clear a newer dirty mark.
+                if (hasLiveNativeHostSource() != supported) nativeHostCapabilityDirty = true
                 capabilityStatus = if (supported) "app.navigation.main 1.0.0.0 전송 · 안경 적용 미확인"
                     else "실제 경로 공급 미확인 · 빈 지원 목록 전송 · 안경 적용 미확인"
             } else {
@@ -2984,7 +3005,7 @@ internal class BridgeService : Service() {
             state.session?.phase == PagePhase.READY && !stopAfterDisconnect) {
             // The normal 1 s service tick still samples diagnostics; finals,
             // startup, errors, stop and all other transitions publish immediately.
-            observers.toList().forEach { it() }
+            observers.toList().forEach { observer -> (captionContentObservers[observer] ?: observer)() }
         } else notifyUI()
         if (stopAfterDisconnect && state.link.phase == LinkPhase.DISCONNECTED && !state.disconnecting) {
             stopAfterDisconnect = false
@@ -7641,7 +7662,7 @@ internal class BridgeService : Service() {
             destroyed = true
             if (::diagnosticTrace.isInitialized) runCatching { diagnosticTrace.flush() }
         }
-        memoryReferenceWorker.shutdownNow(); observers.clear(); main.removeCallbacksAndMessages(null)
+        memoryReferenceWorker.shutdownNow(); observers.clear(); captionContentObservers.clear(); main.removeCallbacksAndMessages(null)
         clearVoiceNavigation()
         NaverVoiceLaunch.onOpened = null
         NaverVoiceLaunch.authorizeHandoff = null
