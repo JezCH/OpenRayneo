@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -1080,7 +1081,10 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
         shown.forEach { f ->
             val (label, tone) = flag(f)
             Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
-                .clickable(role = Role.Button) { catalogOpen = false; graphOpen = true; select(f.id) }
+                .clickable(role = Role.Button) {
+                    catalogOpen = false; graphOpen = true; select(f.id)
+                    returnToMonitor()
+                }
                 .testTag("nexus-catalog-feature-${f.id}")
                 .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
@@ -2289,8 +2293,9 @@ private fun NexusTimelineMonitor(view: NexusTimeline.View?, loaded: Boolean, rel
 }
 
 @Composable
-private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnToMonitor: () -> Unit, readTimeline: () -> NexusTimeline.View?, readHistory: () -> DiagnosticIncidentJournal.View?) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnToMonitor: () -> Unit,
+                         expanded: Boolean, changeExpanded: (Boolean) -> Unit,
+                         readTimeline: () -> NexusTimeline.View?, readHistory: () -> DiagnosticIncidentJournal.View?) {
     var viewMode by rememberSaveable { mutableStateOf("issues") }
     var featureId by rememberSaveable { mutableStateOf("B01") }
     var evidenceFocus by rememberSaveable { mutableStateOf<String?>(null) }
@@ -2336,15 +2341,15 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
         OpticalStateLine("오류 $errors · 확인·제한 $checks · 관측 공백 $gaps",
             when { errors > 0 -> OpticalStatusTone.ERROR; checks > 0 -> OpticalStatusTone.ACTION; else -> OpticalStatusTone.NEUTRAL })
         Note("현재 등록된 상태 기준 · 실제 안경 표시와 연결선 전달 성공은 별도 확인")
+        ToolOutlinedButton(onClick = { changeExpanded(!expanded) },
+            modifier = Modifier.fillMaxWidth().testTag("nexus-expand")) {
+            Text(if (expanded) "시스템 현황으로 돌아가기" else "연결망·문제 상세 보기")
+        }
         if (!expanded && errors + checks > 0) {
             snapshot.issues.filter { it.kind != NexusKind.OBSERVATION_GAP }.distinctBy { it.nodeId }.take(3).forEach { issue ->
                 OpticalStateLine((snapshot.row(issue.nodeId)?.title ?: "앱 상태") + " · " + issue.label,
                     if (issue.kind == NexusKind.ERROR) OpticalStatusTone.ERROR else OpticalStatusTone.ACTION)
             }
-        }
-        ToolOutlinedButton(onClick = { expanded = !expanded; if (expanded) returnToMonitor() },
-            modifier = Modifier.fillMaxWidth().testTag("nexus-expand")) {
-            Text(if (expanded) "연결망 접기" else "연결망·문제 상세 보기")
         }
         if (expanded) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2702,6 +2707,10 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
 @Composable internal fun SystemStatusScreen(model: AppModel, phoneInput: String?, navigate: (Int)->Unit, open: (String)->Unit, connect: ()->Unit) {
     var filter by rememberSaveable { mutableStateOf("전체") }
     val listState = rememberLazyListState()
+    var nexusExpanded by rememberSaveable { mutableStateOf(false) }
+    val nexusScroll = rememberScrollState()
+    val nexusScope = rememberCoroutineScope()
+    BackHandler(enabled = nexusExpanded) { nexusExpanded = false }
     fun selectFilter(value: String) {
         if (filter != value) {
             filter = value
@@ -2728,6 +2737,22 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
         "records" -> navigate(2)
         else -> open(route)
     } }
+    // The expanded monitor is a separate scroll surface, not a multi-screen
+    // lazy item nested among unrelated status rows. Preserve the status list
+    // position on exit; keep the graph's own pan/zoom independent.
+    if (nexusExpanded) {
+        Column(Modifier.fillMaxSize()
+            .semantics { testTagsAsResourceId = true }.testTag("nexus-status-scroll")
+            .verticalScroll(nexusScroll).padding(16.dp)) {
+            NexusMonitor(nexus, ::go,
+                returnToMonitor = { nexusScope.launch { nexusScroll.scrollTo(0) } },
+                expanded = true, changeExpanded = { nexusExpanded = it },
+                readTimeline = { runCatching { NexusTimeline.read(model.diagnosticReport(false, false)) }.getOrNull() }) {
+                runCatching { DiagnosticIncidentJournal.readReport(model.diagnosticReport(false, false)) }.getOrNull()
+            }
+        }
+        return
+    }
     LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("nexus-status-scroll")) {
         item(key = "status-filter-header") {
@@ -2754,7 +2779,11 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
                 UiDetails("상태 표시 기준", "켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
             }
         }
-        item(key = "nexus-monitor") { NexusMonitor(nexus, ::go, returnToMonitor = { listState.requestScrollToItem(1) },
+        item(key = "nexus-monitor") { NexusMonitor(nexus, ::go, returnToMonitor = {},
+            expanded = false, changeExpanded = {
+                nexusExpanded = it
+                if (it) nexusScope.launch { nexusScroll.scrollTo(0) }
+            },
             readTimeline = { runCatching { NexusTimeline.read(model.diagnosticReport(false, false)) }.getOrNull() }) {
             runCatching { DiagnosticIncidentJournal.readReport(model.diagnosticReport(false, false)) }.getOrNull()
         } }
