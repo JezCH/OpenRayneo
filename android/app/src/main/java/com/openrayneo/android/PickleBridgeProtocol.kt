@@ -99,11 +99,29 @@ internal object PickleBridgeProtocol {
             if (bounded.length < value.length) truncated.put(field)
         }
         if (truncated.length() > 0) data.put("truncatedFields", truncated)
-        return envelope(data)
+        return envelope(data, includeOutcome = name == "pickle_status")
     }
 
-    private fun envelope(data: JSONObject): JSONObject = JSONObject()
+    // RemoteMcpTurn.answer reads text content only (1000 chars). Keep both bounded
+    // outcome excerpts there, without feeding remote content back to the model.
+    private fun responseText(data: JSONObject, includeOutcome: Boolean): String {
+        val summary = data.optString("message") + " · ID " + data.optString("id") + " · " + data.optString("status")
+        if (!includeOutcome) return summary
+        val lines = mutableListOf(summary)
+        val truncated = data.optJSONArray("truncatedFields")
+        for ((field, label) in listOf("result" to "피클 보고 결과(미검증)", "reply" to "피클 답변(미검증)")) {
+            val value = data.optString(field).map { if (it.isISOControl() && it != '\n') ' ' else it }.joinToString("").trim()
+            if (value.isBlank()) continue
+            val excerpt = value.take(380).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
+            val upstreamTruncated = (0 until (truncated?.length() ?: 0)).any { truncated?.optString(it) == field }
+            lines += "$label: $excerpt" + if (upstreamTruncated || value.length > excerpt.length) "…" else ""
+        }
+        if (lines.size == 1 && data.optString("status") in setOf("done", "failed")) lines += "피클 결과 본문 없음"
+        return lines.joinToString("\n")
+    }
+
+    private fun envelope(data: JSONObject, includeOutcome: Boolean = false): JSONObject = JSONObject()
         .put("content", JSONArray().put(JSONObject().put("type", "text")
-            .put("text", data.optString("message") + " · ID " + data.optString("id") + " · " + data.optString("status"))))
+            .put("text", responseText(data, includeOutcome))))
         .put("structuredContent", data)
 }
