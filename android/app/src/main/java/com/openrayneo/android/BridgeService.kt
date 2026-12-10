@@ -2881,6 +2881,9 @@ internal class BridgeService : Service() {
                         nativeSubtitleRequests.clear()
                         nativeHintRequests.clear()
                     }
+                    // The pre-FULL BLE Launcher probe has no separate wire request ID.
+                    // Import its still-possible late response before admitting any normal reads.
+                    requests.importInitialLauncherProbe(connection.handoffInitialLauncherProbe())
                     nativeWakeStatus = "현재 연결에서 아직 안경 깨우기 이벤트 없음"
                     capabilityStatus = "현재 연결의 SPP 협상 요청 미수신"
                     // A configured real phone navigation capability must be

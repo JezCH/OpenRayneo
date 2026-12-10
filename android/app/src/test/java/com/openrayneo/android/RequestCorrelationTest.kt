@@ -178,6 +178,67 @@ class RequestCorrelationTest {
         assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 100L, "v"))
     }
 
+    @Test fun initialProbeUnsentAtFullCannotBecomeANewRequest() {
+        val probe = InitialLauncherProbe()
+        probe.start(100L)
+        assertNull(probe.handoff(200L))
+        assertFalse(probe.claim(300L))
+        assertFalse(probe.observeBeforeHandoff(400L))
+    }
+
+    @Test fun initialProbeCannotSubmitAfterItsOriginalWindow() {
+        val probe = InitialLauncherProbe()
+        probe.start(100L)
+        assertFalse(probe.claim(1_600L))
+        assertNull(probe.handoff(1_700L))
+    }
+
+    @Test fun initialProbeRequiresAnActualAttemptBeforeAcceptingAReport() {
+        val probe = InitialLauncherProbe()
+        probe.start(100L)
+        assertFalse(probe.observeBeforeHandoff(200L))
+        assertTrue(probe.claim(300L))
+        assertTrue(probe.observeBeforeHandoff(400L))
+        assertNull(probe.handoff(500L))
+    }
+
+    @Test fun initialProbeDebtSurvivesSppRepairWithoutRenewal() {
+        val probe = InitialLauncherProbe()
+        probe.start(100L)
+        assertTrue(probe.claim(300L))
+        assertEquals(7_600L, probe.handoff(500L))
+        assertFalse(probe.claim(600L))
+        assertFalse(probe.observeBeforeHandoff(700L))
+        assertEquals(7_600L, probe.handoff(1_800L))
+        assertNull(probe.handoff(7_600L))
+        probe.clear()
+        assertNull(probe.handoff(2_000L))
+    }
+
+    @Test fun earlyStatusDebtIsCorrelatedWithOrdinaryStatusButNotSettings() {
+        val probe = InitialLauncherProbe()
+        val status = RequestCorrelation.Key(0x0f, 1)
+        val correlation = ledger()
+        probe.start(100L)
+        assertTrue(probe.claim(200L))
+        correlation.importPrior(status, 500L, checkNotNull(probe.handoff(500L)))
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(key, 600L, "settings"))
+        correlation.begin(status)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(status, 700L, "old"))
+        assertEquals(RequestCorrelation.Decision.CONFLICTED, correlation.onReply(status, 800L, "new"))
+    }
+
+    @Test fun importedProbeDoesNotExtendAnExistingExpiry() {
+        val status = RequestCorrelation.Key(0x0f, 1)
+        val correlation = ledger()
+        correlation.importPrior(status, 1_000L, 1_100L)
+        correlation.begin(status)
+        assertEquals(RequestCorrelation.Decision.CURRENT, correlation.onReply(status, 1_100L, "fresh"))
+        correlation.importPrior(status, 1_200L, 1_100L)
+        assertEquals(0, correlation.unansweredCount(status, 1_200L))
+    }
+
     @Test fun aHeldValueDoesNotSurviveTheLease() {
         val correlation = ledger()
         correlation.begin(key)

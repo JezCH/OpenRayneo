@@ -75,6 +75,7 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var earlyCapabilityStatus = "미수신"
     private var initialLauncherStatus = "미조회"
     private var initialLauncherWait: Runnable? = null
+    private val initialLauncherProbe = InitialLauncherProbe()
     private var peerConnectionStatus = "미수신"
     private var peerRegistrationStatus = "미수신"
     val linkEvidence: String get() =
@@ -513,7 +514,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                             log("BLE 기능 협상 요청 수신")
                             if (authenticationHandled) replyBleCapability()
                         } else if (authenticationHandled) {
-                            if (frame.protocol == 0x0f && initialLauncherWait != null) observeInitialLauncher(frame)
+                            if (frame.protocol == 0x0f) observeInitialLauncher(frame)
                             if (connection === gatt) listener.onFrame(frame, "BLE")
                         } else if (frame.protocol in setOf(0x0d, 0x0f, 0x13, 0x17, 0x20)) {
                             // No unauthenticated business frame is replayed. Log only message shape;
@@ -742,8 +743,13 @@ internal class RayneoConnection(private val context: Context, private val listen
         }
         initialLauncherWait = deadline
         initialLauncherStatus = "인증 후 BLE 상태 조회 중"
+        initialLauncherProbe.start(android.os.SystemClock.elapsedRealtime())
         main.postDelayed(deadline, 1_500)
-        enqueueBleFrame(bytes, "초기 BLE 기기 상태 조회 전송")
+        // Single-chunk read only: skip an unsent probe after its deadline or
+        // FULL. Retain an attempted write as ambiguous, never replay it.
+        enqueueBleFrame(bytes, "초기 BLE 기기 상태 조회 전송", beforeWrite = {
+            !ready && initialLauncherProbe.claim(android.os.SystemClock.elapsedRealtime())
+        })
         // Keep the known read-only probe, but let RFCOMM setup proceed while
         // its reply is outstanding. This is not an additional auth exchange.
         openRfcomm()
@@ -753,9 +759,23 @@ internal class RayneoConnection(private val context: Context, private val listen
         val message = runCatching { ProtocolCodec.message(frame.payload) }.getOrNull() ?: return
         if (message.type != 1) return
         val status = runCatching { JSONObject(message.json ?: return).optJSONObject("generalStatus") }.getOrNull() ?: return
-        if (status.length() == 0) return
-        initialLauncherStatus = "초기 BLE 기기 상태 회신 수신"
-        finishInitialLauncherRead(replied = true)
+        if (status.length() == 0 ||
+            !initialLauncherProbe.observeBeforeHandoff(android.os.SystemClock.elapsedRealtime())) return
+        initialLauncherStatus = "초기 BLE 기기 상태 보고 수신"
+        if (initialLauncherWait != null) finishInitialLauncherRead(replied = true)
+        else log(initialLauncherStatus)
+    }
+
+    /** Transfer only reply uncertainty, not transport ownership, to the
+     * common request ledger before FULL-link business operations begin. */
+    fun handoffInitialLauncherProbe(): Long? {
+        val debt = initialLauncherProbe.handoff(android.os.SystemClock.elapsedRealtime())
+        if (initialLauncherWait != null) {
+            initialLauncherStatus = if (debt != null) "초기 BLE 상태 조회 미확정 · 공통 요청으로 이관"
+                else "초기 BLE 조회 미전송 · SPP 초기화 계속"
+            finishInitialLauncherRead(replied = false)
+        } else if (debt != null) initialLauncherStatus = "초기 BLE 상태 조회 미확정 · 공통 요청으로 이관"
+        return debt
     }
 
     private fun finishInitialLauncherRead(replied: Boolean) {
@@ -1080,6 +1100,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         pendingCapability = null
         pendingCapabilityAt = 0L
         initialLauncherWait?.let(main::removeCallbacks); initialLauncherWait = null
+        initialLauncherProbe.clear()
         initialLauncherStatus = "미조회"
         earlyCapabilityStatus = "미수신"
         peerConnectionStatus = "미수신"

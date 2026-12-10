@@ -84,6 +84,13 @@ internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
         state.unanswered.addLast(now + leaseMs)
     }
 
+    /** Import a transport-owned initial probe before admitting any normal requests.
+     * Preserve its existing absolute deadline instead of giving it a fresh lease. */
+    fun importPrior(key: Key, now: Long, expiresAt: Long) {
+        if (expiresAt <= now) return
+        classes.getOrPut(key) { RequestClass() }.unanswered.addLast(expiresAt)
+    }
+
     /** The waiting attempt of [key] got its answer; nothing of this class is held afterwards. */
     fun accepted(key: Key) {
         classes[key]?.resetHeld()
@@ -131,5 +138,59 @@ internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
     companion object {
         /** One more request window: the reply window waiters already allow, so no later reply is expected. */
         const val LEASE_MS = 6_000L
+    }
+}
+
+/** One read-only Launcher status probe on an authenticated BLE generation.
+ * The SDK's business response has no request id. Never allow an unsent probe to
+ * become a new competing request after FULL, or erase an attempted probe when
+ * the SPP socket alone is repaired. All times use the same monotonic clock.
+ */
+internal class InitialLauncherProbe(
+    private val replyWindowMs: Long = 1_500L,
+    private val lateLeaseMs: Long = RequestCorrelation.LEASE_MS
+) {
+    private var submitBefore: Long? = null
+    private var attempted = false
+    private var observed = false
+    private var handedOff = false
+
+    fun start(now: Long) {
+        clear()
+        submitBefore = now + replyWindowMs
+    }
+
+    /** At the GATT submission boundary, including a busy retry. An ambiguous
+     * attempt is conservatively retained; this is not a successful write. */
+    fun claim(now: Long): Boolean {
+        val end = submitBefore ?: return false
+        if (handedOff || observed || now >= end) return false
+        attempted = true
+        return true
+    }
+
+    /** A matching status report before FULL is observational readback.
+     * No later ordinary request can have been dispatched in this phase. */
+    fun observeBeforeHandoff(now: Long): Boolean {
+        val end = submitBefore ?: return false
+        if (!attempted || handedOff || observed || now >= end + lateLeaseMs) return false
+        observed = true
+        return true
+    }
+
+    /** Called before normal FULL-link requests. Re-import the same bounded
+     * uncertainty after SPP-only recovery; never extend it or send the probe again. */
+    fun handoff(now: Long): Long? {
+        handedOff = true
+        val end = submitBefore ?: return null
+        val expiry = end + lateLeaseMs
+        return expiry.takeIf { attempted && !observed && now < expiry }
+    }
+
+    fun clear() {
+        submitBefore = null
+        attempted = false
+        observed = false
+        handedOff = false
     }
 }

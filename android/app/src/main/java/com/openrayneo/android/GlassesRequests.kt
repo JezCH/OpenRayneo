@@ -144,7 +144,7 @@ internal class GlassesRequests(private val main: Handler,
                 // This Runnable can be posted after disconnected() has cleared
                 // correlation for the old authenticated link. Never recreate an
                 // old unanswered attempt in the new generation's ledger.
-                if (operation.generation == generation && window.dispatched)
+                if (wait && operation.generation == generation && window.dispatched)
                     correlation.unanswered(operation.correlationKey, SystemClock.elapsedRealtime(), operation.sawReply)
             }
             throw IllegalStateException(if (window.dispatched) "기기가 제때 응답하지 않았습니다. 변경 결과는 재조회 확인 대기"
@@ -230,6 +230,13 @@ internal class GlassesRequests(private val main: Handler,
             } else trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
         }
     }
+    /** The earlier BLE probe may answer after FULL over either route.
+     * Called before the normal request worker is given this link's initial reads. */
+    fun importInitialLauncherProbe(expiresAt: Long?) {
+        if (expiresAt != null)
+            correlation.importPrior(RequestCorrelation.Key(0x0f, 1), SystemClock.elapsedRealtime(), expiresAt)
+    }
+
     fun disconnected() {
         generation++
         pending?.let { trace(it, "link-cancel"); it.error = IllegalStateException("안경 연결이 끊김"); it.latch.countDown() }
