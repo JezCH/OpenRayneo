@@ -79,8 +79,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     val remoteMcp = RemoteMcpWorkspace(main, changed)
 
     /** The manual MCP workspace is intentionally not a model/HTTP-callable tool yet. */
-    fun submitRemoteMcp(tool: String, arguments: JSONObject): JSONObject {
+    fun submitRemoteMcp(expectedId: String, tool: String, arguments: JSONObject): JSONObject {
         check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
+        check(remoteMcp.owns(expectedId)) { "도구 목록이 변경되었습니다. 다시 선택하세요." }
         val args = remoteMcp.proposal(tool, arguments)
         val connection = args.getString("connection_id")
         return submitTool(RemoteMcpWorkspace.TASK, args, ownerAllowed = { remoteMcp.owns(connection) })
@@ -89,13 +90,34 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     fun remoteMcpTask(): JSONObject? {
         val id = remoteMcp.taskId
         if (id.isBlank()) return null
-        return tasks[id]?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::taskJSON)
-            ?: taskReceipts.row(id)?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::receiptJSON)
+        return tasks[id]?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let {
+            // Local reviewed workspace only. The external task API still excludes this task.
+            taskJSON(it).put("targetEndpoint", it.args.optString("endpoint")).put("targetTool", it.args.optString("tool"))
+        } ?: taskReceipts.row(id)?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::receiptJSON)
     }
-    fun disconnectRemoteMcp() {
-        tasks.values.filter { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }
-            .forEach { end(it, "외부 MCP 연결 종료") }
-        remoteMcp.disconnect()
+    fun refreshRemoteMcp(expectedId: String) {
+        check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
+        remoteMcp.refreshCatalog(expectedId)
+    }
+    fun selectRemoteMcp(expectedId: String, key: String?, targetId: String? = null) {
+        check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
+        remoteMcp.select(expectedId, key, targetId)
+    }
+    fun registerRemoteWebhook(draft: RemoteMcpClient.WebhookDraft) {
+        check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 도구 작업을 먼저 확인하세요." }
+        remoteMcp.registerWebhook(draft)
+    }
+    fun setRemoteMcpMultiCatalog(expectedId: String, enabled: Boolean) {
+        check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
+        remoteMcp.setMultiCatalog(expectedId, enabled)
+    }
+    fun disconnectRemoteMcp(expectedId: String) {
+        check(remoteMcp.owns(expectedId)) { "현재 MCP 연결이 변경되었습니다." }
+        val running = tasks.values.filter { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }
+        check(running.all { it.args.optString("connection_id") == expectedId }) { "다른 서버의 작업을 먼저 확인하세요." }
+        running.forEach { end(it, "외부 MCP 연결 종료") }
+        // Ending an executing task may already have disconnected this connection.
+        if (remoteMcp.owns(expectedId)) remoteMcp.disconnect(expectedId)
     }
     private val reviewMs = 40_000L
     private val taskMs = 120_000L
@@ -553,13 +575,16 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     return@post
                 }
                 if (name == RemoteMcpTurn.OFFER) {
-                    require(cleanArgs.length() == 0)
-                    completion(Result.success(remoteMcp.aiOffer(AiModelSelection.direct(settings.read()))))
+                    require(origin != null && cleanArgs.keys().asSequence().toSet() == setOf("transport"))
+                    val transport = RemoteMcpTurn.Transport.decode(cleanArgs.opt("transport"))
+                    completion(Result.success(remoteMcp.aiOffer(AiModelSelection.direct(settings.read()), origin, transport)))
                     return@post
                 }
                 if (name == RemoteMcpTurn.CALL) {
+                    require(origin != null && cleanArgs.keys().asSequence().toSet() == setOf("offer_id", "tool", "arguments", "transport"))
                     check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
-                    val proposal = remoteMcp.aiProposal(cleanArgs, AiModelSelection.direct(settings.read()))
+                    val transport = RemoteMcpTurn.Transport.decode(cleanArgs.opt("transport"))
+                    val proposal = remoteMcp.aiProposal(cleanArgs, AiModelSelection.direct(settings.read()), origin, transport)
                     val owner = { allowed() && remoteMcp.ownsGrant(proposal, AiModelSelection.direct(settings.read())) }
                     taskId = submitTool(RemoteMcpWorkspace.TASK, proposal, owner, completion,
                         ToolTaskReceipts.Channel.SELECTED_MODEL, origin = origin).getString("id")
@@ -664,7 +689,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         main.removeCallbacks(pollExpiry)
         clients.forEach { it.close() }; clients.clear()
         cancelOutstanding("Agent 연결 종료 또는 토큰 변경"); tasks.clear()
-        remoteMcp.disconnect()
+        remoteMcp.disconnectAll()
         state = if (failure == null) AgentServerState() else AgentServerState(notice = "Agent 엔드포인트 중단", failure = failure)
         changed()
     }
