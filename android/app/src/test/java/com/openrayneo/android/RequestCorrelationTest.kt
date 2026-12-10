@@ -86,6 +86,31 @@ class RequestCorrelationTest {
         assertEquals(RequestCorrelation.Decision.CONFLICTED, correlation.onReply(key, 6_300L, "new"))
     }
 
+    @Test fun expiryOfOnlyOneOlderLeaseCannotPromoteTwoOldReplies() {
+        val correlation = ledger()
+        correlation.unanswered(key, 0L)
+        correlation.unanswered(key, 1_000L)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 5_900L, "old"))
+        assertEquals(2, correlation.unansweredCount(key, 6_100L))
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 6_100L, "old"))
+        assertEquals(RequestCorrelation.Decision.CONFLICTED, correlation.onReply(key, 6_200L, "new"))
+    }
+
+    @Test fun partialTimeoutPreservesUnexpiredOlderAndPossibleCurrentReply() {
+        val correlation = ledger()
+        correlation.unanswered(key, 0L)
+        correlation.unanswered(key, 1_000L)
+        correlation.begin(key)
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 5_900L, "old"))
+        correlation.unanswered(key, 6_100L, sawReply = true)
+        correlation.begin(key)
+        assertEquals(2, correlation.unansweredCount(key, 6_200L))
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 6_200L, "older"))
+        assertEquals(RequestCorrelation.Decision.HELD, correlation.onReply(key, 6_300L, "previous"))
+        assertEquals(RequestCorrelation.Decision.CONFLICTED, correlation.onReply(key, 6_400L, "current"))
+    }
+
     @Test fun aLostReplyStopsBlockingAfterTheLease() {
         val correlation = ledger()
         correlation.begin(key)
