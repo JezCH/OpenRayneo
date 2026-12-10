@@ -1214,7 +1214,8 @@ private fun NexusFeatureComponents(snapshot: NexusSnapshot, feature: NexusFeatur
     }
     Text("구성 상태 ${ids.size}개 · 현재 행 ${ids.count { snapshot.row(it) != null }}개 · 고유 문제 ${uniqueIssues.size}건",
         style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("nexus-components-summary"))
-    Note("관련 관측 경계 ${boundaries.size}개 · 자원 ${resources.size}개 · 상태 연결은 기능 실행 성공을 뜻하지 않습니다.")
+    Note("상태 ID 연관 경계 ${boundaries.size}개 · 자원 ${resources.size}개")
+    Note("같은 상태 ID를 쓰는 다른 기능의 관측도 포함될 수 있습니다. 이 경로의 실측 성공·장애 근거는 아닙니다.")
     if (ids.isEmpty()) Note("직접 등록 상태 없음 · 내부 구성 및 관측 근거 미연결")
     else {
         Text(if (reference == null) "직접 상태 연결" else "참고 처리 순서 · ${reference.label}",
@@ -1264,7 +1265,11 @@ private fun NexusFeatureComponents(snapshot: NexusSnapshot, feature: NexusFeatur
                         verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text((if (reference == null) "" else "${index+1}. ") + (row?.title ?: id),
                             style = MaterialTheme.typography.titleSmall)
-                        OpticalStateLine(row?.status?.label ?: "현재 상태 행 없음", tone)
+                        OpticalStateLine(row?.status?.label ?: "현재 상태 행 없음",
+                            statusTone(row?.status?.phase ?: Phase.UNKNOWN))
+                        if (problems.isNotEmpty()) OpticalStateLine(
+                            "오류 ${problems.count { it.kind == NexusKind.ERROR }} · 확인·제한 ${problems.count { it.kind == NexusKind.ACTION_REQUIRED || it.kind == NexusKind.RESTRICTION }} · 공백 ${problems.count { it.kind == NexusKind.OBSERVATION_GAP }}",
+                            tone)
                         Note((if (id in directIds) "직접 등록" else "참고 경로 연관") +
                             " · 경계 ${boundaries.count { id in it.kind.related }} · 자원 ${resources.count { id in it.kind.related }}")
                     }
