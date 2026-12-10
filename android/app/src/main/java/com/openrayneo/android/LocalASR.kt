@@ -1288,9 +1288,12 @@ internal class StreamASR(private val context: Context, private val source: Local
             if (!nativeSpeaking && nativeActivityPublished) { nativeActivityPublished = false; nativeActivity?.invoke(false) }
             return
         }
-        // No new decoded frame means no new result/endpoint for these transducers.
-        // Avoid JNI result conversion and repeated endpoint queries per playback PCM read.
-        if (mediaPlayback && nativeActivity == null && !decoded) return
+        // Sherpa-ONNX 2.0.1 transducer GetResult reads decoder state, and
+        // IsEndpoint reads processed frames / trailing blanks. Neither advances
+        // on PCM admission alone. Reuse the playback fast path for all ordinary
+        // streaming rounds. Explicit native activity also observes independent
+        // VAD changes and must still evaluate its boundary on every input.
+        if (nativeActivity == null && !decoded) return
         val result = model.getResult(current)
         val text = displayed(recognizedText(result))
         // A freshly decoded identical streaming hypothesis is valid agreement evidence once,
