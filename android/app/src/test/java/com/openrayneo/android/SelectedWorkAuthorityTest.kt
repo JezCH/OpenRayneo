@@ -42,6 +42,36 @@ class SelectedWorkAuthorityTest {
         SelectedWorkAuthority.withdrawnWithTurn(phase, ownerHolds) || ageMs >= taskMs ||
             (phase == SelectedWorkAuthority.AWAITING_APPROVAL && ageMs >= reviewMs)
 
+    @Test fun turnResourcesWithdrawOnlyTheExactActiveWait() {
+        val resources = SelectedWorkAuthority.TurnResources()
+        val events = mutableListOf<String>()
+        val first = resources.attach { events.add("first") }
+        resources.release(first)
+        val next = resources.attach { events.add("next") }
+        resources.release(first, withdraw = true)
+        assertTrue(events.isEmpty())
+        resources.retire()
+        resources.release(next, withdraw = true)
+        resources.retire()
+        assertEquals(listOf("next"), events)
+        assertTrue(resources.cancelled)
+        val late = resources.attach { events.add("late") }
+        resources.release(late, withdraw = true)
+        assertEquals(listOf("next", "late"), events)
+    }
+
+    @Test fun toolWaitTimeoutReleasesItsCancellationBeforeNextResource() {
+        val resources = SelectedWorkAuthority.TurnResources()
+        var withdrawals = 0
+        val pending = resources.attach { withdrawals++ }
+        resources.release(pending, withdraw = true)
+        val next = resources.attach { withdrawals++ }
+        resources.release(pending, withdraw = true)
+        resources.release(next)
+        resources.retire()
+        assertEquals(1, withdrawals)
+    }
+
     @Test fun onlyTheReviewStepIsStillAProposal() {
         assertEquals("awaiting_approval", SelectedWorkAuthority.AWAITING_APPROVAL)
         assertTrue(SelectedWorkAuthority.proposedByTurn(SelectedWorkAuthority.AWAITING_APPROVAL))
