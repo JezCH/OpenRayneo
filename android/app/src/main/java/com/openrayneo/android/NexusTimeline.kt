@@ -41,9 +41,18 @@ internal object NexusTimeline {
         return Scope(match.groupValues[1], match.groupValues[2].toIntOrNull() ?: return null,
             match.groupValues[3].toIntOrNull() ?: return null)
     }
+    /** Existing media owner UUID is never exported. A domain-separated local
+     * correlation tag describes only that capture attempt, not a request or device. */
+    fun mediaRunTag(id: String?): String {
+        if (id == null || !Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").matches(id)) return ""
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(("nexus-media-v1:" + id).toByteArray(Charsets.UTF_8))
+        return " nexusMediaRun=" + digest.take(16).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
     data class Event(val ordinal: Int, val at: Long, val lane: Lane, val facts: String, val previous: String?,
-                     val scope: Scope? = null, val scopeChanged: Boolean = false)
-    private data class Sample(val facts: String, val scope: Scope?)
+                     val scope: Scope? = null, val scopeChanged: Boolean = false,
+                     val mediaRun: String? = null, val mediaRunChanged: Boolean = false)
+    private data class Sample(val facts: String, val scope: Scope?, val mediaRun: String?)
     data class View(val retained: Int, val dropped: Int, val transitions: Int, val ignored: Int,
                     val duplicates: Int, val malformed: Int, val clockBackwards: Int, val events: List<Event>)
     private val header = Regex("""\[Diagnostic window] limit=\d+ perCategory=\d+ retained=(\d+) oldest=(?:none|\d+) dropped=(\d+)(?: \([^;\r\n]*\))?; a missing event may have been dropped by this bound, not never emitted""")
@@ -127,13 +136,29 @@ internal object NexusTimeline {
             if (tokens.isNotEmpty() && (tokens.size != 1 || scope == null || lane == Lane.MEDIA_END)) {
                 malformed++; previous.remove(lane); continue
             }
+            val mediaTokens = v[3].split(' ').filter { it.startsWith("nexusMediaRun=") }
+            val mediaRun = mediaTokens.singleOrNull()?.substringAfter('=')?.takeIf(epochPattern::matches)
+            if (mediaTokens.isNotEmpty() && (mediaRun == null || lane !in setOf(Lane.CAPTION,Lane.MEDIA_END))) {
+                malformed++; previous.remove(lane)
+                if (lane == Lane.MEDIA_END) previous.remove(Lane.CAPTION)
+                continue
+            }
             val f = facts(lane,v[3])
-            if (f == null) { malformed++; previous.remove(lane); continue }
-            val prior = if (lane == Lane.MEDIA_END) null else previous.put(lane,Sample(f,scope))
+            if (f == null) {
+                malformed++; previous.remove(lane)
+                if (lane == Lane.MEDIA_END) previous.remove(Lane.CAPTION)
+                continue
+            }
+            // A terminal observation is not a current-link snapshot. Match only its
+            // original capture tag, and do not compare later samples to a closed run.
+            if (lane == Lane.MEDIA_END && previous[Lane.CAPTION]?.mediaRun == mediaRun)
+                previous.remove(Lane.CAPTION)
+            val prior = if (lane == Lane.MEDIA_END) null else previous.put(lane,Sample(f,scope,mediaRun))
             val changed = prior != null && prior.scope != scope
-            val comparable = prior?.takeIf { !changed }?.facts
+            val mediaChanged = prior != null && prior.mediaRun != mediaRun
+            val comparable = prior?.takeIf { !changed && !mediaChanged }?.facts
             if (comparable == f) { duplicates++; continue }
-            all.add(Event(index+1,time,lane,f,comparable,scope,changed))
+            all.add(Event(index+1,time,lane,f,comparable,scope,changed,mediaRun,mediaChanged))
         }
         // Retain a recent sample in every lane, then newest remaining changes.
         // Chronology follows journal order, not possibly adjusted wall clock.
@@ -149,10 +174,14 @@ internal object NexusTimeline {
             // Compact local aliases preserve equality without repeating the random epoch
             // token for every protected summary row.
             val epochs = view.events.mapNotNull { it.scope?.epoch }.distinct()
+            val mediaRuns = view.events.mapNotNull { it.mediaRun }.distinct()
             appendLine("scopedSamples=${view.events.count { it.scope != null }} scopeChanges=${view.events.count { it.scopeChanged }} scope=local-capture-epoch-and-link-attempt sameFeatureRun=unknown")
+            appendLine("mediaCaptureRuns=${mediaRuns.size} mediaScopedSamples=${view.events.count { it.mediaRun != null }} scope=media-capture-attempt-only recovery=unverified")
             view.events.forEach { e ->
                 val scope = e.scope?.let { "${epochs.indexOf(it.epoch) + 1}.${it.generation}.${it.spp}" } ?: "unknown"
-                appendLine("ordinal=${e.ordinal} at=${e.at} lane=${e.lane.name} kind=${if(e.lane == Lane.MEDIA_END) "terminal-observation" else if(e.previous == null) "baseline-observation" else "state-change"} captureScope=$scope scopeChanged=${e.scopeChanged} ${e.facts}")
+                val media = e.mediaRun?.let { " mediaRun=${mediaRuns.indexOf(it) + 1}" }.orEmpty() +
+                    (if (e.mediaRunChanged) " mediaRunChanged=true" else "")
+                appendLine("ordinal=${e.ordinal} at=${e.at} lane=${e.lane.name} kind=${if(e.lane == Lane.MEDIA_END) "terminal-observation" else if(e.previous == null) "baseline-observation" else "state-change"} captureScope=$scope scopeChanged=${e.scopeChanged}$media ${e.facts}")
             }
         }
         appendLine("[Nexus retained transitions end]")

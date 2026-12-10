@@ -1216,6 +1216,7 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
     var filter by rememberSaveable { mutableStateOf("ALL") }
     var limit by rememberSaveable { mutableStateOf(12) }
     var problemsOnly by rememberSaveable { mutableStateOf(false) }
+    var selectedMediaRun by remember { mutableStateOf<String?>(null) }
     val colors = MaterialTheme.colorScheme
     val focus = focusId?.let(NexusFeatureCatalog.byId::get)
     val lanes = NexusTimeline.Lane.entries.filter { lane ->
@@ -1228,7 +1229,7 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
         Note("연결된 기록 유형 ${lanes.size}개 · 다른 기능의 공유 관측이 포함될 수 있습니다.")
         ToolOutlinedButton(onClick = clearFocus) { Text("전체 시간축") }
     }
-    ToolOutlinedButton(onClick = { view = read(); loaded = true; limit = 12 }, modifier = Modifier.fillMaxWidth()) {
+    ToolOutlinedButton(onClick = { view = read(); loaded = true; limit = 12; selectedMediaRun = null }, modifier = Modifier.fillMaxWidth()) {
         Text(if (loaded) "시간축 새로 읽기" else "시간축 읽기")
     }
     val data = view
@@ -1240,9 +1241,11 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
         if (data.dropped > 0 || data.malformed > 0) Note("누락 가능 · 상태 변화의 정확한 시작·종료 시각은 알 수 없음")
         val scoped = data.events.filter { it.lane in lanes }
         val epochs = data.events.mapNotNull { it.scope?.epoch }.distinct()
+        val mediaRuns = data.events.mapNotNull { it.mediaRun }.distinct()
         val changes = scoped.associate { it.ordinal to nexusTimelineChange(it) }
         Note("연결 범위 식별 ${scoped.count { it.scope != null }}건 · 미식별 ${scoped.count { it.scope == null }}건")
-        Note("서비스 세대·BLE 세대·SPP 시도 범위만 일치 확인 · 기능 실행 ID는 별도")
+        Note("서비스·BLE·SPP 범위와 미디어 캡처 시도 식별 · 다른 기능의 동일 실행은 미확인")
+        if (selectedMediaRun != null) ToolOutlinedButton(onClick = { selectedMediaRun = null; limit = 12 }) { Text("캡처 시도 필터 해제") }
         Note("범위 내 보존 관측 ${scoped.size}건 · 문제 상태·종료·조건 변화 관측 ${changes.values.count { it.relevant }}건")
         Note("누적 장애 건수와 별개 · 요약된 상태 표본 기준이며 종료나 재설정으로도 문제 표식이 사라질 수 있습니다.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1258,6 +1261,7 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
         }
         val effectiveFilter = filter.takeIf { candidate -> lanes.any { it.name == candidate } } ?: "ALL"
         val matches = scoped.filter { (effectiveFilter == "ALL" || it.lane.name == effectiveFilter) &&
+            (selectedMediaRun == null || it.mediaRun == selectedMediaRun) &&
             (!problemsOnly || changes.getValue(it.ordinal).relevant) }.asReversed()
         if (matches.isEmpty()) Note("선택한 범위의 보존 관측 없음 · 미발생을 의미하지 않습니다.")
         matches.take(limit).forEach { e ->
@@ -1274,8 +1278,16 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
                     val scope = e.scope
                     if (scope != null) Note("서비스 ${epochs.indexOf(scope.epoch) + 1} · BLE ${scope.generation} · SPP ${scope.spp}")
                     else Note("연결 범위 미식별")
+                    e.mediaRun?.let { run ->
+                        Note("미디어 캡처 시도 ${mediaRuns.indexOf(run) + 1} · 보존 요약 ${data.events.count { it.mediaRun == run }}건")
+                        ToolOutlinedButton(onClick = {
+                            selectedMediaRun = if (selectedMediaRun == run) null else run
+                            filter = "ALL"; problemsOnly = false; limit = 12
+                        }) { Text(if (selectedMediaRun == run) "시도 필터 해제" else "같은 캡처 시도 보기") }
+                    }
                     Note(when {
-                        e.lane == NexusTimeline.Lane.MEDIA_END -> "종료 관측"
+                        e.lane == NexusTimeline.Lane.MEDIA_END -> "종료 관측 · 실제 HUD 확인 별도"
+                        e.mediaRunChanged -> "캡처 시도 변경 · 이전 표본과 비교하지 않음"
                         e.scopeChanged -> "연결 범위 변경 · 이전 표본과 비교하지 않음"
                         e.previous == null -> "기준 관측 · 시작 여부 미확인"
                         scope == null -> "이전 보존 상태와 다름 · 동일 연결 미확인"
