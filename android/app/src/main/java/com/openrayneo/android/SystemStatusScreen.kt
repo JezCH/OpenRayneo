@@ -697,7 +697,7 @@ private fun NexusDesignGraph(
 @Composable
 private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, selectedId: String,
                                 select: (String) -> Unit, returnToMonitor: () -> Unit,
-                                openEvidence: (String) -> Unit, openTimeline: (String) -> Unit) {
+                                openEvidence: (String?) -> Unit, openTimeline: (String) -> Unit) {
     val catalog = NexusFeatureCatalog
     val titles = snapshot.rows.associate { it.id to it.title }
     val issuesByNode = snapshot.issues.groupBy { it.nodeId }
@@ -733,6 +733,7 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
     Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
     Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
     Note("설계 관계 · 실제 통신 및 장애 전파는 미확인. 여러 기능이 같은 상태를 공유할 수 있습니다.")
+    ToolOutlinedButton(onClick = { openEvidence(null) }, modifier = Modifier.fillMaxWidth()) { Text("관측 관계도 전환") }
     var graphOpen by rememberSaveable { mutableStateOf(true) }
     ToolOutlinedButton(onClick = { graphOpen = !graphOpen }, modifier = Modifier.fillMaxWidth()) {
         Text(if (graphOpen) "공간형 지도 접기" else "공간형 지도 열기")
@@ -871,6 +872,188 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
     }
 }
 
+
+/** Compact independent boundary components. Shared endpoints are merged only
+ * when their registered IDs match; no edge is inferred from adjacent labels. */
+@Composable
+private fun NexusBoundaryTopology(
+    visible: List<NexusBoundaries.Observation>, chosen: String?,
+    endpoint: (String) -> String, label: (NexusBoundaries.Outcome) -> String,
+    tone: (NexusBoundaries.Outcome) -> OpticalStatusTone, choose: (String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val byKind = visible.associateBy { it.kind }
+    val chains = remember {
+        val kinds = NexusBoundaries.Kind.entries
+        val targets = kinds.map { it.to }.toSet()
+        val used = mutableSetOf<NexusBoundaries.Kind>()
+        val rows = mutableListOf<List<NexusBoundaries.Kind>>()
+        // The registered boundary catalog consists of independent paths.
+        // Preserve any future branching/cyclic edge as its own row rather than drop it.
+        for (root in kinds.filter { it.from !in targets } + kinds) {
+            if (!used.add(root)) continue
+            val chain = mutableListOf(root)
+            while (true) {
+                val next = kinds.filter { it.from == chain.last().to && it !in used }
+                if (next.size != 1 || chain.size >= 2) break
+                chain.add(next.single())
+                used.add(next.single())
+            }
+            rows.add(chain)
+        }
+        rows
+    }
+    // Split a filtered path into its actually visible contiguous fragments.
+    // An omitted boundary must not create an implied edge.
+    val rows = chains.flatMap { chain ->
+        val fragments = mutableListOf<MutableList<NexusBoundaries.Observation>>()
+        var current: MutableList<NexusBoundaries.Observation>? = null
+        chain.forEach { kind ->
+            val observation = byKind[kind]
+            if (observation == null) current = null
+            else {
+                val fragment = current ?: mutableListOf<NexusBoundaries.Observation>().also { fragments.add(it); current = it }
+                fragment.add(observation)
+            }
+        }
+        fragments
+    }
+    @Composable fun endpointNode(id: String) {
+        Column(Modifier.width(112.dp).heightIn(min = 76.dp)
+            .clip(OpticalControlShape).background(colors.surfaceVariant.copy(alpha = 0.42f))
+            .border(1.dp, colors.outlineVariant, OpticalControlShape).padding(8.dp),
+            verticalArrangement = Arrangement.Center) {
+            Text(endpoint(id), style = MaterialTheme.typography.labelLarge)
+        }
+    }
+    Note("독립 경계 지도 · 같은 끝점 ID만 공유 · 가로 이동 가능")
+    Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
+        .border(1.dp, colors.outlineVariant, OpticalControlShape)
+        .horizontalScroll(rememberScrollState()).padding(8.dp)
+        .testTag("nexus-boundary-topology"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        rows.forEach { row ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                endpointNode(row.first().kind.from)
+                row.forEach { e ->
+                    val selected = chosen == e.kind.name
+                    val ink = when (e.outcome) {
+                        NexusBoundaries.Outcome.ERROR -> colors.error
+                        NexusBoundaries.Outcome.RESTRICTED -> colors.tertiary
+                        NexusBoundaries.Outcome.OBSERVED -> colors.primary
+                        else -> colors.onSurfaceVariant
+                    }
+                    Column(Modifier.width(88.dp).heightIn(min = 76.dp).clip(OpticalControlShape)
+                        .border(if (selected) 2.dp else 1.dp,
+                            if (selected) colors.primary else colors.outlineVariant, OpticalControlShape)
+                        .selectable(selected = selected, role = Role.Button) { choose(e.kind.name) }
+                        .semantics { contentDescription = e.kind.label + " · " + label(e.outcome) }
+                        .testTag("nexus-boundary-map-${e.kind.name}").padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        OpticalStateLine(label(e.outcome), tone(e.outcome))
+                        Box(Modifier.fillMaxWidth().height(22.dp).drawBehind {
+                            val y = size.height / 2
+                            val arrow = 5.dp.toPx()
+                            val stroke = 1.5.dp.toPx()
+                            val dash = if (e.outcome == NexusBoundaries.Outcome.OBSERVED) null else
+                                androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+                            drawLine(ink, Offset(2f,y),Offset(size.width-2f,y),strokeWidth=stroke,pathEffect=dash)
+                            drawLine(ink,Offset(size.width-arrow-2f,y-arrow),Offset(size.width-2f,y),strokeWidth=stroke)
+                            drawLine(ink,Offset(size.width-arrow-2f,y+arrow),Offset(size.width-2f,y),strokeWidth=stroke)
+                        })
+                    }
+                    endpointNode(e.kind.to)
+                }
+            }
+        }
+    }
+}
+
+/** A selected resource and the exact registered state/feature associations.
+ * No inferred connections between features, and no claim of concurrent use. */
+@Composable
+private fun NexusResourceTopology(snapshot: NexusSnapshot, observation: NexusResources.Observation,
+                                  label: String, selectFeature: (String) -> Unit) {
+    val ids = observation.kind.related.distinct()
+    val catalog = NexusFeatureCatalog
+    val features = ids.flatMap(catalog::forStatus).distinctBy { it.id }
+    val colors = MaterialTheme.colorScheme
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 2f)
+    val cardWidth = (142f * minOf(fontScale, 1.4f)).dp
+    val cardHeight = (86f * fontScale).dp
+    val stepY = cardHeight + 14.dp
+    val gap = 38.dp
+    val inset = 8.dp
+    val middleX = inset + cardWidth + gap
+    val rightX = middleX + cardWidth + gap
+    val rows = maxOf(ids.size, features.size, 1)
+    val height = inset * 2 + cardHeight + stepY * (rows-1)
+    fun top(index: Int, count: Int) = inset + stepY * (index + (rows-count)/2f)
+    val rootTop = top(0,1)
+    val tone = when (observation.state) {
+        NexusResources.State.RESTRICTED -> OpticalStatusTone.ACTION
+        NexusResources.State.ACTIVE -> OpticalStatusTone.ACTIVE
+        NexusResources.State.WAITING -> OpticalStatusTone.WAITING
+        else -> OpticalStatusTone.NEUTRAL
+    }
+    val rootInk = when (tone) {
+        OpticalStatusTone.ACTION -> colors.tertiary
+        OpticalStatusTone.ACTIVE -> colors.primary
+        else -> colors.outline
+    }
+    Note("자원 — 등록 상태 — 관련 기능 · 점선은 상태 연결이며 점유·충돌 판정이 아님")
+    Box(Modifier.fillMaxWidth().clip(OpticalControlShape).border(1.dp, colors.outlineVariant, OpticalControlShape)
+        .horizontalScroll(rememberScrollState()).testTag("nexus-resource-topology")) {
+        Box(Modifier.size(rightX+cardWidth+inset,height).drawBehind {
+            val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(),3.dp.toPx()))
+            fun link(x1: Float,y1: Float,x2: Float,y2: Float,ink: Color) {
+                val mid = (x1+x2)/2f
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(x1,y1); lineTo(mid,y1); lineTo(mid,y2); lineTo(x2,y2)
+                }
+                drawPath(path,ink,style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.2.dp.toPx(),pathEffect=dash))
+            }
+            ids.forEachIndexed { i,id ->
+                val y = (top(i,ids.size)+cardHeight/2).toPx()
+                link((inset+cardWidth).toPx(),(rootTop+cardHeight/2).toPx(),middleX.toPx(),y,rootInk)
+                features.forEachIndexed { j,f ->
+                    if (id in f.statusIds) link((middleX+cardWidth).toPx(),y,rightX.toPx(),
+                        (top(j,features.size)+cardHeight/2).toPx(),colors.outline)
+                }
+            }
+        }) {
+            Column(Modifier.offset(x=inset,y=rootTop).size(cardWidth,cardHeight)
+                .clip(OpticalControlShape).background(colors.surface)
+                .border(2.dp,rootInk,OpticalControlShape).padding(8.dp),verticalArrangement=Arrangement.Center) {
+                Text(observation.kind.label,style=MaterialTheme.typography.labelLarge,maxLines=2,
+                    overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                OpticalStateLine(label,tone)
+            }
+            ids.forEachIndexed { i,id ->
+                val row = snapshot.row(id)
+                Column(Modifier.offset(x=middleX,y=top(i,ids.size)).size(cardWidth,cardHeight)
+                    .clip(OpticalControlShape).background(colors.surface)
+                    .border(1.dp,colors.outlineVariant,OpticalControlShape).padding(8.dp),verticalArrangement=Arrangement.Center) {
+                    Text(row?.title ?: id,style=MaterialTheme.typography.labelLarge,maxLines=2,
+                        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    if (row != null) OpticalStateLine(row.status.label,statusTone(row.status.phase))
+                    else Note("현재 상태 행 없음")
+                }
+            }
+            features.forEachIndexed { i,f ->
+                Column(Modifier.offset(x=rightX,y=top(i,features.size)).size(cardWidth,cardHeight)
+                    .clip(OpticalControlShape).background(colors.surface)
+                    .border(1.dp,colors.outlineVariant,OpticalControlShape)
+                    .clickable(role=Role.Button) { selectFeature(f.id) }
+                    .testTag("nexus-resource-feature-${f.id}").padding(8.dp),verticalArrangement=Arrangement.Center) {
+                    Text(f.id,style=MaterialTheme.typography.labelMedium,color=colors.primary)
+                    Text(f.title,style=MaterialTheme.typography.labelLarge,maxLines=2,
+                        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+    Note("등록 상태 ${ids.size}개 · 관련 기능 ${features.size}개 · 관련 기능을 누르면 설계 지도로 이동")
+}
 
 /** Real observed boundaries remain distinct from the roadmap's design edges. */
 @Composable
@@ -1045,11 +1228,12 @@ private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, 
 @Composable
 private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
                                  focusId: String?, clearFocus: () -> Unit, selectFeature: (String) -> Unit,
-                                 openTimeline: (String?) -> Unit) {
+                                 openTimeline: (String?) -> Unit, returnToDesign: () -> Unit) {
     val catalog = NexusFeatureCatalog
     val focus = focusId?.let(catalog.byId::get)
     val scope = focus?.statusIds?.toSet()
     var section by rememberSaveable { mutableStateOf("boundary") }
+    var spatial by rememberSaveable { mutableStateOf(true) }
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
     var attentionOnly by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -1124,6 +1308,7 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
     }
     Text("관측 연결망", style = MaterialTheme.typography.titleSmall)
     Note("현재 휴대폰 관측 경계·자원·공유 상태입니다. 동일 실행의 연속 경로나 인과관계는 확인되지 않았습니다.")
+    ToolOutlinedButton(onClick = returnToDesign, modifier = Modifier.fillMaxWidth()) { Text("설계 관계도 전환") }
     if (focus != null) {
         Text("범위: ${focus.id} ${focus.title}", style = MaterialTheme.typography.titleSmall)
         ToolOutlinedButton(onClick = { chosen = null; clearFocus() }) { Text("전체 관측 보기") }
@@ -1138,11 +1323,20 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
             Text(if (attentionOnly) "✓ 오류·제한만" else "오류·제한만")
         }
     }
+    if (section != "shared") ToolOutlinedButton(onClick = { spatial = !spatial }, modifier = Modifier.fillMaxWidth()) {
+        Text(if (spatial) "보기: 공간형 지도 · 목록으로 전환" else "보기: 목록 · 공간형 지도로 전환")
+    }
     if (section == "boundary") {
         Note("실선은 해당 경계에서 관측된 사실, 점선은 그 밖의 상태입니다. 실선도 종단 간 전달 성공을 뜻하지 않습니다.")
         val visible = boundaries.filter { !attentionOnly || it.outcome in setOf(NexusBoundaries.Outcome.ERROR, NexusBoundaries.Outcome.RESTRICTED) }
         if (visible.isEmpty()) Note("이 범위에 표시할 전달 경계 없음")
-        visible.forEach { e ->
+        if (spatial && visible.isNotEmpty()) {
+            NexusBoundaryTopology(visible, chosen, ::endpoint, ::boundaryLabel, ::boundaryTone) {
+                chosen = if (chosen == it) null else it
+            }
+            if (chosen == null) Note("지도에서 전달 경계를 선택하면 원래 판정 근거가 열립니다.")
+        }
+        visible.filter { !spatial || chosen == it.kind.name }.forEach { e ->
             val key = e.kind.name
             val selected = chosen == key
             val tone = boundaryTone(e.outcome)
@@ -1182,7 +1376,35 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
         Note("자원과 관련 상태의 연결입니다. 독점 점유나 실제 충돌은 기존 검사 근거가 있는 경우에만 표시합니다.")
         val visible = resources.filter { !attentionOnly || it.state == NexusResources.State.RESTRICTED }
         if (visible.isEmpty()) Note("이 범위에 표시할 자원 관측 없음")
-        visible.forEach { e ->
+        if (spatial && visible.isNotEmpty()) {
+            // Select an actual resource, then show its registered state-to-feature
+            // associations. A dashed association is never an exclusive lease.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                visible.forEach { e ->
+                    val ink = when (e.state) {
+                        NexusResources.State.RESTRICTED -> OpticalStatusTone.ACTION
+                        NexusResources.State.ACTIVE -> OpticalStatusTone.ACTIVE
+                        NexusResources.State.WAITING -> OpticalStatusTone.WAITING
+                        else -> OpticalStatusTone.NEUTRAL
+                    }
+                    Column(Modifier.widthIn(min = 132.dp, max = 180.dp).heightIn(min = 60.dp)
+                        .clip(OpticalControlShape)
+                        .border(if (chosen == e.kind.name) 2.dp else 1.dp,
+                            if (chosen == e.kind.name) colors.primary else colors.outlineVariant, OpticalControlShape)
+                        .selectable(selected = chosen == e.kind.name, role = Role.Button) {
+                            chosen = if (chosen == e.kind.name) null else e.kind.name
+                        }.testTag("nexus-resource-map-${e.kind.name}").padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(e.kind.label, style = MaterialTheme.typography.labelLarge)
+                        OpticalStateLine(resourceLabel(e.state), ink)
+                    }
+                }
+            }
+            val selectedResource = visible.firstOrNull { it.kind.name == chosen }
+            if (selectedResource == null) Note("자원을 선택하면 관련 상태와 설계 기능의 연결 지도가 열립니다.")
+            else NexusResourceTopology(snapshot, selectedResource, resourceLabel(selectedResource.state), selectFeature)
+        }
+        visible.filter { !spatial || chosen == it.kind.name }.forEach { e ->
             val key = e.kind.name
             val selected = chosen == key
             Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
@@ -1494,7 +1716,8 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
             }
             if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence, ::openTimeline)
             else if (viewMode == "boundaries") key(evidenceFocus) {
-                NexusEvidenceNetwork(snapshot, go, evidenceFocus, { evidenceFocus = null }, ::selectFeature, ::openTimeline)
+                NexusEvidenceNetwork(snapshot, go, evidenceFocus, { evidenceFocus = null }, ::selectFeature, ::openTimeline,
+                    { selectMode("catalog") })
             }
             else if (viewMode == "resources") NexusResourceMonitor(snapshot, go)
             else if (viewMode == "timeline") key(timelineFocus) {
