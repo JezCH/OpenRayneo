@@ -148,7 +148,8 @@ internal class NativeOfflineImport(
             } finally {
                 if (!committed && started) {
                     runCatching { audio.abandonWrite() }
-                    audio.discardUncommittedImport(audioId)
+                    if (runCatching { audio.discardUncommittedImport(audioId) }.isFailure)
+                        notice = "가져오기 실패 · 미완성 휴대폰 저장 파일 정리 필요 · 안경 원본 유지"
                 }
                 main.post {
                     if (active === job) { active = null; if (!closed) { changed(false, notice); refresh() } }
