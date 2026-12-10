@@ -92,8 +92,8 @@ internal object ScopedRuleImport {
         require(raw.length in 1..MAX_CHARS) { "스킬 설정 길이를 확인하세요." }
         val clean = raw.trim()
         val root = try {
-            StrictCommandJson.objectValue(if (clean.startsWith("[")) "{\"skills\":$clean}" else clean,
-                MAX_CHARS + 16)
+            if (clean.startsWith("[")) JSONObject().put("skills", StrictCommandJson.arrayValue(clean, MAX_CHARS))
+            else StrictCommandJson.objectValue(clean, MAX_CHARS)
         } catch (_: Exception) { throw IllegalArgumentException("스킬 JSON 형식 또는 중복 키 오류") }
         require(root.length() == 1 && root.has("skills")) { "스킬 배열 또는 skills 객체가 필요합니다." }
         val rows = root.optJSONArray("skills") ?: error("skills 배열 형식을 확인하세요.")

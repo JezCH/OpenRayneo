@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -45,6 +46,15 @@ internal object StrictCommandJson {
         return JSONObject(text)
     }
 
+    /** Validate the original array root before constructing any enclosing object.
+     * A synthetic JSON prefix/suffix would accept trailing object members that
+     * were never part of the supplied array. */
+    fun arrayValue(text: String, maxChars: Int): JSONArray {
+        require(text.length in 1..maxChars) { "JSON 길이 초과 또는 빈 응답" }
+        Scanner(text).checkArray()
+        return JSONArray(text)
+    }
+
     private class Scanner(private val text: String) {
         private var i = 0
         private fun invalid(): Nothing = throw IllegalArgumentException("JSON 형식 또는 중복 키 오류")
@@ -64,6 +74,12 @@ internal object StrictCommandJson {
         fun checkObject() {
             whitespace()
             objectBody(1)
+            whitespace()
+            if (i != text.length) invalid()
+        }
+        fun checkArray() {
+            whitespace()
+            arrayBody(1)
             whitespace()
             if (i != text.length) invalid()
         }

@@ -453,7 +453,9 @@ class ToolSchemaAdmissionTest {
             """[{"name":"x","url":"https://example.invalid","timeoutMs":1}]""",
             """[{"name":"x","url":"https://example.invalid","transport":"sse"}]""",
             """[{"name":"x","url":"https://example.invalid","serverUrl":"https://other.invalid"}]""",
-            """[{"name":"x","url":"https://example.invalid"},]"""
+            """[{"name":"x","url":"https://example.invalid"},]""",
+            """[{"name":"x","url":"https://example.invalid"}],"ignored":true""",
+            """[{"name":"x","url":"https://example.invalid"}]{}"""
         )) {
             val failure = runCatching { RemoteMcpClient.importServers(bad) }.exceptionOrNull()
             assertNotNull(failure)
@@ -529,6 +531,24 @@ class ToolSchemaAdmissionTest {
         assertFalse(answer.contains("private remote text"))
         result.put("remoteToolError",true)
         assertTrue(RemoteMcpTurn.answer(result, webhook.transport).contains("오류 응답"))
+    }
+
+    @Test fun strictArrayRootRetainsSameGrammarAsObjectAndCannotInjectWrapperMembers() {
+        val value = StrictCommandJson.arrayValue(""" [ {"name":"한글\uD83D\uDE00","n":1.25e2},true,null ] """, 256)
+        assertEquals(3, value.length())
+        assertEquals("한글😀", value.getJSONObject(0).getString("name"))
+        assertEquals(125.0, value.getJSONObject(0).getDouble("n"), 0.0)
+        for (bad in listOf("""[],"extra":true""", "[]{}", "[1,]", "[01]", "[1e999]", """[{"a":1,"\u0061":2}]""",
+            """["\uD800"]""", "[\"a\nb\"]", "[".repeat(33) + "]".repeat(33))) {
+            assertTrue(runCatching { StrictCommandJson.arrayValue(bad, 256) }.isFailure)
+        }
+        assertTrue(runCatching { StrictCommandJson.arrayValue("[]", 1) }.isFailure)
+        val prompt = """{"name":"note","prompt":"review"}"""
+        assertEquals("review", ScopedRuleImport.parse("[$prompt]").drafts.single().instruction)
+        assertTrue(runCatching { ScopedRuleImport.parse("[$prompt],\"ignored\":true") }.isFailure)
+        val webhook = """{"name":"note","url":"https://example.invalid/hook","parameters":{"type":"object","properties":{}}}"""
+        assertEquals("note", RemoteMcpClient.importWebhook("[$webhook]").tool.name)
+        assertTrue(runCatching { RemoteMcpClient.importWebhook("[$webhook],\"ignored\":true") }.isFailure)
     }
 
 }

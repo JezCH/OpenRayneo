@@ -43,8 +43,8 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
             require(raw.length in 1..MAX_IMPORT_CHARS) { "MCP 설정 길이를 확인하세요." }
             val root = try {
                 val trimmed = raw.trim()
-                StrictCommandJson.objectValue(if (trimmed.startsWith("[")) "{\"servers\":$trimmed}" else trimmed,
-                    MAX_IMPORT_CHARS + 16)
+                if (trimmed.startsWith("[")) JSONObject().put("servers", StrictCommandJson.arrayValue(trimmed, MAX_IMPORT_CHARS))
+                else StrictCommandJson.objectValue(trimmed, MAX_IMPORT_CHARS)
             } catch (_: Exception) { throw IllegalArgumentException("MCP 설정 JSON 형식 또는 중복 키 오류") }
             val rows = mutableListOf<Pair<String, JSONObject>>()
             if (raw.trimStart().startsWith("[")) {
@@ -116,8 +116,8 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
             require(raw.length in 1..MAX_IMPORT_CHARS) { "웹훅 설정 길이를 확인하세요." }
             try {
                 val clean = raw.trim()
-                val root = StrictCommandJson.objectValue(if (clean.startsWith("[")) "{\"skills\":$clean}" else clean,
-                    MAX_IMPORT_CHARS + 16)
+                val root = if (clean.startsWith("[")) JSONObject().put("skills", StrictCommandJson.arrayValue(clean, MAX_IMPORT_CHARS))
+                    else StrictCommandJson.objectValue(clean, MAX_IMPORT_CHARS)
                 val row = if (root.has("skills")) {
                     require(root.length() == 1)
                     val rows = root.getJSONArray("skills")
