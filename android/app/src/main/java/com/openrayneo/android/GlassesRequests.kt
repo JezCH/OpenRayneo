@@ -73,7 +73,12 @@ internal class GlassesRequests(private val main: Handler,
         }
     }
     fun request(protocol: Int, type: Int, body: JSONObject?, wait: Boolean = true, overBle: Boolean = false,
-                onDispatched: () -> Unit = {},
+                matches: (Int, JSONObject) -> Boolean = { reply, _ -> reply == type }): JSONObject? =
+        requestWithDispatch(protocol, type, body, wait, overBle, {}, matches)
+
+    /** Dispatch receipt is only permission to accept correlated ingress, not peer acknowledgement. */
+    fun requestWithDispatch(protocol: Int, type: Int, body: JSONObject?, wait: Boolean = true, overBle: Boolean = false,
+                onDispatched: () -> Unit,
                 matches: (Int, JSONObject) -> Boolean = { reply, _ -> reply == type }): JSONObject? {
         check(Looper.myLooper() != Looper.getMainLooper()) { "기기 요청이 UI를 막아서는 안 됨" }
         val token = operationGeneration; val allowed = operationAllowed

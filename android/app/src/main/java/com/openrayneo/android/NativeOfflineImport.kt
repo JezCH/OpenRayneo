@@ -91,7 +91,7 @@ internal class NativeOfflineImport(
             // never omit items (whole-device import), never set deleteOther.
             val body = JSONObject().put("action", 2).put("total_items", 1).put("deleteOther", false)
                 .put("items", JSONArray().put(JSONObject().put("uuid", item.uuid).put("offlineSize", item.reportedBytes)))
-            requests.request(0x0e, 12, body, wait = false, onDispatched = { job.dispatched = true })
+            requests.requestWithDispatch(0x0e, 12, body, wait = false, onDispatched = { job.dispatched = true })
         }) { result ->
             if (active === job && !job.cancelled) {
                 if (result.isFailure || !permitted()) fail(job, "녹음 전송 요청 실패 · 원본 유지")
