@@ -704,7 +704,8 @@ private fun NexusDesignGraph(
                     modifier = Modifier.testTag("nexus-path-picker")) {
                     Text(if (pathNodes.isEmpty()) "설계 경로 선택" else "경로 대상 변경")
                 }
-                DropdownMenu(expanded = pathMenu, onDismissRequest = { pathMenu = false }) {
+                DropdownMenu(expanded = pathMenu, onDismissRequest = { pathMenu = false },
+                    modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("nexus-path-menu")) {
                     catalog.features.filter { it.id in designPaths }.forEach { feature ->
                         DropdownMenuItem(text = {
                             Text("${feature.id} ${feature.title} · ${designPaths.getValue(feature.id).size - 1}선")
