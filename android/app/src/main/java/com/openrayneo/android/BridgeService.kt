@@ -2034,6 +2034,7 @@ internal class BridgeService : Service() {
     fun setHostVisible(visible: Boolean) {
         if (hostVisible == visible) return
         hostVisible = visible
+        if (visible && ::supervisor.isInitialized) supervisor.foregroundResumed()
         syncHostVisibility()
         if (visible && configuredNativeProvider()) refreshNativeNavigationSetup()
     }
