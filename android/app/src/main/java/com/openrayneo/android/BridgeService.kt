@@ -2577,9 +2577,22 @@ internal class BridgeService : Service() {
         events.addLast(event)
         if (dispatching) return
         dispatching = true
+        // A stable READY caption page changes content at speech rate. Do not
+        // rebuild the entire service status / diagnostics for every interim.
+        // Any non-content event in this drain returns to normal publication.
+        val readyCaptionId = state.session?.takeIf {
+            state.intent == DisplayIntent.Translation && it.phase == PagePhase.READY && state.error == null
+        }?.id
+        var captionContentOnly = readyCaptionId != null
         try {
             while (events.isNotEmpty()) {
                 val currentEvent = events.removeFirst()
+                captionContentOnly = captionContentOnly && when (currentEvent) {
+                    is GlassesEvent.TranslationText -> !currentEvent.view.final
+                    is GlassesEvent.SessionSignal -> currentEvent.id == readyCaptionId &&
+                        currentEvent.signal is PageSignal.Written
+                    else -> false
+                }
                 if (currentEvent is GlassesEvent.ExternalPage || currentEvent == GlassesEvent.BeginConnection ||
                     currentEvent == GlassesEvent.Disconnect ||
                     (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL))
@@ -2843,7 +2856,13 @@ internal class BridgeService : Service() {
                 }
             }
         } finally { dispatching = false }
-        updateNotification(); notifyUI()
+        if (captionContentOnly && initialized && !destroyed && state.error == null &&
+            state.intent == DisplayIntent.Translation && state.session?.id == readyCaptionId &&
+            state.session?.phase == PagePhase.READY && !stopAfterDisconnect) {
+            // The normal 1 s service tick still samples diagnostics; finals,
+            // startup, errors, stop and all other transitions publish immediately.
+            observers.toList().forEach { it() }
+        } else notifyUI()
         if (stopAfterDisconnect && state.link.phase == LinkPhase.DISCONNECTED && !state.disconnecting) {
             stopAfterDisconnect = false
             foreground = false
