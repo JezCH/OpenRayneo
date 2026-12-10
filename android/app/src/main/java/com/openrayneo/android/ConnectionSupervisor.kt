@@ -353,14 +353,18 @@ internal class ConnectionSupervisor(
         // A partial window is not additional silence, but actual observed
         // advertisements invalidate the earlier silent-window premise.
         if (watching) {
-            val currentWindow = transport.closePresenceWindow()
+            // Close the partial window *through* the evidence path: a foreground return
+            // ends this window early, so it is still not another silent window, but the
+            // rejections it already saw must reach the report instead of being dropped.
+            val currentWindow = reportPresenceWindow("foreground-partial")
             if (currentWindow?.recoveryOutcome == "observed") {
                 scanFallback.observedDuringWatch()
                 return
             }
         }
         if (!scanFallback.rearmOnForeground()) return
-        if (watching) reportPresenceWindow("foreground-retry")
+        // The interrupted window was already closed and reported above; closing it again
+        // would repeat the same row instead of adding evidence.
         transport.stopPresenceWatch()
         linkEvidenceEvent("link-lifecycle", "event=foreground-passive-recovery")
         scheduleWatch(0L)

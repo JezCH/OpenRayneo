@@ -236,6 +236,11 @@ internal class BridgeService : Service() {
     }
     private var phoneCapabilityWait: PhoneCapabilityWait? = null
     val nativeStartTestPending get() = nativeStartProbe != null || nativeRouteWaiting || realtimeNavigationHandoff != null || phoneNavigationHandoff != null || phoneCapabilityWait != null
+    /** A start that already owns the route and the glasses page, unlike the read-only
+     * capability wait, which holds neither. Local settings that only affect a route
+     * being prepared must not be blocked by a negotiation that has not started one. */
+    val nativeRoutePending get() = nativeStartProbe != null || nativeRouteWaiting ||
+        realtimeNavigationHandoff != null || phoneNavigationHandoff != null
     private val nativeSessionCanStart get() = nativePresetCanSync &&
         verifiedNativeNavCapabilities?.raster != null && nativeStartProbe == null &&
         state.error == null && pendingNativeHint == null && audioOwner == null &&
@@ -735,7 +740,8 @@ internal class BridgeService : Service() {
 
     private fun queuePhoneCapabilityWait(request: NaverVoiceCommand.Request, provider: String,
                                          nativeWake: String? = null): String? {
-        if (phoneCapabilityWait != null) return null
+        val previous = phoneCapabilityWait
+        if (previous?.request == request) return null
         val recordGeneration = nativeWake?.let { conversations.activityGeneration }
         if (nativeWake != null && (!voiceTransport.nativeActive || !voiceTransport.peerVoiceOpen ||
                 voiceTransport.wakeId != nativeWake || !wakeOwnership.owns(nativeWake) ||
@@ -746,6 +752,10 @@ internal class BridgeService : Service() {
             verifiedNativeNavCapabilities?.raster != null ||
             !phoneCapabilityWaitSafe(provider, nativeWake, recordGeneration)) return null
         val acceptedSettings = phoneRetrySettings(request) ?: return null
+        // A newer explicit destination owns this wait. The previous ticket has not
+        // started anything yet, so it is retired rather than left to start its older
+        // destination after this request. Its retry authority ends with it.
+        previous?.let { retirePhoneCapabilityWait(it) }
         phoneCapabilityWait = PhoneCapabilityWait(request, linkEpoch, provider,
             SystemClock.elapsedRealtime() + if (nativeWake == null) 45_000L else 65_000L,
             { phoneRetrySettings(request) == acceptedSettings }, nativeWake, recordGeneration)
@@ -1129,7 +1139,13 @@ internal class BridgeService : Service() {
         }
     }
 
-    private fun retirePhoneCapabilityWait(ticket: PhoneCapabilityWait) {
+    /** Ends the wait. [preserveRetry] is for the one ending where the task itself
+     * continues (the capability arrived and its start is attempted): the read-only
+     * negotiation bumped the consent revision, so the retry scope is rebound to the
+     * current revision and keeps its original deadline instead of expiring under the
+     * user. It never renews that deadline, the settings check or the candidate
+     * approval, and every other ending still drops the scope. */
+    private fun retirePhoneCapabilityWait(ticket: PhoneCapabilityWait, preserveRetry: Boolean = false) {
         if (phoneCapabilityWait !== ticket) return
         phoneCapabilityWait = null
         if (ticket.nativeWake != null && voiceTransport.wakeId == ticket.nativeWake)
@@ -1138,7 +1154,7 @@ internal class BridgeService : Service() {
         // Rebind tracking only, never renew retry or candidate approval authority.
         phoneNavigationContext?.takeIf { it.taskId == ticket.contextTaskId && linkEpoch == ticket.link }?.let {
             it.epoch = nativePresetConsentEpoch
-            it.retryScope = null
+            it.retryScope = if (preserveRetry) it.retryScope?.copy(epoch = nativePresetConsentEpoch) else null
             it.presentedCandidateToken = null
         }
     }
@@ -1164,7 +1180,7 @@ internal class BridgeService : Service() {
             notifyUI(); return
         }
         if (verifiedNativeNavCapabilities?.raster == null || !nativeRouteAdmissionReady) return
-        retirePhoneCapabilityWait(ticket)
+        retirePhoneCapabilityWait(ticket, preserveRetry = true)
         val result = startPhoneNativeNavigation(ticket.request)
         if (ticket.nativeWake != null) nativeRouteVoiceEpoch = nativePresetConsentEpoch
         if (!nativeStartTestPending) {
@@ -3238,6 +3254,11 @@ internal class BridgeService : Service() {
 
     private fun requestNativeNavigation(request: NaverVoiceCommand.Request?, requireCorrectedChoice: Boolean = false): String {
         if (phoneNavigationContext?.request != request) revokePhoneNavigationRetry()
+        // The exact destination under negotiation is not a competing request; say what
+        // that wait is doing instead of telling the caller to cancel and start over.
+        phoneCapabilityWait?.let { waiting ->
+            if (request == null || waiting.request == request) return nativeStartTestStatus
+        }
         if (phoneCapabilityWait != null) return "기존 길 안내 규격 확인 대기 · 완료 또는 취소 후 다시 요청하세요."
         if (phoneNavigationHandoff != null) return "기존 길 안내 화면 전환 중 · 완료 또는 취소 후 다시 요청하세요."
         realtimeNavigationHandoff = null
@@ -3788,7 +3809,9 @@ internal class BridgeService : Service() {
 
     private fun nativeWake() {
         phoneCapabilityWait?.let {
-            retirePhoneCapabilityWait(it)
+            // The new wake ends this wait's voice exit, not the user's request: keep the
+            // retry scope alive so "다시 시도해" is not refused as expired right after it.
+            retirePhoneCapabilityWait(it, preserveRetry = true)
             nativeStartTestStatus = "길 안내 규격 확인 취소 · 새로운 안경 AI 호출"
         }
         if (nativePoiRecovery != null) {
@@ -6241,8 +6264,13 @@ internal class BridgeService : Service() {
 
     private fun startPhoneNativeNavigation(request: NaverVoiceCommand.Request, allowCapabilityWait: Boolean = false): String {
         phoneCapabilityWait?.let { ticket ->
-            return if (ticket.request == request) nativeStartTestStatus
-                else "기존 길 안내 규격 확인 대기 · 완료 또는 취소 후 다시 요청하세요."
+            if (ticket.request == request) return nativeStartTestStatus
+            // Only an explicit start may replace the wait it is replacing; it owns the
+            // newest request and nothing has started for the older destination. An
+            // inferred or internal start leaves the explicit wait in place.
+            if (!allowCapabilityWait) return "기존 길 안내 규격 확인 대기 · 완료 또는 취소 후 다시 요청하세요."
+            retirePhoneCapabilityWait(ticket)
+            diagnosticEvent("navigation-action", "capability wait replaced by newer explicit destination")
         }
         if (allowCapabilityWait && verifiedNativeNavCapabilities?.raster == null) {
             if (hostVisible) runCatching { enableLocationWhileVisible() }
@@ -6522,6 +6550,7 @@ internal class BridgeService : Service() {
             .put("koreanWakeActive", translator.wakeActive).put("notificationConnected", navigation.connected)
             .put("navigationFollowing", state.navigation.enabled).put("nativeRouteCanPrepare", nativeRouteCanPrepare)
             .put("nativeStartCanRun", nativeStartTestCanRun).put("nativeStartPending", nativeStartTestPending)
+            .put("nativeRoutePending", nativeRoutePending)
             .put("aiConfigured", aiConfigured()).put("providerSetupReady", aiReady())
             .put("aiRunning", agent.running || voiceAiPending).put("pcConnected", codex.connected)
             .put("pcRunning", codex.running).put("agentReviews", agentServer.reviews.size)
