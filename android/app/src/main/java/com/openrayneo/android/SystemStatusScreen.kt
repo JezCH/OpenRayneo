@@ -538,8 +538,43 @@ private fun NexusDesignGraph(
     }
     var traceIndex by rememberSaveable(selectedId, edgeMode) { mutableIntStateOf(-1) }
     val traceEdge = traceEdges.getOrNull(traceIndex)
-    val drawnEdges = if (traceEdge == null) visibleEdges else listOf(traceEdge)
-    val traceEndpoints = traceEdge?.let { setOf(it.first, it.second) }.orEmpty()
+    // A shortest chain of registered design edges, not a runtime trace.
+    // Walk backwards for prerequisites, then restore the original arrow direction.
+    val designPaths = remember(selectedId, edgeMode, visibleEdges) {
+        val paths = linkedMapOf<String, List<String>>()
+        if (edgeMode == "upstream" || edgeMode == "downstream") {
+            val reverse = edgeMode == "upstream"
+            val adjacency = visibleEdges.groupBy { if (reverse) it.second else it.first }
+            val queue = ArrayDeque<String>()
+            paths[selectedId] = listOf(selectedId)
+            queue.add(selectedId)
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                adjacency[current].orEmpty().forEach { edge ->
+                    val next = if (reverse) edge.first else edge.second
+                    if (next !in paths) {
+                        paths[next] = paths.getValue(current) + next
+                        queue.add(next)
+                    }
+                }
+            }
+            paths.remove(selectedId)
+            if (reverse) paths.replaceAll { _, chain -> chain.reversed() }
+        }
+        paths.toMap()
+    }
+    var pathTarget by rememberSaveable(selectedId, edgeMode) { mutableStateOf("") }
+    var pathMenu by remember(selectedId, edgeMode) { mutableStateOf(false) }
+    val pathNodes = designPaths[pathTarget].orEmpty()
+    val pathEdges = pathNodes.zipWithNext()
+    val drawnEdges = when {
+        pathEdges.isNotEmpty() -> pathEdges
+        traceEdge != null -> listOf(traceEdge)
+        else -> visibleEdges
+    }
+    val traceEndpoints = if (pathNodes.isNotEmpty()) pathNodes.toSet()
+        else traceEdge?.let { setOf(it.first, it.second) }.orEmpty()
+    val isolating = traceEdge != null || pathEdges.isNotEmpty()
     val flags = catalog.features.associate { it.id to flag(it) }
     val issueNodes = catalog.features.filter { f ->
         flags.getValue(f.id).second in setOf(OpticalStatusTone.ERROR, OpticalStatusTone.ACTION)
@@ -615,7 +650,7 @@ private fun NexusDesignGraph(
     Text("선택 범위 ${related.size+1}개 · 표시 설계선 ${drawnEdges.size}/${visibleEdges.size}개 · 전체 노드 위치 유지",
         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
         modifier = Modifier.testTag("nexus-graph-summary"))
-    ToolOutlinedButton(onClick = { traceIndex = if (traceEdge == null) 0 else -1 },
+    ToolOutlinedButton(onClick = { pathTarget = ""; traceIndex = if (traceEdge == null) 0 else -1 },
         enabled = traceEdges.isNotEmpty(),
         modifier = Modifier.fillMaxWidth().testTag("nexus-trace-toggle")) {
         Text(if (traceEdge == null) "연결선 하나씩 추적" else "범위 내 모든 연결선 보기")
@@ -634,6 +669,46 @@ private fun NexusDesignGraph(
                 modifier = Modifier.testTag("nexus-trace-from")) { Text("선행 위치") }
             ToolOutlinedButton(onClick = { scope.launch { centerNode(to) } },
                 modifier = Modifier.testTag("nexus-trace-to")) { Text("후속 위치") }
+        }
+    }
+    if (designPaths.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box {
+                ToolOutlinedButton(onClick = { pathMenu = true },
+                    modifier = Modifier.testTag("nexus-path-picker")) {
+                    Text(if (pathNodes.isEmpty()) "설계 경로 선택" else "경로 대상 변경")
+                }
+                DropdownMenu(expanded = pathMenu, onDismissRequest = { pathMenu = false }) {
+                    catalog.features.filter { it.id in designPaths }.forEach { feature ->
+                        DropdownMenuItem(text = {
+                            Text("${feature.id} ${feature.title} · ${designPaths.getValue(feature.id).size - 1}선")
+                        }, onClick = {
+                            pathTarget = feature.id
+                            traceIndex = -1
+                            pathMenu = false
+                            scope.launch { centerNode(feature.id) }
+                        }, modifier = Modifier.testTag("nexus-path-target-${feature.id}"))
+                    }
+                }
+            }
+            if (pathNodes.isNotEmpty()) {
+                ToolOutlinedButton(onClick = { pathTarget = "" },
+                    modifier = Modifier.testTag("nexus-path-clear")) { Text("경로 해제") }
+            }
+        }
+        if (pathNodes.isNotEmpty()) {
+            Text("최단 설계 경로 · ${pathEdges.size}선 · ${pathNodes.joinToString(" → ")}",
+                style = MaterialTheme.typography.labelLarge, color = colors.primary,
+                modifier = Modifier.testTag("nexus-path-label"))
+            Note("등록된 최단 경로 중 하나 · 실제 호출 순서·장애 전파 미확인")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                pathNodes.forEach { id ->
+                    ToolOutlinedButton(onClick = { scope.launch { centerNode(id) } },
+                        modifier = Modifier.semantics {
+                            contentDescription = "${catalog.byId[id]?.title ?: id} 위치"
+                        }.testTag("nexus-path-step-$id")) { Text(id) }
+                }
+            }
         }
     }
     // Independent axes preserve scroll fractions in the compressed overview.
@@ -673,9 +748,9 @@ private fun NexusDesignGraph(
             // layer. Keep the same dashed design-edge convention.
             val miniDash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 2.dp.toPx()))
             drawnEdges.forEach { (a,b) ->
-                val ink = if (traceEdge != null) colors.primary else colors.outline.copy(alpha=0.5f)
+                val ink = if (isolating) colors.primary else colors.outline.copy(alpha=0.5f)
                 drawLine(ink,center(a),center(b),
-                    strokeWidth=(if (traceEdge != null) 1.6.dp else 0.7.dp).toPx(),pathEffect=miniDash)
+                    strokeWidth=(if (isolating) 1.6.dp else 0.7.dp).toPx(),pathEffect=miniDash)
             }
             catalog.features.forEach { f ->
                 val (x,y) = positions.getValue(f.id)
@@ -689,7 +764,7 @@ private fun NexusDesignGraph(
                     else -> nodeInk(tone)
                 }
                 drawRect(ink.copy(alpha = if (f.id == selectedId || inSample || f.id in traceEndpoints || tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION) 0.9f
-                    else if (traceEdge == null && f.id in related) 0.55f else 0.18f),start,extent)
+                    else if (!isolating && f.id in related) 0.55f else 0.18f),start,extent)
                 if (f.id == selectedId || f.id in traceEndpoints) drawRect(colors.primary,start,extent,
                     style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.5.dp.toPx()))
             }
@@ -761,7 +836,7 @@ private fun NexusDesignGraph(
             val arrow = 5.dp.toPx()
             // Draw selected edges last so they stay legible where several design edges meet.
             drawnEdges.sortedBy { (a, b) -> if (a == selectedId || b == selectedId) 1 else 0 }.forEach { (a, b) ->
-                val active = traceEdge != null || a == selectedId || b == selectedId
+                val active = isolating || a == selectedId || b == selectedId
                 val from = positions[a] ?: return@forEach
                 val to = positions[b] ?: return@forEach
                 val x1 = (inset + stepX * from.first + nodeWidth).toPx()
@@ -807,7 +882,7 @@ private fun NexusDesignGraph(
                     .background(colors.surface)
                     .border(if (chosen || f.id in traceEndpoints) 2.dp else 1.dp,
                         if (chosen || f.id in traceEndpoints) colors.primary else if (inSample) ink
-                        else if (traceEdge == null && f.id in related) colors.primary else colors.outlineVariant, OpticalControlShape)
+                        else if (!isolating && f.id in related) colors.primary else colors.outlineVariant, OpticalControlShape)
                     .selectable(selected = chosen, role = Role.Button, onClick = { select(f.id) })
                     .semantics { contentDescription = "${f.id} ${f.title} · $label" }
                     .testTag(if (historicalIds == null) "nexus-graph-node-${f.id}" else "nexus-past-node-${f.id}")
