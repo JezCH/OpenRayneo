@@ -237,4 +237,25 @@ class AiModelSelectionTest {
         assertTrue(runCatching { AiModelSelection.importLovelyConnection(" ".repeat(65537)) }.isFailure)
     }
 
+    @Test fun explicitReasoningEffortBelongsOnlyToCurrentResponsesModel() {
+        val base = custom.copy(apiProtocol = AiModelSelection.ApiProtocol.RESPONSES)
+        val high = base.copy(reasoningEffort = AiModelSelection.ReasoningEffort.HIGH)
+        val cfg = JSONObject().put(AiModelSelection.KEY, high.id)
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, high, listOf(high.model, "other")))
+        assertEquals(high, AiModelSelection.direct(cfg))
+        assertEquals(high, high.selectModel(high.model))
+        val next = high.selectModel("other")
+        assertEquals(AiModelSelection.ReasoningEffort.DEFAULT, next.reasoningEffort)
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, next))
+        assertEquals(next, AiModelSelection.direct(cfg))
+        assertEquals(listOf("other", high.model), AiModelSelection.savedModels(cfg, high.id))
+        assertFalse(high.copy(apiProtocol = AiModelSelection.ApiProtocol.CHAT).configured)
+        assertTrue(runCatching { AiModelSelection.withProfile(JSONObject(), high.copy(apiProtocol = AiModelSelection.ApiProtocol.CHAT)) }.isFailure)
+        val invalid = high.json().put("reasoningEffort", "unrecognized")
+        cfg.put(AiModelSelection.PROFILES, org.json.JSONArray().put(invalid).toString())
+        assertNull(AiModelSelection.direct(cfg))
+        cfg.put(AiModelSelection.PROFILES, org.json.JSONArray().put(base.json()).toString())
+        assertEquals(AiModelSelection.ReasoningEffort.DEFAULT, AiModelSelection.direct(cfg)?.reasoningEffort)
+    }
+
 }

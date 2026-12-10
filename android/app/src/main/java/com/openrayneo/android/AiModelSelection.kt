@@ -22,18 +22,32 @@ internal object AiModelSelection {
                 ?: error("지원하지 않는 API 형식")
         }
     }
+    enum class ReasoningEffort(val wire: String, val label: String) {
+        DEFAULT("", "공급자 기본값"), LOW("low", "Low"), MEDIUM("medium", "Medium"), HIGH("high", "High");
+        companion object {
+            fun parse(value: Any?): ReasoningEffort = entries.singleOrNull { it.wire == value }
+                ?: error("지원하지 않는 추론 강도")
+        }
+    }
     data class Profile(val id: String, val label: String, val url: String, val model: String, val key: String,
-                       val apiProtocol: ApiProtocol = ApiProtocol.CHAT) {
+                       val apiProtocol: ApiProtocol = ApiProtocol.CHAT,
+                       val reasoningEffort: ReasoningEffort = ReasoningEffort.DEFAULT) {
+        val supportsReasoningSetting get() = usesResponses && (id == GPT || id.startsWith("custom-"))
+        val validReasoningSetting get() = reasoningEffort == ReasoningEffort.DEFAULT || supportsReasoningSetting
+        /** Generation settings belong to the chosen model, not its saved siblings. */
+        fun selectModel(modelId: String): Profile = if (modelId == model) this
+            else copy(model = modelId, reasoningEffort = ReasoningEffort.DEFAULT)
         val usesResponses get() = apiProtocol == ApiProtocol.RESPONSES
         fun requestUrl(): String = if (usesResponses) {
             require(id == GPT || id.startsWith("custom-")) { "일반 API 프로필에서만 Responses를 선택하세요." }
             MobileModelEndpoint.resolveResponses(url, key)
         } else MobileModelEndpoint.resolve(url, key)
-        val configured get() = if (id == CHATGPT_PLAN) !usesResponses && url == GPT_URL && key.isEmpty() && ChatGptSubscription.hasModel(model)
-            else runCatching { model.isNotBlank() && requestUrl().isNotBlank() }.getOrDefault(false)
+        val configured get() = validReasoningSetting && (if (id == CHATGPT_PLAN) !usesResponses && url == GPT_URL && key.isEmpty() && ChatGptSubscription.hasModel(model)
+            else runCatching { model.isNotBlank() && requestUrl().isNotBlank() }.getOrDefault(false))
         override fun toString() = "Profile($id, $label, $model)"
         fun json() = JSONObject().put("id", id).put("label", label).put("url", url).put("model", model).put("key", key)
             .put("apiProtocol", apiProtocol.wire)
+            .apply { if (reasoningEffort != ReasoningEffort.DEFAULT) put("reasoningEffort", reasoningEffort.wire) }
     }
     fun selected(config: JSONObject): String = config.optString(KEY).ifBlank { LEGACY }
     fun legacy(config: JSONObject) = selected(config) == LEGACY
@@ -117,7 +131,9 @@ internal object AiModelSelection {
                 require(label.isNotBlank() && url.length <= 2048 && validModelId(model))
                 val protocol = if (row.has("apiProtocol")) ApiProtocol.parse(row.opt("apiProtocol")) else ApiProtocol.CHAT
                 require(id != CHATGPT_PLAN || protocol == ApiProtocol.CHAT)
-                val profile = Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"), protocol)
+                val effort = if (row.has("reasoningEffort")) ReasoningEffort.parse(row.opt("reasoningEffort")) else ReasoningEffort.DEFAULT
+                val profile = Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"), protocol, effort)
+                require(profile.validReasoningSetting)
                 val alternatives = row.optJSONArray("models")
                 val models = if (id == CHATGPT_PLAN) listOf(model) else (listOf(model) +
                     (0 until minOf(alternatives?.length() ?: 0, MAX_SAVED_MODELS))

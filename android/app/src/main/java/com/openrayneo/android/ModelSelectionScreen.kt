@@ -47,6 +47,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
     var name by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
     var protocol by remember { mutableStateOf(AiModelSelection.ApiProtocol.CHAT) }
+    var effort by remember { mutableStateOf(AiModelSelection.ReasoningEffort.DEFAULT) }
     var pending by remember { mutableStateOf<PendingModelChoice?>(null) }
     var chooseProfileId by remember { mutableStateOf<String?>(null) }
     var legacy by remember { mutableStateOf(false) }
@@ -74,6 +75,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
         name = profile?.model ?: if (id == AiModelSelection.GPT) AiModelSelection.GPT_DEFAULT else ""
         key = profile?.key.orEmpty()
         protocol = profile?.apiProtocol ?: AiModelSelection.ApiProtocol.CHAT
+        effort = profile?.reasoningEffort ?: AiModelSelection.ReasoningEffort.DEFAULT
         editId = id
     }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
@@ -209,7 +211,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         choices.forEach { modelId ->
                             val active = selected == id && modelId == profile.model
                             ToolOutlinedButton(onClick = {
-                                pending = PendingModelChoice(profile.copy(model = modelId), expectedSettings = settingsSnapshot)
+                                pending = PendingModelChoice(profile.selectModel(modelId), expectedSettings = settingsSnapshot)
                                 chooseProfileId = null
                             }, enabled = model.aiSwitchAllowed && !active, modifier = Modifier.fillMaxWidth()) {
                                 Text(modelId + if (active) " · 사용 중" else if (modelId == profile.model) " · 마지막 선택" else "")
@@ -222,7 +224,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
         }
     }
     editId?.let { id ->
-        val candidate = AiModelSelection.Profile(id, label.trim(), url.trim(), name.trim(), key.trim(), protocol)
+        val candidate = AiModelSelection.Profile(id, label.trim(), url.trim(), name.trim(), key.trim(), protocol, effort)
         var showErrors by remember(id) { mutableStateOf(false) }
         val initialProfile = remember(id) { candidate }
         val initialSettings = remember(id) { settingsSnapshot }
@@ -253,6 +255,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
             val next = (selectedModels + modelId).distinct()
             if (next.size <= AiModelSelection.MAX_SAVED_MODELS) {
                 draftModels = next
+                if (name.trim() != modelId) effort = AiModelSelection.ReasoningEffort.DEFAULT
                 name = modelId
             }
         }
@@ -317,6 +320,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                                     val draft = AiModelSelection.importLovelyConnection(importRaw)
                                     label = label.ifBlank { "Lovely API" }
                                     url = draft.address; name = draft.model; key = draft.key; protocol = draft.protocol
+                                    effort = AiModelSelection.ReasoningEffort.DEFAULT
                                     imported = true; importOpen = false; importRaw = ""
                                     importNotice = "연결 초안만 가져옴 · 나머지 ${draft.ignoredCount}개 필드 미적용 · 저장/전송하지 않음"
                                 } catch (_: Exception) {
@@ -333,6 +337,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             helperText = "최대 60자", errorText = labelError.takeIf { showErrors })
                         OpticalOutlinedField(url, {
+                            if (it.trim() != url.trim()) effort = AiModelSelection.ReasoningEffort.DEFAULT
                             if (it.trim() != url.trim() && imported) {
                                 key = ""; importNotice = "주소 변경 · 가져온 키를 제거했습니다. 새 주소의 인증 정보를 직접 입력하세요."
                             }
@@ -344,22 +349,41 @@ internal fun ModelSelectionScreen(model: AppModel) {
                     }
                     SectionLabel("API 요청 형식")
                     AiModelSelection.ApiProtocol.entries.forEach { option ->
-                        OpticalCheckRow(checked = protocol == option, onCheckedChange = { if (it && !catalogBusy) protocol = option }) {
+                        OpticalCheckRow(checked = protocol == option, onCheckedChange = {
+                            if (it && !catalogBusy && protocol != option) {
+                                protocol = option; effort = AiModelSelection.ReasoningEffort.DEFAULT
+                            }
+                        }) {
                             Text(option.label)
                         }
                     }
                     if (candidate.usesResponses) Note("일반 API 연결이며 구독 인증과 별개입니다. 이용료가 발생할 수 있습니다. 기존 모델 전환·도구 승인 정책을 유지합니다.")
                     protocolError?.let { OpticalStateLine(it, OpticalStatusTone.ERROR) }
-                    OpticalOutlinedField(name, { name = it }, "모델 이름",
+                    OpticalOutlinedField(name, {
+                        if (it.trim() != name.trim()) effort = AiModelSelection.ReasoningEffort.DEFAULT
+                        name = it
+                    }, "모델 이름",
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                         helperText = "제공자가 지정한 모델 ID · 최대 256자", errorText = modelError.takeIf { showErrors })
-                    OpticalOutlinedField(key, { key = it }, "개인 API Key",
+                    OpticalOutlinedField(key, {
+                        if (it.trim() != key.trim()) effort = AiModelSelection.ReasoningEffort.DEFAULT
+                        key = it
+                    }, "개인 API Key",
                         modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !catalogBusy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                         visualTransformation = PasswordVisualTransformation(),
                         helperText = if (MobileModelEndpoint.isLocalAddress(candidate.url)) "인증 없는 휴대폰 로컬 서비스는 비워 둘 수 있습니다." else "원격 서비스는 API Key가 필요합니다.",
                         errorText = keyError.takeIf { showErrors })
+                    if (candidate.supportsReasoningSetting && protocolError == null) {
+                        SectionLabel("추론 강도 (선택)")
+                        AiModelSelection.ReasoningEffort.entries.forEach { option ->
+                            OpticalCheckRow(checked = effort == option, onCheckedChange = {
+                                if (it && !catalogBusy) effort = option
+                            }) { Text(option.label) }
+                        }
+                        Note("공급자 기본값은 추론 옵션을 보내지 않습니다. Low/Medium/High는 지원하는 모델에서만 선택하세요. 지연·비용이 증가하거나 기존 출력 한도에서 답변이 잘릴 수 있습니다. 한도·타임아웃을 늘리거나 오류 후 다른 모델로 재호출하지 않습니다. 선택 모델의 질문·요약 등 같은 API 요청에 적용됩니다.")
+                    }
                     if (previous != null && !sameConnection) Note("주소·인증 정보가 달라 기존 저장 모델 목록을 다시 구성합니다.")
                     ToolOutlinedButton(onClick = { showSavedModels = !showSavedModels }, modifier = Modifier.fillMaxWidth()) {
                         Text("저장할 모델 ${selectedModels.size}/${AiModelSelection.MAX_SAVED_MODELS}개" + if (showSavedModels) " · 접기" else " · 관리")
@@ -451,6 +475,9 @@ internal fun ModelSelectionScreen(model: AppModel) {
                     Text("모델: " + profile.model, style = MaterialTheme.typography.titleSmall)
                     if (profile.id != AiModelSelection.CHATGPT_PLAN) {
                         Text("API 형식: " + profile.apiProtocol.label)
+                        if (profile.supportsReasoningSetting) Text("추론 강도: " + profile.reasoningEffort.label)
+                        if (profile.reasoningEffort != AiModelSelection.ReasoningEffort.DEFAULT)
+                            Note("선택한 모델의 API 요청에 추론 강도를 전달합니다. 비용·응답 시간 및 출력 한도에 영향을 줄 수 있습니다.")
                         Text("실제 요청 주소: " + profile.requestUrl(), style = MaterialTheme.typography.bodySmall)
                     }
                     choice.modelIds?.let { Text("저장 모델 ${it.size}개 · 자동 사용 대상에 추가되지 않음", style = MaterialTheme.typography.bodySmall) }

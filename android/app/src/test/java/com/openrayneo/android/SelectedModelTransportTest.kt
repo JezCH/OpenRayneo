@@ -470,4 +470,26 @@ class SelectedModelTransportTest {
             server.shutdown()
         }
     }
+    @Test fun explicitResponsesEffortDoesNotChangeBudgetOrRequestReasoningSummary() {
+        val base = profile.copy(apiProtocol = AiModelSelection.ApiProtocol.RESPONSES)
+        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "hi"))
+        val original = JSONObject(bodyOf(SelectedModelTransport.request(base, messages, 512)))
+        assertTrue(!original.has("reasoning"))
+        for (effort in listOf(AiModelSelection.ReasoningEffort.LOW, AiModelSelection.ReasoningEffort.MEDIUM, AiModelSelection.ReasoningEffort.HIGH)) {
+            val selected = base.copy(reasoningEffort = effort)
+            val request = SelectedModelTransport.request(selected, messages, 512)
+            val body = JSONObject(bodyOf(request))
+            assertEquals(effort.wire, body.getJSONObject("reasoning").getString("effort"))
+            assertEquals(1, body.getJSONObject("reasoning").length())
+            body.remove("reasoning")
+            assertEquals(original.toString(), body.toString())
+            assertNull(request.tag(FreeModelAdmission.Reservation::class.java))
+            assertTrue(runCatching { SelectedModelTransport.request(selected.copy(apiProtocol = AiModelSelection.ApiProtocol.CHAT), messages) }.isFailure)
+            assertTrue(runCatching { SelectedModelTransport.request(selected.copy(id = AiModelSelection.CHATGPT_PLAN,
+                apiProtocol = AiModelSelection.ApiProtocol.CHAT), messages) }.isFailure)
+            assertTrue(runCatching { SelectedModelTransport.request(selected.copy(url = "https://api.groq.com/openai/v1",
+                model = "openai/gpt-oss-120b", key = "test-key"), messages) }.isFailure)
+        }
+    }
+
 }

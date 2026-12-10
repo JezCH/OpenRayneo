@@ -120,6 +120,10 @@ internal object SelectedModelTransport : LlmPort {
             require(answerTokens >= 16) { "Responses 출력 한도를 확인하세요." }
             return subscriptionBody(profile.model, messages).put("stream", false)
                 .put("max_output_tokens", answerTokens)
+                .apply {
+                    if (profile.reasoningEffort != AiModelSelection.ReasoningEffort.DEFAULT)
+                        put("reasoning", JSONObject().put("effort", profile.reasoningEffort.wire))
+                }
         }
         val body = JSONObject().put("model", profile.model).put("stream", false).put("messages", messages)
         val answerBudget = route.answerBudget(answerTokens)
@@ -139,6 +143,7 @@ internal object SelectedModelTransport : LlmPort {
      * it, so the reservation and the provider's own bound stay the same number.
      */
     fun request(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int): Request {
+        require(profile.validReasoningSetting) { "일반 Responses API에서만 추론 강도를 설정할 수 있습니다." }
         if (profile.id == AiModelSelection.CHATGPT_PLAN) {
             require(!profile.usesResponses && profile.url == AiModelSelection.GPT_URL && profile.key.isEmpty())
             val body = subscriptionBody(profile.model, messages)
