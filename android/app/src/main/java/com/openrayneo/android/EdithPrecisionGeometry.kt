@@ -204,9 +204,17 @@ internal object EdithPrecisionGeometry {
         fun project(v:V):S {val inv=1/(1-v.z/F);return S(size/2.0+v.x*u*inv,size/2.0+v.y*u*inv,v.z*inv,inv)}
         for(t in tris){val a=project(t.a);val b=project(t.b);val c=project(t.c);val den=(b.y-c.y)*(a.x-c.x)+(c.x-b.x)*(a.y-c.y);if(abs(den)<1e-7)continue
             val x0=max(0,floor(minOf(a.x,b.x,c.x)).toInt());val x1=min(size-1,ceil(maxOf(a.x,b.x,c.x)).toInt());val y0=max(0,floor(minOf(a.y,b.y,c.y)).toInt());val y1=min(size-1,ceil(maxOf(a.y,b.y,c.y)).toInt());val da=(b.y-c.y)/den;val db=(c.y-a.y)/den
+            // Half-open edge coverage: adjacent triangles must not both blend
+            // a shared sample (or leave a crack through floating-point drift).
+            fun owns(p:S,q:S):Boolean {
+                val dx=(q.x-p.x)*sign(den);val dy=(q.y-p.y)*sign(den)
+                return dy>0 || (dy==0.0&&dx<0)
+            }
+            val ownL=owns(b,c);val ownM=owns(c,a);val ownN=owns(a,b)
+            fun inside(v:Double,owned:Boolean)=v>1e-9||(v>=-1e-9&&owned)
             for(y in y0..y1){var l=((b.y-c.y)*(x0+.5-c.x)+(c.x-b.x)*(y+.5-c.y))/den;var m=((c.y-a.y)*(x0+.5-c.x)+(a.x-c.x)*(y+.5-c.y))/den
                 for(x in x0..x1){val n=1-l-m;val k=y*size+x;val z=l*a.z+m*b.z+n*c.z
-                    if(l>=0&&m>=0&&n>=0&&z>=depth[k]-1e-5){
+                    if(inside(l,ownL)&&inside(m,ownM)&&inside(n,ownN)&&z>=depth[k]-1e-5){
                         val inv=1/(l*a.inv+m*b.inv+n*c.inv);val A=l*a.inv*inv;val B=m*b.inv*inv;val C=n*c.inv*inv
                         val coating=t.coating
                         val px=(x+.5-size/2.0)/u;val py=(y+.5-size/2.0)/u
