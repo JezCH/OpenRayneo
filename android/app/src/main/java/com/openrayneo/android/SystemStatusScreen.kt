@@ -510,57 +510,14 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
     }
 }
 
-/** Bound the clipboard while retaining each comparison and evidence section. */
-internal fun compactDiagnosticEvidence(report: String, budget: Int = 150_000): String {
-    fun bytes(text: String) = text.toByteArray(Charsets.UTF_8).size
-    if (bytes(report) <= budget) return report
-    val blocks = mutableListOf<MutableList<String>>()
-    report.lineSequence().forEach { line ->
-        if (blocks.isEmpty() || line.startsWith("condition=") ||
-            line.startsWith("[Recent feature timeline") || line.startsWith("[Diagnostic window]") ||
-            line.startsWith("[NAVER walking") || line.startsWith("[AI request states") ||
-            line.startsWith("[Kakao independent") || line.startsWith("[TMAP independent")) {
-            blocks.add(mutableListOf())
-        }
-        blocks.last().add(line)
-    }
-    val total = blocks.sumOf { bytes(it.joinToString("\n")) }
-    val minimum = minOf(4_000, budget / (2 * blocks.size))
-    val remaining = (budget - (minimum + 150) * blocks.size - 200).coerceAtLeast(0)
-    return buildString {
-        appendLine("[Clipboard bound: some evidence rows omitted; local history not deleted]")
-        for (block in blocks) {
-            val full = block.joinToString("\n")
-            val allowance = minimum + (remaining.toLong() * bytes(full) / total.coerceAtLeast(1)).toInt()
-            if (bytes(full) <= allowance) { appendLine(full); continue }
-            val chosen = sortedSetOf<Int>()
-            var used = 0
-            fun keep(index: Int) {
-                if (index !in block.indices || index in chosen) return
-                val cost = bytes(block[index]) + 1
-                if (used + cost <= allowance) { chosen.add(index); used += cost }
-            }
-            block.indices.filter { i -> i == 0 || block[i].startsWith("[") ||
-                block[i].startsWith("feature=") || " | link-user-observation | " in block[i] }.forEach(::keep)
-            var left = 0
-            var right = block.lastIndex
-            while (left <= right) {
-                keep(left++)
-                if (left <= right) keep(right--)
-            }
-            chosen.forEach { appendLine(block[it]) }
-            appendLine("[Clipboard omitted ${block.size - chosen.size} lines in this section]")
-        }
-    }
-}
-
 /** Read-only current state plus existing privacy-minimized diagnostic history. */
 internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null,
-    includeDetails: Boolean = false, includeAi: Boolean = false, compact: Boolean = true): String = buildString {
+    includeDetails: Boolean = false, includeAi: Boolean = false, compact: Boolean = true): String {
     require(!compact || (!includeDetails && !includeAi)) { "민감한 내용은 미리보기 후 파일로만 저장하세요." }
     val s = model.state
     val reportId = java.util.UUID.randomUUID().toString()
     val nexus = nexusSnapshot(model, phoneInput)
+    val prefix = buildString {
     appendLine("OpenRayneo unified status v1")
     appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
     appendLine("reportId=$reportId nexusSchema=1")
@@ -618,21 +575,24 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
     // Keep current issue envelopes outside the raw-history compaction budget.
     append(nexus.export())
     appendLine("[Recent diagnostic evidence / labelled comparisons]")
+    }
     val evidence = model.diagnosticReport(includeDetails, includeAi)
     val history = DiagnosticIncidentJournal.readReport(evidence)
-    if (compact && history != null) {
-        // Protect the complete bounded index before compressing the raw timeline.
-        append(history.block)
-        append(compactDiagnosticEvidence(evidence.replace(history.block.trimEnd(), "")))
-    } else {
-        if (history == null) appendLine("[Nexus retained problem observations unavailable or incomplete]")
-        append(if (compact) compactDiagnosticEvidence(evidence) else evidence)
+    val protected = prefix + when {
+        compact && history != null -> history.block
+        history == null -> "[Nexus retained problem observations unavailable or incomplete]\n"
+        else -> ""
     }
+    val raw = if (compact && history != null) evidence.replace(history.block.trimEnd(), "") else evidence
+    val suffix = buildString {
     appendLine()
     appendLine("[Export scope] details=$includeDetails ai=$includeAi compact=$compact. Only retained evidence; unavailable and expired history cannot be reconstructed.")
     if (includeDetails || includeAi) appendLine("[Privacy] Optional text may contain private or sensitive information. Review before sharing. No new recording or automatic upload.")
     else appendLine("[Privacy] Raw logs, free-text errors, conversation/recording contents, route coordinates and credentials are not requested by this export.")
     appendLine("[Report end] reportId=$reportId currentIssues=${nexus.issues.size} currentRows=${nexus.rows.size} coverage=partial-registered-status historyMayBeIncomplete=true")
+    }
+    return if (compact) DiagnosticClipboard.assemble(protected, raw, suffix, history != null)
+        else protected + raw + suffix
 }
 
 internal fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
