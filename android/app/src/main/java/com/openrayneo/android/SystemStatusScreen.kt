@@ -22,6 +22,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -270,6 +272,7 @@ private data class NexusSnapshot(val rows: List<SystemRow>, val issues: List<Nex
             appendLine("path=${p.id} nodes=${p.nodes.joinToString(">")} observedEdges=unknown")
         }
         appendLine("Nexus issue index end: issues=${issues.size} rows=${rows.size}")
+        append(NexusFeatureCatalog.export(rows.map { it.id }.toSet()))
     }
 }
 private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
@@ -392,9 +395,163 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
     return NexusSnapshot(data, issues, s.available, System.currentTimeMillis())
 }
 
+
+/** One-hop topology for the selected feature. Full catalog is searchable;
+ * don't squeeze 51 nodes onto one phone screen. Use the same issue projection
+ * as the report, never infer downstream failure from a design dependency. */
+@Composable
+private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit) {
+    val catalog = NexusFeatureCatalog
+    val titles = snapshot.rows.associate { it.id to it.title }
+    val issuesByNode = snapshot.issues.groupBy { it.nodeId }
+    fun issues(f: NexusFeatureCatalog.Feature) = f.statusIds.flatMap { issuesByNode[it].orEmpty() }.distinctBy { it.id }
+    fun present(f: NexusFeatureCatalog.Feature) = f.statusIds.mapNotNull(snapshot::row)
+    val initial = catalog.features.firstOrNull { f -> issues(f).any { it.kind == NexusKind.ERROR } }?.id ?: "B01"
+    var selectedId by rememberSaveable { mutableStateOf(initial) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("all") }
+    var catalogOpen by rememberSaveable { mutableStateOf(false) }
+    var group by rememberSaveable { mutableStateOf("base") }
+    val current = catalog.byId[selectedId] ?: catalog.features.first()
+    val colors = MaterialTheme.colorScheme
+    fun flag(f: NexusFeatureCatalog.Feature): Pair<String, OpticalStatusTone> {
+        val found = issues(f)
+        val observed = present(f)
+        return when {
+            found.any { it.kind == NexusKind.ERROR } -> "관련 오류 ${found.count { it.kind == NexusKind.ERROR }}건" to OpticalStatusTone.ERROR
+            found.any { it.kind == NexusKind.RESTRICTION || it.kind == NexusKind.ACTION_REQUIRED } ->
+                "관련 확인·제한 ${found.count { it.kind == NexusKind.RESTRICTION || it.kind == NexusKind.ACTION_REQUIRED }}건" to OpticalStatusTone.ACTION
+            f.statusIds.isEmpty() -> "상태 연결 전" to OpticalStatusTone.NEUTRAL
+            observed.isEmpty() -> "현재 상태 행 없음" to OpticalStatusTone.NEUTRAL
+            found.any { it.kind == NexusKind.OBSERVATION_GAP } || observed.any { it.status.phase == Phase.UNKNOWN } ->
+                "관측 공백 있음" to OpticalStatusTone.NEUTRAL
+            else -> "상태 ${observed.size}개 연결" to OpticalStatusTone.NEUTRAL
+        }
+    }
+    val withRows = catalog.features.count { present(it).isNotEmpty() }
+    val withIssues = catalog.features.count { f -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP } }
+    Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
+    Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
+    Note("설계 관계 · 실제 통신 및 장애 전파는 미확인. 여러 기능이 같은 상태를 공유할 수 있습니다.")
+    ToolOutlinedButton(onClick = { catalogOpen = !catalogOpen }, modifier = Modifier.fillMaxWidth()) {
+        Text(if (catalogOpen) "기능 검색·목록 접기" else "51개 기능 검색·선택")
+    }
+    if (catalogOpen) {
+        OpticalSearchField(query, { query = it }, "기능명·ID·상태 검색")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("all" to "전체", "issue" to "확인 필요", "observed" to "상태 행 있음", "unmapped" to "상태 행 없음").forEach { (id, label) ->
+                ToolOutlinedButton(onClick = { filter = id }) { Text(if (filter == id) "✓ $label" else label) }
+            }
+        }
+        val matching = catalog.search(query, titles).filter { f ->
+            when (filter) {
+                "issue" -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP }
+                "observed" -> present(f).isNotEmpty()
+                "unmapped" -> present(f).isEmpty()
+                else -> true
+            }
+        }
+        val groups = listOf("base" to "공통 기반", "core" to "기존 주력", "work" to "업무·기억", "extra" to "확장")
+        fun bucket(f: NexusFeatureCatalog.Feature): String = when {
+            f.id.startsWith("B") -> "base"
+            f.id.drop(1).toInt() <= 14 -> "core"
+            f.id.drop(1).toInt() <= 24 -> "work"
+            else -> "extra"
+        }
+        val shown = if (query.isNotBlank() || filter != "all") matching else matching.filter { bucket(it) == group }
+        if (query.isBlank() && filter == "all") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            groups.forEach { (id, label) ->
+                ToolOutlinedButton(onClick = { group = id }) { Text(if (group == id) "✓ $label" else label) }
+            }
+        }
+        Note("검색·필터 결과 ${matching.size}개 · 표시 ${shown.size}개")
+        shown.forEach { f ->
+            val (label, tone) = flag(f)
+            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
+                .clickable(role = Role.Button) { selectedId = f.id; catalogOpen = false }
+                .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
+                OpticalStateLine(label, tone)
+            }
+        }
+        if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
+    }
+    val before = catalog.upstream(current.id)
+    val after = catalog.downstream(current.id)
+    // Actual drawn branch spine. The labels and selectable cards are the
+    // equivalent accessible representation; line geometry is decorative.
+    @Composable
+    fun branch(f: NexusFeatureCatalog.Feature, upstream: Boolean, first: Boolean, last: Boolean) {
+        val (label, tone) = flag(f)
+        val ink = colors.outline
+        Row(Modifier.fillMaxWidth().drawBehind {
+            val x = 10.dp.toPx()
+            val edge = 24.dp.toPx()
+            val y = size.height / 2
+            val w = 1.dp.toPx()
+            val arrow = 3.dp.toPx()
+            val fromY = if (upstream && first) y else 0f
+            val toY = if (!upstream && last) y else size.height
+            drawLine(ink, Offset(x, fromY), Offset(x, toY), strokeWidth = w)
+            drawLine(ink, Offset(x, y), Offset(edge, y), strokeWidth = w)
+            val tip = if (upstream) x else edge
+            val tail = if (upstream) tip + arrow else tip - arrow
+            drawLine(ink, Offset(tail, y - arrow), Offset(tip, y), strokeWidth = w)
+            drawLine(ink, Offset(tail, y + arrow), Offset(tip, y), strokeWidth = w)
+        }, verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.width(24.dp))
+            Column(Modifier.weight(1f).padding(vertical = 3.dp).heightIn(min = 48.dp).clip(OpticalControlShape)
+                .border(1.dp, colors.outlineVariant, OpticalControlShape)
+                .clickable(role = Role.Button) { selectedId = f.id; catalogOpen = false }
+                .padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
+                OpticalStateLine(label, tone)
+            }
+        }
+    }
+    Text("직접 선행 ${before.size}개", style = MaterialTheme.typography.labelLarge)
+    if (before.isEmpty()) Note("원장에 직접 선행 관계가 명시되지 않음")
+    else Column { before.forEachIndexed { index, f -> branch(f, true, index == 0, index == before.lastIndex) } }
+    if (before.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        Text("↓", color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
+    }
+    Column(Modifier.fillMaxWidth().clip(OpticalControlShape).border(2.dp, colors.primary, OpticalControlShape)
+        .padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(current.id + " " + current.title, style = MaterialTheme.typography.titleMedium)
+        val (label, tone) = flag(current)
+        OpticalStateLine(label, tone)
+        Note("직접 후속 ${after.size}개 · 설계상 전체 후속 후보 ${catalog.descendants(current.id).size}개")
+        if (current.statusIds.isEmpty()) Note("이 기능의 진단 상태는 아직 연결되지 않았습니다.")
+        current.statusIds.forEach { id ->
+            val row = snapshot.row(id)
+            if (row == null) Note("$id · 현재 상태 행 없음")
+            else {
+                HorizontalDivider(color = colors.outlineVariant)
+                Text(row.title, style = MaterialTheme.typography.titleSmall)
+                OpticalStateLine(row.status.label, statusTone(row.status.phase))
+                issuesByNode[id].orEmpty().forEach { issue ->
+                    OpticalStateLine(issue.label, when (issue.kind) {
+                        NexusKind.ERROR -> OpticalStatusTone.ERROR
+                        NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION -> OpticalStatusTone.ACTION
+                        NexusKind.OBSERVATION_GAP -> OpticalStatusTone.NEUTRAL
+                    })
+                }
+                ToolOutlinedButton(onClick = { go(row.route) }) { Text("관련 기능 열기") }
+            }
+        }
+    }
+    if (after.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        Text("↓", color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
+    }
+    Text("직접 후속 ${after.size}개", style = MaterialTheme.typography.labelLarge)
+    if (after.isEmpty()) Note("원장에 직접 후속 관계가 명시되지 않음")
+    else Column { after.forEachIndexed { index, f -> branch(f, false, index == 0, index == after.lastIndex) } }
+}
+
 @Composable
 private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHistory: () -> DiagnosticIncidentJournal.View?) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    var viewMode by rememberSaveable { mutableStateOf("catalog") }
     var pathId by rememberSaveable { mutableStateOf("voice-ai") }
     var selectedNode by rememberSaveable { mutableStateOf<String?>(null) }
     var history by remember { mutableStateOf<DiagnosticIncidentJournal.View?>(null) }
@@ -418,6 +575,12 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
             Text(if (expanded) "연결망 접기" else "연결망·문제 상세 보기")
         }
         if (expanded) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ToolOutlinedButton(onClick = { viewMode = "catalog" }) { Text(if (viewMode == "catalog") "✓ 전체 기능 지도" else "전체 기능 지도") }
+                ToolOutlinedButton(onClick = { viewMode = "paths" }) { Text(if (viewMode == "paths") "✓ 실행 참고 경로" else "실행 참고 경로") }
+            }
+            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go)
+            else {
             val path = nexusPaths.firstOrNull { it.id == pathId } ?: nexusPaths.first()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 nexusPaths.forEach { candidate ->
@@ -457,6 +620,7 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
                         ToolOutlinedButton(onClick = { go(r.route) }) { Text("관련 기능 열기") }
                     }
                 }
+            }
             }
             HorizontalDivider(color = colors.outlineVariant)
             Text("모든 현재 문제·제약·관측 공백", style = MaterialTheme.typography.titleSmall)
