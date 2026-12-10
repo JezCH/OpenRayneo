@@ -175,6 +175,7 @@ class StandaloneDeviceProtocolTest {
         var cache = 0
         var live = 0
         val roundEvents = mutableListOf<String>()
+        val boundaryDiagnostics = mutableListOf<String>()
         val transport = GlassesVoiceTransport({ bytes, claim, done ->
             if (claim()) {
                 val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
@@ -183,6 +184,7 @@ class StandaloneDeviceProtocolTest {
             }
         }, {}, { roundEvents += "A1" }, { ended -> roundEvents += if (ended) "native-end" else "A5" },
             { live++; roundEvents += "audio" }, { _, _ -> live++; roundEvents += "audio" }, { fail(it) },
+            diagnostic = { if (it.startsWith("rx life_log_continuity ")) boundaryDiagnostics += it },
             unverifiedLifeContinuity = { cache++ })
         fun peer(type: Int, body: org.json.JSONObject, bytes: ByteArray? = null) {
             transport.receive(ProtocolCodec.StreamDecoder().append(
@@ -231,30 +233,49 @@ class StandaloneDeviceProtocolTest {
         peer(164, org.json.JSONObject().put("taskId", retired), byteArrayOf(2))
         assertEquals(5, cache)
         assertEquals(3, live)
-        peer(163, batch(1).put("taskId", retired), packet)
+        repeat(2) { peer(163, batch(1).put("taskId", retired), packet) }
+        assertEquals(7, cache) // same-record late audio is evidence, not PCM
+        assertEquals(3, live)
+        assertEquals(listOf("rx life_log_continuity reason=late_live_round"), boundaryDiagnostics)
         peer(165, org.json.JSONObject().put("taskId", retired))
         assertTrue(transport.hasActiveLifeRound())
+        peer(165, org.json.JSONObject().put("taskId", org.json.JSONObject.NULL))
+        peer(165, org.json.JSONObject().put("taskId", 42))
+        assertTrue(transport.hasActiveLifeRound())
+        assertEquals(9, cache)
+        assertEquals(listOf("rx life_log_continuity reason=late_live_round",
+            "rx life_log_continuity reason=invalid_exit_identity"), boundaryDiagnostics)
         peer(163, batch(0).put("taskId", task), packet)
         peer(165, org.json.JSONObject().put("taskId", task))
         assertEquals(listOf("A1", "audio", "audio", "audio", "A5", "A1", "audio", "A5"), roundEvents)
         val stopped = task
+        // Late live packet with no currently open round also belongs to
+        // the same record, until actual capture consent ends.
+        peer(163, batch(0).put("taskId", stopped), packet)
+        assertEquals(10, cache)
+        assertEquals(2, boundaryDiagnostics.size)
         transport.stop()
         assertFalse(transport.hasActiveLifeRound())
         peer(164, org.json.JSONObject().put("taskId", stopped), byteArrayOf(1))
-        assertEquals(5, cache)
+        peer(163, batch(0).put("taskId", stopped), packet)
+        assertEquals(10, cache)
         transport.start(ConversationSource.ALWAYS_ON)
         peer(161, org.json.JSONObject())
         peer(164, org.json.JSONObject().put("taskId", stopped), byteArrayOf(1))
         peer(164, org.json.JSONObject().put("taskId", retired), byteArrayOf(1))
-        assertEquals(5, cache) // prior record cannot mark the new one
+        peer(163, batch(1).put("taskId", retired), packet)
+        assertEquals(10, cache) // prior record cannot mark the new one
         val disconnected = task
         peer(165, org.json.JSONObject().put("taskId", disconnected))
         transport.disconnected()
         transport.start(ConversationSource.ALWAYS_ON)
         peer(161, org.json.JSONObject())
         peer(164, org.json.JSONObject().put("taskId", disconnected), byteArrayOf(1))
-        assertEquals(5, cache)
+        peer(163, batch(1).put("taskId", disconnected), packet)
+        assertEquals(10, cache)
         assertEquals(4, live)
+        peer(165, org.json.JSONObject()) // legacy absent-ID exit remains valid
+        assertFalse(transport.hasActiveLifeRound())
         transport.stop()
     }
     @Test fun lifeLogTailWatermarkCannotSettleLaterRoundOrUnfinishedStop() {

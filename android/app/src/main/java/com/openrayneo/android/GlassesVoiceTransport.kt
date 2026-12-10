@@ -47,6 +47,17 @@ internal class GlassesVoiceTransport(
     // arrive after that round. Retain only bounded local task identities
     // for this capture/link, never cached audio, paths or capture timestamps.
     private val retiredLifeTasks = linkedSetOf<String>()
+    // Only fixed reason codes; repeated late packets must not flood the
+    // bounded diagnostic timeline. Record uncertainty is latched separately.
+    private val lifeBoundaryReasons = mutableSetOf<String>()
+    private fun clearLifeEvidence() {
+        retiredLifeTasks.clear()
+        lifeBoundaryReasons.clear()
+    }
+    private fun noteLifeBoundary(reason: String) {
+        unverifiedLifeContinuity()
+        if (lifeBoundaryReasons.add(reason)) diagnostic("rx life_log_continuity reason=$reason")
+    }
     private fun retireLifeTask() {
         lifeTask?.let {
             retiredLifeTasks.add(it)
@@ -126,7 +137,7 @@ internal class GlassesVoiceTransport(
         if (next == ConversationSource.NATIVE) check(nativeActive && nativeCode in 1..6) { "먼저 깨우기 명령어(Hey RayNeo 등)로 안경을 깨우고 자동 응답을 켜세요" }
         if (source != next) {
             lifeWrites.captureChanged()
-            retiredLifeTasks.clear()
+            clearLifeEvidence()
         }
         source = next
         when (next) {
@@ -142,7 +153,7 @@ internal class GlassesVoiceTransport(
     }
     fun stop() {
         val previous = source; source = null; lifeTask = null
-        retiredLifeTasks.clear()
+        clearLifeEvidence()
         lifeWrites.captureChanged()
         if (previous == ConversationSource.NATIVE) {
             val capturedWake = captureWakeId
@@ -178,7 +189,7 @@ internal class GlassesVoiceTransport(
         nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null; replyCompletion = null
         return true
     }
-    fun disconnected() { retiredLifeTasks.clear(); lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null; replyCompletion = null }
+    fun disconnected() { clearLifeEvidence(); lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null; replyCompletion = null }
     fun receive(frame: ProtocolCodec.Frame) {
         if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
@@ -236,9 +247,16 @@ internal class GlassesVoiceTransport(
                 send(0x0d, 162, JSONObject().put("taskId", id).put("idleTimeoutSec", 300))
                 if (round.current()) send(0x0d, 168, JSONObject().put("inRealtimePage", false))
             }
-            163 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null) {
+            163 -> if (source == ConversationSource.ALWAYS_ON) {
                 val bytes = message.audio ?: return
                 val task = body.opt("taskId")
+                // A3 and A4 share locally issued round ownership, not framing.
+                // A delayed A3 is not new-round PCM, even in buffered mode.
+                if (task is String && task in retiredLifeTasks) {
+                    if (bytes.isNotEmpty()) noteLifeBoundary("late_live_round")
+                    return
+                }
+                if (lifeTask == null) return
                 // AP 1.0.7.15 sendAudioBatch (0x1078557c) always emits
                 // taskId with mode. Both mode 0 and buffered/replay mode 1
                 // can carry useful speech. Neither authorizes a foreign task.
@@ -297,7 +315,16 @@ internal class GlassesVoiceTransport(
                         unverifiedLifeContinuity()
                 }
             }
-            165 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null && (body.optString("taskId").isBlank() || body.optString("taskId") == lifeTask)) {
+            165 -> if (source == ConversationSource.ALWAYS_ON) {
+                val current = lifeTask ?: return
+                val task = body.opt("taskId")
+                // Do not let JSON coercion or an explicitly invalid identity
+                // end the current round. Preserve the legacy absent/blank-ID
+                // contract, but do not substitute a supplied malformed value.
+                if (task != current && body.has("taskId") && !(task is String && task.isBlank())) {
+                    if (task !is String) noteLifeBoundary("invalid_exit_identity")
+                    return
+                }
                 lifeWrites.roundChanged()
                 retireLifeTask(); endRound(false)
             }
