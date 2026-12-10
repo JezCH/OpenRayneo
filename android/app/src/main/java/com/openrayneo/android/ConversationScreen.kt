@@ -497,8 +497,9 @@ private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record:
             if (!segment.stable) OpticalStateLine("잠정", OpticalStatusTone.WAITING)
             if (segment.identityBasis == "channel1_default_self") Note("채널 기반 본인 추정")
             else if (segment.identityBasis !in setOf("voiceprint", "manual", "mixed")) Note("화자 식별 대기")
-            if (segment.timeBasis == "legacy-estimate" || segment.processingMode == "backfill")
+            if (segment.timeBasis == "legacy-estimate" || segment.timeBasis == AudioAnchor.RECONNECT_UNVERIFIED || segment.processingMode == "backfill")
                 Note(listOfNotNull("시각 추정".takeIf { segment.timeBasis == "legacy-estimate" },
+                    "재연결 음성 · 원래 발화 시각 미확인".takeIf { segment.timeBasis == AudioAnchor.RECONNECT_UNVERIFIED },
                     "오디오 보충".takeIf { segment.processingMode == "backfill" }).joinToString(" · "))
             Text(segment.text, style = if (segment.stable) opticalReadingStyle() else MaterialTheme.typography.bodyLarge)
             if (action == null) UiDetails("발화 상세", speechEvidence(segment, people))
@@ -509,7 +510,11 @@ private fun SpeechRow(segment: SpeechSegment, people: List<VoicePerson>, record:
 
 /** Evidence stays available without repeating it under every utterance. */
 private fun speechEvidence(segment: SpeechSegment, people: List<VoicePerson>): String = buildList {
-    add((if (segment.timeBasis == "legacy-estimate") "과거 시각 추정" else "휴대폰 수신 시각") +
+    add((when (segment.timeBasis) {
+        "legacy-estimate" -> "과거 시각 추정"
+        AudioAnchor.RECONNECT_UNVERIFIED -> "재연결 수신 기준 · 원래 발화 시각 및 중복 미확인"
+        else -> "휴대폰 수신 시각"
+    }) +
         if (segment.processingMode == "backfill") " · 과거 오디오 보충" else "")
     add("채널 ${segment.sourceChannel} · " + when (segment.identityBasis) {
         "channel1_default_self" -> "채널 1 기본 본인"

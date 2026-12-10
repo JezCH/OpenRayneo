@@ -524,11 +524,12 @@ internal class ConversationController(private val context: Context, private val 
         activeASR.forEach { (channel, round) -> rounds[round]?.let { it.endFrame = inputThrough[channel] ?: it.baseFrame }; round.finish() }
         activeASR.clear()
     }
-    fun nextRound(wakeId: String? = null, receivedAt: Long = System.currentTimeMillis()) {
+    fun nextRound(wakeId: String? = null, receivedAt: Long = System.currentTimeMillis(),
+                  timeBasis: String = AudioAnchor.RECEIVED) {
         val token = generation
         writer.post { val base = samples; worker.post {
             if (token != generation || !state.running || closing) return@post
-            record = record?.let { it.copy(audioAnchors = it.audioAnchors.filter { a -> a.offsetMS != base / 16 } + AudioAnchor(base / 16, receivedAt)) }; saveRecord()
+            record = record?.let { it.copy(audioAnchors = it.audioAnchors.filter { a -> a.offsetMS != base / 16 } + AudioAnchor(base / 16, receivedAt, timeBasis)) }; saveRecord()
             if (liveBackfill) return@post
             engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
             if (state.source == ConversationSource.NATIVE) {
@@ -607,9 +608,9 @@ internal class ConversationController(private val context: Context, private val 
                 val attributed = unit.copy(speaker = if (match.mixed) "c$channel:混合" else match.speaker, personId = if (match.mixed) null else person,
                     stable = match.stable, mixed = match.mixed, candidates = match.candidates, matchScore = match.score, matchReason = match.reason, identityBasis = basis,
                     timelineAt = record!!.timelineAt(unit.beginMS), timelineEndAt = record!!.timelineAt((unit.endMS - 1).coerceAtLeast(unit.beginMS)) + 1,
-                    timeBasis = if (record!!.audioAnchors.isEmpty()) "legacy-estimate" else "received", processingMode = if (replaying || liveBackfill) "backfill" else "live")
+                    timeBasis = record!!.audioTimeBasis(unit.beginMS, unit.endMS), processingMode = if (replaying || liveBackfill) "backfill" else "live")
                 val last = groups.lastOrNull()
-                if (precise && last != null && last.speaker == attributed.speaker && last.personId == attributed.personId && last.mixed == attributed.mixed && record!!.anchorAt(last.beginMS) == record!!.anchorAt(attributed.beginMS))
+                if (precise && last != null && last.speaker == attributed.speaker && last.personId == attributed.personId && last.mixed == attributed.mixed && last.timeBasis == attributed.timeBasis && record!!.anchorAt(last.beginMS) == record!!.anchorAt(attributed.beginMS))
                     groups[groups.lastIndex] = last.copy(text = last.text + attributed.text, endMS = attributed.endMS, words = last.words + attributed.words, timelineEndAt = attributed.timelineEndAt)
                 else groups += attributed
             }
@@ -632,7 +633,10 @@ internal class ConversationController(private val context: Context, private val 
                 val token = generation; val source = state.source
                 added.forEach { segment ->
                     if (!replaying) main.post { if (!disposed && token == generation && state.running && !rawWriteFailed) transcript(segment, source) }
-                    if ((!watchdogRetryUsed || segment.processingMode != "backfill") &&
+                    // Keep ambiguous reconnect speech in the archive and
+                    // ordinary record summaries, not the automatic live Agent.
+                    if (segment.timeBasis != AudioAnchor.RECONNECT_UNVERIFIED &&
+                        (!watchdogRetryUsed || segment.processingMode != "backfill") &&
                         (source != ConversationSource.NATIVE || segment.roundId == roundId)) pendingAgent += segment
                 }
             }

@@ -23,6 +23,7 @@ internal class GlassesVoiceTransport(
      * the wake ledger; it must not stop an unrelated always-on recording. */
     private val uncapturedPeerExit: () -> Unit = {},
     private val lifeClock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    private val beginReconnectRound: () -> Unit = beginRound,
 ) {
     var source: ConversationSource? = null; private set
     var wakeId: String? = null; private set
@@ -44,6 +45,10 @@ internal class GlassesVoiceTransport(
     private var nativeCode = 0
     private var sequence = 0x7100
     private var lifeTask: String? = null
+    // AP1.0.7.15 can bind disconnected buffered frames to the new A2 ID.
+    // Conservatively label the first nonempty round of a consented reconnect
+    // record; an expired/empty round does not consume the uncertainty.
+    private var firstReconnectAudioPending = false
     // A5 ends a speech round, not the consented all-day record. A4 may
     // arrive after that round. Retain only bounded local task identities
     // for this capture/link, never cached audio, paths or capture timestamps.
@@ -54,6 +59,7 @@ internal class GlassesVoiceTransport(
     private fun clearLifeEvidence() {
         retiredLifeTasks.clear()
         lifeBoundaryReasons.clear()
+        firstReconnectAudioPending = false
     }
     private fun noteLifeBoundary(reason: String) {
         unverifiedLifeContinuity()
@@ -133,12 +139,13 @@ internal class GlassesVoiceTransport(
 
     fun hasActiveLifeRound() = source == ConversationSource.ALWAYS_ON && lifeTask != null
 
-    fun start(next: ConversationSource) {
+    fun start(next: ConversationSource, reconnectRecord: Boolean = false) {
         check(source == null || source == next) { "먼저 기존 오디오 기능을 종료하세요" }
         if (next == ConversationSource.NATIVE) check(nativeActive && nativeCode in 1..6) { "먼저 깨우기 명령어(Hey RayNeo 등)로 안경을 깨우고 자동 응답을 켜세요" }
         if (source != next) {
             lifeWrites.captureChanged()
             clearLifeEvidence()
+            firstReconnectAudioPending = next == ConversationSource.ALWAYS_ON && reconnectRecord
         }
         source = next
         when (next) {
@@ -268,7 +275,7 @@ internal class GlassesVoiceTransport(
                 lifeWrites.roundChanged()
                 val id = UUID.randomUUID().toString().lowercase(); lifeTask = id
                 val round = lifeWrites.round()
-                beginRound()
+                if (firstReconnectAudioPending) beginReconnectRound() else beginRound()
                 if (!round.current()) return
                 val a2 = JSONObject().put("taskId", id).put("idleTimeoutSec", 300)
                 val a8 = JSONObject().put("inRealtimePage", false)
@@ -338,6 +345,10 @@ internal class GlassesVoiceTransport(
                     VoicePacketActivity.batch(durations, vpu, vad, body.has("vpuMask") && body.has("vadMask"))
                 } else {
                     VoicePacketActivity.legacy(body.opt("vpu"), body.opt("vad"), durations)
+                }
+                if (firstReconnectAudioPending) {
+                    firstReconnectAudioPending = false
+                    noteLifeBoundary("reconnect_audio_time_unverified")
                 }
                 packets.forEachIndexed { index, packet -> taggedAudio(packet, flags[index]) }
             }

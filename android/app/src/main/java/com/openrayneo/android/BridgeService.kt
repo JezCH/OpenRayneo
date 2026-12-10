@@ -2518,7 +2518,7 @@ internal class BridgeService : Service() {
         conversations = ConversationController(this, settings, ::notifyUI, ::conversationCapture, ::submitVoiceRequest,
             { segment, source ->
                 if (captureStartedAt > 0L && captureTimingSource == source && firstLiveFinalMs == null &&
-                    segment.processingMode == "live" && conversations.state.running && !conversations.state.stopping) {
+                    segment.liveActionEligible && conversations.state.running && !conversations.state.stopping) {
                     firstLiveFinalMs = (SystemClock.elapsedRealtime() - captureStartedAt).coerceAtLeast(0L)
                     notifyUI()
                 }
@@ -2546,14 +2546,7 @@ internal class BridgeService : Service() {
         }
         conversations.unsettledLifeAudio = voiceAudio::hasUnsettledLifeAudio
         voiceTransport = GlassesVoiceTransport(connection::sendFrame, ::nativeWake, {
-            val recordGeneration = conversations.activityGeneration
-            val receivedAt = System.currentTimeMillis()
-            voiceAudio.lifeRound(begin = true) {
-                if (conversations.activityGeneration == recordGeneration) {
-                    conversations.voiceRoundBoundary()
-                    conversations.nextRound(receivedAt = receivedAt)
-                }
-            }
+            beginLifeAudioRound()
         }, { ended ->
             if (ended) {
                 val wakeNow = SystemClock.elapsedRealtime()
@@ -2575,6 +2568,7 @@ internal class BridgeService : Service() {
         }, { voiceAudio.accept(it) }, { packet, speech -> voiceAudio.accept(packet, speech) }, { conversations.transportError(it) }, ::onLog,
             { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
             unverifiedLifeContinuity = conversations::noteLifeContinuityUnverified,
+            beginReconnectRound = { beginLifeAudioRound(AudioAnchor.RECONNECT_UNVERIFIED) },
             uncapturedPeerExit = {
                 wakeOwnership.peerExit()
                 diagnosticEvent("native-gate", wakeOwnership.line(SystemClock.elapsedRealtime()))
@@ -4117,6 +4111,16 @@ internal class BridgeService : Service() {
         resumeAlwaysOn = null
         runCatching { startConversation(resume.mode, ConversationSource.ALWAYS_ON, resumeOnReconnect = resume.reconnect) }.onFailure { conversations.report(it.message ?: "종일 기록 재개 실패") }
     }
+    private fun beginLifeAudioRound(timeBasis: String = AudioAnchor.RECEIVED) {
+        val recordGeneration = conversations.activityGeneration
+        val receivedAt = System.currentTimeMillis()
+        voiceAudio.lifeRound(begin = true) {
+            if (conversations.activityGeneration == recordGeneration) {
+                conversations.voiceRoundBoundary()
+                conversations.nextRound(receivedAt = receivedAt, timeBasis = timeBasis)
+            }
+        }
+    }
     private fun conversationCapture(source: ConversationSource, start: Boolean) {
         diagnosticEvent("recording-action", "source=$source captureStart=$start")
         if (source != ConversationSource.NATIVE) resetAmbientWake()
@@ -4172,9 +4176,11 @@ internal class BridgeService : Service() {
                     if (!(source == ConversationSource.NATIVE &&
                             (nativeRouteWaiting || nativeVoiceOnRetiredNavigation(voiceTransport.wakeId))))
                         dispatch(GlassesEvent.PauseDisplay)
-                    voiceAudio.start(1, lifeCapture = source == ConversationSource.ALWAYS_ON); voiceTransport.start(source)
-                    if (source == ConversationSource.ALWAYS_ON &&
-                        reconnectLifeOpening == conversations.activityGeneration) {
+                    val reconnectRecord = source == ConversationSource.ALWAYS_ON &&
+                        reconnectLifeOpening == conversations.activityGeneration
+                    voiceAudio.start(1, lifeCapture = source == ConversationSource.ALWAYS_ON)
+                    voiceTransport.start(source, reconnectRecord = reconnectRecord)
+                    if (reconnectRecord) {
                         val held = reconnectLifeWake.take(linkEpoch, SystemClock.elapsedRealtime())
                         clearReconnectLifeWake()
                         if (held != null && !conversations.state.stopping && !voiceTransport.hasActiveLifeRound() &&
@@ -5772,7 +5778,7 @@ internal class BridgeService : Service() {
     }
     private fun handleAmbientWake(segment: SpeechSegment, source: ConversationSource): Boolean {
         val config = settings.read()
-        if (!config.optBoolean("ambientWakeEnabled") || !ambientWakeCurrent(source) || segment.processingMode != "live") return false
+        if (!config.optBoolean("ambientWakeEnabled") || !ambientWakeCurrent(source) || !segment.liveActionEligible) return false
         // With the dual-mic prompt, only the wearer channel may trigger the read-only question.
         if (source == ConversationSource.REALTIME && segment.sourceChannel != 1) return false
         val recordId = conversations.state.activeRecord?.id ?: return false

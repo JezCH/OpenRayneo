@@ -301,6 +301,37 @@ class StandaloneDeviceProtocolTest {
         hold.offer(8L, 60_001L, "duplicate during opening")
         assertNull(hold.take(8L, 60_002L))
     }
+    @Test fun reconnectFirstNonemptyRoundHasUnverifiedTimeAndNextRoundIsNormal() {
+        var task = ""
+        val rounds = mutableListOf<String>()
+        var packets = 0
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                if (m.type == 162) task = org.json.JSONObject(m.json!!).getString("taskId")
+                done(Result.success(Unit))
+            }
+        }, {}, { rounds += "normal" }, {}, {}, { _, _ -> packets++ }, { fail(it) },
+            beginReconnectRound = { rounds += "unverified" })
+        fun peer(type: Int, body: org.json.JSONObject = org.json.JSONObject(), audio: ByteArray? = null) {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, type, body.toString(), audio)).single())
+        }
+        fun exit() = peer(165, org.json.JSONObject().put("taskId", task))
+        fun audio() = peer(163, org.json.JSONObject().put("taskId", task).put("mode", 1).put("frameCount", 1),
+            ByteArray(240).apply { this[0] = 0x08 })
+        transport.start(ConversationSource.ALWAYS_ON, reconnectRecord = true)
+        peer(161); exit() // no valid audio: do not consume first-round uncertainty
+        peer(161); audio(); audio(); exit()
+        peer(161); audio(); exit()
+        assertEquals(listOf("unverified", "unverified", "normal"), rounds)
+        assertEquals(3, packets)
+        transport.stop()
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(161)
+        assertEquals("normal", rounds.last())
+        transport.stop()
+    }
     @Test fun reconnectA2DeadlineAppliesAtSocketAdmissionAndA8RequiresWrite() {
         data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
         val pending = java.util.ArrayDeque<Pending>()
