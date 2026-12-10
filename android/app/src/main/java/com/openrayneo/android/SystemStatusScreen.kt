@@ -254,7 +254,7 @@ private val nexusPaths = listOf(
     NexusPath("pc", "PC 작업", listOf("pc-link", "pc-task"))
 )
 private data class NexusSnapshot(val rows: List<SystemRow>, val issues: List<NexusIssue>,
-                                 val available: Boolean, val capturedAt: Long) {
+                                 val available: Boolean, val capturedAt: Long, val boundaries: List<NexusBoundaries.Observation>) {
     fun row(id: String) = rows.firstOrNull { it.id == id }
     fun export(): String = buildString {
         appendLine("[Nexus current issues v1]")
@@ -273,6 +273,7 @@ private data class NexusSnapshot(val rows: List<SystemRow>, val issues: List<Nex
         }
         appendLine("Nexus issue index end: issues=${issues.size} rows=${rows.size}")
         append(NexusFeatureCatalog.export(rows.map { it.id }.toSet()))
+        append(NexusBoundaries.export(boundaries, capturedAt))
     }
 }
 private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
@@ -331,6 +332,10 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
                 if (!s.notificationConnected) addIssue("notifications", NexusKind.RESTRICTION, "NOTIFICATION_LISTENER_UNAVAILABLE", "알림 리스너 연결 대기")
                 if (!s.hasFullLink) addIssue("notifications", NexusKind.RESTRICTION, "LINK_NOT_FULL", "안경 전체 연결 필요")
             }
+            if (s.audioLevels.active && s.audioLevels.dropped > 0) addIssue("glasses-audio", NexusKind.ERROR, "AUDIO_DROP_OBSERVED", "현재 디코더 음성 누락 관측", "count=${s.audioLevels.dropped}")
+            if (s.mediaCaption.id != null && s.mediaCaption.dropped > 0) addIssue("caption", NexusKind.RESTRICTION, "MEDIA_DROP_OBSERVED", "현재 재생음 캡처 누락 관측", "count=${s.mediaCaption.dropped}")
+            if (s.glasses.nativeNavigationClosePending) addIssue("navigation", NexusKind.ACTION_REQUIRED, "NATIVE_NAV_CLOSE_UNCONFIRMED", "순정 내비 종료 응답 미확인")
+            if (s.glasses.mediaSubtitleInterrupted) addIssue("caption", NexusKind.ACTION_REQUIRED, "MEDIA_SUBTITLE_PEER_INTERRUPTED", "안경 재생음 자막 세션 중단 관측 · 원인 미확정")
             if (s.captionNeedsAudioCheck) addIssue("caption", NexusKind.ACTION_REQUIRED, "CAPTION_AUDIO_CHECK", "재생음 PCM 무음 관측", "samples=${s.mediaCaption.samples}")
             if (s.mediaCaption.phase == MediaCapturePhase.ERROR) addIssue("caption", NexusKind.ERROR, "MEDIA_CAPTURE_ERROR", "최근 재생음 캡처 오류")
             if (s.aiApprovalCount > 0) addIssue("approval", NexusKind.ACTION_REQUIRED, "APPROVAL_PENDING", "명시 승인 대기", "count=${s.aiApprovalCount}")
@@ -392,7 +397,25 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
                 addIssue("recording", NexusKind.ACTION_REQUIRED, "RECORD_ERROR_PRESENT", "기록 오류 정보 있음")
         }
     }.distinctBy { it.id }
-    return NexusSnapshot(data, issues, s.available, System.currentTimeMillis())
+    val g = s.glasses
+    val audio = s.audioLevels
+    val media = s.mediaCaption
+    val page = g.session
+    val boundaryFacts = NexusBoundaries.Input(
+        available = s.available, linkPhase = g.link.phase.name, disconnecting = g.disconnecting,
+        bluetoothAllowed = model.bluetoothAllowed, readback = s.deviceSettings.readback.name,
+        audioActive = audio.active, audioPhase = audio.coordinatorState().phase.name,
+        audioPackets = audio.receivedPackets, audioSamples = audio.samples, audioDropped = audio.dropped,
+        mediaPhase = media.phase.name, mediaSession = media.id != null, mediaSamples = media.samples,
+        mediaNonzero = media.heardNonzero, mediaDropped = media.dropped, mediaFinals = s.mediaFinalCount,
+        hudYielded = g.ownership == DisplayOwnership.YIELDED, hudError = g.error != null,
+        pagePhase = page?.phase?.name, pagePaused = page?.nativePaused == true,
+        pageWritten = page != null && page.writtenContent == page.content,
+        navigationEnabled = g.navigation.enabled, notificationAllowed = model.notificationAllowed,
+        listenerConnected = s.notificationConnected,
+        instructionPresent = s.navigationEntries.firstOrNull { it.key == g.navigation.key }?.safeInstruction != null
+    )
+    return NexusSnapshot(data, issues, s.available, System.currentTimeMillis(), NexusBoundaries.evaluate(boundaryFacts))
 }
 
 
@@ -540,12 +563,83 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit) {
             }
         }
     }
+    if (current.statusIds.isNotEmpty()) NexusBoundaryMonitor(snapshot, current.statusIds.toSet())
     if (after.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
         Text("↓", color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
     }
     Text("직접 후속 ${after.size}개", style = MaterialTheme.typography.labelLarge)
     if (after.isEmpty()) Note("원장에 직접 후속 관계가 명시되지 않음")
     else Column { after.forEachIndexed { index, f -> branch(f, false, index == 0, index == after.lastIndex) } }
+}
+
+
+/** Real observed boundaries remain distinct from the roadmap's design edges. */
+@Composable
+private fun NexusBoundaryMonitor(snapshot: NexusSnapshot, related: Set<String>? = null) {
+    val selected = snapshot.boundaries.filter { e -> related == null || e.kind.related.any { it in related } }
+    val colors = MaterialTheme.colorScheme
+    Text("휴대폰 관측 경계", style = MaterialTheme.typography.titleSmall)
+    Note("각 단계의 독립 관측 · 동일 실행의 종단 간 성공이나 실제 HUD 표시를 의미하지 않습니다.")
+    if (selected.isEmpty()) Note("이 기능의 관측 경계는 아직 연결되지 않았습니다.")
+    selected.forEach { e ->
+        val (label,tone) = when (e.outcome) {
+            NexusBoundaries.Outcome.OBSERVED -> "관측됨" to OpticalStatusTone.NEUTRAL
+            NexusBoundaries.Outcome.WAITING -> "대기" to OpticalStatusTone.NEUTRAL
+            NexusBoundaries.Outcome.RESTRICTED -> "제한" to OpticalStatusTone.ACTION
+            NexusBoundaries.Outcome.ERROR -> "오류" to OpticalStatusTone.ERROR
+            NexusBoundaries.Outcome.INACTIVE -> "비활성" to OpticalStatusTone.NEUTRAL
+            NexusBoundaries.Outcome.UNKNOWN -> "미확인" to OpticalStatusTone.NEUTRAL
+        }
+        val description = when (e.reason) {
+            "FULL_LINK" -> "현재 전체 연결 상태"
+            "STATUS_AND_SETTINGS_REPLY" -> "기기 상태·설정 회신 확인"
+            "STATUS_ONLY" -> "상태 회신만 확인"
+            "SETTINGS_ONLY" -> "설정 회신만 확인"
+            "READBACK_FAILED" -> "기기 응답 실패"
+            "NO_RECENT_PACKET" -> "최근 패킷 없음 · 무음 가능"
+            "PACKET_RECEIVED" -> "현재 디코더 패킷 수신"
+            "PACKET_SEEN_BEFORE_DECODER_FAILURE" -> "디코더 실패 전 패킷 수신 이력"
+            "PCM_RECEIVED" -> "최근 PCM 출력 관측"
+            "PCM_STALLED" -> "패킷 수신 중 PCM 출력 지연"
+            "DECODER_FAILED" -> "디코더 실패"
+            "MEDIA_NONZERO_SEEN" -> "캡처 중 비무음 PCM 관측 이력"
+            "MEDIA_PCM_SILENT" -> "PCM은 수신됨 · 무음"
+            "MEDIA_FINAL_SEEN" -> "현재 캡처 확정 인식 이력"
+            "CURRENT_CONTENT_WRITE_MATCH" -> "현재 내용의 로컬 쓰기 완료"
+            "PHYSICAL_HUD_UNOBSERVED" -> "실제 안경 표시 확인 필요"
+            "SELECTED_INSTRUCTION_PRESENT" -> "선택 안내 보존됨 · 최신 여부 미확인"
+            "SPP_INCOMPLETE" -> "BLE만 연결"
+            "BLUETOOTH_PERMISSION" -> "블루투스 권한 필요"
+            "NOTIFICATION_PERMISSION" -> "알림 접근 권한 필요"
+            "LISTENER_NOT_CONNECTED" -> "알림 리스너 미연결"
+            "HUD_ERROR_PRESENT" -> "화면 오류 정보 있음"
+            "HUD_YIELDED" -> "표시 소유권 양보"
+            "PAGE_PAUSED" -> "페이지 일시정지"
+            "SERVICE_UNAVAILABLE" -> "서비스 상태 미확인"
+            "FULL_LINK_NOT_CURRENT" -> "현재 전체 연결 미확인"
+            else -> e.reason
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(24.dp).drawBehind {
+                val y = size.height / 2
+                val w = 1.5.dp.toPx()
+                val ink = when (e.outcome) {
+                    NexusBoundaries.Outcome.ERROR -> colors.error
+                    NexusBoundaries.Outcome.RESTRICTED -> colors.tertiary
+                    else -> colors.onSurfaceVariant
+                }
+                drawLine(ink, Offset(0f,y), Offset(size.width,y), strokeWidth = w,
+                    pathEffect = if (e.outcome == NexusBoundaries.Outcome.OBSERVED) null else androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(),3.dp.toPx())))
+                drawLine(ink, Offset(size.width-4.dp.toPx(),y-4.dp.toPx()),Offset(size.width,y),strokeWidth=w)
+                drawLine(ink, Offset(size.width-4.dp.toPx(),y+4.dp.toPx()),Offset(size.width,y),strokeWidth=w)
+            })
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(e.kind.label, style = MaterialTheme.typography.titleSmall)
+                OpticalStateLine("$label · $description", tone)
+                if (e.facts.isNotBlank()) Note(e.facts)
+            }
+        }
+    }
 }
 
 @Composable
@@ -578,8 +672,10 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, readHist
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ToolOutlinedButton(onClick = { viewMode = "catalog" }) { Text(if (viewMode == "catalog") "✓ 전체 기능 지도" else "전체 기능 지도") }
                 ToolOutlinedButton(onClick = { viewMode = "paths" }) { Text(if (viewMode == "paths") "✓ 실행 참고 경로" else "실행 참고 경로") }
+                ToolOutlinedButton(onClick = { viewMode = "boundaries" }) { Text(if (viewMode == "boundaries") "✓ 실제 관측" else "실제 관측") }
             }
             if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go)
+            else if (viewMode == "boundaries") NexusBoundaryMonitor(snapshot)
             else {
             val path = nexusPaths.firstOrNull { it.id == pathId } ?: nexusPaths.first()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
