@@ -565,16 +565,42 @@ private fun NexusDesignGraph(
     }
     var pathTarget by rememberSaveable(selectedId, edgeMode) { mutableStateOf("") }
     var pathMenu by remember(selectedId, edgeMode) { mutableStateOf(false) }
+    var allPathBranches by rememberSaveable(selectedId, edgeMode) { mutableStateOf(false) }
     val pathNodes = designPaths[pathTarget].orEmpty()
     val pathEdges = pathNodes.zipWithNext()
+    // Intersect forward reachability from the source with backward reachability
+    // from the destination. The catalog is a design DAG; no path enumeration
+    // or invented edges. Reuse the exact arrows for both map and minimap.
+    val corridorEdges = remember(pathNodes, visibleEdges) {
+        if (pathNodes.isEmpty()) emptyList() else {
+            fun reachable(root: String, reverse: Boolean): Set<String> {
+                val adjacency = visibleEdges.groupBy { if (reverse) it.second else it.first }
+                val seen = linkedSetOf(root)
+                val queue = ArrayDeque<String>()
+                queue.add(root)
+                while (queue.isNotEmpty()) {
+                    adjacency[queue.removeFirst()].orEmpty().forEach { edge ->
+                        val next = if (reverse) edge.first else edge.second
+                        if (seen.add(next)) queue.add(next)
+                    }
+                }
+                return seen
+            }
+            val forward = reachable(pathNodes.first(), false)
+            val backward = reachable(pathNodes.last(), true)
+            visibleEdges.filter { (a, b) -> a in forward && b in backward }
+        }
+    }
+    val selectedPathEdges = if (allPathBranches) corridorEdges else pathEdges
     val drawnEdges = when {
-        pathEdges.isNotEmpty() -> pathEdges
+        selectedPathEdges.isNotEmpty() -> selectedPathEdges
         traceEdge != null -> listOf(traceEdge)
         else -> visibleEdges
     }
-    val traceEndpoints = if (pathNodes.isNotEmpty()) pathNodes.toSet()
+    val pathEndpointIds = selectedPathEdges.flatMap { (a, b) -> listOf(a, b) }.toSet()
+    val traceEndpoints = if (pathNodes.isNotEmpty()) pathEndpointIds
         else traceEdge?.let { setOf(it.first, it.second) }.orEmpty()
-    val isolating = traceEdge != null || pathEdges.isNotEmpty()
+    val isolating = traceEdge != null || selectedPathEdges.isNotEmpty()
     val flags = catalog.features.associate { it.id to flag(it) }
     val issueNodes = catalog.features.filter { f ->
         flags.getValue(f.id).second in setOf(OpticalStatusTone.ERROR, OpticalStatusTone.ACTION)
@@ -650,7 +676,7 @@ private fun NexusDesignGraph(
     Text("선택 범위 ${related.size+1}개 · 표시 설계선 ${drawnEdges.size}/${visibleEdges.size}개 · 전체 노드 위치 유지",
         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
         modifier = Modifier.testTag("nexus-graph-summary"))
-    ToolOutlinedButton(onClick = { pathTarget = ""; traceIndex = if (traceEdge == null) 0 else -1 },
+    ToolOutlinedButton(onClick = { pathTarget = ""; allPathBranches = false; traceIndex = if (traceEdge == null) 0 else -1 },
         enabled = traceEdges.isNotEmpty(),
         modifier = Modifier.fillMaxWidth().testTag("nexus-trace-toggle")) {
         Text(if (traceEdge == null) "연결선 하나씩 추적" else "범위 내 모든 연결선 보기")
@@ -684,6 +710,7 @@ private fun NexusDesignGraph(
                             Text("${feature.id} ${feature.title} · ${designPaths.getValue(feature.id).size - 1}선")
                         }, onClick = {
                             pathTarget = feature.id
+                            allPathBranches = false
                             traceIndex = -1
                             pathMenu = false
                             scope.launch { centerNode(feature.id) }
@@ -692,17 +719,30 @@ private fun NexusDesignGraph(
                 }
             }
             if (pathNodes.isNotEmpty()) {
-                ToolOutlinedButton(onClick = { pathTarget = "" },
+                ToolOutlinedButton(onClick = { pathTarget = ""; allPathBranches = false },
                     modifier = Modifier.testTag("nexus-path-clear")) { Text("경로 해제") }
             }
         }
         if (pathNodes.isNotEmpty()) {
-            Text("최단 설계 경로 · ${pathEdges.size}선 · ${pathNodes.joinToString(" → ")}",
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ToolOutlinedButton(onClick = { allPathBranches = false },
+                    modifier = Modifier.semantics { stateDescription = if (!allPathBranches) "선택됨" else "선택 안 됨" }
+                        .testTag("nexus-path-shortest")) { Text(if (!allPathBranches) "✓ 최단 경로" else "최단 경로") }
+                ToolOutlinedButton(onClick = { allPathBranches = true },
+                    modifier = Modifier.semantics { stateDescription = if (allPathBranches) "선택됨" else "선택 안 됨" }
+                        .testTag("nexus-path-branches")) { Text(if (allPathBranches) "✓ 전체 경로" else "전체 경로") }
+            }
+            Text(if (allPathBranches)
+                "전체 설계 경로 · ${pathEndpointIds.size}개 기능 · ${selectedPathEdges.size}선 · ${pathNodes.first()} → ${pathNodes.last()}"
+                else "최단 설계 경로 · ${pathEdges.size}선 · ${pathNodes.joinToString(" → ")}",
                 style = MaterialTheme.typography.labelLarge, color = colors.primary,
                 modifier = Modifier.testTag("nexus-path-label"))
-            Note("등록된 최단 경로 중 하나 · 실제 호출 순서·장애 전파 미확인")
+            Note(if (allPathBranches) "두 기능을 잇는 등록 설계선의 합집합 · 실제 호출·장애 전파 미확인"
+                else "등록된 최단 경로 중 하나 · 실제 호출 순서·장애 전파 미확인")
+            val jumpIds = if (allPathBranches)
+                layers.flatten().map { it.id }.filter { it in pathEndpointIds } else pathNodes
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                pathNodes.forEach { id ->
+                jumpIds.forEach { id ->
                     ToolOutlinedButton(onClick = { scope.launch { centerNode(id) } },
                         modifier = Modifier.semantics {
                             contentDescription = "${catalog.byId[id]?.title ?: id} 위치"
