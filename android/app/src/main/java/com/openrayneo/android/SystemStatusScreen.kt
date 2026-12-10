@@ -981,7 +981,8 @@ private fun NexusDesignGraph(
 @Composable
 private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, selectedId: String,
                                 select: (String) -> Unit, returnToMonitor: () -> Unit,
-                                openEvidence: (String?) -> Unit, openTimeline: (String) -> Unit) {
+                                openEvidence: (String?) -> Unit, openTimeline: (String) -> Unit,
+                                openSharedStatus: (String) -> Unit) {
     val catalog = NexusFeatureCatalog
     val titles = snapshot.rows.associate { it.id to it.title }
     val issuesByNode = snapshot.issues.groupBy { it.nodeId }
@@ -1143,6 +1144,11 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 }
                 ToolOutlinedButton(onClick = { go(row.route) }) { Text("관련 기능 열기") }
+            }
+            val sharedCount = catalog.forStatus(id).size
+            if (sharedCount > 1) ToolOutlinedButton(onClick = { openSharedStatus(id) },
+                modifier = Modifier.fillMaxWidth().testTag("nexus-feature-shared-$id")) {
+                Text("공유 상태 지도 · ${sharedCount}개 기능")
             }
         }
     }
@@ -1532,7 +1538,7 @@ private fun NexusSharedStatusTopology(snapshot: NexusSnapshot, id: String,
     }
     Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
         .border(1.dp, colors.outlineVariant, OpticalControlShape)
-        .padding(10.dp).testTag("nexus-shared-topology"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        .padding(10.dp).testTag("nexus-shared-topology")) {
         Column(Modifier.fillMaxWidth().clip(OpticalControlShape)
             .background(colors.surfaceVariant.copy(alpha = 0.42f))
             .border(1.dp, colors.outline, OpticalControlShape).padding(10.dp)
@@ -1781,6 +1787,7 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
     } else {
         Note("하나의 등록 상태를 여러 설계 기능이 공유하는 경우입니다. 같은 문제 ID를 기능별로 중복 집계하지 않으며 원인 확정이 아닙니다.")
         val visible = shared.filter { (_, issues) -> !attentionOnly || issues.any { it.kind != NexusKind.OBSERVATION_GAP } }
+            .sortedBy { (id, _) -> if (id == initialSharedId) 0 else 1 }
         if (visible.isEmpty()) Note("이 범위에 표시할 공유 상태 없음")
         visible.forEach { (id, issues) ->
             val selected = chosen == id
@@ -2191,7 +2198,7 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
                     }
                 }
             }
-            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence, ::openTimeline)
+            if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence, ::openTimeline, ::openSharedStatus)
             else if (viewMode == "boundaries") key(evidenceFocus, evidenceSharedId) {
                 NexusEvidenceNetwork(snapshot, go, evidenceFocus, { evidenceFocus = null; evidenceSharedId = null }, ::selectFeature, ::openTimeline,
                     { selectMode("catalog") }, initialSharedId = evidenceSharedId)
