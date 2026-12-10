@@ -44,6 +44,8 @@ internal enum class EarlyMenuRefusal {
     WINDOW_EXPIRED,
     /** A newer held menu start replaced this request on the same connection. */
     SUPERSEDED,
+    /** A held request was explicitly cleared before admission. */
+    CANCELLED,
     /** The request belongs to an earlier connection epoch. */
     STALE_EPOCH,
 }
@@ -137,10 +139,14 @@ internal class EarlyNativeMenuQueue(private val windowMs: Long = HOLD_WINDOW_MS)
         return EarlyMenuStep.Hold(request)
     }
 
-    /** Drop the held request, e.g. the peer ended its SID or another page took the glasses. */
+    /** Retire the held request, e.g. the peer ended its SID or another page took the glasses.
+     * A delayed duplicate must not restart the cleared session through the direct ready path. */
     @Synchronized fun cancel(): EarlyMenuRequest? {
         val dropped = held
         held = null
+        if (dropped != null && dropped.epoch == epoch) {
+            rememberRefusal(dropped, EarlyMenuRefusal.CANCELLED)
+        }
         return dropped
     }
 
@@ -178,6 +184,7 @@ internal fun earlyMenuRefusalLabel(reason: EarlyMenuRefusal): String = when (rea
     EarlyMenuRefusal.SESSION_ACTIVE -> "시작 보류 · 다른 화면·기록·AI 작업 진행 중"
     EarlyMenuRefusal.WINDOW_EXPIRED -> "시작 보류 · 요청 대기 시간 초과, 다시 시작하세요"
     EarlyMenuRefusal.SUPERSEDED -> "시작 보류 · 더 최근 시작 요청으로 대체됨"
+    EarlyMenuRefusal.CANCELLED -> "시작 보류 · 이전에 종료된 시작 요청"
     EarlyMenuRefusal.STALE_EPOCH -> "시작 보류 · 이전 연결의 요청"
 }
 

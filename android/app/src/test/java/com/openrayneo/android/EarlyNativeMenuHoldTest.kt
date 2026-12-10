@@ -172,7 +172,17 @@ class EarlyNativeMenuHoldTest {
         hold(queue, request(at = 0L))
         assertEquals("s-1", queue.cancel()?.sid)
         assertTrue(queue.step(facts(now = 1_000L, mic = true, full = true)) is EarlyMenuStep.Idle)
+        // clearEarlyNativeMenu also runs when a newer start bypasses the hold queue.
+        // Both direct-ready and deferred retransmissions of the retired SID must refuse.
+        val late = request(at = 1_500L)
+        assertEquals(EarlyMenuRefusal.CANCELLED, queue.refusalFor(late))
+        assertEquals(EarlyMenuRefusal.CANCELLED, (queue.offer(late) as EarlyMenuStep.Refuse).reason)
         assertTrue(queue.step(facts(now = 20_000L, mic = true, full = true)) is EarlyMenuStep.Idle)
+        assertTrue(queue.offer(request(sid = "new", at = 20_100L)) is EarlyMenuStep.Hold)
+        assertTrue(queue.step(facts(now = 20_200L, mic = true, full = true)) is EarlyMenuStep.Admit)
+        queue.linkChanged(2L)
+        assertNull(queue.refusalFor(request(epoch = 2L)))
+        assertTrue(queue.offer(request(epoch = 2L)) is EarlyMenuStep.Hold)
     }
 
     @Test fun aRefusedSidIsAnsweredAtOnceWhenThePeerRepeatsIt() {
