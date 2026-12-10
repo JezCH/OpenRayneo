@@ -186,6 +186,9 @@ internal class LiveTranslator(
     @Volatile private var nativeAudioPaused = false
     @Volatile private var nativePauseEpoch = 0L
     private var asr: SpeechRound? = null
+    // Audio ingress and round replacement share this monitor. A local PCM
+    // gap retires the exact recognizer instead of joining discontinuous speech.
+    private var inputGapRound: SpeechRound? = null
     private var resampler = ConversationAudio()
     @Volatile private var nativeChannelInput: NativeCaptionInput? = null
     private var secondaryASR: SpeechRound? = null
@@ -410,7 +413,10 @@ internal class LiveTranslator(
             mediaSessionId = mediaId
             captionOnly = captions
             offlineMode = local && !captions
-            config = speech
+            // Keep PCM/VAD moving during speculative local decoding in live
+            // captions; wake and playback retain their own admission policies.
+            config = JSONObject(speech.toString()).put("liveCaptionAsyncInterim",
+                mediaId == null && wakeOptions == null && !keywordWake)
             // Separate streams reuse the installed local model. Never create an extra cloud ASR
             // or reinterpret a phone playback stream as glasses microphone channels.
             nativeChannelInput = if (nativeChannels && mediaId == null && SpeechRounds.model(speech) != null)
@@ -461,6 +467,7 @@ internal class LiveTranslator(
             mediaCallbackDispatch = null
             generation++; roundEpoch++
             asr?.cancel(); asr = null
+            inputGapRound = null
             retireNativeLanes(); nativeChannelInput = null
         }
         nativeDisplaySegment = null
@@ -496,6 +503,7 @@ internal class LiveTranslator(
                 latestFinal++
                 asr?.cancel()
                 asr = null
+                inputGapRound = null
                 retireNativeLanes()
             }
         }
@@ -513,6 +521,20 @@ internal class LiveTranslator(
             status = listening()
             openASR()
         }
+    }
+
+    // Must run under the same monitor as accept()/acceptMedia().
+    // Do not resume a discontinuous local round when its queue drains.
+    private fun admitLiveInput(target: SpeechRound): Boolean {
+        if (inputGapRound === target) return false
+        if (target.liveInputOverloaded()) {
+            inputGapRound = target
+            val token = generation
+            val epoch = roundEpoch
+            main.post { asrEnded(token, epoch, "기기 음성 인식 처리 지연 · 입력 누락으로 세션 재연결") }
+            return false
+        }
+        return target.canAcceptAudio()
     }
 
     /** Called on the audio worker with 48 kHz PCM from the glasses prompt page. */
@@ -555,7 +577,7 @@ internal class LiveTranslator(
         val target = asr ?: return
         // Stay live: the remote round admits only a bounded, current-session
         // startup buffer and fails explicitly on overflow; local ASR may refuse.
-        if (!target.canAcceptAudio()) return
+        if (!admitLiveInput(target)) return
         try { target.append(samples) } catch (error: Exception) {
             val token = generation; val epoch = roundEpoch
             main.post { asrEnded(token, epoch, error.message ?: "ASR 오디오 전송 실패") }
@@ -566,7 +588,7 @@ internal class LiveTranslator(
     @Synchronized fun acceptMedia(id: String, pcm: ShortArray, count: Int, nonzero: Boolean = false): Boolean {
         if (!active || mediaSessionId != id || count !in 1..pcm.size) return false
         val target = asr ?: return false
-        if (!target.canAcceptAudio()) return false
+        if (!admitLiveInput(target)) return false
         val first = nonzero && firstMediaSignalAt < 0
         if (first) firstMediaSignalAt = android.os.SystemClock.elapsedRealtime()
         return try { target.append(FloatArray(count) { pcm[it] / 32768f }); true }
@@ -595,16 +617,16 @@ internal class LiveTranslator(
                 nativeChannelInput?.reset()
                 nativeChannelFaultPosted = false
                 val primaryLane = if (nativeChannelInput != null) 1 else 0
-                val mediaDispatch = if (mediaSessionId != null)
-                    MediaCaptionCallbackDispatch({ action -> main.post { action() } }) else null
-                mediaCallbackDispatch = mediaDispatch
-                // The draft agreement algorithm needs every actual foreign-language
-                // hypothesis. Only plain text / Korean display-only partials collapse.
-                val plainMedia = mediaDispatch != null && !mediaTranslate && autoKoreanSession == null
+                // Reuse the main caption mailbox for single-lane display-only
+                // partials. Separate native lanes retain ordered callbacks: a
+                // partial from one speaker must not replace another lane's work.
+                val callbackDispatch = MediaCaptionCallbackDispatch({ action -> main.post { action() } })
+                mediaCallbackDispatch = callbackDispatch
+                val plainCaption = nativeChannelInput == null && captionOnly &&
+                    !wakeActive && !mediaTranslate && autoKoreanSession == null
                 fun deliver(partial: Boolean = false, action: () -> Unit) {
-                    if (mediaDispatch == null) main.post { action() }
-                    else if (partial) mediaDispatch.partial(action)
-                    else mediaDispatch.ordered(action)
+                    if (partial) callbackDispatch.partial(action)
+                    else callbackDispatch.ordered(action)
                 }
                 val keyword = keywordWakeOptions
                 val next = if (keyword != null) KoreanKeywordRound(context, config, keyword,
@@ -618,7 +640,7 @@ internal class LiveTranslator(
                     } },
                     { message -> deliver { asrEnded(token, epoch, message) } },
                     { deliver { asrEnded(token, epoch, null) } },
-                    { text -> deliver(partial = plainMedia) { if (epoch == roundEpoch) interim(token, text, lane = primaryLane) } })
+                    { text -> deliver(partial = plainCaption) { if (epoch == roundEpoch) interim(token, text, lane = primaryLane) } })
                 if (next is LocalASR && autoKoreanSession != null) {
                     next.detectedSentence = { text, lang ->
                         deliver { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
@@ -641,6 +663,7 @@ internal class LiveTranslator(
                         }; Unit
                     }
                 }
+                inputGapRound = null
                 asr = next
                 next
             }
@@ -656,6 +679,7 @@ internal class LiveTranslator(
             roundEpoch++ // Invalidate duplicate terminal and late transcript callbacks before cancel().
             resetAutoDraft()
             asr?.cancel(); asr = null
+            inputGapRound = null
             retireNativeLanes()
         }
         if (keywordWakeOptions != null) {
