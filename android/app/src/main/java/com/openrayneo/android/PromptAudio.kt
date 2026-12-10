@@ -24,6 +24,8 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         val startedAt: Long = 0L, val firstPacketAt: Long = 0L, val firstPcmAt: Long = 0L,
         val lastPacketAt: Long = 0L, val maxPacketGapMs: Long = 0L,
         val packetRunStartedAt: Long = 0L,
+        // Optional presentation-only observation, never a decoder success criterion.
+        val opticalSpectrum: EdithSpectrum.Sample? = null,
     ) {
         /** Stable milestones, suitable for bounded diagnostic exports; no speech or device identifiers. */
         fun diagnosticTiming(): String {
@@ -79,6 +81,21 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     var onLoss: ((String) -> Unit)? = null
     @Volatile private var generation = 0
     @Volatile var state = State(); private set
+    private data class OpticalLease(val session: Long, val until: Long)
+    @Volatile private var opticalLease = OpticalLease(0L,0L)
+    // Owned solely by the decoder worker, never by Compose.
+    private var spectrumWindow: EdithSpectrum.Window? = null
+
+    internal fun opticalState(session: Long): State {
+        val current = state
+        if (current.active && current.error == null && session > 0 && current.startedAt == session)
+            opticalLease = OpticalLease(session,SystemClock.elapsedRealtime()+200L)
+        return current
+    }
+    private fun releaseSpectrum() {
+        spectrumWindow?.reset()
+        spectrumWindow = null
+    }
     private var codec: MediaCodec? = null
     private var timestamp = 0L
     private var decodeChannels = 2
@@ -94,6 +111,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         state = State(active = true, channels = channels, startedAt = SystemClock.elapsedRealtime())
         worker.post {
             release()
+            releaseSpectrum()
             if (current != generation) return@post
             try {
                 decodeChannels = channels
@@ -197,6 +215,25 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                         }
                     }
                     if (current != generation || count == 0) continue
+                    // Optional bounded FFT runs outside the synchronized publication.
+                    // No second capture or queue of raw PCM. Failure of artwork analysis
+                    // must not fail caption/recording; keep RMS and existing PCM delivery.
+                    val at = SystemClock.elapsedRealtime()
+                    val lease = opticalLease
+                    val session = state.startedAt
+                    val wanted = lease.session == session && session > 0 && at <= lease.until
+                    val spectrum = if (wanted) {
+                        try {
+                            val window = spectrumWindow ?: EdithSpectrum.Window().also { spectrumWindow = it }
+                            window.accept(left,right,at,session)
+                        } catch (_: Exception) {
+                            releaseSpectrum()
+                            null
+                        }
+                    } else {
+                        if (spectrumWindow != null) releaseSpectrum()
+                        null
+                    }
                     publish(current) {
                         if (it.error != null) return@publish it
                         val now = SystemClock.elapsedRealtime()
@@ -204,6 +241,8 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                         it.copy(channels = actualChannels, samples = it.samples + count, left = sqrt(leftPower / count) / 32768,
                             right = sqrt(rightPower / count) / 32768, lastAudio = now,
                             firstPcmAt = if (it.firstPcmAt == 0L) now else it.firstPcmAt,
+                            opticalSpectrum = if (wanted && it.startedAt == session)
+                                (spectrum ?: it.opticalSpectrum)?.takeIf { sample -> sample.fresh(now,it.startedAt) } else null,
                             error = null)
                     }
                 } finally { decoder.releaseOutputBuffer(index, false) }
@@ -216,18 +255,20 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         worker.removeCallbacksAndMessages(budget)
         budget = DecoderQueueBudget()
         state = State()
-        worker.post { release() }
+        opticalLease = OpticalLease(0L,0L)
+        worker.post { release(); releaseSpectrum() }
     }
     fun close() { stop(); thread.quitSafely() }
     // Never silently compress a lost audio interval into later PCM. Halt
     // this generation and expose the loss before its consumer finalizes.
     @Synchronized private fun signalLoss(current: Int, message: String, dropped: Boolean = true) {
         if (current != generation || !state.active || state.error != null) return
-        state = state.copy(error = message, dropped = state.dropped + if (dropped) 1 else 0)
+        state = state.copy(error = message, dropped = state.dropped + if (dropped) 1 else 0, opticalSpectrum = null)
+        opticalLease = OpticalLease(0L,0L)
         worker.removeCallbacksAndMessages(budget)
         // Release on the decoder's serial worker, never from the ingress
         // callback. A later generation owns its own start/release sequence.
-        worker.post { if (current == generation) release() }
+        worker.post { if (current == generation) { release(); releaseSpectrum() } }
         onLoss?.invoke(message)
     }
     @Synchronized private fun publish(current: Int, update: (State) -> State) {

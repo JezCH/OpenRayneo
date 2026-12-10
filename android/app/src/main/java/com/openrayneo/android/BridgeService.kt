@@ -1831,6 +1831,8 @@ internal class BridgeService : Service() {
     val displayStatus get() = state.displayDescription
     val audioStatus get() = state.audio.detail
     val audioLevels get() = if (voiceAudio.state.active) voiceAudio.state else audio.state
+    internal fun precisionAudioLevels(session: Long): PromptAudio.State =
+        (if (voiceAudio.state.active) voiceAudio else audio).opticalState(session)
     private val events = ArrayDeque<GlassesEvent>()
     private var dispatching = false
     @Volatile private var destroyed = false

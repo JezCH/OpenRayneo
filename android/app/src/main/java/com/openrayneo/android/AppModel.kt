@@ -199,9 +199,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         if (visible) refresh()
     }
 
-    /** Read the existing decoder observation; do not start capture or modify audio processing. */
-    internal fun precisionAudioSnapshot(): PromptAudio.State? =
-        if (opticalArtworkVisible) bridge?.audioLevels else null
+    /** Renew a short presentation-analysis lease on the existing decoder only. */
+    internal fun precisionAudioSnapshot(session: Long): PromptAudio.State? =
+        if (opticalArtworkVisible) bridge?.precisionAudioLevels(session) else null
     var state by mutableStateOf(CompanionState())
         private set
 

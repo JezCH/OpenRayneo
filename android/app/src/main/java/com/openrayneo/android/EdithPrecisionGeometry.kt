@@ -8,7 +8,11 @@ import kotlin.math.*
  * Transparent triangles are sorted; opaque metal is depth tested per pixel.
  */
 internal object EdithPrecisionGeometry {
-    data class Signal(val left: Double = 0.0, val right: Double = 0.0)
+    data class Signal(
+        val left: Double = 0.0, val right: Double = 0.0,
+        val leftBands: EdithSpectrum.Bands = EdithSpectrum.Bands(),
+        val rightBands: EdithSpectrum.Bands = EdithSpectrum.Bands(),
+    )
     fun measured(active: Boolean, failed: Boolean, channels: Int, left: Double, right: Double,
                  lastAudio: Long, now: Long): Signal {
         if (!active || failed || lastAudio <= 0L || now < lastAudio || now-lastAudio > 350 || channels !in 1..2) return Signal()
@@ -76,7 +80,15 @@ internal object EdithPrecisionGeometry {
         fun tri(a:V,b:V,c:V,ca:C,cb:C=ca,cc:C=ca,opaque:Boolean=false){(if(opaque)solid else translucent).add(Tri(a,b,c,ca,cb,cc,opaque))}
         fun quad(a:V,b:V,c:V,d:V,ca:C,cb:C=ca,cc:C=ca,cd:C=ca,opaque:Boolean=false){tri(a,b,c,ca,cb,cc,opaque);tri(a,c,d,ca,cc,cd,opaque)}
         fun strip(a:V,b:V,w:Double,c:C){val d=b-a;val h=hypot(d.x,d.y);if(h<1e-8)return;val off=V(-d.y*w/(2*h),d.x*w/(2*h),0.0);quad(a+off,a-off,b-off,b+off,c)}
-        val move=doubleArrayOf(0.0,q*4.8+(l+r)*4.5,-q*7.5+(l-r)*8.2)
+        // Band-specific movement preserves the same idle geometry. Frequency
+        // peaks are not model progress, physical direction or speech detection.
+        fun band(v:Double)=if(v.isFinite())v.coerceIn(0.0,1.0)else 0.0
+        val lb=if(l>0)signal.leftBands else EdithSpectrum.Bands()
+        val rb=if(r>0)signal.rightBands else EdithSpectrum.Bands()
+        val low=band(lb.low)+band(rb.low)
+        val mid=band(lb.mid)+band(rb.mid)
+        val high=band(lb.high)-band(rb.high)
+        val move=doubleArrayOf(low*1.8,q*4.8+(l+r)*4.5+mid*2.4,-q*7.5+(l-r)*8.2+high*3.0)
         fun ring(a:Ring,k:Int,under:Boolean=false) {
             val radius=a.r+(if(a.full)0.0 else sign(a.r-110)*q*1.6)
             val shift=if(a.full)0.0 else move[if(a.r<100)0 else if(a.r<140)1 else 2]
@@ -101,8 +113,11 @@ internal object EdithPrecisionGeometry {
         rings.forEachIndexed { k,a -> if(!compact||k in setOf(5,9,13,14,17))ring(a,k) }
         panels.forEach { b ->
             if(compact&&b.id !in setOf("left-slab","right-slab","top-right","lower-left"))return@forEach
-            val a=if(b.side<0)l else r;val sx=b.side*(if(b.front).23 else .14);val sy=if(b.id.contains("top"))-.10 else .07
-            val h=b.side*(.115*a+.05*q)*(if(b.front)1.0 else .6);val cs=cos(h);val sn=sin(h);val offset=b.side*(9.5*a-5.2*q)
+            val a=if(b.side<0)l else r
+            val bands=if(b.side<0)lb else rb
+            val spectral=band(when { b.id.contains("top") -> bands.high; b.id.contains("bottom") || b.id.contains("lower") -> bands.low; else -> bands.mid })
+            val sx=b.side*(if(b.front).23 else .14);val sy=if(b.id.contains("top"))-.10 else .07
+            val h=b.side*(.115*a+.05*q+.065*spectral)*(if(b.front)1.0 else .6);val cs=cos(h);val sn=sin(h);val offset=b.side*(9.5*a-5.2*q+2.5*spectral)
             val normal=V(-sx*cs+sn,-sy,sx*sn+cs).unit()
             val pts=b.pts.map { t -> val k=sx*t.x+sy*t.y;val z=(b.z+k)/(1+k/F);val v=lift(t.x,t.y,z);val dx=v.x-b.side*90;V(dx*cs+(z-b.z)*sn+b.side*90+offset,v.y*(1+.012*a-.008*q),-dx*sn+(z-b.z)*cs+b.z+15*a) }
             val back=pts.map{it-normal*3.5};val fresnel=.04+.96*(1-abs(normal.z)).pow(5);val shine=max(0.0,normal.dot(half)).pow(20)
