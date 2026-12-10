@@ -445,10 +445,11 @@ private fun nexusDesignLayers(features: List<NexusFeatureCatalog.Feature>): List
 @Composable
 private fun NexusDesignGraph(
     selectedId: String,
-    snapshot: NexusSnapshot,
+    snapshot: NexusSnapshot?,
     flag: (NexusFeatureCatalog.Feature) -> Pair<String, OpticalStatusTone>,
     select: (String) -> Unit,
-    openEvidence: (String) -> Unit
+    openEvidence: (String) -> Unit,
+    historicalIds: Set<String>? = null
 ) {
     val catalog = NexusFeatureCatalog
     val layers = remember { nexusDesignLayers(catalog.features) }
@@ -525,27 +526,32 @@ private fun NexusDesignGraph(
     LaunchedEffect(selectedId, zoomIndex, viewport, horizontal.maxValue, vertical.maxValue) {
         if (horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) centerSelection()
     }
-    Text("공간형 설계 지도", style = MaterialTheme.typography.titleSmall)
+    Text(if (historicalIds == null) "공간형 설계 지도" else "과거 표본 · 공간형 설계 지도",
+        style = MaterialTheme.typography.titleSmall)
     selected?.let {
         Text("${it.id} ${it.title}", style = MaterialTheme.typography.titleSmall)
         val (label, tone) = flag(it)
         OpticalStateLine(label, tone)
         Note("직접 선행 ${it.prerequisites.size}개 · 직접 후속 ${catalog.downstream(it.id).size}개")
-        val ids = it.statusIds.toSet()
-        val boundary = snapshot.boundaries.filter { e -> e.kind.related.any { id -> id in ids } }
-        val resources = snapshot.resources.filter { e -> e.kind.related.any { id -> id in ids } }
-        val observed = boundary.count { e -> e.outcome == NexusBoundaries.Outcome.OBSERVED }
-        val restricted = boundary.count { e -> e.outcome in setOf(NexusBoundaries.Outcome.ERROR, NexusBoundaries.Outcome.RESTRICTED) }
-        val limited = resources.count { e -> e.state == NexusResources.State.RESTRICTED }
-        if (boundary.isNotEmpty() || resources.isNotEmpty()) {
-            OpticalStateLine("관련 관측 경계 $observed/${boundary.size} · 오류·제한 $restricted · 자원 제한 $limited/${resources.size}",
-                if (restricted + limited > 0) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
-            ToolOutlinedButton(onClick = { openEvidence(it.id) }, modifier = Modifier.fillMaxWidth()) { Text("관측 근거 열기") }
-        } else Note("연결된 전달 경계·자원 관측 없음")
+        // Never insert a live boundary/resource summary into a historical map.
+        if (snapshot != null && historicalIds == null) {
+            val ids = it.statusIds.toSet()
+            val boundary = snapshot.boundaries.filter { e -> e.kind.related.any { id -> id in ids } }
+            val resources = snapshot.resources.filter { e -> e.kind.related.any { id -> id in ids } }
+            val observed = boundary.count { e -> e.outcome == NexusBoundaries.Outcome.OBSERVED }
+            val restricted = boundary.count { e -> e.outcome in setOf(NexusBoundaries.Outcome.ERROR, NexusBoundaries.Outcome.RESTRICTED) }
+            val limited = resources.count { e -> e.state == NexusResources.State.RESTRICTED }
+            if (boundary.isNotEmpty() || resources.isNotEmpty()) {
+                OpticalStateLine("관련 관측 경계 $observed/${boundary.size} · 오류·제한 $restricted · 자원 제한 $limited/${resources.size}",
+                    if (restricted + limited > 0) OpticalStatusTone.ACTION else OpticalStatusTone.NEUTRAL)
+                ToolOutlinedButton(onClick = { openEvidence(it.id) }, modifier = Modifier.fillMaxWidth()) { Text("관측 근거 열기") }
+            } else Note("연결된 전달 경계·자원 관측 없음")
+        } else if (historicalIds != null) Note("선택한 과거 표본의 연관 표시만 · 당시 경계·자원 상태는 복원하지 않음")
     }
     Note("왼쪽 선행 → 오른쪽 후속 · 모든 연결선은 설계 관계입니다. 색은 노드 관련 상태만 표시합니다.")
     if (issueNodes.isNotEmpty()) {
-        Note("확인 필요 기능 ${issueNodes.size}개 · 공유 상태 중복 가능" +
+        Note((if (historicalIds == null) "확인 필요 기능" else "표본의 문제 표식 관련 기능") +
+            " ${issueNodes.size}개 · 공유 상태 중복 가능" +
             if (issueIndex >= 0) " · ${issueIndex+1}/${issueNodes.size}" else "")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             ToolOutlinedButton(onClick = {
@@ -604,8 +610,13 @@ private fun NexusDesignGraph(
                 val start = Offset((inset+stepX*x).toPx()*sx,(inset+stepY*y).toPx()*sy)
                 val extent = androidx.compose.ui.geometry.Size(nodeWidth.toPx()*sx,nodeHeight.toPx()*sy)
                 val tone = flags.getValue(f.id).second
-                val ink = if (f.id == selectedId) colors.primary else nodeInk(tone)
-                drawRect(ink.copy(alpha = if (f.id == selectedId || tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION) 0.9f
+                val inSample = historicalIds?.contains(f.id) == true
+                val ink = when {
+                    tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION -> nodeInk(tone)
+                    f.id == selectedId || inSample -> colors.primary
+                    else -> nodeInk(tone)
+                }
+                drawRect(ink.copy(alpha = if (f.id == selectedId || inSample || tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION) 0.9f
                     else if (f.id in related) 0.55f else 0.18f),start,extent)
                 if (f.id == selectedId) drawRect(colors.primary,start,extent,
                     style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.5.dp.toPx()))
@@ -666,16 +677,18 @@ private fun NexusDesignGraph(
                 val (x, y) = positions.getValue(f.id)
                 val (label, tone) = flags.getValue(f.id)
                 val chosen = f.id == selectedId
-                val ink = nodeInk(tone)
+                val inSample = historicalIds?.contains(f.id) == true
+                val ink = if (inSample && tone == OpticalStatusTone.NEUTRAL) colors.primary else nodeInk(tone)
                 Column(Modifier.offset(x = inset + stepX * x, y = inset + stepY * y)
                     .size(nodeWidth, nodeHeight)
                     .clip(OpticalControlShape)
                     .background(colors.surface)
                     .border(if (chosen) 2.dp else 1.dp,
-                        if (chosen || f.id in related) colors.primary else colors.outlineVariant, OpticalControlShape)
+                        if (chosen) colors.primary else if (inSample) ink
+                        else if (f.id in related) colors.primary else colors.outlineVariant, OpticalControlShape)
                     .selectable(selected = chosen, role = Role.Button, onClick = { select(f.id) })
                     .semantics { contentDescription = "${f.id} ${f.title} · $label" }
-                    .testTag("nexus-graph-node-${f.id}")
+                    .testTag(if (historicalIds == null) "nexus-graph-node-${f.id}" else "nexus-past-node-${f.id}")
                     .padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Box(Modifier.size(7.dp).background(ink, androidx.compose.foundation.shape.CircleShape))
@@ -1550,11 +1563,100 @@ private fun nexusTimelineChange(event: NexusTimeline.Event): NexusTimelineChange
     )
 }
 
+/** Historical projection of one retained event. No carry-forward, wall-clock
+ * interpolation, current-state substitution, causal edge or recovery verdict. */
 @Composable
-private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: String?, clearFocus: () -> Unit,
-                                 selectFeature: (String) -> Unit) {
-    var view by remember { mutableStateOf<NexusTimeline.View?>(null) }
-    var loaded by remember { mutableStateOf(false) }
+private fun NexusHistoricalMap(view: NexusTimeline.View, ordinal: Int, focusId: String?,
+                               selectOrdinal: (Int) -> Unit, returnToTimeline: () -> Unit,
+                               returnToLiveMap: () -> Unit) {
+    val event = view.events.firstOrNull { it.ordinal == ordinal } ?: return
+    val catalog = NexusFeatureCatalog
+    val related = nexusTimelineStatusIds(event.lane).flatMap(catalog::forStatus).distinctBy { it.id }
+    val relatedIds = related.map { it.id }.toSet()
+    val change = nexusTimelineChange(event)
+    val kinds = (change.present + listOfNotNull(change.terminal)).distinct()
+    val classifierAvailable = event.lane == NexusTimeline.Lane.MEDIA_END ||
+        nexusTimelineConditions(event.lane,event.facts) != null
+    var navigationMode by remember { mutableStateOf("all") }
+    val mode = if (navigationMode == "run" && event.mediaRun == null) "all" else navigationMode
+    val candidates = view.events.filter {
+        when (mode) {
+            "lane" -> it.lane == event.lane
+            "run" -> event.mediaRun != null && it.mediaRun == event.mediaRun
+            else -> true
+        }
+    }
+    val index = candidates.indexOfFirst { it.ordinal == ordinal }
+    var chosen by remember(ordinal) {
+        mutableStateOf(focusId?.takeIf { it in relatedIds } ?: related.firstOrNull()?.id ?: catalog.features.first().id)
+    }
+    val epochs = view.events.mapNotNull { it.scope?.epoch }.distinct()
+    val runs = view.events.mapNotNull { it.mediaRun }.distinct()
+    Text("과거 관측 표본 · 현재 상태 아님", style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.semantics { heading() }.testTag("nexus-past-map"))
+    Note("원장 행 ${event.ordinal}/${view.retained} · " +
+        java.text.DateFormat.getDateTimeInstance().format(java.util.Date(event.at)) + " · " + event.lane.label)
+    Note("해당 시각의 단일 보존 표본만 강조합니다. 다른 기능의 과거 상태는 미관측이며, 전체 시스템의 동시 상태를 복원하지 않습니다.")
+    if (view.dropped > 0 || view.malformed > 0 || view.events.size < view.transitions)
+        Note("원장 제외 ${view.dropped}행 · 형식 미지원 ${view.malformed}행 · 요약 제외 ${view.transitions-view.events.size}건")
+    event.scope?.let { s -> Note("서비스 ${epochs.indexOf(s.epoch)+1} · BLE ${s.generation} · SPP ${s.spp}") }
+        ?: Note("연결 범위 미식별")
+    event.mediaRun?.let { Note("미디어 캡처 시도 ${runs.indexOf(it)+1} · 동일 시도 내에서도 각 관측은 독립 표본") }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ToolOutlinedButton(onClick = returnToTimeline) { Text("시간축 돌아가기") }
+        ToolOutlinedButton(onClick = returnToLiveMap) { Text("현재 지도 돌아가기") }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ToolOutlinedButton(onClick = { navigationMode = "all" }) { Text(if (mode == "all") "✓ 전체 표본" else "전체 표본") }
+        ToolOutlinedButton(onClick = { navigationMode = "lane" }) { Text(if (mode == "lane") "✓ 같은 기록 유형" else "같은 기록 유형") }
+        if (event.mediaRun != null) ToolOutlinedButton(onClick = { navigationMode = "run" }) {
+            Text(if (mode == "run") "✓ 같은 캡처 시도" else "같은 캡처 시도")
+        }
+    }
+    Note("보존 요약의 기록 순서 ${index+1}/${candidates.size} · 시각 역행 ${view.clockBackwards}회")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ToolOutlinedButton(onClick = { candidates.getOrNull(index-1)?.let { selectOrdinal(it.ordinal) } }) {
+            Text(if (index > 0) "이전 표본" else "이전 표본 없음")
+        }
+        ToolOutlinedButton(onClick = { candidates.getOrNull(index+1)?.let { selectOrdinal(it.ordinal) } }) {
+            Text(if (index < candidates.lastIndex) "다음 표본" else "다음 표본 없음")
+        }
+    }
+    if (kinds.isNotEmpty()) kinds.forEach { OpticalStateLine("표본의 문제 표식 · " + it.label, OpticalStatusTone.ACTION) }
+    else Note(if (classifierAvailable) "이 표본에서 등록 문제 표식 미분류 · 정상 증명 아님" else "이 기록 유형의 상태 문제 분류 미지원")
+    change.noLongerReported.forEach { Note("이전 대비 미분류 · " + it.label + " · 복구 미확인") }
+    if (event.previous != null) {
+        val prior = event.previous.split(' ').associateBy { it.substringBefore('=') }
+        val differences = event.facts.split(' ').filter { prior[it.substringBefore('=')] != it }
+        Text("이전 보존 표본 대비", style = MaterialTheme.typography.labelLarge)
+        differences.forEach { token ->
+            val old = prior[token.substringBefore('=')]
+            Note(if (old == null) timelineFact(token) else timelineFact(old) + " → " + timelineFact(token))
+        }
+    } else Note("비교 가능한 이전 표본 없음 · 실행 시작을 의미하지 않음")
+    Text("선택 표본의 실제 기록 필드", style = MaterialTheme.typography.labelLarge)
+    Note(event.facts.split(' ').joinToString(" · ", transform = ::timelineFact))
+    Text("관련 대표 기능 ${related.size}/${catalog.features.size}", style = MaterialTheme.typography.labelLarge)
+    Note("등록 상태 연결을 공유하는 기능입니다. 특정 기능이 당시 실행됐다는 증거는 아닙니다.")
+    related.forEach { feature ->
+        ToolOutlinedButton(onClick = { chosen = feature.id }, modifier = Modifier.fillMaxWidth()) {
+            Text((if (chosen == feature.id) "✓ " else "") + feature.id + " " + feature.title)
+        }
+    }
+    NexusDesignGraph(chosen, null, { feature ->
+        when {
+            feature.id !in relatedIds -> "이 표본에서 미관측" to OpticalStatusTone.NEUTRAL
+            kinds.isNotEmpty() -> "관련 과거 문제 표식" to OpticalStatusTone.ACTION
+            event.lane == NexusTimeline.Lane.MEDIA_END -> "관련 종료 관측" to OpticalStatusTone.NEUTRAL
+            else -> "관련 과거 표본" to OpticalStatusTone.NEUTRAL
+        }
+    }, { chosen = it }, {}, historicalIds = relatedIds)
+}
+
+@Composable
+private fun NexusTimelineMonitor(view: NexusTimeline.View?, loaded: Boolean, reload: () -> Unit,
+                                 focusId: String?, clearFocus: () -> Unit,
+                                 selectFeature: (String) -> Unit, openHistoricalMap: (Int) -> Unit) {
     var filter by rememberSaveable { mutableStateOf("ALL") }
     var limit by rememberSaveable { mutableStateOf(12) }
     var problemsOnly by rememberSaveable { mutableStateOf(false) }
@@ -1571,7 +1673,7 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
         Note("연결된 기록 유형 ${lanes.size}개 · 다른 기능의 공유 관측이 포함될 수 있습니다.")
         ToolOutlinedButton(onClick = clearFocus) { Text("전체 시간축") }
     }
-    ToolOutlinedButton(onClick = { view = read(); loaded = true; limit = 12; selectedMediaRun = null }, modifier = Modifier.fillMaxWidth()) {
+    ToolOutlinedButton(onClick = { reload(); limit = 12; selectedMediaRun = null }, modifier = Modifier.fillMaxWidth()) {
         Text(if (loaded) "시간축 새로 읽기" else "시간축 읽기")
     }
     val data = view
@@ -1653,6 +1755,8 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
                         }, style = MaterialTheme.typography.bodyMedium)
                         Note("현재 관측: " + e.facts.split(' ').joinToString(" · ", transform = ::timelineFact))
                     } else Text(e.facts.split(' ').joinToString(" · ", transform = ::timelineFact), style = MaterialTheme.typography.bodyMedium)
+                    ToolOutlinedButton(onClick = { openHistoricalMap(e.ordinal) },
+                        modifier = Modifier.fillMaxWidth().testTag("nexus-timeline-map-${e.ordinal}")) { Text("이 과거 표본을 지도에서 보기") }
                     val related = nexusTimelineStatusIds(e.lane).flatMap(NexusFeatureCatalog::forStatus).distinctBy { it.id }
                     if (related.isNotEmpty()) {
                         var linksOpen by remember(e.ordinal, e.at, e.lane) { mutableStateOf(false) }
@@ -1679,6 +1783,11 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
     var featureId by rememberSaveable { mutableStateOf("B01") }
     var evidenceFocus by rememberSaveable { mutableStateOf<String?>(null) }
     var timelineFocus by rememberSaveable { mutableStateOf<String?>(null) }
+    // Keep the exact immutable read across timeline/map navigation. Do not
+    // re-read the changing journal while an ordinal is selected.
+    var timelineView by remember { mutableStateOf<NexusTimeline.View?>(null) }
+    var timelineLoaded by remember { mutableStateOf(false) }
+    var historicalOrdinal by remember { mutableStateOf<Int?>(null) }
     var pathId by rememberSaveable { mutableStateOf("voice-ai") }
     var selectedNode by rememberSaveable { mutableStateOf<String?>(null) }
     var history by remember { mutableStateOf<DiagnosticIncidentJournal.View?>(null) }
@@ -1686,6 +1795,16 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
     fun selectMode(mode: String) { viewMode = mode; returnToMonitor() }
     fun openEvidence(id: String?) { evidenceFocus = id; selectMode("boundaries") }
     fun openTimeline(id: String?) { timelineFocus = id; selectMode("timeline") }
+    fun reloadTimeline() {
+        timelineView = readTimeline()
+        timelineLoaded = true
+        historicalOrdinal = null
+    }
+    fun openHistoricalMap(ordinal: Int) {
+        if (timelineView?.events?.any { it.ordinal == ordinal } != true) return
+        historicalOrdinal = ordinal
+        selectMode("past-map")
+    }
     fun selectFeature(id: String) {
         featureId = id
         if (viewMode != "catalog") selectMode("catalog")
@@ -1711,7 +1830,9 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
         if (expanded) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("issues" to "현재 문제", "catalog" to "전체 기능 지도", "paths" to "실행 참고 경로", "boundaries" to "관측 연결망", "resources" to "자원·전환", "timeline" to "시간축", "history" to "누적 문제").forEach { (mode, label) ->
-                    ToolOutlinedButton(onClick = { when (mode) { "boundaries" -> openEvidence(null); "timeline" -> openTimeline(null); else -> selectMode(mode) } }) { Text(if (viewMode == mode) "✓ $label" else label) }
+                    ToolOutlinedButton(onClick = { when (mode) { "boundaries" -> openEvidence(null); "timeline" -> openTimeline(null); else -> selectMode(mode) } }) {
+                        Text(if (viewMode == mode || (mode == "timeline" && viewMode == "past-map")) "✓ $label" else label)
+                    }
                 }
             }
             if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence, ::openTimeline)
@@ -1721,7 +1842,17 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
             }
             else if (viewMode == "resources") NexusResourceMonitor(snapshot, go)
             else if (viewMode == "timeline") key(timelineFocus) {
-                NexusTimelineMonitor(readTimeline, timelineFocus, { timelineFocus = null }, ::selectFeature)
+                NexusTimelineMonitor(timelineView, timelineLoaded, ::reloadTimeline, timelineFocus,
+                    { timelineFocus = null }, ::selectFeature, ::openHistoricalMap)
+            }
+            else if (viewMode == "past-map") {
+                val retained = timelineView
+                val ordinal = historicalOrdinal
+                if (retained == null || ordinal == null || retained.events.none { it.ordinal == ordinal }) {
+                    Note("선택된 과거 표본을 유지할 수 없습니다. 시간축에서 다시 읽어 주세요.")
+                    ToolOutlinedButton(onClick = { selectMode("timeline") }) { Text("시간축 돌아가기") }
+                } else NexusHistoricalMap(retained, ordinal, timelineFocus, { historicalOrdinal = it },
+                    { selectMode("timeline") }, { selectMode("catalog") })
             }
             else if (viewMode == "paths") {
             val path = nexusPaths.firstOrNull { it.id == pathId } ?: nexusPaths.first()
