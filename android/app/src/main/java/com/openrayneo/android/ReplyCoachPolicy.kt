@@ -68,6 +68,35 @@ internal object ReplyCoachPolicy {
         require(validateContext(raw) == raw) { "응답 선택 형식 오류" }
         return raw
     }
+    val REFERENCE_FIELDS = listOf(CONTEXT_FIELD to "replyCoachContextRevision", CHOICE_FIELD to CHOICE_REVISION)
+    fun validateReference(field: String, value: String): String {
+        val checked = when (field) {
+            CONTEXT_FIELD -> validateContext(value)
+            CHOICE_FIELD -> validateChoice(value)
+            else -> error("지원하지 않는 대화 참고 정보")
+        }
+        require(checked.isNotBlank())
+        return checked
+    }
+    /** A live caption and an AI card have independent lifetimes. This cursor
+     * keeps only the newest committed live transcript for the current HUD lease.
+     * Backfill and out-of-order channel callbacks cannot replace it. Main-thread owner. */
+    data class CaptionScope(val recordId: String, val linkEpoch: Long, val displayRevision: Long)
+    class CaptionCursor {
+        private data class Frame(val scope: CaptionScope, val endMs: Long, val text: String, val observedAt: Long)
+        private var frame: Frame? = null
+        fun accept(scope: CaptionScope, live: Boolean, endMs: Long, text: String, now: Long): Boolean {
+            if (!live || scope.recordId.isBlank() || endMs <= 0L || text.isBlank()) return false
+            val previous = frame
+            if (previous?.scope == scope && endMs <= previous.endMs) return false
+            frame = Frame(scope, endMs, text, now)
+            return true
+        }
+        fun latest(scope: CaptionScope?, now: Long): String? = frame?.takeIf {
+            scope == it.scope && now - it.observedAt in 0L until ProactiveHintPolicy.MAX_AGE_MS
+        }?.text
+        fun clear() { frame = null }
+    }
     data class Option(val key: String, val text: String)
     data class ChoiceView(val recordId: String, val cardId: Long?, val options: List<Option>,
                           val selected: String?, val observed: String?)

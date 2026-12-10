@@ -221,7 +221,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     if (s.available && state.running && !state.stopping && !state.reprocessing &&
                         state.source == ConversationSource.REALTIME && coachRecord != null &&
                         model.config.optBoolean(ReplyCoachPolicy.KEY) && !AiModelSelection.legacy(model.config) &&
-                        !AiModelSelection.disabled(model.config)) {
+                        !AiModelSelection.disabled(model.config) && AiModelSelection.direct(model.config) != null) {
                         ReplyCoachChoicePanel(model, coachRecord)
                         ReplyCoachContextEditor(model, coachRecord)
                     }

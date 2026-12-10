@@ -84,18 +84,15 @@ internal class DirectModelInference(
                 }
                 if (input?.optString("purpose") == "record_followup")
                     input.keys().forEach { key -> input.opt(key)?.let { data.put(key, it) } }
-                if (input != null) for ((field, revision) in listOf(
-                    ReplyCoachPolicy.CONTEXT_FIELD to "replyCoachContextRevision",
-                    ReplyCoachPolicy.CHOICE_FIELD to ReplyCoachPolicy.CHOICE_REVISION)) {
+                if (input != null) for ((field, revision) in ReplyCoachPolicy.REFERENCE_FIELDS) {
                     if (!input.has(field)) continue
-                    require(ReplyCoachPolicy.contextAdmitted(input.optBoolean("realtimeHint"), input.optBoolean("replyCoach"),
-                        input.optString("source"), input.optLong(revision),
-                        input.optBoolean("backfill"), toolExecutor != null))
+                    require(input.optString("recordId").isNotBlank() && input.optString("purpose").isBlank() &&
+                        !input.has("references") && !input.has("history") && !input.has("previousExplicitTurns") &&
+                        !input.has("automaticContext") && context == null &&
+                        ReplyCoachPolicy.contextAdmitted(input.optBoolean("realtimeHint"), input.optBoolean("replyCoach"),
+                            input.optString("source"), input.optLong(revision), input.optBoolean("backfill"), toolExecutor != null))
                     val value = input.get(field) as? String ?: error("대화 참고 정보 형식 오류")
-                    val checked = if (field == ReplyCoachPolicy.CHOICE_FIELD) ReplyCoachPolicy.validateChoice(value)
-                        else ReplyCoachPolicy.validateContext(value)
-                    require(checked.isNotBlank())
-                    data.put(field, checked)
+                    data.put(field, ReplyCoachPolicy.validateReference(field, value))
                 }
                 val prepared = context?.invoke()
                 val automatic = prepared?.current()

@@ -1241,6 +1241,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 "memorySuggestionLimit" -> config.optString(it).toIntOrNull()?.takeIf { n -> n in AutomaticMemoryPolicy.limits }?.toString() ?: "3"
                 "ttsOutput" -> config.optString(it).takeIf { value -> value in setOf("headphones", "media") } ?: "headphones"
                 "ttsRate", "ttsPitch" -> config.optString(it).ifBlank { "1.0" }
+                ReplyCoachPolicy.SCENE_KEY -> ReplyCoachPolicy.scene(config.optString(it)).id
+                ReplyCoachPolicy.COUNT_KEY -> ReplyCoachPolicy.optionCount(config.optString(it)).toString()
                 else -> config.optString(it)
             }
         }

@@ -173,6 +173,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                observeToolResult: ((String, Result<JSONObject>) -> Unit)? = null,
                diagnosticWakeEntry: RelayDiagnosticExport.WakeEntry? = null,
                diagnosticTextAllowed: Boolean = true,
+               replyCoachRecipientSnapshot: Pair<String, String>? = null,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
         // This exclusion is a live-only policy; never admit an excluded row to durable storage.
@@ -191,18 +192,22 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         if (input?.optString("recordId")?.isNotBlank() == true) input.put("derivedId", id)
         val config = selectedConfig()
         val useDirect = !AiModelSelection.legacy(config)
-        if (input != null) for ((field, revision) in listOf(
-            ReplyCoachPolicy.CONTEXT_FIELD to "replyCoachContextRevision",
-            ReplyCoachPolicy.CHOICE_FIELD to ReplyCoachPolicy.CHOICE_REVISION)) {
+        val hasCoachReference = ReplyCoachPolicy.REFERENCE_FIELDS.any { (field, _) -> input?.has(field) == true }
+        require(hasCoachReference == (replyCoachRecipientSnapshot != null)) { "대화 참고 정보의 수신 모델 확인이 필요합니다." }
+        check(replyCoachRecipientSnapshot == null || AiModelSelection.settingsSnapshot(config) == replyCoachRecipientSnapshot) {
+            "상황 메모의 수신 모델이 변경되었습니다."
+        }
+        if (input != null) for ((field, revision) in ReplyCoachPolicy.REFERENCE_FIELDS) {
             if (!input.has(field)) continue
-            require(useDirect && kind == "hint" && hintLifetimeMs > 0L &&
+            require(!diagnosticTextAllowed && input.optString("recordId").isNotBlank() &&
+                input.optString("purpose").isBlank() && !input.has("references") && !input.has("history") &&
+                !input.has("previousExplicitTurns") && !input.has("automaticContext") &&
+                useDirect && kind == "hint" && hintLifetimeMs > 0L &&
                 ReplyCoachPolicy.contextAdmitted(input.optBoolean("realtimeHint"), input.optBoolean("replyCoach"),
-                    input.optString("source"), input.optLong(revision),
-                    input.optBoolean("backfill"), toolPermission != null) &&
+                    input.optString("source"), input.optLong(revision), input.optBoolean("backfill"), toolPermission != null) &&
                 automaticContext == null && memoryAllowed == null) { "대화 참고 정보는 현재 선택 모델의 실시간 응답 제안에만 사용할 수 있습니다." }
             val value = input.get(field) as? String ?: error("대화 참고 정보 형식 오류")
-            require((if (field == ReplyCoachPolicy.CHOICE_FIELD) ReplyCoachPolicy.validateChoice(value)
-                else ReplyCoachPolicy.validateContext(value)).isNotBlank())
+            ReplyCoachPolicy.validateReference(field, value)
         }
         val selectedProfile = if (useDirect) checkNotNull(AiModelSelection.direct(config)) {
             "선택 모델 연결 설정이 필요합니다."
@@ -281,8 +286,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val valid = {
                 synchronized(lock) { current() && requests[id] === request && request.state == "running" &&
                     SystemClock.elapsedRealtime() < request.hintDeadline } &&
-                    runCatching { AiModelSelection.direct(selectedConfig()) == selectedProfile &&
-                        (memoryAllowed == null || memoryAllowed()) }.getOrDefault(false)
+                    runCatching {
+                        val currentConfig = selectedConfig()
+                        AiModelSelection.direct(currentConfig) == selectedProfile &&
+                            (replyCoachRecipientSnapshot == null || AiModelSelection.settingsSnapshot(currentConfig) == replyCoachRecipientSnapshot) &&
+                            (memoryAllowed == null || memoryAllowed())
+                    }.getOrDefault(false)
             }
             val executor: SelectedToolExecutor? = toolPermission?.let { owner ->
                 { name, args, allowed, completion ->
