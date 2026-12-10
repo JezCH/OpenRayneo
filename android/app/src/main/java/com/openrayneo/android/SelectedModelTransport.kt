@@ -127,6 +127,11 @@ internal object SelectedModelTransport : LlmPort {
         // exact amount that is reserved. An unverified provider gets a body identical to before.
         if (route.kind == FreeModelAdmission.Kind.FREE && route.outputCapParam != null && answerBudget > 0)
             body.put(route.outputCapParam, answerBudget)
+        if (profile.reasoningEffort != AiModelSelection.ReasoningEffort.DEFAULT) {
+            require(AiModelSelection.reasoningValid(profile) && route.kind == FreeModelAdmission.Kind.FREE &&
+                route.outputCapParam == "max_completion_tokens" && answerBudget > 0) { "현재 모델의 추론 단계 또는 무료 출력 한도를 확인하세요." }
+            body.put("reasoning_effort", profile.reasoningEffort.wire).put("include_reasoning", false)
+        }
         return body
     }
 
@@ -139,6 +144,7 @@ internal object SelectedModelTransport : LlmPort {
      * it, so the reservation and the provider's own bound stay the same number.
      */
     fun request(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int): Request {
+        require(AiModelSelection.reasoningValid(profile)) { "현재 모델에서 지원하지 않는 추론 단계입니다." }
         if (profile.id == AiModelSelection.CHATGPT_PLAN) {
             require(!profile.usesResponses && profile.url == AiModelSelection.GPT_URL && profile.key.isEmpty())
             val body = subscriptionBody(profile.model, messages)
