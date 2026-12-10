@@ -53,6 +53,25 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 OpticalStateLine("이전 보고값 · 현재 기기 상태 미확인", OpticalStatusTone.ACTION)
             if (snapshot.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
+        if (connected) {
+            SettingsSection("안경 자체 녹음") {
+                OpticalStateLine(snapshot.initialization.recorder.label,
+                    if (snapshot.initialization.recorder == NativeRecorderState.IDLE) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
+                ToolOutlinedButton(onClick = { model.attempt { model.service().refreshNativeOfflineRecordings() } },
+                    enabled = !snapshot.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("오프라인 녹음 목록 조회")
+                }
+                Note(snapshot.offlineRecordingNotice)
+                snapshot.offlineRecordings?.let { inventory ->
+                    Text("보고된 녹음 ${inventory.items.size}개", style = MaterialTheme.typography.titleMedium)
+                    inventory.items.forEachIndexed { index, item ->
+                        Text("${index + 1}. ${item.uuid}", style = MaterialTheme.typography.bodyMedium)
+                        Note(item.reportedBytes?.let { "기기 보고 ${java.text.NumberFormat.getIntegerInstance().format(it)}바이트" }
+                            ?: "크기 미확인")
+                    }
+                }
+            }
+        }
         if (snapshot.loaded) {
             SettingsSection("기기 정보") {
                 val verified = connected && snapshot.readback == DeviceReadback.VERIFIED

@@ -253,6 +253,7 @@ type 3 不另造逐包业务 ACK；type 6 也没有已恢复的额外完成 ACK�
 Android 仅作状态观察：已认证 FULL 收到共享录音唤醒 rc7/mode1 或录音 type1/4/8/9 action1/2 时，以现有有界预算合并触发 type5 action1 只读查询；不从控制事件推断空闲或启动，不覆盖较新事件的查询需求，type5 action2 精确数值报告才更新观察状态。
 
 syncList 项为 `{uuid,offlineSize}`；`items` 省略与空数组不能擅自视为等价。
+Android 用户明确查询时，先用 type5/action1 确认 IDLE，再发送 type12/action1，仅展示本连接报告的 UUID/字节数；items 必须实际存在，若 total_items 存在则与数组数量一致，重复 UUID 或无效条目不视为成功。缺失大小或数量仅标为未知，不进行 action2 传输、写文件、导入或删除。录音活动或断开连接使列表失效。
 导入未知录音必须先持久建立 protocol UUID → 新 local UUID 与 writer/cache，再复核设备 generation。
 导入整批发送 `{action:2,total_items:N,deleteOther:false}`，省略 items；N 包括合格旧续传和新导入。
 该响应没有 UUID 列表，不能承诺“只下载选择的未知项”；可能重传已知项，按 offset 去重。

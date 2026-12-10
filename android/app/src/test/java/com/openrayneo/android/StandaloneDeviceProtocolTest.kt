@@ -642,6 +642,27 @@ class StandaloneDeviceProtocolTest {
                 assertEquals(accepted == false && ble && started && !ready,
                     ProtocolCodec.shouldRejectInitialPairing(accepted, ble, started, ready))
     }
+    @Test fun nativeOfflineInventoryNeverTreatsMissingItemsOrMismatchedCountAsEmpty() {
+        fun parse(json: String, type: Int = 12) = NativeOfflineRecordingList.parse(type, org.json.JSONObject(json))
+        assertNull(parse("""{"action":2,"total_items":0}"""))
+        assertNull(parse("""{"action":2,"total_items":1,"items":[]}"""))
+        assertNull(parse("""{"action":1,"items":[]}"""))
+        assertNull(parse("""{"action":"2","items":[]}"""))
+        assertNull(parse("""{"action":2,"items":[]}""", 5))
+        assertEquals(0, parse("""{"action":2,"total_items":0,"items":[]}""")?.reportedTotal)
+        val unknown = checkNotNull(parse("""{"items":[]}"""))
+        assertTrue(unknown.items.isEmpty())
+        assertNull(unknown.reportedTotal)
+        assertNull(parse("""{"items":[{"uuid":"a"},{"uuid":"a"}]}"""))
+        assertNull(parse("""{"items":[{"uuid":7}]}"""))
+        assertNull(parse("""{"items":[{"uuid":" "}]}"""))
+        assertNull(parse("""{"items":[null]}"""))
+        val list = checkNotNull(parse("""{"action":2,"total_items":5,"items":[{"uuid":"a","offlineSize":240},{"uuid":"b","offlineSize":"480"},{"uuid":"c","offlineSize":1.5},{"uuid":"d","offlineSize":0},{"uuid":"e"}]}"""))
+        assertEquals(5, list.reportedTotal)
+        assertEquals(listOf(240L, null, null, null, null), list.items.map { it.reportedBytes })
+        assertEquals(listOf("a", "b", "c", "d", "e"), list.items.map { it.uuid })
+    }
+
     @Test fun recorderControlIsOnlyARefreshHintAndReportRequiresExactNumbers() {
         for (type in listOf(1, 4, 8, 9)) {
             for (action in listOf(1, 2)) {

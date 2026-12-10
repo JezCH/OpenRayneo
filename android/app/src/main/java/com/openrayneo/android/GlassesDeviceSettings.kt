@@ -12,7 +12,44 @@ internal data class DeviceSettingsState(val status: JSONObject = JSONObject(), v
      * surface that already holds its own facts is not held back by that read (A01). */
     val mutating: Boolean = false, val notice: String = "안경 연결 후 설정 읽기",
     val readback: DeviceReadback = DeviceReadback.NONE,
-    val initialization: DeviceInitialization = DeviceInitialization())
+    val initialization: DeviceInitialization = DeviceInitialization(),
+    val offlineRecordings: NativeOfflineRecordingList? = null,
+    val offlineRecordingNotice: String = "목록 미조회")
+
+/** Stock syncList is a read-only inventory, not a completed import manifest.
+ * Never treat omitted items as empty; retain unknown lengths as unknown. */
+internal data class NativeOfflineRecording(val uuid: String, val reportedBytes: Long?)
+internal data class NativeOfflineRecordingList(val items: List<NativeOfflineRecording>, val reportedTotal: Int?) {
+    companion object {
+        private fun nonnegativeLong(value: Any?): Long? = when (value) {
+            is Int -> value.toLong().takeIf { it >= 0 }
+            is Long -> value.takeIf { it >= 0 }
+            // JSON integers are Int/Long in Android. Do not coerce strings,
+            // floating-point values, or large exponent notation into offsets.
+            else -> null
+        }
+        fun parse(type: Int, body: JSONObject): NativeOfflineRecordingList? {
+            if (type != 12) return null
+            if (body.has("action") && nonnegativeLong(body.opt("action")) != 2L) return null
+            val array = body.optJSONArray("items") ?: return null
+            val total = if (body.has("total_items")) {
+                val n = nonnegativeLong(body.opt("total_items")) ?: return null
+                if (n != array.length().toLong()) return null
+                n.toInt()
+            } else null
+            val seen = HashSet<String>()
+            val result = ArrayList<NativeOfflineRecording>(array.length())
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: return null
+                val id = (item.opt("uuid") as? String)?.takeIf { it.isNotBlank() } ?: return null
+                if (!seen.add(id)) return null
+                val size = nonnegativeLong(item.opt("offlineSize"))?.takeIf { it > 0 }
+                result.add(NativeOfflineRecording(id, size))
+            }
+            return NativeOfflineRecordingList(result, total)
+        }
+    }
+}
 internal fun JSONObject.deviceInt(key: String): Int? = (opt(key) as? Number)?.toInt()
 internal fun JSONObject.deviceFlag(key: String): Boolean? = when (val value = opt(key)) {
     is Boolean -> value
@@ -37,6 +74,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     private var recorderAttempts = 0
     private var recorderReadbackScheduled = false
     private val recorderDemand = RecorderReadbackDemand()
+    private var offlineInventoryRevision = 0L
     private var closed = false
     /** Two independent, correlated business replies from this connection.
      * A rejected or timed-out read does not make the transport disconnect,
@@ -158,6 +196,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
      * Coalesce concurrent hints and use the existing bounded readback budget. */
     fun noteRecorderActivity() {
         if (closed) return
+        invalidateOfflineInventory()
         recorderDemand.hint()
         if (!recorderReadbackScheduled) recorderAttempts = 0
         refreshRecorderIfUnconfirmed()
@@ -171,12 +210,60 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }
         val actual = NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state"))
         if (actual == NativeRecorderState.UNKNOWN) return
+        if (actual.occupied && state.initialization.recorder != actual) invalidateOfflineInventory()
         state = state.copy(initialization = state.initialization.copy(recorder = actual))
         report(InitializationFact.RECORDER, FactOutcome.REPORTED)
         changed()
     }
+    private fun invalidateOfflineInventory() {
+        offlineInventoryRevision++
+        if (state.offlineRecordings != null) {
+            state = state.copy(offlineRecordings = null, offlineRecordingNotice = "녹음 상태 변경 · 목록 다시 조회 필요")
+            changed()
+        }
+    }
+
+    /** Explicit user request only. First confirm recorder idle, then request
+     * type12/action1. No action2, capture, storage or source deletion. */
+    fun refreshOfflineRecordings() {
+        check(!closed && !state.busy) { "현재 기기 작업을 기다리세요" }
+        val epoch = connectionEpoch
+        val token = ++revision
+        val inventory = ++offlineInventoryRevision
+        state = state.copy(busy = true, offlineRecordings = null, offlineRecordingNotice = "녹음 상태와 목록 조회 중…")
+        changed()
+        requests.perform({
+            val reply = requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
+                NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
+            }
+            check(reply != null && NativeRecorderState.fromReport(5, reply.opt("action"), reply.opt("state")) == NativeRecorderState.IDLE) {
+                "안경 녹음 대기 상태를 확인하지 못했습니다. 녹음을 종료한 뒤 다시 조회하세요."
+            }
+            val response = requests.request(0x0e, 12, JSONObject().put("action", 1)) { type, body ->
+                NativeOfflineRecordingList.parse(type, body) != null
+            }
+            checkNotNull(response?.let { NativeOfflineRecordingList.parse(12, it) }) {
+                "유효한 녹음 목록 응답 없음"
+            }
+        }) { result ->
+            if (!closed && epoch == connectionEpoch && token == revision) {
+                val current = inventory == offlineInventoryRevision && state.initialization.recorder == NativeRecorderState.IDLE
+                val list = result.getOrNull()?.takeIf { current }
+                val notice = when {
+                    list != null && list.reportedTotal != null -> "보고 수량 일치 · 음성 파일은 가져오지 않음"
+                    list != null -> "보고된 항목 · 전체 수량 미확인"
+                    result.isFailure -> "목록 조회 실패 · 안경 녹음 상태와 연결을 확인하세요"
+                    else -> "조회 중 녹음 상태 변경 · 다시 조회하세요"
+                }
+                state = state.copy(busy = false, offlineRecordings = list, offlineRecordingNotice = notice)
+                changed()
+            }
+        }
+    }
+
     fun disconnected() {
         connectionEpoch++
+        offlineInventoryRevision++
         revision++; state = DeviceSettingsState(); reported.clear()
         recorderAttempts = 0; recorderReadbackScheduled = false; recorderDemand.reset()
         main.removeCallbacksAndMessages(null)

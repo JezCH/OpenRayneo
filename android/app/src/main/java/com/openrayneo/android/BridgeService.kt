@@ -2254,6 +2254,16 @@ internal class BridgeService : Service() {
         check(!conversations.state.running && !conversations.state.stopping && voiceTransport.source == null &&
             !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy) { "현재 음성·기록 기능을 먼저 종료하세요" }
     }
+    fun refreshNativeOfflineRecordings() {
+        check(!destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "안경 연결을 먼저 확인하세요" }
+        check(!conversations.state.running && !conversations.state.stopping &&
+            !voiceTransport.nativeActive && voiceTransport.source == null &&
+            !translator.active && !mediaCaptionState.busy && !prompterReserved && nativeStartProbe == null) {
+            "현재 음성·기록 기능을 먼저 종료하세요"
+        }
+        deviceSettings.refreshOfflineRecordings()
+    }
+
     private fun requireNativeRecorderFree() {
         check(nativeStartProbe == null) { "순정 내비 시작 시험을 먼저 종료하세요" }
         val recorder = deviceSettings.state.initialization.recorder
