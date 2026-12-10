@@ -1245,7 +1245,10 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
         if (data.clockBackwards > 0) OpticalStateLine("시각 역행 ${data.clockBackwards}회 · 기록 순서 유지", OpticalStatusTone.ACTION)
         if (data.dropped > 0 || data.malformed > 0) Note("누락 가능 · 상태 변화의 정확한 시작·종료 시각은 알 수 없음")
         val scoped = data.events.filter { it.lane in lanes }
+        val epochs = data.events.mapNotNull { it.scope?.epoch }.distinct()
         val changes = scoped.associate { it.ordinal to nexusTimelineChange(it) }
+        Note("연결 범위 식별 ${scoped.count { it.scope != null }}건 · 미식별 ${scoped.count { it.scope == null }}건")
+        Note("서비스 세대·BLE 세대·SPP 시도 범위만 일치 확인 · 기능 실행 ID는 별도")
         Note("범위 내 보존 관측 ${scoped.size}건 · 문제 상태·종료·조건 변화 관측 ${changes.values.count { it.relevant }}건")
         Note("누적 장애 건수와 별개 · 요약된 상태 표본 기준이며 종료나 재설정으로도 문제 표식이 사라질 수 있습니다.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1274,7 +1277,16 @@ private fun NexusTimelineMonitor(read: () -> NexusTimeline.View?, focusId: Strin
                 })
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(e.lane.label + " · " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(e.at)), style = MaterialTheme.typography.titleSmall)
-                    Note(if (e.lane == NexusTimeline.Lane.MEDIA_END) "종료 관측" else if (e.previous == null) "기준 관측 · 시작 여부 미확인" else "이전 보존 상태와 다름")
+                    val scope = e.scope
+                    if (scope != null) Note("서비스 ${epochs.indexOf(scope.epoch) + 1} · BLE ${scope.generation} · SPP ${scope.spp}")
+                    else Note("연결 범위 미식별")
+                    Note(when {
+                        e.lane == NexusTimeline.Lane.MEDIA_END -> "종료 관측"
+                        e.scopeChanged -> "연결 범위 변경 · 이전 표본과 비교하지 않음"
+                        e.previous == null -> "기준 관측 · 시작 여부 미확인"
+                        scope == null -> "이전 보존 상태와 다름 · 동일 연결 미확인"
+                        else -> "같은 연결 범위의 이전 보존 상태와 다름"
+                    })
                     change.present.forEach { kind ->
                         OpticalStateLine((if (kind in change.entered) "이전 표본 대비 새 관측 · " else "문제 표식 관측 · ") + kind.label,
                             OpticalStatusTone.ACTION)
