@@ -529,7 +529,8 @@ private fun NexusDesignGraph(
     Text(if (historicalIds == null) "공간형 설계 지도" else "과거 표본 · 공간형 설계 지도",
         style = MaterialTheme.typography.titleSmall)
     selected?.let {
-        Text("${it.id} ${it.title}", style = MaterialTheme.typography.titleSmall)
+        Text("${it.id} ${it.title}", style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.testTag("nexus-graph-selection"))
         val (label, tone) = flag(it)
         OpticalStateLine(label, tone)
         Note("직접 선행 ${it.prerequisites.size}개 · 직접 후속 ${catalog.downstream(it.id).size}개")
@@ -565,15 +566,21 @@ private fun NexusDesignGraph(
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ToolOutlinedButton(onClick = { if (zoomIndex > 0) zoomIndex-- }) { Text("축소") }
         Text("${(zoom * 100).toInt()}%", modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.labelLarge)
-        ToolOutlinedButton(onClick = { if (zoomIndex < levels.lastIndex) zoomIndex++ }) { Text("확대") }
-        ToolOutlinedButton(onClick = { scope.launch { centerSelection() } }) { Text("선택 위치") }
+        ToolOutlinedButton(onClick = { if (zoomIndex < levels.lastIndex) zoomIndex++ },
+            modifier = Modifier.testTag("nexus-graph-zoom-in")) { Text("확대") }
+        ToolOutlinedButton(onClick = { scope.launch { centerSelection() } },
+            modifier = Modifier.testTag("nexus-graph-center")) { Text("선택 위치") }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf("direct" to "직접", "upstream" to "전체 선행", "downstream" to "전체 후속", "all" to "전체 지도").forEach { (id,label) ->
-            ToolOutlinedButton(onClick = { edgeMode = id }) { Text(if (edgeMode == id) "✓ $label" else label) }
+            ToolOutlinedButton(onClick = { edgeMode = id }, modifier = Modifier.testTag("nexus-graph-mode-$id")) {
+                Text(if (edgeMode == id) "✓ $label" else label)
+            }
         }
     }
-    Note("선택 범위 ${related.size+1}개 · 표시 설계선 ${visibleEdges.size}개 · 전체 노드 위치 유지")
+    Text("선택 범위 ${related.size+1}개 · 표시 설계선 ${visibleEdges.size}개 · 전체 노드 위치 유지",
+        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+        modifier = Modifier.testTag("nexus-graph-summary"))
     val canvasWidth = with(density) { width.toPx() }
     val canvasHeight = with(density) { height.toPx() }
     // Independent axes preserve scroll fractions in the compressed overview.
@@ -581,7 +588,13 @@ private fun NexusDesignGraph(
     Text("전체 위치 · 탭하여 이동", style = MaterialTheme.typography.labelMedium)
     Box(Modifier.fillMaxWidth().height(116.dp).clip(OpticalControlShape)
         .background(colors.surface).border(1.dp, colors.outlineVariant, OpticalControlShape)
-        .semantics { contentDescription = "전체 기능 지도 위치 요약. 선택 위치 버튼과 기능 검색으로도 이동할 수 있습니다." }
+        .semantics {
+            // Read in the semantics block, not during composition. The accessible
+            // position is the real scroll offset, not the last requested tap.
+            val x = horizontal.maxValue.takeIf { it in 1 until Int.MAX_VALUE }?.let { horizontal.value * 100L / it } ?: 0L
+            val y = vertical.maxValue.takeIf { it in 1 until Int.MAX_VALUE }?.let { vertical.value * 100L / it } ?: 0L
+            contentDescription = "전체 기능 지도 위치 X ${x}% Y ${y}%. 선택 위치 버튼과 기능 검색으로도 이동할 수 있습니다."
+        }
         .testTag("nexus-graph-minimap")
         .pointerInput(canvasWidth, canvasHeight, viewport) {
             detectTapGestures { point ->
@@ -746,12 +759,14 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
     Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
     Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
     Note("설계 관계 · 실제 통신 및 장애 전파는 미확인. 여러 기능이 같은 상태를 공유할 수 있습니다.")
-    ToolOutlinedButton(onClick = { openEvidence(null) }, modifier = Modifier.fillMaxWidth()) { Text("관측 관계도 전환") }
+    ToolOutlinedButton(onClick = { openEvidence(null) },
+        modifier = Modifier.fillMaxWidth().testTag("nexus-to-observed")) { Text("관측 관계도 전환") }
     var graphOpen by rememberSaveable { mutableStateOf(true) }
     ToolOutlinedButton(onClick = { graphOpen = !graphOpen }, modifier = Modifier.fillMaxWidth()) {
         Text(if (graphOpen) "공간형 지도 접기" else "공간형 지도 열기")
     }
-    ToolOutlinedButton(onClick = { catalogOpen = !catalogOpen }, modifier = Modifier.fillMaxWidth()) {
+    ToolOutlinedButton(onClick = { catalogOpen = !catalogOpen },
+        modifier = Modifier.fillMaxWidth().testTag("nexus-catalog-toggle")) {
         Text(if (catalogOpen) "기능 검색·목록 접기" else "51개 기능 검색·선택")
     }
     if (catalogOpen) {
@@ -787,6 +802,7 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
             val (label, tone) = flag(f)
             Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
                 .clickable(role = Role.Button) { catalogOpen = false; graphOpen = true; select(f.id) }
+                .testTag("nexus-catalog-feature-${f.id}")
                 .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
                 OpticalStateLine(label, tone)
@@ -1075,7 +1091,8 @@ private fun NexusBoundaryMonitor(snapshot: NexusSnapshot, related: Set<String>? 
     val selected = snapshot.boundaries.filter { e -> (only == null || e.kind == only) &&
         (related == null || e.kind.related.any { it in related }) }
     val colors = MaterialTheme.colorScheme
-    Text("휴대폰 관측 경계", style = MaterialTheme.typography.titleSmall)
+    Text("휴대폰 관측 경계", style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.testTag("nexus-boundary-detail"))
     Note("각 단계의 독립 관측 · 동일 실행의 종단 간 성공이나 실제 HUD 표시를 의미하지 않습니다.")
     if (selected.isEmpty()) Note("이 기능의 관측 경계는 아직 연결되지 않았습니다.")
     selected.forEach { e ->
@@ -1167,7 +1184,8 @@ private fun NexusResourceMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, 
     val rows = snapshot.resources.filter { e -> (only == null || e.kind == only) &&
         (related == null || e.kind.related.any { it in related }) }
     val colors = MaterialTheme.colorScheme
-    Text("자원·전환 상태", style = MaterialTheme.typography.titleSmall)
+    Text("자원·전환 상태", style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.testTag("nexus-resource-detail"))
     Note("앱 활동과 실제 전환 조건 기준 · ASR 엔진·안경 마이크의 독점 소유권은 별도")
     rows.forEach { e ->
         val (label, tone) = when (e.state) {
@@ -1330,7 +1348,8 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
     ToolOutlinedButton(onClick = { openTimeline(focusId) }, modifier = Modifier.fillMaxWidth()) { Text("관련 관측 이력") }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf("boundary" to "전달 경계", "resource" to "자원 연결", "shared" to "공유 문제").forEach { (id, label) ->
-            ToolOutlinedButton(onClick = { section = id; chosen = null }) { Text(if (section == id) "✓ $label" else label) }
+            ToolOutlinedButton(onClick = { section = id; chosen = null },
+                modifier = Modifier.testTag("nexus-evidence-section-$id")) { Text(if (section == id) "✓ $label" else label) }
         }
         ToolOutlinedButton(onClick = { attentionOnly = !attentionOnly; chosen = null }) {
             Text(if (attentionOnly) "✓ 오류·제한만" else "오류·제한만")
@@ -1603,8 +1622,8 @@ private fun NexusHistoricalMap(view: NexusTimeline.View, ordinal: Int, focusId: 
         ?: Note("연결 범위 미식별")
     event.mediaRun?.let { Note("미디어 캡처 시도 ${runs.indexOf(it)+1} · 동일 시도 내에서도 각 관측은 독립 표본") }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ToolOutlinedButton(onClick = returnToTimeline) { Text("시간축 돌아가기") }
-        ToolOutlinedButton(onClick = returnToLiveMap) { Text("현재 지도 돌아가기") }
+        ToolOutlinedButton(onClick = returnToTimeline, modifier = Modifier.testTag("nexus-past-return")) { Text("시간축 돌아가기") }
+        ToolOutlinedButton(onClick = returnToLiveMap, modifier = Modifier.testTag("nexus-past-live")) { Text("현재 지도 돌아가기") }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ToolOutlinedButton(onClick = { navigationMode = "all" }) { Text(if (mode == "all") "✓ 전체 표본" else "전체 표본") }
@@ -1673,11 +1692,14 @@ private fun NexusTimelineMonitor(view: NexusTimeline.View?, loaded: Boolean, rel
         Note("연결된 기록 유형 ${lanes.size}개 · 다른 기능의 공유 관측이 포함될 수 있습니다.")
         ToolOutlinedButton(onClick = clearFocus) { Text("전체 시간축") }
     }
-    ToolOutlinedButton(onClick = { reload(); limit = 12; selectedMediaRun = null }, modifier = Modifier.fillMaxWidth()) {
+    ToolOutlinedButton(onClick = { reload(); limit = 12; selectedMediaRun = null },
+        modifier = Modifier.fillMaxWidth().testTag("nexus-timeline-read")) {
         Text(if (loaded) "시간축 새로 읽기" else "시간축 읽기")
     }
     val data = view
-    if (loaded && data == null) Note("보존 기록의 범위 또는 형식을 확인할 수 없습니다.")
+    if (loaded && data == null) Text("보존 기록의 범위 또는 형식을 확인할 수 없습니다.",
+        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+        modifier = Modifier.testTag("nexus-timeline-unavailable"))
     if (data != null) {
         Note("원본 ${data.retained}행 · 원장 제외 ${data.dropped}행 · 상태 변화·종료 관측 ${data.transitions}건")
         Note("표시 후보 ${data.events.size}건 · 요약 제외 ${data.transitions-data.events.size}건 · 기타 ${data.ignored}행 · 반복 상태 ${data.duplicates}행 · 형식 미지원 ${data.malformed}행")
@@ -1707,7 +1729,9 @@ private fun NexusTimelineMonitor(view: NexusTimeline.View?, loaded: Boolean, rel
         val matches = scoped.filter { (effectiveFilter == "ALL" || it.lane.name == effectiveFilter) &&
             (selectedMediaRun == null || it.mediaRun == selectedMediaRun) &&
             (!problemsOnly || changes.getValue(it.ordinal).relevant) }.asReversed()
-        if (matches.isEmpty()) Note("선택한 범위의 보존 관측 없음 · 미발생을 의미하지 않습니다.")
+        if (matches.isEmpty()) Text("선택한 범위의 보존 관측 없음 · 미발생을 의미하지 않습니다.",
+            style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+            modifier = Modifier.testTag("nexus-timeline-empty"))
         matches.take(limit).forEach { e ->
             val change = changes.getValue(e.ordinal)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1824,13 +1848,15 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
                     if (issue.kind == NexusKind.ERROR) OpticalStatusTone.ERROR else OpticalStatusTone.ACTION)
             }
         }
-        ToolOutlinedButton(onClick = { expanded = !expanded; if (expanded) returnToMonitor() }, modifier = Modifier.fillMaxWidth()) {
+        ToolOutlinedButton(onClick = { expanded = !expanded; if (expanded) returnToMonitor() },
+            modifier = Modifier.fillMaxWidth().testTag("nexus-expand")) {
             Text(if (expanded) "연결망 접기" else "연결망·문제 상세 보기")
         }
         if (expanded) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("issues" to "현재 문제", "catalog" to "전체 기능 지도", "paths" to "실행 참고 경로", "boundaries" to "관측 연결망", "resources" to "자원·전환", "timeline" to "시간축", "history" to "누적 문제").forEach { (mode, label) ->
-                    ToolOutlinedButton(onClick = { when (mode) { "boundaries" -> openEvidence(null); "timeline" -> openTimeline(null); else -> selectMode(mode) } }) {
+                    ToolOutlinedButton(onClick = { when (mode) { "boundaries" -> openEvidence(null); "timeline" -> openTimeline(null); else -> selectMode(mode) } },
+                        modifier = Modifier.testTag("nexus-tab-$mode")) {
                         Text(if (viewMode == mode || (mode == "timeline" && viewMode == "past-map")) "✓ $label" else label)
                     }
                 }
@@ -2169,6 +2195,7 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
         }
     }
 }
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable internal fun SystemStatusScreen(model: AppModel, phoneInput: String?, navigate: (Int)->Unit, open: (String)->Unit, connect: ()->Unit) {
     var filter by rememberSaveable { mutableStateOf("전체") }
     val listState = rememberLazyListState()
@@ -2198,7 +2225,8 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
         "records" -> navigate(2)
         else -> open(route)
     } }
-    LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("nexus-status-scroll")) {
         item(key = "status-filter-header") {
             OpticalHeroPanel {
                 Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge,

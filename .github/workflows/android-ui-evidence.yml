@@ -41,7 +41,7 @@ jobs:
           import subprocess
 
           ALL = ("task-first", "ai-edit", "settings-ux", "daily-tools", "clock-ux",
-                 "caption-ux", "optical-controls", "lyrics-ux")
+                 "caption-ux", "optical-controls", "lyrics-ux", "nexus-ux")
           PREFIX = "android/app/src/main/java/com/openrayneo/android/"
           PIPELINE = {".github/workflows/android-ui-evidence.yml", "scripts/capture-android-ui.py"}
           SHARED = {"AppModel", "AppSettings", "CompanionApp", "CompanionTheme",
@@ -64,6 +64,8 @@ jobs:
               "optical-controls": {"GlassesSettingsScreen", "SystemStatusScreen", "SystemStatusPolicy",
                                    "ExternalHudScreen", "ScopedHudKeyControls", "ExistingFeatureAccessScreens", "GlassesPreview"},
               "lyrics-ux": {"PhoneMediaScreen", "TimedLyrics", "TeleprompterLibrary", "KoreanToolsScreens"},
+              "nexus-ux": {"SystemStatusScreen", "NexusFeatureCatalog", "NexusTimeline", "NexusSnapshot",
+                           "NexusBoundaries", "NexusResources", "NexusCurrentIssues"},
           }
 
           def git(*args):
@@ -238,11 +240,11 @@ jobs:
           suites="${{ needs.scope.outputs.suites }}"
           # Scope failure falls back to the complete existing suite.
           if [ "${{ needs.scope.result }}" != "success" ]; then
-            suites="task-first ai-edit settings-ux daily-tools clock-ux caption-ux optical-controls lyrics-ux"
+            suites="task-first ai-edit settings-ux daily-tools clock-ux caption-ux optical-controls lyrics-ux nexus-ux"
           fi
           for suite in $suites; do
             case "$suite" in
-              task-first|ai-edit|settings-ux|daily-tools|clock-ux|caption-ux|optical-controls|lyrics-ux) args+=("--$suite");;
+              task-first|ai-edit|settings-ux|daily-tools|clock-ux|caption-ux|optical-controls|lyrics-ux|nexus-ux) args+=("--$suite");;
               *) echo "::error::Unknown UI suite"; exit 1;;
             esac
           done

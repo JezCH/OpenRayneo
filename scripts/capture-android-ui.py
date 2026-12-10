@@ -732,6 +732,117 @@ def check_optical_system(root, size, out, case):
         save_check(out, case + "-optical-status-before-back", raw)
         back_to_root(out, case, "optical-status")
 
+def nexus_tag(root, token, size, prefix=False):
+    width, height = map(int, size.split("x"))
+    for node in root.iter("node"):
+        rid = node.get("resource-id", "").split("/")[-1]
+        if node.get("package") != PACKAGE or not (rid.startswith(token) if prefix else rid == token):
+            continue
+        x1, y1, x2, y2 = bounds(node)
+        if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height and x2-x1 >= width*.06 and y2-y1 >= width*.035:
+            return node
+    return None
+
+def nexus_seek(root, tokens, size, direction=1, steps=18):
+    """Use the outer padding gutter, not a nested graph or horizontal canvas.
+    Match actual resource IDs; the evidence must come from the app hierarchy."""
+    width, height = map(int, size.split("x"))
+    for sign in (direction, -direction):
+        for _ in range(steps):
+            for token in tokens:
+                node = nexus_tag(root, token.rstrip("*"), size, token.endswith("*"))
+                if node is not None:
+                    return node, root
+            parent = nexus_tag(root, "nexus-status-scroll", size)
+            x1,y1,x2,y2 = bounds(parent) if parent is not None else (0,int(height*.20),width,int(height*.90))
+            x = x1 + max(2, int((x2-x1)*.015))
+            start = y1 + int((y2-y1)*.78)
+            end = y1 + int((y2-y1)*.30)
+            if sign < 0:
+                start,end = end,start
+            before = ET.tostring(root)
+            adb("shell","input","swipe",str(x),str(start),str(x),str(end),"550")
+            time.sleep(.5)
+            _,root = tree()
+            if ET.tostring(root) == before:
+                break
+    raise RuntimeError("Nexus control not reachable: " + ", ".join(tokens))
+
+def nexus_text(node):
+    return " ".join(v for child in node.iter("node") for v in
+                    (child.get("text",""),child.get("content-desc","")) if v)
+
+def nexus_tap(root, token, size, direction=1):
+    node,root = nexus_seek(root,[token],size,direction)
+    assert node.get("enabled") == "true" and node.get("clickable") == "true", "Nexus action unavailable: " + token
+    tap_node(node)
+    return tree()[1]
+
+def check_nexus(root, size, out, case):
+    entry = matching_nodes(root,"시스템 현황 열기")
+    assert entry, "global status entry missing"
+    tap_node(entry[0])
+    try:
+        _,root = tree()
+        root = nexus_tap(root,"nexus-expand",size)
+        root = nexus_tap(root,"nexus-tab-catalog",size)
+        root = nexus_tap(root,"nexus-catalog-toggle",size)
+        root = nexus_tap(root,"nexus-catalog-feature-B07",size)
+        node,root = nexus_seek(root,["nexus-graph-selection"],size)
+        assert "B07" in nexus_text(node), "selected graph feature did not change"
+        root = nexus_tap(root,"nexus-graph-mode-downstream",size)
+        summary,root = nexus_seek(root,["nexus-graph-summary"],size)
+        assert "선택 범위 37개" in nexus_text(summary), "B07 downstream closure not shown"
+        save_check(out,case+"-nexus-downstream",tree()[0])
+        root = nexus_tap(root,"nexus-graph-zoom-in",size,-1)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        def position(node):
+            m = re.search(r"X (\d+)% Y (\d+)%",nexus_text(node))
+            assert m, "minimap accessible position missing"
+            return tuple(map(int,m.groups()))
+        before = position(mini)
+        x1,y1,x2,y2 = bounds(mini)
+        # Pick the opposite end of the map, relative to its actual viewport.
+        x = x1+int((x2-x1)*(.88 if before[0]<50 else .12))
+        y = y1+int((y2-y1)*(.88 if before[1]<50 else .12))
+        adb("shell","input","tap",str(x),str(y))
+        time.sleep(1)
+        _,root = tree()
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        after = position(mini)
+        assert before != after, "minimap tap did not move actual viewport"
+        save_check(out,case+"-nexus-minimap",tree()[0])
+        root = nexus_tap(root,"nexus-to-observed",size,-1)
+        node,root = nexus_seek(root,["nexus-boundary-map-LINK"],size)
+        tap_node(node)
+        _,root = tree()
+        _,root = nexus_seek(root,["nexus-boundary-detail"],size)
+        save_check(out,case+"-nexus-boundary",tree()[0])
+        root = nexus_tap(root,"nexus-evidence-section-resource",size,-1)
+        root = nexus_tap(root,"nexus-resource-map-VOICE_TRANSPORT",size)
+        _,root = nexus_seek(root,["nexus-resource-topology"],size)
+        save_check(out,case+"-nexus-resource",tree()[0])
+        root = nexus_tap(root,"nexus-tab-timeline",size,-1)
+        root = nexus_tap(root,"nexus-timeline-read",size)
+        node,root = nexus_seek(root,["nexus-timeline-map-*","nexus-timeline-empty","nexus-timeline-unavailable"],size)
+        rid = node.get("resource-id","").split("/")[-1]
+        if rid.startswith("nexus-timeline-map-"):
+            tap_node(node)
+            _,root = tree()
+            _,root = nexus_seek(root,["nexus-past-map"],size)
+            save_check(out,case+"-nexus-past",tree()[0])
+            root = nexus_tap(root,"nexus-past-return",size)
+            _,root = nexus_seek(root,["nexus-timeline-read"],size)
+            history = "actual-retained-event"
+        else:
+            history = "empty" if rid.endswith("-empty") else "unavailable"
+            save_check(out,case+"-nexus-history-"+history,tree()[0])
+        return {"selected_feature":"B07","downstream_count":37,"minimap_before":before,
+                "minimap_after":after,"boundary_detail":True,"resource_map":True,
+                "history_path":history,"hardware_verified":False}
+    finally:
+        back_to_root(out,case,"nexus")
+
 def check_settings_tasks(root, size, out, case):
     gear = [n for n in root.iter("node") if n.get("package") == PACKAGE
             and n.get("content-desc") == "설정"]
@@ -1058,6 +1169,7 @@ def main():
     p.add_argument("--caption-ux", action="store_true", help="verify three direct caption entry modes without capture")
     p.add_argument("--optical-controls", action="store_true", help="verify actual system filters and disconnected device read guard")
     p.add_argument("--lyrics-ux", action="store_true", help="verify native LRC error feedback and correction without a device write")
+    p.add_argument("--nexus-ux", action="store_true", help="verify native topology navigation and actual retained history availability")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
@@ -1205,6 +1317,16 @@ def main():
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                             raw, _ = tree()
                             save_check(a.out, case + "-" + check + "-failure", raw)
+                if a.nexus_ux and index == 4:
+                    try:
+                        _, root = tree()
+                        result = check_nexus(root, size, a.out, case)
+                        checks.append({"case": case, "check": "nexus-ux", "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": "nexus-ux", "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                 if a.optical_controls and index == 4:
                     for check, run in (("optical-device", check_optical_device), ("optical-status", check_optical_system)):
                         try:
@@ -1235,6 +1357,7 @@ def main():
     expected_checks += 2 if a.caption_ux else 0
     expected_checks += 6 if a.optical_controls else 0
     expected_checks += 3 if a.lyrics_ux else 0
+    expected_checks += 3 if a.nexus_ux else 0
     assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 
