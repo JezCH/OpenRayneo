@@ -87,13 +87,21 @@ final class RecordSyncController {
                           url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
                         throw BridgeError(status: 400, message: "peerURL 必须是手机 sync 服务的 HTTP 地址")
                     }
-                    if peer != state["peerURL"] as? String {
+                    let normalized = peer.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    if normalized != state["peerURL"] as? String {
                         guard records.isEmpty || body["resetCursor"] as? Bool == true else {
                             throw BridgeError(status: 409, message: "更换手机地址请显式传 resetCursor:true；已有副本保留")
                         }
+                        // Neither credentials nor queued record content inherit authority at a new peer.
+                        guard pending.isEmpty else {
+                            throw BridgeError(status: 409, message: "仍有待回写记录；先完成原手机同步，不能自动转交到新地址")
+                        }
+                        guard (state["token"] as? String ?? "").isEmpty || body["token"] is String else {
+                            throw BridgeError(status: 409, message: "更换手机地址必须明确提供该地址的同步令牌；不会沿用原令牌")
+                        }
                         next["cursor"] = 0
                     }
-                    next["peerURL"] = peer.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    next["peerURL"] = normalized
                 }
                 if let token = body["token"] as? String { next["token"] = token }
                 if let enabled = body["enabled"] as? Bool { next["enabled"] = enabled }
