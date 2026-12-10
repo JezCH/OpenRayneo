@@ -59,11 +59,25 @@ internal class GlassesVoiceTransport(
     // arrive after that round. Retain only bounded local task identities
     // for this capture/link, never cached audio, paths or capture timestamps.
     private val retiredLifeTasks = linkedSetOf<String>()
+    // Stock km0/v.l folds A4 packet observations until a finish summary;
+    // km0/f.c separately checks the actual cached file. We have no verified
+    // A4 framing, so retain only counts and terminal evidence, not payloads.
+    private class CacheObservation {
+        var chunks = 0L
+        var bytes = 0L
+        var finishSeen = false
+        var afterFinishSeen = false
+        var invalidFinishSeen = false
+    }
+    private val lifeCacheObservations = mutableMapOf<String, CacheObservation>()
+    private val unownedCacheLogged = mutableSetOf<String>()
     // Only fixed reason codes; repeated late packets must not flood the
     // bounded diagnostic timeline. Record uncertainty is latched separately.
     private val lifeBoundaryReasons = mutableSetOf<String>()
     private fun clearLifeEvidence() {
         retiredLifeTasks.clear()
+        lifeCacheObservations.clear()
+        unownedCacheLogged.clear()
         lifeBoundaryReasons.clear()
         firstReconnectAudioPending = false
         lifeAdmission = null
@@ -91,7 +105,11 @@ internal class GlassesVoiceTransport(
     private fun retireLifeTask() {
         lifeTask?.let {
             retiredLifeTasks.add(it)
-            if (retiredLifeTasks.size > 64) retiredLifeTasks.remove(retiredLifeTasks.first())
+            if (retiredLifeTasks.size > 64) {
+                val expired = retiredLifeTasks.first()
+                retiredLifeTasks.remove(expired)
+                lifeCacheObservations.remove(expired)
+            }
         }
         lifeTask = null
         lifeAdmission = null
@@ -399,18 +417,46 @@ internal class GlassesVoiceTransport(
             // can establish uncertainty, never authorize replay or a splice.
             164 -> if (source == ConversationSource.ALWAYS_ON) {
                 val task = body.opt("taskId")
-                val bytes = message.audio?.isNotEmpty() == true
-                val finish = body.opt("isFinish") == true
+                val size = message.audio?.size ?: 0
+                val rawFinish = body.opt("isFinish")
+                val finish = rawFinish == true
+                val invalidFinish = body.has("isFinish") && rawFinish !is Boolean
                 val owner = when {
                     task !is String || task.isBlank() -> "unidentified"
                     task == lifeTask -> "active"
                     task in retiredLifeTasks -> "retired-current-record"
                     else -> "foreign-or-expired"
                 }
-                if (bytes || finish) {
-                    diagnostic("rx life_log_cache owner=$owner bytesPresent=$bytes finish=$finish recovery=unverified")
-                    if (bytes && (owner == "active" || owner == "retired-current-record"))
-                        unverifiedLifeContinuity()
+                if (size == 0 && !finish && !invalidFinish) return
+                if (task !is String || owner !in setOf("active", "retired-current-record")) {
+                    if (unownedCacheLogged.add(owner))
+                        diagnostic("rx life_log_cache owner=$owner phase=unowned bytesPresent=${size > 0} finish=$finish recovery=unverified")
+                    return
+                }
+                val observed = lifeCacheObservations.getOrPut(task) { CacheObservation() }
+                fun report(phase: String) {
+                    diagnostic("rx life_log_cache owner=$owner phase=$phase bytesPresent=${size > 0} finish=$finish " +
+                        "observedChunks=${observed.chunks} observedBytes=${observed.bytes} recovery=unverified")
+                }
+                if (size > 0) {
+                    val first = observed.chunks == 0L
+                    observed.chunks++
+                    observed.bytes += size.toLong()
+                    unverifiedLifeContinuity()
+                    // A terminal marker cannot prove completeness or reject
+                    // useful late evidence. These counts are not unique bytes.
+                    if (observed.finishSeen && !observed.afterFinishSeen) {
+                        observed.afterFinishSeen = true
+                        report("bytes_after_finish")
+                    } else if (first && !finish) report("first_bytes")
+                }
+                if (invalidFinish && !observed.invalidFinishSeen) {
+                    observed.invalidFinishSeen = true
+                    report("invalid_finish")
+                }
+                if (finish && !observed.finishSeen) {
+                    observed.finishSeen = true
+                    report(if (observed.chunks > 0L) "finish_with_observed_bytes" else "finish_without_observed_bytes")
                 }
             }
             165 -> if (source == ConversationSource.ALWAYS_ON) {

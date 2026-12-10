@@ -278,6 +278,60 @@ class StandaloneDeviceProtocolTest {
         assertFalse(transport.hasActiveLifeRound())
         transport.stop()
     }
+    @Test fun a4ObservationFoldsChunksAndDoesNotTreatFinishAsRecoveredAudio() {
+        var task = ""
+        var uncertain = 0
+        val events = mutableListOf<String>()
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                if (m.type == 162) task = org.json.JSONObject(m.json!!).getString("taskId")
+                done(Result.success(Unit))
+            }
+        }, {}, {}, {}, { fail("A4 is not live PCM") }, { _, _ -> fail("A4 is not live PCM") }, { fail(it) },
+            diagnostic = { if (it.startsWith("rx life_log_cache ")) events += it },
+            unverifiedLifeContinuity = { uncertain++ })
+        fun peer(type: Int, body: org.json.JSONObject = org.json.JSONObject(), bytes: ByteArray? = null) =
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, type, body.toString(), bytes)).single())
+        fun cached(id: String, size: Int = 0, finish: Any? = null) =
+            peer(164, org.json.JSONObject().put("taskId", id).apply {
+                if (finish != null) put("isFinish", finish)
+            }, if (size > 0) ByteArray(size) else null)
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(161)
+        val first = task
+        repeat(50) { cached(first, 240) }
+        assertEquals(1, events.size)
+        cached(first, finish = "true")
+        assertTrue(events.last().contains("phase=invalid_finish"))
+        cached(first, finish = true)
+        assertTrue(events.last().contains("phase=finish_with_observed_bytes"))
+        assertTrue(events.last().contains("observedChunks=50 observedBytes=12000"))
+        repeat(5) { cached(first, finish = true) }
+        assertEquals(3, events.size)
+        peer(165, org.json.JSONObject().put("taskId", first))
+        peer(161)
+        cached(first, 10)
+        assertTrue(events.last().contains("owner=retired-current-record phase=bytes_after_finish"))
+        cached(first, 20)
+        assertEquals(4, events.size)
+        cached(task, finish = true)
+        assertTrue(events.last().contains("phase=finish_without_observed_bytes"))
+        cached(task, 5)
+        assertTrue(events.last().contains("phase=bytes_after_finish"))
+        repeat(20) { cached("foreign", 100) }
+        assertEquals(7, events.size)
+        assertEquals(53, uncertain)
+        assertTrue(events.all { it.contains("recovery=unverified") && !it.contains(first) })
+        transport.stop()
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(161)
+        cached(first, 240)
+        assertEquals(53, uncertain)
+        assertTrue(events.last().contains("phase=unowned"))
+        transport.stop()
+    }
     @Test fun reconnectLifeWakeIsOneShotFreshAndLinkScoped() {
         val hold = LifeReconnectWake<String>()
         hold.offer(7L, 100L, "actual A1")
