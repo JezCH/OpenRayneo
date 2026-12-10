@@ -80,6 +80,7 @@ internal class GlassesDisplay(
     // SPP sees only this volatile revision, not the main-thread pending queue.
     @Volatile private var liveContentRevision = 0L
     private var lastWritten: PageContent? = null
+    private var lastOffered: PageContent? = null
     private val recentAudioSequences = ArrayDeque<Long>()
     private var audioReported = false
     private var unmatchedAudioReported = false
@@ -92,7 +93,8 @@ internal class GlassesDisplay(
         validate(next.mode, next.content)
         session = next
         val id = next.nativeSubtitle?.sid ?: next.nativeHint?.sid ?: UUID.randomUUID().toString().replace("-", "")
-        sid = id; pending.offer(next.content, retainFinal = next.nativeSubtitle != null && next.receivesGlassesAudio)
+        sid = id; lastOffered = next.content
+        pending.offer(next.content, retainFinal = next.nativeSubtitle != null && next.receivesGlassesAudio)
         val incoming = next.nativeSubtitle?.takeUnless { it.phoneOriginated }?.reply() ?: next.nativeHint?.reply()
         if (incoming != null) {
             val ownerGeneration = generation
@@ -138,6 +140,9 @@ internal class GlassesDisplay(
         val active = session ?: return
         if (active.id != id || failed || closingNativePage) return
         validate(active.mode, content)
+        // Identical state publications must not invalidate the same pending write.
+        if (active.nativeSubtitle != null && content == lastOffered) return
+        lastOffered = content
         liveContentRevision++
         // Preserve a fresh correction if possible, but never build a playback
         // backlog of old finals. Ambient subtitles keep their original policy.
@@ -345,7 +350,9 @@ internal class GlassesDisplay(
             else JSONObject().put("sid", id).put("mode", 4).put("status", 1).put("content", JSONObject()
                 .put("source_transcript", text).put("target_translation", content.answer.orEmpty()).put("keyword_info", JSONObject.NULL).put("label", 0))
         val revision = liveContentRevision
-        val replaceable = active.nativeSubtitle != null && !active.receivesGlassesAudio && !content.final
+        // Both ambient and playback partials are replaceable until socket I/O.
+        // Never invalidate finals, the active SID, or already-started writes.
+        val replaceable = active.nativeSubtitle != null && !content.final
         val superseded = AtomicBoolean(false)
         send(protocol(active), 5, payload, beforeWrite = {
             // A partial may have been admitted to the serial transport queue but not written.
@@ -420,7 +427,7 @@ internal class GlassesDisplay(
         writeFence.invalidateSession()
         cancel(timeout); cancel(settle)
         session = null; sid = null; audioAccepted = false; accepted = false; settled = false; writing = false; failed = false
-        navigationFrameSent = false; pending.clear(); lastWritten = null
+        navigationFrameSent = false; pending.clear(); lastWritten = null; lastOffered = null
         nativePaused = false; closingNativePage = false
         discardEarlyAudio()
         recentAudioSequences.clear(); audioReported = false; unmatchedAudioReported = false

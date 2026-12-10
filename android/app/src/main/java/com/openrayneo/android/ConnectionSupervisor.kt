@@ -186,11 +186,14 @@ internal class ConnectionSupervisor(
         val expected = target ?: return
         if (closed || !waiting || automatic || bleOnly ||
             state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting ||
-            fastReconnectPending || aclWakePending || aclWakeUsed || !adapterEnabled()) return
+            fastReconnectPending || aclWakePending || !adapterEnabled()) return
         if (!device.address.equals(expected.classicAddress, true) &&
             !device.address.equals(expected.bluetooth.address, true)) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (lastAutomaticAttemptAt > 0L && now - lastAutomaticAttemptAt < aclWakeMinGapMs) return
+        if (lastAutomaticAttemptAt > 0L && now - lastAutomaticAttemptAt <
+            (if (aclWakeUsed) 300_000L else aclWakeMinGapMs)) return
+        // A later genuine ACL event is new reachability evidence, unlike scan silence.
+        // Re-admit it after cooldown, not by a recurring background connection loop.
         if (!confirmedBond(expected)) return
         aclWakeUsed = true
         aclWakePending = true
@@ -341,7 +344,17 @@ internal class ConnectionSupervisor(
         if (closed || !waiting || automatic || bleOnly || !adapterEnabled() ||
             state.phase != LinkPhase.DISCONNECTED || !confirmedBond(expected)) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastAutomaticAttemptAt < 300_000L || !scanFallback.rearmOnForeground()) return
+        if (now - lastAutomaticAttemptAt < 300_000L) return
+        // A partial window is not additional silence, but actual observed
+        // advertisements invalidate the earlier silent-window premise.
+        if (watching) {
+            val currentWindow = transport.closePresenceWindow()
+            if (currentWindow?.recoveryOutcome == "observed") {
+                scanFallback.observe(currentWindow)
+                return
+            }
+        }
+        if (!scanFallback.rearmOnForeground()) return
         if (watching) reportPresenceWindow("foreground-retry")
         transport.stopPresenceWatch()
         linkEvidenceEvent("link-lifecycle", "event=foreground-passive-recovery")
