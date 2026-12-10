@@ -9,13 +9,17 @@ import org.json.JSONObject
 /**
  * Independent implementation of the public pickle-bridge Apps Script contract:
  * https://github.com/DeclanJeon/pickle-bridge/blob/main/src/pickle_bridge/assets/Code.gs
- * Submit and status are separate. Never run a polling loop, cancel a remote job,
- * or treat a sheet's claims as verification of real-world effects.
+ * Submit and status are separate. One explicitly reviewed watch may read one saved
+ * task up to three times within the existing call lifetime; never re-submit, cancel
+ * a remote job, or treat a sheet's claims as verification of real-world effects.
  */
 internal object PickleBridgeProtocol {
     private val deployment = Regex("^/macros/s/[A-Za-z0-9_-]+/exec$")
     private val taskId = Regex("^[0-9a-fA-F]{8}$")
     private const val RECOVERY_LIMIT = 10
+    const val WATCH = "pickle_watch"
+    const val WATCH_LIMIT = 3
+    const val WATCH_INTERVAL_SECONDS = 10
     private val savedReference = Regex("^pkl1_([0-9a-fA-F]{8})_([A-Za-z0-9_-]{43})_([A-Za-z0-9_-]{43})$")
 
     // Fixed-size, domain-separated hashes of the exact UTF-16 code units. The existing
@@ -33,6 +37,8 @@ internal object PickleBridgeProtocol {
         fun matchesTask(task: String): Boolean = task.length in 1..2000 &&
             taskDigest == digest("pickle-task-v1", "$id:$endpointDigest:$task")
         fun statusArguments(): JSONObject = JSONObject().put("id", id).put("saved_reference", encoded)
+        fun watchArguments(): JSONObject = statusArguments().put("max_checks", WATCH_LIMIT)
+            .put("interval_seconds", WATCH_INTERVAL_SECONDS)
     }
     fun parseReference(value: String?): TaskReference? = value?.let { savedReference.matchEntire(it) }?.let {
         TaskReference(it.groupValues[1], it.groupValues[2], it.groupValues[3])
@@ -56,7 +62,7 @@ internal object PickleBridgeProtocol {
         return TaskReference(id, endpointDigest, digest("pickle-task-v1", "$id:$endpointDigest:$task"))
     }
     fun validateEndpoint(name: String, args: JSONObject, endpoint: String) {
-        if (name == "pickle_status" && args.has("saved_reference")) {
+        if (name in setOf("pickle_status", WATCH) && args.has("saved_reference")) {
             val reference = parseReference(args.opt("saved_reference") as? String)
             require(reference != null && reference.matchesEndpoint(endpoint)) { "저장된 피클 업무의 연결 대상이 다릅니다. 실행하지 않습니다." }
         }
@@ -80,7 +86,7 @@ internal object PickleBridgeProtocol {
         val status = ReportedStatus.entries.singleOrNull { it.wire == raw.substring(cut + 4) } ?: return null
         return Observation(reference, status)
     }
-    fun isSavedStatus(proposal: JSONObject): Boolean = proposal.opt("tool") == "pickle_status" &&
+    fun isSavedStatus(proposal: JSONObject): Boolean = proposal.opt("tool") in setOf("pickle_status", WATCH) &&
         proposal.optString("transport").isEmpty() && matches(proposal.optString("endpoint")) &&
         proposal.optJSONObject("arguments")?.has("saved_reference") == true
 
@@ -88,8 +94,9 @@ internal object PickleBridgeProtocol {
         if (!isSavedStatus(proposal)) return null
         val args = proposal.optJSONObject("arguments") ?: return null
         if (runCatching {
-                validate("pickle_status", args)
-                validateEndpoint("pickle_status", args, proposal.getString("endpoint"))
+                val tool = proposal.getString("tool")
+                validate(tool, args)
+                validateEndpoint(tool, args, proposal.getString("endpoint"))
             }.isFailure) return null
         return parseReference(args.opt("saved_reference") as? String)
     }
@@ -110,6 +117,37 @@ internal object PickleBridgeProtocol {
             if (!reference.matchesTask(task)) return null
         }
         return Observation(reference, status)
+    }
+    /** One approved, connection-owned observation, not a periodic service. The caller
+     * supplies the real single-read transport and the existing task/cancel/deadline gate.
+     * Never retry a failed read; stop on every status except pending/running. */
+    fun watch(args: JSONObject, endpoint: String, allowed: () -> Boolean,
+              read: (JSONObject) -> JSONObject, pause: (Long) -> Unit = { Thread.sleep(it) }): JSONObject {
+        validate(WATCH, args)
+        validateEndpoint(WATCH, args, endpoint)
+        val reference = checkNotNull(parseReference(args.getString("saved_reference")))
+        for (checkIndex in 1..WATCH_LIMIT) {
+            check(allowed()) { "피클 추적이 종료되었습니다." }
+            val response = read(reference.statusArguments())
+            check(allowed()) { "피클 추적이 종료되었습니다." }
+            require(!response.has("isError") || response.opt("isError") == false) { "피클 조회 오류" }
+            val data = checkNotNull(response.optJSONObject("structuredContent"))
+            val status = ReportedStatus.entries.singleOrNull { it.wire == data.opt("status") }
+                ?: error("피클 상태 형식 오류")
+            if (status !in setOf(ReportedStatus.PENDING, ReportedStatus.RUNNING) || checkIndex == WATCH_LIMIT) {
+                val text = checkNotNull(response.optJSONArray("content")?.optJSONObject(0))
+                val reason = if (status in setOf(ReportedStatus.PENDING, ReportedStatus.RUNNING))
+                    "조회 한도 도달 · 아직 처리 중" else "보고 상태에 따라 추적 종료"
+                text.put("text", "승인된 추적 $checkIndex/${WATCH_LIMIT}회 · $reason\n" + text.optString("text"))
+                return response.put("watchChecks", checkIndex).put("watchLimit", WATCH_LIMIT)
+            }
+            // Check cancellation during the wait as well as immediately before the next I/O.
+            repeat(WATCH_INTERVAL_SECONDS * 4) {
+                check(allowed()) { "피클 추적이 종료되었습니다." }
+                pause(250L)
+            }
+        }
+        error("피클 추적 범위 오류")
     }
     private val sheetTime = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$")
     fun matches(address: String): Boolean = address.trim().toHttpUrlOrNull()?.let {
@@ -133,6 +171,9 @@ internal object PickleBridgeProtocol {
         RemoteMcpClient.Tool("pickle_status",
             "피클 작업 ID 한 건의 상태와 답변을 조회합니다. 재연결 후 저장된 업무 목록에서 참조를 선택하거나 알고 있는 정확한 기존 원문(expected_task)을 지정하세요. 저장 참조와 원문은 휴대폰에서만 대조합니다. 시트의 완료 표시는 실제 업무 효과를 검증하지 않습니다.",
             """{"type":"object","properties":{"id":{"type":"string","description":"접수 시 반환된 8자리 ID"},"expected_task":{"type":"string","description":"알고 있는 이전 업무의 정확한 원문 (선택, 추측 금지, 2000자 이하)"},"saved_reference":{"type":"string","description":"휴대폰의 저장된 업무 목록에서 선택한 참조 (선택, 추측 금지, 원문 인자와 동시 사용 불가)"}},"required":["id"],"additionalProperties":false}"""),
+        RemoteMcpClient.Tool(WATCH,
+            "저장된 피클 업무 한 건을 명시 승인 후 최대 3회, 응답 간 10초 간격으로 조회합니다. 대기·진행 중일 때만 다음 조회를 하며 완료·실패·확인 필요·미확인·미발견 또는 오류에서 종료합니다. 재접수·백그라운드 예약·효과 검증을 하지 않습니다.",
+            """{"type":"object","properties":{"id":{"type":"string","description":"저장된 접수 ID"},"saved_reference":{"type":"string","description":"휴대폰의 저장된 업무 참조"},"max_checks":{"type":"integer","enum":[3]},"interval_seconds":{"type":"integer","enum":[10]}},"required":["id","saved_reference","max_checks","interval_seconds"],"additionalProperties":false}"""),
         RemoteMcpClient.Tool("pickle_recover",
             "ID를 잃은 경우 명시 승인 후 작업함 최근 10개 행의 원문을 휴대폰에서 읽어 입력한 업무와 정확히 같은 후보 ID·상태·시트 시각만 반환합니다. 다른 업무 본문이나 답변은 반환하지 않습니다. 후보 선택이 필요하며 자동 접수하지 않습니다.",
             """{"type":"object","properties":{"task":{"type":"string","description":"이전에 접수한 업무의 정확한 원문 (2000자 이하)"}},"required":["task"],"additionalProperties":false}""")
@@ -146,6 +187,14 @@ internal object PickleBridgeProtocol {
                 require(args.length() == 1 && clean.length in 1..2000 && task == clean &&
                     task.none { it.isISOControl() && it != '\n' && it != '\t' } &&
                     clean.first() !in "=+-@") { "피클 요청은 1~2000자이며 앞뒤 공백과 수식 시작 문자를 허용하지 않습니다." }
+            }
+            WATCH -> {
+                require(args.keys().asSequence().toSet() == setOf("id", "saved_reference", "max_checks", "interval_seconds") &&
+                    args.opt("max_checks") == WATCH_LIMIT && args.opt("interval_seconds") == WATCH_INTERVAL_SECONDS) {
+                    "저장된 업무 한 건, 최대 3회·10초 간격만 승인할 수 있습니다."
+                }
+                val reference = parseReference(args.opt("saved_reference") as? String)
+                require(reference != null && reference.id == args.opt("id")) { "저장된 피클 업무 참조를 확인하세요." }
             }
             "pickle_status" -> {
                 require(args.keys().asSequence().toSet() in setOf(setOf("id"), setOf("id", "expected_task"), setOf("id", "saved_reference")) &&
@@ -168,6 +217,7 @@ internal object PickleBridgeProtocol {
         require(token.isNotEmpty()) { "피클 브리지 토큰을 입력하세요." }
         val body = JSONObject().put("token", token)
         if (name == "ping") return body.put("action", "ping")
+        require(name != WATCH) { "추적은 휴대폰의 승인된 상태 조회 경로만 사용합니다." }
         validate(name, args)
         return when (name) {
             "pickle_submit" -> body.put("action", "add").put("task", args.getString("task")).put("category", "task")
@@ -183,6 +233,7 @@ internal object PickleBridgeProtocol {
     }
 
     fun result(name: String, args: JSONObject, response: JSONObject): JSONObject {
+        require(name != WATCH) { "추적은 검증된 단일 상태 응답만 사용합니다." }
         validate(name, args)
         check(response.opt("ok") == true) { "피클 브리지 오류 · 요청 결과를 확인하세요. 자동 재전송하지 않습니다." }
         if (name == "pickle_recover") {

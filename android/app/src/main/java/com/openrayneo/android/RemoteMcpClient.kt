@@ -395,9 +395,15 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
             require(valid && ToolArgumentSchema.declaredEnum(value, field)) { "인자 형식 또는 허용 값이 도구 규격과 다릅니다." }
         }
     }
-    fun call(tool: Tool, arguments: JSONObject): JSONObject {
+    fun call(tool: Tool, arguments: JSONObject, watchAllowed: (() -> Boolean)? = null): JSONObject {
         check(catalog[tool.name] == tool) { "MCP 도구 목록이 변경되었습니다." }
         validate(tool, arguments)
+        if (pickleBridge && tool.name == PickleBridgeProtocol.WATCH) {
+            val allowed = checkNotNull(watchAllowed) { "추적 실행 권한이 없습니다." }
+            return PickleBridgeProtocol.watch(arguments, url, allowed, { statusArgs ->
+                PickleBridgeProtocol.result("pickle_status", statusArgs, pickleRpc("pickle_status", statusArgs))
+            })
+        }
         if (pickleBridge) return PickleBridgeProtocol.result(tool.name, arguments, pickleRpc(tool.name, arguments))
         return if (isWebhook) callWebhook(arguments)
             else checkNotNull(rpc("tools/call", JSONObject().put("name", tool.name).put("arguments", arguments)))

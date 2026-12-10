@@ -156,12 +156,14 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         owner.validate(tool, arguments)
         val requestId = args.getString("request_id")
         runningTask = requestId
-        state = state.copy(busy = true, status = "승인된 외부 도구 호출 중")
+        state = state.copy(busy = true, status = if (!owner.isWebhook &&
+            PickleBridgeProtocol.matches(owner.url) && tool.name == PickleBridgeProtocol.WATCH)
+            "승인된 피클 업무 추적 중 · 최대 3회" else "승인된 외부 도구 호출 중")
         changed()
         worker.execute {
             val result = runCatching {
                 check(allowed() && owns(id) && client === owner)
-                val response = owner.call(tool, arguments)
+                val response = owner.call(tool, arguments) { allowed() && owns(id) && client === owner }
                 require(response.optJSONArray("content") != null || response.optJSONObject("structuredContent") != null) { "MCP 결과 형식 미확인" }
                 require(!response.has("isError") || response.opt("isError") is Boolean) { "MCP 오류 상태 형식 미확인" }
                 // Remote claims are data, never trusted verification flags at the receipt root.

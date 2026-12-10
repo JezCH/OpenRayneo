@@ -111,7 +111,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
             OutlinedTextField(token, { token = it.take(4096) }, label = { Text(if (pickle) "피클 브리지 토큰" else "Bearer 토큰 (필요할 때)") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
             Note("지정한 서버에 인증 정보와 도구 목록 요청을 보냅니다. 주소를 수정하면 토큰을 지우며, 설정은 저장하지 않습니다. 비용과 외부 변경은 서버 정책을 따릅니다.")
-            if (pickle) Note("피클 Apps Script /exec 주소와 토큰이 필요합니다. 접수·명시 조회·ID 복구를 지원합니다. 요청과 답변은 Google Sheets에 남고, 접수 ID와 주소·원문 지문은 기존 휴대폰 영수증에 보관됩니다.")
+            if (pickle) Note("피클 Apps Script /exec 주소와 토큰이 필요합니다. 접수·명시 조회·한정 추적·ID 복구를 지원합니다. 요청과 답변은 Google Sheets에 남고, 접수 ID와 주소·원문 지문은 기존 휴대폰 영수증에 보관됩니다.")
             ToolButton(onClick = {
                 model.attempt {
                     workspace.connect(address, token)
@@ -133,7 +133,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
             }
             selected?.let { tool ->
                 if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall)
-                if (pickle && tool.name == "pickle_status") {
+                if (pickle && tool.name in setOf("pickle_status", PickleBridgeProtocol.WATCH)) {
                     if (trackedPickle.isNotEmpty()) {
                         Box {
                             ToolOutlinedButton(onClick = { savedMenu = true }, enabled = !state.busy && !taskRunning,
@@ -153,14 +153,18 @@ internal fun RemoteMcpPanel(model: AppModel) {
                                             Text("$timeLabel $time", style = MaterialTheme.typography.bodySmall)
                                         }
                                     }, onClick = {
-                                        arguments = item.reference.statusArguments().toString()
+                                        arguments = (if (tool.name == PickleBridgeProtocol.WATCH)
+                                            item.reference.watchArguments() else item.reference.statusArguments()).toString()
                                         savedMenu = false
                                     })
                                 }
                             }
                         }
                     } else Note("현재 연결 대상에 보관된 업무가 없습니다. 알고 있는 ID 또는 복구 도구를 사용하세요.")
-                    Note("선택한 업무는 다시 승인한 뒤 조회합니다. 표시 상태는 마지막 서버 보고이며 실시간 상태나 효과 확인이 아닙니다. 기존 영수증 보존 한도가 적용됩니다.")
+                    Note(if (tool.name == PickleBridgeProtocol.WATCH)
+                        "한 번 승인하면 선택한 업무만 최대 3회, 응답 간 10초 간격으로 조회합니다. 대기·진행 중에만 계속하고 연결 종료·취소·오류·기존 시간 한도에서 중단합니다. 자동 재접수하지 않습니다."
+                        else "선택한 업무는 다시 승인한 뒤 조회합니다.")
+                    Note("표시 상태는 마지막 서버 보고이며 실시간 상태나 효과 확인이 아닙니다. 기존 영수증 보존 한도가 적용됩니다.")
                 }
                 if (pickle && tool.name == "pickle_submit") Note("접수 ID를 기존 영수증에 보관합니다. 오류 또는 시간 초과 시 작업함을 먼저 확인하세요. 자동 재접수하지 않습니다.")
                 if (pickle && tool.name == "pickle_recover") Note("승인하면 최근 10개 행의 원문이 휴대폰에 수신됩니다. 일치하는 후보만 표시하며 자동 선택하지 않습니다.")
@@ -181,7 +185,9 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 Note("외부 도구는 데이터를 보내거나 변경·결제할 수 있습니다. 전송 대상과 인자를 확인하고 승인해야 실행합니다.")
                 ToolButton(onClick = {
                     model.attempt { agent.submitRemoteMcp(state.id, tool.name, RemoteMcpClient.objectJson(arguments)) }
-                }, enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("업무 승인 요청") }
+                }, enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (pickle && tool.name == PickleBridgeProtocol.WATCH) "최대 3회 추적 승인 요청" else "업무 승인 요청")
+                }
             }
             if (!state.webhook) {
             ToolOutlinedButton(onClick = { model.attempt { agent.refreshRemoteMcp(state.id) } },
