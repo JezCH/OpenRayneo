@@ -45,10 +45,10 @@ internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
         /** An earlier attempt is still unanswered: hold this value and keep waiting. */
         HELD,
 
-        /** The held value repeated, so the reply that arrives now reports the same value: usable. */
+        /** All potentially earlier attempts are accounted for and every held value agrees. */
         CONFIRMED,
 
-        /** A different value arrived while one was held: no reply can be attributed. */
+        /** All expected replies arrived, but their values differ: no reply can be attributed. */
         CONFLICTED
     }
 
@@ -69,14 +69,17 @@ internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
     }
 
     /**
-     * The attempt of [key] was dispatched but its window closed without a reply. Its reply may
+     * The attempt of [key] was dispatched but its window closed without an attributable reply. Its reply may
      * still arrive, so the request stays unanswered until [now] + lease.
      */
     fun unanswered(key: Key, now: Long, sawReply: Boolean = false) {
         val state = classes.getOrPut(key) { RequestClass() }
-        state.unanswered.removeAll { it <= now }
-        // A partial reply may be old or current. Renew one possible current debt.
-        if (sawReply && state.unanswered.isNotEmpty()) state.unanswered.removeLast()
+        val expired = state.unanswered.removeAll { it <= now }
+        // A partial reply may be old or current. If an old lease elapsed,
+        // that reply might have belonged to the expired attempt instead.
+        // Retain every still possible debt in that case; otherwise account
+        // for one response by replacing the earliest deadline with the current one.
+        if (sawReply && !expired && state.unanswered.isNotEmpty()) state.unanswered.removeFirst()
         state.resetHeld()
         state.unanswered.addLast(now + leaseMs)
     }
@@ -89,7 +92,12 @@ internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
     /** A reply of [key] with the given comparable value arrived at [now]. */
     fun onReply(key: Key, now: Long, value: String): Decision {
         val state = classes.getOrPut(key) { RequestClass() }
-        state.unanswered.removeAll { it <= now }
+        // Do not shrink an in-progress ambiguous reply group merely because
+        // one earlier lease expired. The already-held value could be from
+        // that very attempt. Only when ALL older deadlines have expired may
+        // a newly arriving reply be attributed directly under the lease policy.
+        if (state.held == null || state.unanswered.all { it <= now })
+            state.unanswered.removeAll { it <= now }
         if (state.unanswered.isNotEmpty()) {
             val held = state.held
             if (held == null) {
@@ -111,8 +119,10 @@ internal class RequestCorrelation(private val leaseMs: Long = LEASE_MS) {
 
     /** Number of dispatched attempts whose reply has not been attributed yet. Test and diagnostic only. */
     fun unansweredCount(key: Key, now: Long): Int {
-        classes[key]?.let { state -> state.unanswered.removeAll { it <= now } }
-        return classes[key]?.unanswered?.size ?: 0
+        val state = classes[key] ?: return 0
+        // Test/diagnostic reads must not mutate an active attribution group.
+        return if (state.held == null || state.unanswered.all { it <= now })
+            state.unanswered.count { it > now } else state.unanswered.size
     }
 
     /** A new connection has no unanswered attempt of the previous one. */
