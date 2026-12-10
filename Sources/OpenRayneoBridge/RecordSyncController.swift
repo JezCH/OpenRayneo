@@ -60,6 +60,15 @@ final class RecordSyncController {
 
     private var records: [String: [String: Any]] { state["records"] as? [String: [String: Any]] ?? [:] }
     private var pending: [String: [String: Any]] { state["pending"] as? [String: [String: Any]] ?? [:] }
+    private var unconfirmedPeerRecordIDs: Set<String> {
+        guard let raw = state["unconfirmedPeerRecordIDs"] else { return [] }
+        return Set(raw as? [String] ?? Array(records.keys))
+    }
+    private func requirePeerConfirmed(_ id: String) throws {
+        guard !unconfirmedPeerRecordIDs.contains(id) else {
+            throw BridgeError(status: 409, message: "该旧副本尚未由当前手机确认；仅可本地读取，先同步记录")
+        }
+    }
     private func persist(_ value: [String: Any]) throws {
         guard writable else { throw BridgeError(status: 500, message: failure ?? "副本不可写") }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -71,7 +80,7 @@ final class RecordSyncController {
     private func status() -> [String: Any] {
         ["enabled": state["enabled"] as? Bool ?? false, "peerURL": state["peerURL"] as? String ?? "",
          "configured": !(state["token"] as? String ?? "").isEmpty, "cursor": state["cursor"] as? Int ?? 0,
-         "recordCount": records.count, "pendingCount": pending.count, "lastSyncedAt": lastSyncedAt as Any? ?? NSNull(),
+         "recordCount": records.count, "pendingCount": pending.count, "unconfirmedPeerRecordCount": unconfirmedPeerRecordIDs.count, "lastSyncedAt": lastSyncedAt as Any? ?? NSNull(),
          "error": failure as Any? ?? NSNull(), "replicaPath": folder.path, "audioPolicy": "on-demand",
          "authority": "phone", "deviceControlBinding": "127.0.0.1"]
     }
@@ -99,6 +108,7 @@ final class RecordSyncController {
                         guard (state["token"] as? String ?? "").isEmpty || body["token"] is String else {
                             throw BridgeError(status: 409, message: "更换手机地址必须明确提供该地址的同步令牌；不会沿用原令牌")
                         }
+                        next["unconfirmedPeerRecordIDs"] = records.keys.sorted()
                         next["cursor"] = 0
                     }
                     next["peerURL"] = normalized
@@ -134,6 +144,7 @@ final class RecordSyncController {
                       let kind = body["kind"] as? String, ["analysis", "note", "tags"].contains(kind) else {
                     throw BridgeError(status: 400, message: "提供已有 recordId、sourceRevision 和 kind(analysis/note/tags)")
                 }
+                try requirePeerConfirmed(recordID)
                 let id = body["id"] as? String ?? UUID().uuidString
                 guard UUID(uuidString: id) != nil else { throw BridgeError(status: 400, message: "派生项 id 必须为 UUID") }
                 var next = state
@@ -163,6 +174,7 @@ final class RecordSyncController {
                 }
                 var paths = state["audioPaths"] as? [String: String] ?? [:]
                 if let path = paths[id], FileManager.default.fileExists(atPath: path) { return (200, ["recordId": id, "audioPath": path, "cached": true]) }
+                try requirePeerConfirmed(id)
                 let bytes = try fetch(path: "/v1/sync/audio?recordId=\(id)", body: nil)
                 let audioFolder = folder.appendingPathComponent("Audio")
                 try FileManager.default.createDirectory(at: audioFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -202,19 +214,27 @@ final class RecordSyncController {
             while more, batches < 10 {
                 let cursor = state["cursor"] as? Int ?? 0
                 let previousPendingCount = pending.count
-                let sent = Dictionary(uniqueKeysWithValues: pending.sorted { $0.key < $1.key }.prefix(100).map { ($0.key, $0.value) })
+                let currentRecords = records
+                var unconfirmed = unconfirmedPeerRecordIDs
+                let eligible = pending.filter { _, item in
+                    guard let id = item["recordId"] as? String else { return false }
+                    return currentRecords[id] != nil && !unconfirmed.contains(id)
+                }
+                let sent = Dictionary(uniqueKeysWithValues: eligible.sorted { $0.key < $1.key }.prefix(100).map { ($0.key, $0.value) })
                 let bytes = try fetch(path: "/v1/sync/exchange", body: ["protocolVersion": 1, "cursor": cursor, "limit": 100, "derived": Array(sent.values)])
                 guard let response = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
                       response["protocolVersion"] as? Int == 1, let newCursor = response["cursor"] as? Int, newCursor >= cursor,
                       let incoming = response["records"] as? [[String: Any]], let people = response["people"] as? [[String: Any]] else {
                     throw BridgeError(status: 502, message: "手机同步响应格式错误")
                 }
-                var next = state, updatedRecords = records
+                var next = state, updatedRecords = currentRecords
                 var allDerived = state["derived"] as? [String: [String: Any]] ?? [:]
                 var outbox = pending
                 for row in incoming {
                     guard let id = row["id"] as? String else { throw BridgeError(status: 502, message: "记录缺少 id") }
-                    if let old = updatedRecords[id], (old["revision"] as? Int ?? 0) > (row["revision"] as? Int ?? 0) { continue }
+                    guard let revision = row["revision"] as? Int, revision > 0 else { throw BridgeError(status: 502, message: "记录版本无效") }
+                    if let old = updatedRecords[id], (old["revision"] as? Int ?? 0) > revision { continue }
+                    unconfirmed.remove(id)
                     var merged = row
                     var derived = row["derived"] as? [[String: Any]] ?? []
                     for (itemID, var item) in allDerived where item["recordId"] as? String == id {
@@ -231,6 +251,7 @@ final class RecordSyncController {
                 for person in people { guard let id = person["id"] as? String else { throw BridgeError(status: 502, message: "人物缺少 id") }; updatedPeople[id] = person }
                 for id in response["acceptedDerivedIds"] as? [String] ?? [] where sent[id] != nil { outbox[id] = nil }
                 next["records"] = updatedRecords; next["people"] = updatedPeople; next["derived"] = allDerived; next["pending"] = outbox; next["cursor"] = newCursor
+                next["unconfirmedPeerRecordIDs"] = unconfirmed.sorted()
                 try persist(next); lastSyncedAt = Date().timeIntervalSince1970 * 1000; failure = nil
                 let hasMore = response["hasMore"] as? Bool ?? false
                 if hasMore, newCursor == cursor { throw BridgeError(status: 502, message: "手机分页游标未推进") }
