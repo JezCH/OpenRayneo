@@ -140,12 +140,12 @@ internal class GlassesRequests(private val main: Handler,
                 trace(operation, "timeout", "dispatchAttempted=${window.dispatched}")
                 // A dispatched request may be answered later; the next attempt of the same
                 // request must not treat that reply as its own (A05). An attempt whose reply
-                // arrived but could not be attributed already consumed that possibility.
+                // arrived but could not be attributed may still owe a reply to this attempt.
                 // This Runnable can be posted after disconnected() has cleared
                 // correlation for the old authenticated link. Never recreate an
                 // old unanswered attempt in the new generation's ledger.
-                if (operation.generation == generation && window.dispatched && !operation.sawReply)
-                    correlation.unanswered(operation.correlationKey, SystemClock.elapsedRealtime())
+                if (operation.generation == generation && window.dispatched)
+                    correlation.unanswered(operation.correlationKey, SystemClock.elapsedRealtime(), operation.sawReply)
             }
             throw IllegalStateException(if (window.dispatched) "기기가 제때 응답하지 않았습니다. 변경 결과는 재조회 확인 대기"
                 else "기기 요청 대기 시간이 초과되었습니다. 전송이 시작되지 않았습니다")
