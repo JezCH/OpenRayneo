@@ -578,6 +578,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
 
     override fun start() { executor.execute { if (!ended) attempt { prepare(); workMeter.prepared() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
+    override fun liveInputOverloaded() = !ended && !finishing && queued.get() >= MAX_QUEUED
     override fun append(samples: FloatArray) {
         if (ended || finishing) return
         // Same contract as the cloud round: a backlog fails the round so the caller pauses and backfills later.
@@ -1174,6 +1175,7 @@ internal class StreamASR(private val context: Context, private val source: Local
 
     override fun start() { executor.execute { if (!ended) attempt { prepare(); workMeter.prepared() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
+    override fun liveInputOverloaded() = !ended && !finishing && queued.get() >= MAX_QUEUED
     override fun append(samples: FloatArray) {
         if (ended || finishing) return
         check(queued.get() + samples.size <= MAX_BACKLOG) { "기기 ASR 대기 오디오가 15초를 넘어 이번 라운드를 중지했습니다" }
