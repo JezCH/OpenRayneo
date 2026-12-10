@@ -66,6 +66,7 @@ internal class BridgeService : Service() {
     lateinit var voiceTransport: GlassesVoiceTransport; private set
     lateinit var requests: GlassesRequests; private set
     lateinit var deviceSettings: GlassesDeviceSettings; private set
+    private lateinit var nativeOfflineImport: NativeOfflineImport
     lateinit var teleprompter: TeleprompterLibrary; private set
     lateinit var agentServer: LocalAgentServer; private set
     lateinit var recordSync: RecordSyncServer; private set
@@ -2264,7 +2265,22 @@ internal class BridgeService : Service() {
         deviceSettings.refreshOfflineRecordings()
     }
 
+    fun importNativeOfflineRecording(item: NativeOfflineRecording) {
+        check(!destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            !conversations.state.running && !conversations.state.stopping &&
+            !voiceTransport.nativeActive && voiceTransport.source == null &&
+            !translator.active && !mediaCaptionState.busy && !prompterReserved &&
+            nativeStartProbe == null && !migration.state.busy &&
+            state.intent == DisplayIntent.Idle && state.session == null &&
+            !navigation.enabled) { "현재 안경·음성·기록 기능을 먼저 종료하세요" }
+        val device = checkNotNull(connection.resolvedClassicAddress) { "안경 식별 정보 미확인" }
+        nativeOfflineImport.start(item, device.lowercase(), deviceSettings.offlineImportPermission(item))
+    }
+
+    fun cancelNativeOfflineImport() { nativeOfflineImport.cancel() }
+
     private fun requireNativeRecorderFree() {
+        check(!nativeOfflineImport.busy) { "안경 녹음 가져오기를 먼저 종료하세요" }
         check(nativeStartProbe == null) { "순정 내비 시작 시험을 먼저 종료하세요" }
         val recorder = deviceSettings.state.initialization.recorder
         // An unread recorder is not evidence that it is free. Keep the existing admission
@@ -2428,6 +2444,11 @@ internal class BridgeService : Service() {
             // feature registry, not merely the peer's navigation profile.
             syncNativeHostCapability()
             content.pollPeerWeather()
+            if (nativeOfflineImport.busy && (conversations.state.running || conversations.state.stopping ||
+                    voiceTransport.nativeActive || voiceTransport.source != null || translator.active ||
+                    mediaCaptionState.busy || prompterReserved || nativeStartProbe != null ||
+                    migration.state.busy || navigation.enabled)) nativeOfflineImport.cancel()
+            nativeOfflineImport.poll()
             pollNavigationVoiceHandoff()
             pollNativeWakeOwnership()
             pollEndedNavigation()
@@ -2502,6 +2523,8 @@ internal class BridgeService : Service() {
                     !translator.active && !mediaCaptionState.busy && teleprompter.ownsDisplayActivity(frame)
                 teleprompter.observe(frame)
                 requests.receive(frame, source)
+                if (::nativeOfflineImport.isInitialized && state.link.phase == LinkPhase.FULL && !state.disconnecting)
+                    nativeOfflineImport.receive(frame)
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
                 if (frame.protocol == 0x0d) frame.decodedMessage.let { m ->
                     if (m.type !in setOf(3, 163, 164)) onLog("음성 이벤트 수신 type=${m.type} · binary=${m.audio?.size ?: 0}")
@@ -2591,6 +2614,8 @@ internal class BridgeService : Service() {
         conversations.partial = { text, wake -> main.post { voiceTransport.partial(text, wake) } }
         recordSync = RecordSyncServer(settings, conversations.repository, conversations.recordings, main, ::notifyUI)
         migration = RecordMigration(main, conversations.repository, conversations.recordings, ::notifyUI, conversations::refreshRecords)
+        nativeOfflineImport = NativeOfflineImport(this, main, requests, conversations.repository,
+            deviceSettings::publishOfflineImport, conversations::refreshRecords)
         if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
         voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }.apply {
             onLoss = { message -> conversations.captureInputLoss(message) }
@@ -2908,6 +2933,7 @@ internal class BridgeService : Service() {
                     cancelVoiceAlwaysOnStart()
                     conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop()
                     wakeOwnership.linkChanged()
+                    nativeOfflineImport.cancel()
                     requests.disconnected(); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
                 }
                 if (previous.link.phase != LinkPhase.FULL && state.link.phase == LinkPhase.FULL) {
@@ -7690,7 +7716,7 @@ internal class BridgeService : Service() {
         PhoneNotificationForwarding.reset()
         resetAmbientWake(); cancelNativeChat(clearHistory = true)
         wakeGeneration++; wakeRequest?.let(agent.harness::cancelRequest); wakeRequest = null
-        migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); voiceAudio.close(); supervisor.close()
+        nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); voiceAudio.close(); supervisor.close()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
