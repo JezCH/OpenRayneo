@@ -230,7 +230,8 @@ internal class BridgeService : Service() {
     private var nativeReconnectRoute: NativeReconnectRoute? = null
     var nativeStartTestStatus = "순정 시작·종료 시험 미실행"; private set
     private class PhoneCapabilityWait(val request: NaverVoiceCommand.Request, val link: Long,
-        val provider: String, val deadline: Long, val settingsCurrent: () -> Boolean) {
+        val provider: String, val deadline: Long, val settingsCurrent: () -> Boolean,
+        val nativeWake: String? = null, val recordGeneration: Int? = null) {
         var contextTaskId: String? = null
     }
     private var phoneCapabilityWait: PhoneCapabilityWait? = null
@@ -704,28 +705,48 @@ internal class BridgeService : Service() {
     }
     /** One admission predicate for both retaining and resuming an explicit
      * phone request. Read-only negotiation does not reserve the HUD. */
-    private fun phoneCapabilityWaitSafe(provider: String) =
-        !destroyed && foreground && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
+    private fun phoneCapabilityWaitSafe(provider: String, nativeWake: String? = null,
+                                        recordGeneration: Int? = null): Boolean {
+        val nativeBusy = voiceTransport.nativeActive || voiceTransport.peerVoiceOpen ||
+            conversations.state.running || conversations.state.stopping || voiceTransport.source != null
+        val sameNativeDrain = nativeWake != null && voiceTransport.wakeId == nativeWake &&
+            conversations.activityGeneration == recordGeneration &&
+            (voiceTransport.source == null || voiceTransport.source == ConversationSource.NATIVE) &&
+            (!conversations.state.running && !conversations.state.stopping ||
+                conversations.state.source == ConversationSource.NATIVE) &&
+            (!(voiceTransport.nativeActive || voiceTransport.peerVoiceOpen) ||
+                (voiceTransport.nativeActive && voiceTransport.peerVoiceOpen && wakeOwnership.owns(nativeWake)))
+        return !destroyed && foreground && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
             offlineProviderAvailable(provider) && state.ownership == DisplayOwnership.APP &&
             state.error == null && state.intent == DisplayIntent.Idle && state.session == null &&
             !state.nativeNavigationClosePending && !navigation.enabled && navigation.activeNavigationCount == 0 &&
-            !conversations.state.running && !conversations.state.stopping && !translator.active &&
-            !mediaCaptionState.busy && !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen &&
-            voiceTransport.source == null && audioOwner == null && !prompterReserved && !migration.state.busy &&
+            (!nativeBusy || sameNativeDrain) && !translator.active &&
+            !mediaCaptionState.busy && audioOwner == null && !prompterReserved && !migration.state.busy &&
             !wakePending && !speechOutput.speaking && !agent.running && !codex.running &&
             !reconnectCapture.pending && !voiceAlwaysOnStart.pending && !nativeRouteWaiting &&
             nativeStartProbe == null && preparedNativeRoute == null && kakaoChoice == null &&
             phoneNavigationHandoff == null && realtimeNavigationHandoff == null &&
             pendingNativePreset == null && pendingPresetHandoff == null &&
+            voiceNavigation == null && voiceNavigationLookup == null &&
             !deviceSettings.state.initialization.recorder.occupied
+    }
 
-    private fun queuePhoneCapabilityWait(request: NaverVoiceCommand.Request, provider: String): String? {
+    private fun queuePhoneCapabilityWait(request: NaverVoiceCommand.Request, provider: String,
+                                         nativeWake: String? = null): String? {
+        if (phoneCapabilityWait != null) return null
+        val recordGeneration = nativeWake?.let { conversations.activityGeneration }
+        if (nativeWake != null && (!voiceTransport.nativeActive || !voiceTransport.peerVoiceOpen ||
+                voiceTransport.wakeId != nativeWake || !wakeOwnership.owns(nativeWake) ||
+                voiceTransport.source != ConversationSource.NATIVE || !conversations.state.running ||
+                conversations.state.stopping || conversations.state.source != ConversationSource.NATIVE)) return null
         if (request.phoneApp || request.naverRequested ||
             request.mode !in setOf(NaverVoiceCommand.Mode.WALK, NaverVoiceCommand.Mode.UNSPECIFIED) ||
-            verifiedNativeNavCapabilities?.raster != null || !phoneCapabilityWaitSafe(provider)) return null
+            verifiedNativeNavCapabilities?.raster != null ||
+            !phoneCapabilityWaitSafe(provider, nativeWake, recordGeneration)) return null
         val acceptedSettings = phoneRetrySettings(request) ?: return null
         phoneCapabilityWait = PhoneCapabilityWait(request, linkEpoch, provider,
-            SystemClock.elapsedRealtime() + 45_000L) { phoneRetrySettings(request) == acceptedSettings }
+            SystemClock.elapsedRealtime() + if (nativeWake == null) 45_000L else 65_000L,
+            { phoneRetrySettings(request) == acceptedSettings }, nativeWake, recordGeneration)
         if (nativeNavQuerySettled) probeNativeNavigation() else negotiateNativeNavigation()
         nativeStartTestStatus = "순정 내비 규격 확인 후 요청한 길 안내 계속"
         notifyUI()
@@ -1109,6 +1130,8 @@ internal class BridgeService : Service() {
     private fun retirePhoneCapabilityWait(ticket: PhoneCapabilityWait) {
         if (phoneCapabilityWait !== ticket) return
         phoneCapabilityWait = null
+        if (ticket.nativeWake != null && voiceTransport.wakeId == ticket.nativeWake)
+            voiceTransport.cancelNavigationExit()
         // The explicit phone task may survive its own read-only query revision.
         // Rebind tracking only, never renew retry or candidate approval authority.
         phoneNavigationContext?.takeIf { it.taskId == ticket.contextTaskId && linkEpoch == ticket.link }?.let {
@@ -1120,7 +1143,9 @@ internal class BridgeService : Service() {
 
     private fun pollPhoneCapabilityWait() {
         val ticket = phoneCapabilityWait ?: return
-        val invalid = linkEpoch != ticket.link || !ticket.settingsCurrent() || !phoneCapabilityWaitSafe(ticket.provider)
+        val invalid = linkEpoch != ticket.link || !ticket.settingsCurrent() ||
+            !phoneCapabilityWaitSafe(ticket.provider, ticket.nativeWake, ticket.recordGeneration) ||
+            (ticket.nativeWake != null && voiceTransport.wakeId != ticket.nativeWake)
         if (invalid || SystemClock.elapsedRealtime() >= ticket.deadline ||
             (nativeNavQuerySettled && verifiedNativeNavCapabilities?.raster == null)) {
             retirePhoneCapabilityWait(ticket)
@@ -1130,12 +1155,21 @@ internal class BridgeService : Service() {
                         (if (!nativeNavCoreReadbackReady) initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).reason
                         else "다른 기기 작업 종료 또는 녹음 상태 확인 필요")
                 else "길 안내 규격 확인 실패 · $nativeNavCapabilityStatus"
+            if (!invalid && ticket.nativeWake != null) {
+                nativeRouteVoiceEpoch = nativePresetConsentEpoch
+                queueNativeRouteFailureNotice(nativeStartTestStatus)
+            }
             notifyUI(); return
         }
         if (verifiedNativeNavCapabilities?.raster == null || !nativeRouteAdmissionReady) return
         retirePhoneCapabilityWait(ticket)
         val result = startPhoneNativeNavigation(ticket.request)
-        if (!nativeStartTestPending) { nativeStartTestStatus = result; notifyUI() }
+        if (ticket.nativeWake != null) nativeRouteVoiceEpoch = nativePresetConsentEpoch
+        if (!nativeStartTestPending) {
+            nativeStartTestStatus = result
+            if (ticket.nativeWake != null && kakaoChoice == null) queueNativeRouteFailureNotice(result)
+            notifyUI()
+        }
     }
 
     private fun pumpNativeNavigation() {
@@ -3636,6 +3670,10 @@ internal class BridgeService : Service() {
         if (pending) { updateNotification(); notifyUI() }
     }
     fun stopConversation() {
+        phoneCapabilityWait?.takeIf { it.nativeWake != null }?.let {
+            retirePhoneCapabilityWait(it)
+            nativeStartTestStatus = "길 안내 규격 확인 취소 · 사용자 음성 중지"
+        }
         nativeRouteRecordDrain = null
         // A pending capture is also a user-requested session, even before it starts.
         val stoppedWake = voiceTransport.wakeId
@@ -3735,6 +3773,10 @@ internal class BridgeService : Service() {
     }
 
     private fun nativeWake() {
+        phoneCapabilityWait?.let {
+            retirePhoneCapabilityWait(it)
+            nativeStartTestStatus = "길 안내 규격 확인 취소 · 새로운 안경 AI 호출"
+        }
         if (nativePoiRecovery != null) {
             cancelNativePoiRecovery()
             nativeRouteVoiceEpoch = null
@@ -3971,7 +4013,7 @@ internal class BridgeService : Service() {
         }
     }
     private fun resumeBackground() {
-        if (phoneNavigationHandoff != null || nativeRouteWaiting || nativeStartProbe != null || kakaoChoice != null || nativeRouteFailureNotice != null) {
+        if (phoneCapabilityWait != null || phoneNavigationHandoff != null || nativeRouteWaiting || nativeStartProbe != null || kakaoChoice != null || nativeRouteFailureNotice != null) {
             if (resumeAlwaysOn != null) resumeAfterNativeNavigation = true
             return
         }
@@ -4308,7 +4350,16 @@ internal class BridgeService : Service() {
                 }
                 val wasWaiting = nativeRouteWaiting
                 diagnosticEvent("ai-navigation", "local command=" + (if (navCommand != null) "start" else if (navControl != null) "control" else if (sharedCommand != null) "shared-status" else "candidate") + " unmixed=$unmixed")
+                // Only a fresh, unambiguous, locally parsed spoken START may retain
+                // consent through the capability read. No inferred/model route or
+                // candidate correction gains this authority.
+                val deferred = if (unmixed && navCommand != null && directNavCommand != null &&
+                    choiceCommand == null && navControl == null &&
+                    NativeDirectNavigationPolicy.explicitRequest(request.text) == navCommand)
+                    selectedNativeProvider()?.let { queuePhoneCapabilityWait(navCommand, it, wake) }
+                else null
                 val answer = if (!unmixed) "겹친 발화입니다. 다시 요청하세요."
+                    else if (deferred != null) deferred
                     else if (contextualChoice != null) {
                         val choice = checkNotNull(presentedChoice)
                         choice.places.getOrNull(contextualChoice - 1)?.let { chooseKakaoCandidate(choice.token, it.id) }
@@ -4336,6 +4387,9 @@ internal class BridgeService : Service() {
                             lastStatus = answer, followupDeadline = now + 300_000L,
                             retryScope = if (explicit) PhoneNavigationTurn.RetryScope(epoch, now + 300_000L) else null,
                             retrySettings = if (explicit) phoneRetrySettings(navCommand) else null)
+                        phoneCapabilityWait?.takeIf { it.nativeWake == wake && it.request == navCommand }?.let {
+                            it.contextTaskId = phoneNavigationContext?.taskId
+                        }
                         refreshPhoneNavigationContext()
                     } else {
                         phoneNavigationContext?.nativeFollowupAllowed = false
@@ -4348,11 +4402,23 @@ internal class BridgeService : Service() {
                 val matchingRepeat = wasWaiting && nativeRouteWaiting && navCommand != null &&
                     !navCommand.phoneApp && nativePendingMatchesRequest(navCommand) &&
                     NativeDirectNavigationPolicy.explicitRequest(request.text) != null
-                val handoff = if (unmixed && ((!wasWaiting && nativeRouteWaiting) || matchingRepeat ||
+                val waiting = phoneCapabilityWait?.takeIf { deferred != null && it.nativeWake == wake }
+                val handoff = if (waiting != null) ({
+                    phoneCapabilityWait === waiting && linkEpoch == waiting.link &&
+                        SystemClock.elapsedRealtime() < waiting.deadline && waiting.settingsCurrent() &&
+                        phoneCapabilityWaitSafe(waiting.provider, wake, waiting.recordGeneration) &&
+                        voiceTransport.nativeActive && voiceTransport.peerVoiceOpen && voiceTransport.wakeId == wake
+                }) else if (unmixed && ((!wasWaiting && nativeRouteWaiting) || matchingRepeat ||
                         (navControl == NaverVoiceCommand.Control.STATUS && nativeRouteWaiting &&
                             nativeRouteVoiceEpoch == nativePresetConsentEpoch)))
                     armNativeNavigationExit(wake) else null
-                deliverExternalVoice(request.text, answer, input, handoff)
+                deliverExternalVoice(request.text, answer, input, handoff, nativeReplyResult = { accepted ->
+                    if (!accepted && waiting != null && phoneCapabilityWait === waiting) {
+                        retirePhoneCapabilityWait(waiting)
+                        nativeStartTestStatus = "안경 AI 종료 요청 준비 실패 · 길 안내를 다시 요청하세요."
+                        notifyUI()
+                    }
+                })
             }
             return true
         }

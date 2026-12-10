@@ -178,6 +178,9 @@ internal class RecoveryScanFallback {
         used = false
         return true
     }
+    /** Positive evidence in an open scan is not a completed recovery window.
+     * Clear the silence premise without consuming its watch/window identity. */
+    fun observedDuringWatch() { silent = 0 }
     fun connected() { silent = 0 }
     fun lost(stableMs: Long) { if (stableMs >= 120_000L) reset() else connected() }
     fun reset() { silent = 0; used = false }

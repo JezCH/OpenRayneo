@@ -351,9 +351,11 @@ internal class GlassesDisplay(
             else JSONObject().put("sid", id).put("mode", 4).put("status", 1).put("content", JSONObject()
                 .put("source_transcript", text).put("target_translation", content.answer.orEmpty()).put("keyword_info", JSONObject.NULL).put("label", 0))
         val revision = liveContentRevision
-        // Both ambient and playback partials are replaceable until socket I/O.
-        // Never invalidate finals, the active SID, or already-started writes.
-        val replaceable = active.nativeSubtitle != null && !content.final
+        // Ambient already has a bounded latest-content mailbox. Do not cancel
+        // every queued partial under continuous speech: that can starve all
+        // physical updates when other transport work delays the socket.
+        // Retain the established playback-only stale-write policy.
+        val replaceable = active.nativeSubtitle != null && !active.receivesGlassesAudio && !content.final
         val superseded = AtomicBoolean(false)
         send(protocol(active), 5, payload, beforeWrite = {
             // A partial may have been admitted to the serial transport queue but not written.
