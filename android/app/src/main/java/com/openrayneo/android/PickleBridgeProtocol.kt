@@ -36,8 +36,8 @@ internal object PickleBridgeProtocol {
             "피클 작업함에 명시적으로 승인한 요청을 한 번 접수합니다. 접수는 실행 완료가 아닙니다. 반환된 ID로 나중에 상태를 확인하세요.",
             """{"type":"object","properties":{"task":{"type":"string","description":"피클에게 전달할 요청 (2000자 이하)"}},"required":["task"],"additionalProperties":false}"""),
         RemoteMcpClient.Tool("pickle_status",
-            "피클 작업 ID 한 건의 상태와 답변을 조회합니다. 시트의 완료 표시는 실제 업무 효과를 검증하지 않습니다.",
-            """{"type":"object","properties":{"id":{"type":"string","description":"접수 시 반환된 8자리 ID"}},"required":["id"],"additionalProperties":false}"""),
+            "피클 작업 ID 한 건의 상태와 답변을 조회합니다. 복구·재연결 후에는 알고 있는 정확한 기존 업무 원문(expected_task)도 지정해 다른 행을 잘못 표시하지 않도록 확인하세요. 원문은 휴대폰에서만 대조합니다. 시트의 완료 표시는 실제 업무 효과를 검증하지 않습니다.",
+            """{"type":"object","properties":{"id":{"type":"string","description":"접수 시 반환된 8자리 ID"},"expected_task":{"type":"string","description":"알고 있는 이전 업무의 정확한 원문 (선택, 추측 금지, 2000자 이하)"}},"required":["id"],"additionalProperties":false}"""),
         RemoteMcpClient.Tool("pickle_recover",
             "ID를 잃은 경우 명시 승인 후 작업함 최근 10개 행의 원문을 휴대폰에서 읽어 입력한 업무와 정확히 같은 후보 ID·상태·시트 시각만 반환합니다. 다른 업무 본문이나 답변은 반환하지 않습니다. 후보 선택이 필요하며 자동 접수하지 않습니다.",
             """{"type":"object","properties":{"task":{"type":"string","description":"이전에 접수한 업무의 정확한 원문 (2000자 이하)"}},"required":["task"],"additionalProperties":false}""")
@@ -52,8 +52,15 @@ internal object PickleBridgeProtocol {
                     task.none { it.isISOControl() && it != '\n' && it != '\t' } &&
                     clean.first() !in "=+-@") { "피클 요청은 1~2000자이며 앞뒤 공백과 수식 시작 문자를 허용하지 않습니다." }
             }
-            "pickle_status" -> require(args.length() == 1 &&
-                taskId.matches(args.opt("id") as? String ?: "")) { "접수 ID 8자리를 입력하세요." }
+            "pickle_status" -> {
+                require(args.keys().asSequence().toSet() in setOf(setOf("id"), setOf("id", "expected_task")) &&
+                    taskId.matches(args.opt("id") as? String ?: "")) { "접수 ID 8자리와 선택 업무 원문을 확인하세요." }
+                if (args.has("expected_task")) {
+                    val expected = args.opt("expected_task") as? String ?: error("기존 업무의 정확한 원문을 입력하세요.")
+                    require(expected.length in 1..2000 && expected == expected.trim() &&
+                        expected.none { it.isISOControl() && it != '\n' && it != '\t' }) { "기존 업무 원문 형식을 확인하세요." }
+                }
+            }
             else -> error("지원하지 않는 피클 도구입니다.")
         }
     }
@@ -77,9 +84,9 @@ internal object PickleBridgeProtocol {
     }
 
     fun result(name: String, args: JSONObject, response: JSONObject): JSONObject {
+        validate(name, args)
         check(response.opt("ok") == true) { "피클 브리지 오류 · 요청 결과를 확인하세요. 자동 재전송하지 않습니다." }
         if (name == "pickle_recover") {
-            validate(name, args)
             return recover(args, response)
         }
         val row = response.optJSONObject("row")
@@ -90,12 +97,18 @@ internal object PickleBridgeProtocol {
         checkNotNull(row) { "피클 작업 응답 형식 오류 · 자동 재접수하지 않습니다." }
         val id = row.opt("id") as? String ?: error("피클 작업 ID 미확인")
         check(taskId.matches(id)) { "피클 작업 ID 형식 오류" }
-        if (name == "pickle_status") check(id == args.getString("id")) { "피클 응답 ID 불일치" }
+        if (name == "pickle_status") {
+            check(id == args.getString("id")) { "피클 응답 ID 불일치" }
+            if (args.has("expected_task")) check(row.opt("task") == args.getString("expected_task")) {
+                "피클 응답의 업무 원문 불일치 · 다른 업무일 수 있습니다. 결과를 표시하지 않습니다."
+            }
+        }
         if (name == "pickle_submit") check(row.opt("task") == args.getString("task")) { "피클 접수 내용 불일치" }
         val status = statusOf(row)
         val data = JSONObject().put("id", id).put("status", status)
             .put("message", if (name == "pickle_submit") "작업함 접수 응답 · 피클 실행 완료 아님"
-                else "작업함 상태 조회 · 실제 업무 효과 미확인")
+                else if (args.has("expected_task")) "작업함 상태 조회 · 업무 원문 일치 · 실제 업무 효과 미확인"
+                else "작업함 상태 조회 · ID만 대조 · 실제 업무 효과 미확인")
         val truncated = JSONArray()
         for ((field, limit) in listOf("task" to 2000, "reply" to 2000, "result" to 4000)) {
             val value = row.opt(field) as? String ?: continue
@@ -120,8 +133,19 @@ internal object PickleBridgeProtocol {
         val rows = checkNotNull(response.optJSONArray("rows")) { "피클 최근 작업 응답 형식 오류" }
         check(rows.length() <= RECOVERY_LIMIT) { "피클 최근 작업 조회 범위 초과" }
         val all = (0 until rows.length()).map { checkNotNull(rows.optJSONObject(it)) { "피클 작업 행 형식 오류" } }
-        val ids = all.mapNotNull { (it.opt("id") as? String)?.takeIf(taskId::matches)?.lowercase() }
-            .groupingBy { it }.eachCount()
+        // The upstream getTask compares String(cell).trim(), including coerced numeric cells.
+        // Count such shadows conservatively, but never repair or return a malformed ID.
+        val ids = all.mapNotNull { row ->
+            val raw = row.opt("id")
+            val comparable = when (raw) {
+                is String -> raw.trim()
+                is Number -> raw.toDouble().let { n ->
+                    if (n in 10_000_000.0..99_999_999.0 && n % 1.0 == 0.0) n.toLong().toString() else ""
+                }
+                else -> ""
+            }
+            comparable.takeIf(taskId::matches)?.lowercase()
+        }.groupingBy { it }.eachCount()
         val matches = all.filter { it.opt("task") == args.getString("task") }
         val candidates = JSONArray()
         val lines = mutableListOf<String>()
@@ -139,7 +163,7 @@ internal object PickleBridgeProtocol {
         val summary = "최근 ${rows.length()}개 행 · 동일 요청 후보 ${candidates.length()}개 · 확인 불가 ${invalid}개"
         val message = when {
             candidates.length() == 0 -> "조회 범위에서 선택 가능한 ID 없음 · 미접수 증거 아님"
-            else -> "후보 ID를 직접 확인한 뒤 상태 조회하세요 · 접수 성공 확정 아님"
+            else -> "후보 ID를 직접 확인하고 같은 업무 원문(expected_task)으로 상태 조회하세요 · 접수 성공 확정 아님"
         }
         val text = (listOf(summary, message) + lines + "자동 재접수하지 않습니다.").joinToString("\n")
         return JSONObject().put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
