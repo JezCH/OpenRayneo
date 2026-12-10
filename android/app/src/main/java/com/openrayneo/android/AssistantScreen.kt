@@ -12,8 +12,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -43,57 +41,6 @@ import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Keep the original draft and the edited result separate; never submit or paste automatically. */
-@Composable
-private fun DraftRewriteDialog(model: AppModel, original: String, destination: String, dismiss: () -> Unit) {
-    var cancel by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var waiting by remember { mutableStateOf(false) }
-    var edited by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
-    DisposableEffect(Unit) { onDispose { cancel?.invoke() } }
-    AlertDialog(onDismissRequest = dismiss,
-        title = { Text("문장 다듬기") },
-        text = {
-            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(OpticalMetrics.touchTarget / 4)) {
-                Text("원문을 $destination 모델에 전송합니다. AI 이용량이 사용될 수 있습니다. 업무 실행, 기억 첨부, 안경 자동 출력은 하지 않습니다. 민감한 내용은 제외하세요.")
-                Text("원문", style = MaterialTheme.typography.labelLarge)
-                SelectionContainer { Text(original) }
-                if (waiting) Text("문장 편집 중…")
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                edited?.let {
-                    HorizontalDivider()
-                    Text("편집 결과 · 사실과 수치를 확인하세요", style = MaterialTheme.typography.labelLarge)
-                    SelectionContainer { Text(it) }
-                }
-            }
-        },
-        confirmButton = {
-            if (edited == null) TextButton(enabled = !waiting, onClick = {
-                waiting = true
-                error = null
-                try {
-                    cancel = model.service().rewriteDraft(original) { result ->
-                        waiting = false
-                        cancel = null
-                        result.fold({ edited = it }, { error = it.message ?: "문장을 편집하지 못했습니다." })
-                    }
-                } catch (failure: Exception) {
-                    waiting = false
-                    error = failure.message ?: "문장 편집을 시작하지 못했습니다."
-                }
-            }) { Text("AI로 다듬기") }
-            else TextButton(onClick = {
-                context.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("편집 결과", edited.orEmpty()))
-                model.notice = "편집 결과가 복사됨 · 원문 유지"
-                dismiss()
-            }) { Text("결과 복사") }
-        },
-        dismissButton = { TextButton(onClick = dismiss) { Text(if (waiting) "취소" else "닫기") } })
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisible: Boolean = false,
@@ -103,7 +50,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var executeTask by remember(model.aiLegacy) { mutableStateOf(false) }
     var directQuestionOnly by remember(model.aiLegacy) { mutableStateOf(false) }
     var memoryQuestion by remember { mutableStateOf(false) }
-    var rewriteSource by remember { mutableStateOf<String?>(null) }
+    var rewriteSource by remember { mutableStateOf<Pair<String, AiModelSelection.Profile>?>(null) }
     var autoMemory by remember { mutableStateOf(false) }
     var continuityDialog by remember { mutableStateOf(false) }
     var correctionCandidate by remember { mutableStateOf<String?>(null) }
@@ -220,8 +167,11 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // Selected AI owns new delegation requests. The PC tab configures the
     // worker and exposes its actual results without opening a second composer.
     val showSourceSelector = pcAccessible || !mobile
-    rewriteSource?.let { original ->
-        DraftRewriteDialog(model, original, destinationLabel) { rewriteSource = null }
+    rewriteSource?.let { (original, profile) ->
+        DraftRewriteDialog(original, profile, submit = { completion ->
+            model.service().rewriteDraft(original, profile, completion)
+        }, onCopied = { model.notice = "편집 결과가 복사됨 · 원문 유지" },
+            dismiss = { rewriteSource = null })
     }
     // Search locally after a pause in typing; cancellation prevents stale recommendations.
     var suggestionCount by remember { mutableIntStateOf(0) }
@@ -614,7 +564,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                     }
                     if (mobile && !model.aiLegacy && !executeTask) {
-                        TextButton(onClick = { rewriteSource = model.phoneDraft },
+                        TextButton(onClick = {
+                            AiModelSelection.direct(model.config)?.let { rewriteSource = model.phoneDraft to it }
+                        },
                             enabled = s.available && model.aiReady && !assistantBusy && !s.migration.busy &&
                                 draft.isNotBlank() && draft.length <= 2000,
                             contentPadding = PaddingValues(horizontal = 4.dp)) {
