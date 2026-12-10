@@ -739,7 +739,8 @@ internal class BridgeService : Service() {
     }
 
     private fun queuePhoneCapabilityWait(request: NaverVoiceCommand.Request, provider: String,
-                                         nativeWake: String? = null): String? {
+                                         nativeWake: String? = null,
+                                         retryContext: PhoneNavigationContext? = null): String? {
         val previous = phoneCapabilityWait
         if (previous?.request == request) return null
         val recordGeneration = nativeWake?.let { conversations.activityGeneration }
@@ -752,13 +753,24 @@ internal class BridgeService : Service() {
             verifiedNativeNavCapabilities?.raster != null ||
             !phoneCapabilityWaitSafe(provider, nativeWake, recordGeneration)) return null
         val acceptedSettings = phoneRetrySettings(request) ?: return null
+        val now = SystemClock.elapsedRealtime()
+        val scopeDeadline = if (retryContext == null) Long.MAX_VALUE else {
+            if (phoneNavigationContext !== retryContext || retryContext.request != request ||
+                retryContext.retrySettings != acceptedSettings ||
+                !retryScopeAdmitted(retryContext, nativeWake != null)) return null
+            retryContext.retryScope?.deadline ?: return null
+        }
+        if (now >= scopeDeadline) return null
         // A newer explicit destination owns this wait. The previous ticket has not
         // started anything yet, so it is retired rather than left to start its older
         // destination after this request. Its retry authority ends with it.
         previous?.let { retirePhoneCapabilityWait(it) }
         phoneCapabilityWait = PhoneCapabilityWait(request, linkEpoch, provider,
-            SystemClock.elapsedRealtime() + if (nativeWake == null) 45_000L else 65_000L,
-            { phoneRetrySettings(request) == acceptedSettings }, nativeWake, recordGeneration)
+            minOf(scopeDeadline, now + if (nativeWake == null) 45_000L else 65_000L),
+            { phoneRetrySettings(request) == acceptedSettings }, nativeWake, recordGeneration).apply {
+            // Bind before a probe or notifyUI can advance the consent epoch.
+            contextTaskId = retryContext?.taskId
+        }
         if (nativeNavQuerySettled) probeNativeNavigation() else negotiateNativeNavigation()
         nativeStartTestStatus = "순정 내비 규격 확인 후 요청한 길 안내 계속"
         notifyUI()
@@ -1145,6 +1157,21 @@ internal class BridgeService : Service() {
      * current revision and keeps its original deadline instead of expiring under the
      * user. It never renews that deadline, the settings check or the candidate
      * approval, and every other ending still drops the scope. */
+    private fun capabilityWaitVoiceExit(ticket: PhoneCapabilityWait, wake: String): () -> Boolean = {
+        phoneCapabilityWait === ticket && ticket.nativeWake == wake && linkEpoch == ticket.link &&
+            SystemClock.elapsedRealtime() < ticket.deadline && ticket.settingsCurrent() &&
+            phoneCapabilityWaitSafe(ticket.provider, wake, ticket.recordGeneration) &&
+            voiceTransport.nativeActive && voiceTransport.peerVoiceOpen && voiceTransport.wakeId == wake
+    }
+
+    private fun capabilityWaitVoiceReply(ticket: PhoneCapabilityWait?, accepted: Boolean) {
+        if (accepted || ticket == null || phoneCapabilityWait !== ticket) return
+        // No route started. Keep only existing, unexpired retry authority.
+        retirePhoneCapabilityWait(ticket, preserveRetry = ticket.settingsCurrent())
+        nativeStartTestStatus = "안경 AI 종료 요청 준비 실패 · 길 안내를 다시 요청하세요."
+        notifyUI()
+    }
+
     private fun retirePhoneCapabilityWait(ticket: PhoneCapabilityWait, preserveRetry: Boolean = false) {
         if (phoneCapabilityWait !== ticket) return
         phoneCapabilityWait = null
@@ -1166,7 +1193,9 @@ internal class BridgeService : Service() {
             (ticket.nativeWake != null && voiceTransport.wakeId != ticket.nativeWake)
         if (invalid || SystemClock.elapsedRealtime() >= ticket.deadline ||
             (nativeNavQuerySettled && verifiedNativeNavCapabilities?.raster == null)) {
-            retirePhoneCapabilityWait(ticket)
+            // An unsuccessful read has not executed the requested route. Keep
+            // the original bounded retry only for the same valid task/settings/link.
+            retirePhoneCapabilityWait(ticket, preserveRetry = !invalid)
             nativeStartTestStatus = if (invalid) "길 안내 대기 취소 · 연결, 설정 또는 다른 기능 상태 변경"
                 else if (verifiedNativeNavCapabilities?.raster != null)
                     "길 안내 시작 조건 대기 시간 초과 · " +
@@ -4376,13 +4405,18 @@ internal class BridgeService : Service() {
                         else phoneNavigationFollowup(sharedTask)
                     // Only a current explicit retry of this same task can claim
                     // its voice exit; unrelated or status-only turns cannot.
-                    val handoff = if (scopeAdmitted && nativeRouteWaiting &&
+                    val waiting = phoneCapabilityWait?.takeIf { scopeAdmitted &&
+                        it.nativeWake == wake && it.contextTaskId == sharedTask.taskId &&
+                        it.request == sharedTask.request }
+                    val handoff = if (waiting != null) capabilityWaitVoiceExit(waiting, wake)
+                    else if (scopeAdmitted && nativeRouteWaiting &&
                         phoneNavigationContext === sharedTask && phoneNavigationHandoff == null &&
                         realtimeNavigationHandoff == null && nativeReconnectRoute == null &&
                         queuedNativePeerSid == null && offlinePreparation?.peerSid == null &&
                         nativePendingMatchesRequest(sharedTask.request)) armNativeNavigationExit(wake) else null
                     input.put("derivedId", java.util.UUID.randomUUID().toString())
-                    deliverExternalVoice(request.text, answer, input, handoff)
+                    deliverExternalVoice(request.text, answer, input, handoff,
+                        nativeReplyResult = { accepted -> capabilityWaitVoiceReply(waiting, accepted) })
                     return true
                 }
                 val wasWaiting = nativeRouteWaiting
@@ -4440,24 +4474,13 @@ internal class BridgeService : Service() {
                     !navCommand.phoneApp && nativePendingMatchesRequest(navCommand) &&
                     NativeDirectNavigationPolicy.explicitRequest(request.text) != null
                 val waiting = phoneCapabilityWait?.takeIf { deferred != null && it.nativeWake == wake }
-                val handoff = if (waiting != null) ({
-                    phoneCapabilityWait === waiting && linkEpoch == waiting.link &&
-                        SystemClock.elapsedRealtime() < waiting.deadline && waiting.settingsCurrent() &&
-                        phoneCapabilityWaitSafe(waiting.provider, wake, waiting.recordGeneration) &&
-                        voiceTransport.nativeActive && voiceTransport.peerVoiceOpen && voiceTransport.wakeId == wake
-                }) else if (unmixed && ((!wasWaiting && nativeRouteWaiting) || matchingRepeat ||
+                val handoff = if (waiting != null) capabilityWaitVoiceExit(waiting, wake)
+                else if (unmixed && ((!wasWaiting && nativeRouteWaiting) || matchingRepeat ||
                         (navControl == NaverVoiceCommand.Control.STATUS && nativeRouteWaiting &&
                             nativeRouteVoiceEpoch == nativePresetConsentEpoch)))
                     armNativeNavigationExit(wake) else null
-                deliverExternalVoice(request.text, answer, input, handoff, nativeReplyResult = { accepted ->
-                    if (!accepted && waiting != null && phoneCapabilityWait === waiting) {
-                        // The request never started and the answer asks for it again, so it
-                        // keeps the retry scope the user already had.
-                        retirePhoneCapabilityWait(waiting, preserveRetry = true)
-                        nativeStartTestStatus = "안경 AI 종료 요청 준비 실패 · 길 안내를 다시 요청하세요."
-                        notifyUI()
-                    }
-                })
+                deliverExternalVoice(request.text, answer, input, handoff,
+                    nativeReplyResult = { accepted -> capabilityWaitVoiceReply(waiting, accepted) })
             }
             return true
         }
@@ -6468,7 +6491,7 @@ internal class BridgeService : Service() {
             nativeStartProbe?.let { !it.closing &&
                 it.live?.route?.let { route -> nativeRouteMatchesRequest(route, context.request) } == true } == true
         if (matchingActive) return context.lastStatus ?: nativeStartTestStatus
-        val competing = phoneNavigationHandoff != null || realtimeNavigationHandoff != null ||
+        val competing = phoneCapabilityWait != null || phoneNavigationHandoff != null || realtimeNavigationHandoff != null ||
             nativeRouteWaiting || nativeStartProbe != null || kakaoChoice != null ||
             preparedNativeRoute != null || pendingPresetHandoff != null || navigation.enabled ||
             navigation.activeNavigationCount != 0
@@ -6481,7 +6504,15 @@ internal class BridgeService : Service() {
         context.presentedCandidateToken = null
         context.deadline = SystemClock.elapsedRealtime() + 120_000L
         context.tracking = false
-        val result = if (nativeRetryWake != null) requestNativeNavigation(context.request)
+        val result = if (verifiedNativeNavCapabilities?.raster == null) {
+            // Scoped explicit retry is a fresh user instruction for the same
+            // destination, not model inference. Reuse the same bounded wait
+            // instead of issuing a read that immediately loses its request.
+            if (hostVisible) runCatching { enableLocationWhileVisible() }
+            selectedNativeProvider()?.let { queuePhoneCapabilityWait(context.request, it,
+                nativeRetryWake, retryContext = context) }
+                ?: "순정 내비 규격 재조회 조건 확인 필요 · 기존 화면 또는 연결 상태를 확인하세요."
+        } else if (nativeRetryWake != null) requestNativeNavigation(context.request)
             else startPhoneNativeNavigation(context.request)
         context.lastStatus = result
         diagnosticEvent("ai-navigation", "explicit scoped " +
