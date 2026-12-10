@@ -42,6 +42,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".DraftProcessTextActivity" android:exported="true"
+            android:label="EDITH 문장 다듬기">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <activity android:name=".NaverVoiceHandoffActivity" android:exported="false" android:noHistory="true" />
         <service android:name=".MediaPlaybackCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection|specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started live captions of permitted playback audio sent to connected glasses; optional separately authorized Shizuku source" />
