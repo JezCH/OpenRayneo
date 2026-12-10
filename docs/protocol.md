@@ -253,7 +253,7 @@ type 3 不另造逐包业务 ACK；type 6 也没有已恢复的额外完成 ACK�
 Android 仅作状态观察：已认证 FULL 收到共享录音唤醒 rc7/mode1 或录音 type1/4/8/9 action1/2 时，以现有有界预算合并触发 type5 action1 只读查询；不从控制事件推断空闲或启动，不覆盖较新事件的查询需求，type5 action2 精确数值报告才更新观察状态。
 
 syncList 项为 `{uuid,offlineSize}`；`items` 省略与空数组不能擅自视为等价。
-Android 用户明确查询时，先用 type5/action1 确认 IDLE，再发送 type12/action1，仅展示本连接报告的 UUID/字节数；items 必须实际存在，若 total_items 存在则与数组数量一致，重复 UUID 或无效条目不视为成功。缺失大小或数量仅标为未知，不进行 action2 传输、写文件、导入或删除。录音活动或断开连接使列表失效。
+Android 用户明确查询时，先用 type5/action1 确认 IDLE，再发送 type12/action1；items 必须实际存在，若 total_items 存在则与数组数量一致，重复 UUID 或无效条目不视为成功。录音活动或断开连接使列表失效。Android 显式选中单项后再次核对 IDLE 和 UUID/报告长度，使用已有 selected sync 的 action2/items/total_items=1/deleteOther=false 请求。仅收实际提交后的该 UUID type3/6，限定正且 240 对齐、最多 8 MiB 的内存暂存；重叠内容一致才去重，要求完整连续覆盖及 completed:true，逐包 20 ms、48k stereo PCM 总帧数和 EOS 校验，复用 ConversationAudio 降采样及 MeetingAudioStore 加密存储，成功才登记 ConversationRepository。导入时刻不冒充原始录音时刻；不自动转写、推理、删除或跨进程续传。该路径仍需真实固件验证 selected sync 是否返回未知录音，以及 offlineSize 是否表示全部数据；失败保留眼镜原件。
 导入未知录音必须先持久建立 protocol UUID → 新 local UUID 与 writer/cache，再复核设备 generation。
 导入整批发送 `{action:2,total_items:N,deleteOther:false}`，省略 items；N 包括合格旧续传和新导入。
 该响应没有 UUID 列表，不能承诺“只下载选择的未知项”；可能重传已知项，按 offset 去重。

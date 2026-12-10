@@ -10,7 +10,6 @@ import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteOrder
-import java.util.BitSet
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -31,39 +30,15 @@ internal class NativeOfflineImport(
     private val audio = MeetingAudioStore(context.applicationContext)
     private val worker = Executors.newSingleThreadExecutor()
     private class Transfer(val item: NativeOfflineRecording, val id: String, val allowed: () -> Boolean) {
-        val bytes = ByteArray(checkNotNull(item.reportedBytes).toInt())
-        val covered = BitSet(bytes.size)
-        var count = 0
+        val coverage = NativeRecordingCoverage(checkNotNull(item.reportedBytes).toInt())
+        val bytes get() = coverage.bytes
         var completed = false
         @Volatile var dispatched = false
         var writeConfirmed = false
         @Volatile var decoding = false
         @Volatile var cancelled = false
         var lastProgress = SystemClock.elapsedRealtime()
-        // Only the main thread writes staging bytes; the decoder reads after handoff.
-        fun add(offset: Int, incoming: ByteArray): Boolean {
-            require(incoming.isNotEmpty() && offset >= 0 && offset <= bytes.size - incoming.size)
-            val end = offset + incoming.size
-            var at = covered.nextSetBit(offset)
-            while (at >= 0 && at < end) {
-                val stop = minOf(covered.nextClearBit(at), end)
-                for (i in at until stop) require(bytes[i] == incoming[i - offset]) { "중복 음성 데이터 충돌" }
-                at = covered.nextSetBit(stop)
-            }
-            var fresh = 0
-            at = covered.nextClearBit(offset)
-            while (at < end) {
-                val next = covered.nextSetBit(at)
-                val stop = if (next < 0) end else minOf(next, end)
-                fresh += stop - at
-                at = covered.nextClearBit(stop)
-            }
-            incoming.copyInto(bytes, offset)
-            covered.set(offset, end)
-            count += fresh
-            return fresh > 0
-        }
-        fun ready() = writeConfirmed && completed && count == bytes.size
+        fun ready() = writeConfirmed && completed && coverage.complete
     }
     @Volatile private var active: Transfer? = null
     @Volatile private var closed = false
@@ -119,7 +94,7 @@ internal class NativeOfflineImport(
                     is Long -> n.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
                     else -> null
                 }
-                job.add(checkNotNull(offset), checkNotNull(message.audio))
+                job.coverage.add(checkNotNull(offset), checkNotNull(message.audio))
             } else if (body.opt("completed") == true && !job.completed) {
                 job.completed = true; true
             } else false
