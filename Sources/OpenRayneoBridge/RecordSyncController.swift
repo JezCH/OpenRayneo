@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import Foundation
+import CoreFoundation
 
 /// Phone-authoritative replica and durable Agent outbox. Never binds a device-control socket to LAN.
 final class RecordSyncController {
@@ -205,6 +206,31 @@ final class RecordSyncController {
         task.resume(); completed.wait()
         return try result.get()
     }
+    private func syncInteger(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number as? Int
+    }
+    private func syncBoolean(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+    private func validatePage(_ response: [String: Any], cursor: Int) throws -> (Int, Bool, [[String: Any]], [[String: Any]]) {
+        guard syncInteger(response["protocolVersion"]) == 1,
+              let newCursor = syncInteger(response["cursor"]), newCursor >= cursor,
+              let hasMore = syncBoolean(response["hasMore"]),
+              let incoming = response["records"] as? [[String: Any]],
+              let people = response["people"] as? [[String: Any]] else {
+            throw BridgeError(status: 502, message: "手机同步响应格式错误")
+        }
+        guard !(hasMore || !incoming.isEmpty || !people.isEmpty) || newCursor > cursor else {
+            throw BridgeError(status: 502, message: "手机分页游标未推进")
+        }
+        for row in incoming {
+            guard let revision = syncInteger(row["revision"]), revision > 0 else { throw BridgeError(status: 502, message: "记录版本无效") }
+        }
+        return (newCursor, hasMore, incoming, people)
+    }
+
     private func attemptSync() {
         guard writable, state["enabled"] as? Bool == true else { return }
         do {
@@ -222,17 +248,17 @@ final class RecordSyncController {
                 }
                 let sent = Dictionary(uniqueKeysWithValues: eligible.sorted { $0.key < $1.key }.prefix(100).map { ($0.key, $0.value) })
                 let bytes = try fetch(path: "/v1/sync/exchange", body: ["protocolVersion": 1, "cursor": cursor, "limit": 100, "derived": Array(sent.values)])
-                guard let response = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-                      response["protocolVersion"] as? Int == 1, let newCursor = response["cursor"] as? Int, newCursor >= cursor,
-                      let incoming = response["records"] as? [[String: Any]], let people = response["people"] as? [[String: Any]] else {
+                guard let response = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
                     throw BridgeError(status: 502, message: "手机同步响应格式错误")
                 }
+                // Reject invalid pages before merging records, accepting acknowledgements or unlocking old records.
+                let (newCursor, hasMore, incoming, people) = try validatePage(response, cursor: cursor)
                 var next = state, updatedRecords = currentRecords
                 var allDerived = state["derived"] as? [String: [String: Any]] ?? [:]
                 var outbox = pending
                 for row in incoming {
                     guard let id = row["id"] as? String else { throw BridgeError(status: 502, message: "记录缺少 id") }
-                    guard let revision = row["revision"] as? Int, revision > 0 else { throw BridgeError(status: 502, message: "记录版本无效") }
+                    let revision = row["revision"] as? Int ?? 0 // validated above
                     if let old = updatedRecords[id], (old["revision"] as? Int ?? 0) > revision { continue }
                     unconfirmed.remove(id)
                     var merged = row
@@ -253,8 +279,6 @@ final class RecordSyncController {
                 next["records"] = updatedRecords; next["people"] = updatedPeople; next["derived"] = allDerived; next["pending"] = outbox; next["cursor"] = newCursor
                 next["unconfirmedPeerRecordIDs"] = unconfirmed.sorted()
                 try persist(next); lastSyncedAt = Date().timeIntervalSince1970 * 1000; failure = nil
-                let hasMore = response["hasMore"] as? Bool ?? false
-                if hasMore, newCursor == cursor { throw BridgeError(status: 502, message: "手机分页游标未推进") }
                 more = hasMore || (!outbox.isEmpty && outbox.count < previousPendingCount)
                 batches += 1
             }
