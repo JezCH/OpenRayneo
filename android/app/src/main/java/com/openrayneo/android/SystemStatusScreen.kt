@@ -426,6 +426,20 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
  * as the report, never infer downstream failure from a design dependency. */
 /** Stable design-only layering; unresolvable future nodes remain visible in a final lane. */
 private fun nexusDesignLayers(features: List<NexusFeatureCatalog.Feature>): List<List<NexusFeatureCatalog.Feature>> {
+    // Fixed visual ordering for the current 51-node catalog. Measured against
+    // the orthogonal connector geometry, not inferred runtime dependencies.
+    // Keep B01..B09 in roadmap order; order later columns to reduce crossings
+    // and collinear overlaps. Topological layering is still derived below.
+    // Unknown/new IDs retain catalog order after known IDs within their layer.
+    // Never optimize on status changes or filters: positions must stay stable.
+    val visualOrder = listOf(
+        "B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09",
+        "U14", "U10", "U09", "U07", "U02", "U05", "U04", "U03", "U01", "U13",
+        "U08", "U12", "U16", "U17", "U15", "U06", "U27", "U11", "U36", "U32", "U41", "U26", "U34", "U23",
+        "U18", "U24", "U33", "U22", "U19", "U21", "U28", "U25", "U42",
+        "U20", "U29", "U40", "U31", "U30", "U39", "U37",
+        "U35", "U38"
+    ).withIndex().associate { (rank, id) -> id to rank }
     val remaining = features.toMutableList()
     val placed = mutableSetOf<String>()
     return buildList {
@@ -435,7 +449,7 @@ private fun nexusDesignLayers(features: List<NexusFeatureCatalog.Feature>): List
                 add(remaining.toList())
                 break
             }
-            add(ready)
+            add(ready.sortedBy { visualOrder[it.id] ?: Int.MAX_VALUE })
             placed.addAll(ready.map { it.id })
             remaining.removeAll(ready.toSet())
         }
@@ -564,7 +578,7 @@ private fun NexusDesignGraph(
     // Independent axes preserve scroll fractions in the compressed overview.
     // A tap moves the viewport; it never selects or runs a feature.
     Text("전체 위치 · 탭하여 이동", style = MaterialTheme.typography.labelMedium)
-    Note("점선: 설계 관계 · 노드 색: 관련 상태")
+    Note("점선: 설계 관계 · 노드 색: 관련 상태 · 계층 내 위치는 가독성 순서")
     Box(Modifier.fillMaxWidth().height(116.dp).clip(OpticalControlShape)
         .background(colors.surface).border(1.dp, colors.outlineVariant, OpticalControlShape)
         .semantics {
@@ -594,8 +608,12 @@ private fun NexusDesignGraph(
                 val (x,y) = positions.getValue(id)
                 return Offset((inset+stepX*x+nodeWidth/2).toPx()*sx,(inset+stepY*y+nodeHeight/2).toPx()*sy)
             }
+            // The minimap is a compressed overview, not a second evidence
+            // layer. Keep the same dashed design-edge convention.
+            val miniDash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 2.dp.toPx()))
             visibleEdges.forEach { (a,b) ->
-                drawLine(colors.outline.copy(alpha=0.5f),center(a),center(b),strokeWidth=0.7.dp.toPx())
+                drawLine(colors.outline.copy(alpha=0.5f),center(a),center(b),
+                    strokeWidth=0.7.dp.toPx(),pathEffect=miniDash)
             }
             catalog.features.forEach { f ->
                 val (x,y) = positions.getValue(f.id)
