@@ -121,8 +121,25 @@ internal object SummaryConservation {
      * block exists to prevent.
      */
     fun narrative(summary: String): String {
-        val at = maxOf(summary.lastIndexOf(HEADER), summary.lastIndexOf(LEGACY_HEADER))
-        return if (at < 0) summary.trim() else summary.substring(0, at).trimEnd()
+        if (!summary.contains(HEADER) && !summary.contains(LEGACY_HEADER)) return summary.trim()
+        val lines = summary.lines()
+        val kept = ArrayList<String>(lines.size)
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            // Running summaries can contain one evidence block per committed part.
+            // Strip only that block, not the narrative of the following part.
+            if ((line == HEADER || line == LEGACY_HEADER) &&
+                lines.getOrNull(i + 1)?.startsWith("- ") == true) {
+                i++
+                while (i < lines.size && lines[i].startsWith("- ")) i++
+                if (i < lines.size && lines[i].isBlank() && kept.lastOrNull()?.isBlank() == true) i++
+            } else {
+                kept += line
+                i++
+            }
+        }
+        return kept.joinToString("\n").trim()
     }
 
     /** Sentences of one utterance; a quote never crosses a sentence the speaker ended. */
