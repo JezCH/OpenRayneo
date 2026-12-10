@@ -47,15 +47,25 @@ internal fun RemoteMcpPanel(model: AppModel) {
         OpticalPanel {
             val connections = workspace.connections
             Text("연결된 서버 ${connections.size}/${RemoteMcpWorkspace.MAX_CONNECTIONS}", style = MaterialTheme.typography.titleMedium)
+            val profile = AiModelSelection.direct(model.config)
+            OpticalSwitchRow(checked = workspace.multiCatalog,
+                enabled = !taskRunning && connections.none { it.state.busy } && (connections.size >= 2 || workspace.multiCatalog),
+                onCheckedChange = { value -> model.attempt { agent.setRemoteMcpMultiCatalog(state.id, value) } }) {
+                Text("여러 서버 도구를 선택 AI에 허용")
+            }
+            Note("켜거나 끄면 이전 허용이 해제됩니다. 켠 상태에서 서버별 도구를 다시 허용하세요. 명시적인 MCP 요청에 허용된 도구 규격만 보내며, 전체 최대 4개입니다.")
             connections.forEach { connection ->
                 val current = connection.key == workspace.selectedKey
+                val granted = workspace.approvedToolsFor(connection.key, profile)
                 ToolOutlinedButton(onClick = {
                     model.attempt { agent.selectRemoteMcp(state.id, connection.key, connection.state.id) }
                 }, enabled = !current && !state.busy && !connection.state.busy && !taskRunning,
                     modifier = Modifier.fillMaxWidth()) {
                     Column {
-                        Text(connection.state.endpoint)
+                        Text("서버 ${connection.number} · ${connection.state.endpoint}")
                         Text(if (current) "현재 선택" else "연결 유지 · 선택 가능", style = MaterialTheme.typography.bodySmall)
+                        if (granted.isNotEmpty()) Text("AI 허용: ${granted.sorted().joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -63,7 +73,8 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 ToolOutlinedButton(onClick = { model.attempt { agent.selectRemoteMcp(state.id, null) } },
                     enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("새 서버 연결") }
             }
-            Note("서버를 전환하면 이전 AI 허용과 제안을 해제합니다. AI는 현재 선택한 서버만 사용합니다.")
+            Note(if (workspace.multiCatalog) "서버를 전환해도 개별 허용은 유지됩니다. AI 요청에는 허용한 서버 번호와 도구만 전달됩니다."
+                else "서버를 전환하면 이전 AI 허용과 제안을 해제합니다. AI는 현재 선택한 서버만 사용합니다.")
         if (state.id.isEmpty()) {
             ToolOutlinedButton(onClick = {
                 importing = !importing; importJson = ""; imported = emptyList(); importMenu = false
@@ -134,7 +145,6 @@ internal fun RemoteMcpPanel(model: AppModel) {
             selected?.let { tool ->
                 if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall)
                 UiDetails("입력 규격", tool.schema)
-                val profile = AiModelSelection.direct(model.config)
                 val allowedTools = workspace.aiToolsFor(profile)
                 val enabledForAi = tool.name in allowedTools
                 OpticalSwitchRow(checked = enabledForAi, enabled = !state.busy && !taskRunning && (profile != null || enabledForAi),
@@ -142,7 +152,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
                     Text("선택 AI에 이 도구 허용")
                 }
                 Note("대상 AI: ${profile?.let { it.label + " · " + it.model } ?: "모델 설정 필요"}")
-                Note("허용한 도구 ${allowedTools.size}/4개 · 현재 연결 및 선택 AI에만 유효. 명시 요청 \"외부 MCP로 …\" 시 도구 이름·설명·입력 규격을 선택 AI에 보냅니다. 매번 실행 승인 필요. 응답은 모델에 자동 전송하지 않습니다.")
+                Note("현재 서버 ${allowedTools.size}개 · 전체 ${workspace.approvedCount(profile)}/4개. 명시 요청 \"외부 MCP로 …\"에만 도구 이름·설명·입력 규격을 선택 AI에 보냅니다. 매번 실행 승인 필요. 응답은 모델에 자동 전송하지 않습니다.")
                 OutlinedTextField(arguments, { arguments = it.take(8192) }, label = { Text("전송할 JSON 인자") },
                     enabled = !state.busy && !taskRunning, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
                 Note("외부 도구는 데이터를 보내거나 변경·결제할 수 있습니다. 전송 대상과 인자를 확인하고 승인해야 실행합니다.")
@@ -179,6 +189,11 @@ internal fun RemoteMcpPanel(model: AppModel) {
             } else {
                 val result = row.optJSONObject("result")
                 val remote = result?.optJSONObject("remoteResponse")
+                val targetEndpoint = row.optString("targetEndpoint")
+                if (targetEndpoint.isNotBlank()) {
+                    SelectionContainer { Text("실행 대상: $targetEndpoint · ${row.optString("targetTool")}",
+                        style = MaterialTheme.typography.bodySmall) }
+                }
                 val label = when {
                     row.optString("phase") == "outcome_unknown" -> "실행 결과 미확인 · 자동 재호출하지 않음"
                     row.optString("phase") == "not_executed" -> "미실행"

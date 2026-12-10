@@ -86,8 +86,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     fun remoteMcpTask(): JSONObject? {
         val id = remoteMcp.taskId
         if (id.isBlank()) return null
-        return tasks[id]?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::taskJSON)
-            ?: taskReceipts.row(id)?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::receiptJSON)
+        return tasks[id]?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let {
+            // Local reviewed workspace only. The external task API still excludes this task.
+            taskJSON(it).put("targetEndpoint", it.args.optString("endpoint")).put("targetTool", it.args.optString("tool"))
+        } ?: taskReceipts.row(id)?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::receiptJSON)
     }
     fun refreshRemoteMcp(expectedId: String) {
         check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
@@ -97,10 +99,15 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
         remoteMcp.select(expectedId, key, targetId)
     }
+    fun setRemoteMcpMultiCatalog(expectedId: String, enabled: Boolean) {
+        check(tasks.values.none { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }) { "기존 외부 MCP 작업을 먼저 확인하세요." }
+        remoteMcp.setMultiCatalog(expectedId, enabled)
+    }
     fun disconnectRemoteMcp(expectedId: String) {
         check(remoteMcp.owns(expectedId)) { "현재 MCP 연결이 변경되었습니다." }
-        tasks.values.filter { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }
-            .forEach { end(it, "외부 MCP 연결 종료") }
+        val running = tasks.values.filter { it.name == RemoteMcpWorkspace.TASK && it.state == "running" }
+        check(running.all { it.args.optString("connection_id") == expectedId }) { "다른 서버의 작업을 먼저 확인하세요." }
+        running.forEach { end(it, "외부 MCP 연결 종료") }
         // Ending an executing task may already have disconnected this connection.
         if (remoteMcp.owns(expectedId)) remoteMcp.disconnect(expectedId)
     }

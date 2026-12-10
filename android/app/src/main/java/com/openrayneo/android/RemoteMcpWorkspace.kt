@@ -6,11 +6,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONObject
+import org.json.JSONArray
 import java.util.UUID
 import java.util.concurrent.Executors
 
-/** Resident connections are independent. Only the explicitly selected catalog can
- * enter the existing AI/approval path; switching never sends a network request. */
+/** Resident connections are independent. Default is the selected catalog;
+ * explicit multi-catalog consent permits only individually granted tools. */
 internal class RemoteMcpWorkspace(private val main: Handler, private val changed: () -> Unit) {
     companion object {
         const val TASK = "remote_mcp_call"
@@ -18,15 +19,25 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
     }
     data class State(val id: String = "", val endpoint: String = "", val tools: List<RemoteMcpClient.Tool> = emptyList(),
                      val busy: Boolean = false, val status: String = "외부 MCP 미연결")
-    data class ConnectionRow(val key: String, val state: State)
-    private class Slot(val key: String, val connection: RemoteMcpConnection)
+    data class ConnectionRow(val key: String, val number: Int, val state: State)
+    private class Slot(val key: String, val number: Int, val connection: RemoteMcpConnection)
+    private data class Target(val owner: RemoteMcpConnection, val childOfferId: String,
+                              val connectionId: String, val name: String, val number: Int)
+    private data class CombinedOffer(val id: String, val targets: Map<String, Target>)
+    private val combinedOffers = linkedMapOf<SelectedTurnWork.Origin, CombinedOffer>()
+    var multiCatalog by mutableStateOf(false); private set
+    @Volatile private var eligibleOwners: List<RemoteMcpConnection> = emptyList()
+    private fun updateScope() {
+        combinedOffers.clear()
+        eligibleOwners = if (multiCatalog) slots.map { it.connection } else listOfNotNull(selectedOwner)
+    }
     private var slots by mutableStateOf(emptyList<Slot>())
     private var selected by mutableStateOf<Slot?>(null)
     // Worker-side authorization never reads the Compose selection snapshot.
     @Volatile private var selectedOwner: RemoteMcpConnection? = null
     private var emptyState by mutableStateOf(State())
     val state: State get() = selected?.connection?.state ?: emptyState
-    val connections: List<ConnectionRow> get() = slots.map { ConnectionRow(it.key, it.connection.state) }
+    val connections: List<ConnectionRow> get() = slots.map { ConnectionRow(it.key, it.number, it.connection.state) }
     val selectedKey: String? get() = selected?.key
     var taskId by mutableStateOf(""); private set
 
@@ -44,6 +55,20 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
             }
             slot.connection.close()
         }
+        updateScope()
+        changed()
+    }
+
+    fun setMultiCatalog(expectedId: String, enabled: Boolean) {
+        check(state.id == expectedId && slots.none { it.connection.state.busy }) { "현재 MCP 연결 상태를 확인하세요." }
+        if (multiCatalog == enabled) return
+        require(!enabled || slots.size >= 2) { "두 서버 이상 연결하세요." }
+        eligibleOwners = emptyList()
+        combinedOffers.clear()
+        // Changing the disclosure scope never carries old tool consent forward.
+        slots.forEach { it.connection.retireSelection() }
+        multiCatalog = enabled
+        updateScope()
         changed()
     }
 
@@ -56,10 +81,11 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         if (next === selected) return
         val previous = selectedOwner
         selectedOwner = null
-        previous?.retireSelection()
+        previous?.retireSelection(preserveConsent = multiCatalog)
         selected = next
         selectedOwner = next?.connection
         emptyState = State(status = if (slots.isEmpty()) "외부 MCP 미연결" else "서버를 선택하거나 새 연결을 추가하세요.")
+        updateScope()
         changed()
     }
 
@@ -69,10 +95,12 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
         check(slots.none { it.connection.state.endpoint == endpoint }) { "이미 연결한 주소입니다. 기존 서버를 선택하세요." }
         lateinit var slot: Slot
         val connection = RemoteMcpConnection(main) { childChanged(slot) }
-        slot = Slot(UUID.randomUUID().toString(), connection)
+        val number = (1..MAX_CONNECTIONS).first { candidate -> slots.none { it.number == candidate } }
+        slot = Slot(UUID.randomUUID().toString(), number, connection)
         slots = slots + slot
         selected = slot
         selectedOwner = connection
+        updateScope()
         try {
             connection.connect(endpoint, token)
         } catch (e: Exception) {
@@ -80,6 +108,7 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
             selectedOwner = null
             selected = null
             connection.close()
+            updateScope()
             changed()
             throw e
         }
@@ -87,28 +116,87 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
 
     fun owns(id: String): Boolean = selectedOwner?.owns(id) == true
     fun ownsGrant(args: JSONObject, profile: AiModelSelection.Profile?): Boolean =
-        selectedOwner?.ownsGrant(args, profile) == true
+        eligibleOwners.any { it.ownsGrant(args, profile) }
     fun aiToolsFor(profile: AiModelSelection.Profile?): Set<String> =
         selectedOwner?.aiToolsFor(profile).orEmpty()
-    fun setAiTool(expectedId: String, name: String, enabled: Boolean, profile: AiModelSelection.Profile?) =
-        active().setAiTool(expectedId, name, enabled, profile)
-    fun aiOffer(profile: AiModelSelection.Profile?, origin: SelectedTurnWork.Origin): JSONObject =
-        active().aiOffer(profile, origin)
-    fun aiProposal(args: JSONObject, profile: AiModelSelection.Profile?, origin: SelectedTurnWork.Origin): JSONObject =
-        active().aiProposal(args, profile, origin)
+    fun approvedToolsFor(key: String, profile: AiModelSelection.Profile?): Set<String> =
+        slots.singleOrNull { it.key == key }?.connection?.takeIf { it in eligibleOwners }
+            ?.aiToolsFor(profile).orEmpty()
+    fun approvedCount(profile: AiModelSelection.Profile?): Int =
+        eligibleOwners.sumOf { it.aiToolsFor(profile).size }
+    fun setAiTool(expectedId: String, name: String, enabled: Boolean, profile: AiModelSelection.Profile?) {
+        val owner = active()
+        if (enabled && name !in owner.aiToolsFor(profile))
+            require(approvedCount(profile) < 4) { "선택 AI에 허용할 외부 도구는 전체 최대 4개입니다." }
+        owner.setAiTool(expectedId, name, enabled, profile)
+    }
+    fun aiOffer(profile: AiModelSelection.Profile?, origin: SelectedTurnWork.Origin): JSONObject {
+        if (!multiCatalog) return active().aiOffer(profile, origin)
+        combinedOffers.remove(origin)
+        check(slots.none { it.connection.state.busy }) { "외부 MCP 연결 상태를 확인하세요." }
+        val catalog = JSONArray()
+        val targets = linkedMapOf<String, Target>()
+        for (slot in slots.sortedBy { it.number }) {
+            val owner = slot.connection
+            if (owner.aiToolsFor(profile).isEmpty()) continue
+            val child = owner.aiOffer(profile, origin)
+            val tools = child.getJSONArray("tools")
+            for (i in 0 until tools.length()) {
+                val tool = tools.getJSONObject(i)
+                val alias = "mcp_${slot.number}_${i + 1}"
+                val name = tool.getString("name")
+                check(alias !in targets)
+                targets[alias] = Target(owner, child.getString("offer_id"), owner.state.id, name, slot.number)
+                // Deliberately share only a numbered server label and the consented schema,
+                // never endpoint, credentials or the connection ID.
+                catalog.put(JSONObject().put("name", alias).put("server", "서버 ${slot.number}")
+                    .put("remoteName", name).put("description", tool.getString("description"))
+                    .put("inputSchema", tool.getJSONObject("inputSchema")))
+            }
+        }
+        require(targets.size in 1..4 && catalog.toString().length <= 16_384) {
+            "허용된 외부 MCP 도구가 없거나 규격이 너무 큽니다. 도구 수를 줄이세요."
+        }
+        val id = UUID.randomUUID().toString()
+        combinedOffers[origin] = CombinedOffer(id, targets.toMap())
+        while (combinedOffers.size > 8) combinedOffers.remove(combinedOffers.keys.first())
+        return JSONObject().put("offer_id", id).put("tools", catalog)
+    }
+    fun aiProposal(args: JSONObject, profile: AiModelSelection.Profile?, origin: SelectedTurnWork.Origin): JSONObject {
+        if (!multiCatalog) return active().aiProposal(args, profile, origin)
+        val expected = combinedOffers[origin]
+        check(expected != null && expected.id == args.getString("offer_id")) { "현재 대화의 외부 MCP 제안이 만료되었습니다." }
+        // One proposal from the combined offer, even if the selected target rejects.
+        combinedOffers.remove(origin)
+        val target = expected.targets[args.getString("tool")] ?: error("현재 허용하지 않은 외부 MCP 도구입니다.")
+        check(target.owner in eligibleOwners && target.owner.owns(target.connectionId)) { "MCP 연결 또는 허용이 변경되었습니다." }
+        val local = JSONObject().put("offer_id", target.childOfferId).put("tool", target.name)
+            .put("arguments", args.getJSONObject("arguments"))
+        return target.owner.aiProposal(local, profile, origin).put("server_number", target.number)
+    }
     fun proposal(toolName: String, arguments: JSONObject): JSONObject = active().proposal(toolName, arguments)
     fun refreshCatalog(expectedId: String) = active().refreshCatalog(expectedId)
     fun rememberTask(id: String) { taskId = id }
-    fun execute(args: JSONObject, allowed: () -> Boolean, finish: (Result<JSONObject>) -> Unit) =
-        active().execute(args, allowed, finish)
-    fun cancel(requestId: String) { selectedOwner?.cancel(requestId) }
+    fun execute(args: JSONObject, allowed: () -> Boolean, finish: (Result<JSONObject>) -> Unit) {
+        val id = args.getString("connection_id")
+        val candidates = if (args.has("grant_id")) eligibleOwners else listOfNotNull(selectedOwner)
+        val owner = candidates.singleOrNull { it.owns(id) } ?: error("승인된 MCP 연결이 종료되었거나 변경되었습니다.")
+        owner.execute(args, allowed) { result ->
+            finish(result.map { value ->
+                if (args.has("server_number")) value.put("server_number", args.getInt("server_number"))
+                else value
+            })
+        }
+    }
+    fun cancel(requestId: String) { slots.toList().forEach { it.connection.cancel(requestId) } }
     fun disconnect(expectedId: String) {
         check(owns(expectedId)) { "현재 MCP 연결이 변경되었습니다." }
         active().disconnect()
     }
     fun disconnectAll() {
         val previous = slots
-        selectedOwner = null; selected = null; slots = emptyList()
+        eligibleOwners = emptyList(); combinedOffers.clear()
+        selectedOwner = null; selected = null; slots = emptyList(); multiCatalog = false
         emptyState = State()
         previous.forEach { it.connection.close() }
         changed()
@@ -267,9 +355,9 @@ private class RemoteMcpConnection(private val main: Handler, private val changed
     }
     // A/B/A must not revive an old screen callback or approved proposal.
     // Rotate only the local reviewed identity, not the negotiated server session.
-    fun retireSelection() {
+    fun retireSelection(preserveConsent: Boolean = false) {
         check(!state.busy)
-        clearConsent()
+        if (preserveConsent) offers.clear() else clearConsent()
         val id = UUID.randomUUID().toString()
         connectionId = id
         state = state.copy(id = id)
