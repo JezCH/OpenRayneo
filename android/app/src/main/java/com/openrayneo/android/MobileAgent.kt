@@ -37,7 +37,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     val harness = DshRelay(main, repository, restored, settings::read, tool, profileCurrent = profileCurrent) { message -> if (running) { status = message; changed() } }
     fun submit(text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = true, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null,
-        observeNavigation: ((String, JSONObject) -> Boolean)? = null) {
+        observeNavigation: ((Int, JSONObject) -> Boolean)? = null) {
         check(!running) { "답변을 기다리거나 먼저 중지하세요" }
         // Restricted requests must not enter a durable tool-executing session.
         check(retainHistory || !allowTools) { "기록 없는 작업 실행은 지원하지 않습니다. 질문 전용을 사용하세요" }
@@ -84,7 +84,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
                 if (session == generation && running && name == "native_navigation_start") {
                     val value = result.getOrNull()
                     val receipt = value?.let(NavigationToolReceipt::read)
-                    if (receipt != null && value != null && observeNavigation(text, value))
+                    if (receipt != null && value != null && observeNavigation(session, value))
                         navigationReceipt = receipt
                 }
             }) else null) { result ->

@@ -6953,9 +6953,9 @@ internal class BridgeService : Service() {
         try {
             when (source) {
                 AnswerSource.MOBILE_AGENT -> agent.submit(text, context, allowTools, retainHistory, forceDsh, references, memoryAllowed,
-                    observeNavigation = { _, receipt ->
+                    observeNavigation = { turn, receipt ->
                         pendingAnswers[AnswerSource.MOBILE_AGENT]?.ref == ref && voiceReply == null &&
-                            trackNavigationToolReceipt(receipt, agent.turnGeneration)
+                            trackNavigationToolReceipt(receipt, turn)
                     })
                 AnswerSource.COMPUTER_CODEX -> codex.submit(text)
             }
