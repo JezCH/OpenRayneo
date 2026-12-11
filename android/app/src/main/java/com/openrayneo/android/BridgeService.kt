@@ -6677,7 +6677,8 @@ internal class BridgeService : Service() {
     private fun sharedWorkStatus(): String = agentServer.workStatus() + "\n" + codex.workStatus()
 
     private fun decisionStatus(): String = NativeStatusQuestion.decisionAnswer(
-        agentServer.reviews.size, if (codex.connected) codex.requests.size else null)
+        agentServer.reviews.size, if (codex.connected) codex.requests.size else null,
+        agentServer.receipts.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION })
 
     // Use the same live review/receipt projection as the existing phone work queue.
     private fun dailyBriefingStatus(contentSummary: String): String {
@@ -6695,7 +6696,8 @@ internal class BridgeService : Service() {
         invalidateAnswer(AnswerSource.MOBILE_AGENT); voiceReply = null
         val target = content.receiptTarget()
         val unavailable = when {
-            target == null || !foregroundRunning -> "안경 미연결 · 일정·할 일 미조회"
+            target == null -> "안경 미연결 · 일정·할 일 미조회"
+            !foregroundRunning -> "안경 서비스 사용 불가 · 일정·할 일 미조회"
             content.state.busy || assistantToolBlock.isNotBlank() -> "안경 사용 중 · 일정·할 일 미조회"
             else -> null
         }

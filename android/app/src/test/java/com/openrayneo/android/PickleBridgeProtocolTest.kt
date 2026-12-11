@@ -67,8 +67,26 @@ class PickleBridgeProtocolTest {
     }
 
     @Test fun numericTaskTextStoredAsASheetNumberIsTheSameExactText() {
-        assertNotNull(PickleBridgeProtocol.submittedReference(proposal("2026"),
-            wrapped(submitted("a1b2c3d4", responseTask = 2026, requestTask = "2026"))))
+        val id = "a1b2c3d4"
+        for ((original, numeric) in listOf<Pair<String, Number>>(
+            "2026" to 2026, "9000000000" to 9000000000L, "2.5" to 2.5
+        )) {
+            val reference = checkNotNull(PickleBridgeProtocol.submittedReference(proposal(original),
+                wrapped(submitted(id, responseTask = numeric, requestTask = original))))
+            val args = reference.statusArguments()
+            PickleBridgeProtocol.validateEndpoint("pickle_status", args, endpoint)
+            val data = PickleBridgeProtocol.result("pickle_status", args,
+                JSONObject().put("ok", true).put("row", row(id, numeric, status = "done")))
+                .getJSONObject("structuredContent")
+            assertEquals(original, data.getString("task"))
+            assertEquals("done", data.getString("status"))
+            rejected { PickleBridgeProtocol.result("pickle_status", args,
+                JSONObject().put("ok", true).put("row", row(id, "different"))) }
+        }
+        val leadingZero = checkNotNull(PickleBridgeProtocol.submittedReference(proposal("0012"),
+            wrapped(submitted(id, responseTask = "0012", requestTask = "0012"))))
+        rejected { PickleBridgeProtocol.result("pickle_status", leadingZero.statusArguments(),
+            JSONObject().put("ok", true).put("row", row(id, 12))) }
         // A leading zero really is different text: 0012 is not 12.
         rejected {
             PickleBridgeProtocol.result("pickle_submit", JSONObject().put("task", "0012"),
