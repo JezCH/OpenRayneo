@@ -38,6 +38,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
     var name by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
     var protocol by remember { mutableStateOf(AiModelSelection.ApiProtocol.CHAT) }
+    var effort by remember { mutableStateOf(AiModelSelection.ReasoningEffort.DEFAULT) }
     var pending by remember { mutableStateOf<AiModelSelection.Profile?>(null) }
     var legacy by remember { mutableStateOf(false) }
     var revoke by remember { mutableStateOf(false) }
@@ -58,6 +59,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
         name = profile?.model ?: if (id == AiModelSelection.GPT) AiModelSelection.GPT_DEFAULT else ""
         key = profile?.key.orEmpty()
         protocol = profile?.apiProtocol ?: AiModelSelection.ApiProtocol.CHAT
+        effort = profile?.reasoningEffort ?: AiModelSelection.ReasoningEffort.DEFAULT
         editId = id
     }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
@@ -145,7 +147,9 @@ internal fun ModelSelectionScreen(model: AppModel) {
         profiles.filter { it.id != AiModelSelection.GPT && it.id != AiModelSelection.CHATGPT_PLAN }.forEach { profile ->
             ContentCard {
                 Text(profile.label, style = MaterialTheme.typography.titleMedium)
-                Note(profile.model + " · " + profile.apiProtocol.label + if (selected == profile.id) " · 선택됨" else " · 저장됨")
+                Note(profile.model + " · " + profile.apiProtocol.label +
+                    (if (profile.reasoningEffort != AiModelSelection.ReasoningEffort.DEFAULT) " · 추론 " + profile.reasoningEffort.label else "") +
+                    if (selected == profile.id) " · 선택됨" else " · 저장됨")
                 ToolButton(onClick = { pending = profile }, enabled = model.aiSwitchAllowed && profile.configured && selected != profile.id, modifier = Modifier.fillMaxWidth()) {
                     Text(if (selected == profile.id) "선택됨" else "이 모델 선택")
                 }
@@ -170,7 +174,9 @@ internal fun ModelSelectionScreen(model: AppModel) {
         }
     }
     editId?.let { id ->
-        val candidate = AiModelSelection.Profile(id, label.trim(), url.trim(), name.trim(), key.trim(), protocol)
+        val candidate = AiModelSelection.Profile(id, label.trim(), url.trim(), name.trim(), key.trim(), protocol, effort)
+        val reasoningOptions = AiModelSelection.reasoningOptions(candidate)
+        val reasoningError = !AiModelSelection.reasoningValid(candidate)
         var showErrors by remember(id) { mutableStateOf(false) }
         val labelError = when {
             candidate.label.isBlank() -> "표시 이름을 입력하세요."
@@ -197,7 +203,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
             SelectedModelTransport.routeOf(candidate).kind != FreeModelAdmission.Kind.UNMANAGED)
             "현재 공급자의 Responses API 이용 조건을 확인할 수 없습니다." else null
         val valid = labelError == null && urlError == null && modelError == null && keyError == null &&
-            protocolError == null && candidate.configured
+            protocolError == null && !reasoningError && candidate.configured
         OpticalDecisionDialog(onDismissRequest = { editId = null; key = "" },
             title = { Text(if (id == AiModelSelection.GPT) "GPT 연결" else "AI 모델 추가·수정") },
             text = {
@@ -224,6 +230,16 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                         helperText = "제공자가 지정한 모델 ID · 최대 256자", errorText = modelError.takeIf { showErrors })
+                    if (reasoningOptions.isNotEmpty() || reasoningError) {
+                        SectionLabel("추론 단계")
+                        (reasoningOptions.ifEmpty { listOf(AiModelSelection.ReasoningEffort.DEFAULT) }).forEach { option ->
+                            OpticalCheckRow(checked = effort == option, onCheckedChange = { if (it) effort = option }) {
+                                Text(option.label)
+                            }
+                        }
+                        if (reasoningError) OpticalStateLine("현재 연결은 저장된 추론 단계를 지원하지 않습니다. 기본값으로 변경하세요.", OpticalStatusTone.ERROR)
+                        Note("높은 추론 단계는 응답 시간과 토큰 사용량이 늘 수 있습니다. 기존 출력 상한은 유지되며 긴 추론은 답변을 짧게 하거나 중단시킬 수 있습니다.")
+                    }
                     OpticalOutlinedField(key, { key = it }, "개인 API Key",
                         modifier = Modifier.fillMaxWidth(), singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
@@ -247,6 +263,8 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("모델: " + profile.model, style = MaterialTheme.typography.titleSmall)
                     if (profile.id != AiModelSelection.CHATGPT_PLAN) Text("API 형식: " + profile.apiProtocol.label)
+                    if (profile.reasoningEffort != AiModelSelection.ReasoningEffort.DEFAULT)
+                        Text("추론 단계: " + profile.reasoningEffort.label)
                     Text(if (profile.id == AiModelSelection.CHATGPT_PLAN) "이후 승인한 AI 요청은 ChatGPT 구독 사용량을 소비할 수 있습니다. 일반 채팅방·기억은 공유되지 않으며 별도 유료 API로 자동 전환하지 않습니다. 기존 기록과 자동 녹음 설정은 유지합니다." else "이후 앱에서 승인하여 사용하는 AI 기능의 질문·전사·참조 자료가 선택한 서비스에 전달될 수 있고 이용료가 발생할 수 있습니다. 무료 한도에 걸리면 저장한 다른 무료 모델로도 전달될 수 있으며, 유료 모델로는 전환하지 않습니다. 기존 기록은 유지되며 자동 녹음이나 자동 AI 요청은 켜지지 않습니다.")
                 }
             },
