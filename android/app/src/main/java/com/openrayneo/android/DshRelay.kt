@@ -316,8 +316,21 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 input?.has(ReplyCoachPolicy.CHOICE_FIELD) == true) emptyList()
                 else runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
                     .getOrDefault(emptyList<AiModelSelection.Profile>())
+            val directPreview: ((String) -> Unit)? =
+                if (preview != null && executor == null && automaticContext == null && memoryAllowed == null &&
+                    input?.optString("source") == "REALTIME" && input.optBoolean("realtimeHint") &&
+                    input.optBoolean("streamHint") && !input.optBoolean("replyCoach")) { text ->
+                    val accepted = synchronized(lock) {
+                        if (requests[id] !== request || request.state != "running") null
+                        else request.previewGate.accept(text, SystemClock.elapsedRealtime())
+                    }
+                    if (accepted != null) main.post {
+                        // Recheck exact request, expiry, selected model and UI ownership.
+                        if (valid()) request.preview?.invoke(accepted)
+                    }
+                } else null
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
-                alternates = alternates, timing = request.evidence.modelTiming) { rawResult ->
+                alternates = alternates, timing = request.evidence.modelTiming, preview = directPreview) { rawResult ->
                 main.post {
                     // The repository/consent can change after the inference worker finishes
                     // but before this posted callback delivers a reply to the phone or HUD.

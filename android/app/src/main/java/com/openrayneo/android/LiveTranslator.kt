@@ -340,7 +340,8 @@ internal class LiveTranslator(
         autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean)
 
     fun startAmbientKorean(credentials: JSONObject = JSONObject()) =
-        startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = credentials), true, false, autoKorean = true)
+        startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = credentials)
+            .put("ambientKoreanPreview", true), true, false, autoKorean = true)
 
     private fun startSpeech(speech: JSONObject, captions: Boolean, local: Boolean, mediaId: String? = null,
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",

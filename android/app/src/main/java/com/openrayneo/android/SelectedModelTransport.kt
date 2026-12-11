@@ -127,6 +127,11 @@ internal object SelectedModelTransport : LlmPort {
         // exact amount that is reserved. An unverified provider gets a body identical to before.
         if (route.kind == FreeModelAdmission.Kind.FREE && route.outputCapParam != null && answerBudget > 0)
             body.put(route.outputCapParam, answerBudget)
+        if (profile.reasoningEffort != AiModelSelection.ReasoningEffort.DEFAULT) {
+            require(AiModelSelection.reasoningValid(profile) && route.kind == FreeModelAdmission.Kind.FREE &&
+                route.outputCapParam == "max_completion_tokens" && answerBudget > 0) { "현재 모델의 추론 단계 또는 무료 출력 한도를 확인하세요." }
+            body.put("reasoning_effort", profile.reasoningEffort.wire).put("include_reasoning", false)
+        }
         return body
     }
 
@@ -139,6 +144,7 @@ internal object SelectedModelTransport : LlmPort {
      * it, so the reservation and the provider's own bound stay the same number.
      */
     fun request(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int): Request {
+        require(AiModelSelection.reasoningValid(profile)) { "현재 모델에서 지원하지 않는 추론 단계입니다." }
         if (profile.id == AiModelSelection.CHATGPT_PLAN) {
             require(!profile.usesResponses && profile.url == AiModelSelection.GPT_URL && profile.key.isEmpty())
             val body = subscriptionBody(profile.model, messages)
@@ -184,18 +190,25 @@ internal object SelectedModelTransport : LlmPort {
     fun read(response: Response, onOutput: (Boolean) -> Unit): LlmPort.Answer =
         readObserved(response, onOutput)
 
-    private fun readObserved(response: Response, onOutput: ((Boolean) -> Unit)?): LlmPort.Answer {
-        val answer = readWire(response, onOutput)
+    /** A preview listener can only receive output_text deltas from an already-streaming response.
+     * The authoritative terminal parser and billing settlement are unchanged. */
+    fun readPreview(response: Response, onOutput: (Boolean) -> Unit, onPreview: (String) -> Unit): LlmPort.Answer =
+        readObserved(response, onOutput, onPreview)
+
+    private fun readObserved(response: Response, onOutput: ((Boolean) -> Unit)?,
+                             onPreview: ((String) -> Unit)? = null): LlmPort.Answer {
+        val answer = readWire(response, onOutput, onPreview)
         onOutput?.invoke(false)
         return answer
     }
 
-    private fun readWire(response: Response, onOutput: ((Boolean) -> Unit)?): LlmPort.Answer {
+    private fun readWire(response: Response, onOutput: ((Boolean) -> Unit)?,
+                         onPreview: ((String) -> Unit)?): LlmPort.Answer {
         val wire = response.request.tag(Wire::class.java)
         if (wire == Wire.SUBSCRIPTION) {
             check(response.isSuccessful) { "ChatGPT 구독 응답 실패 (HTTP ${response.code})" }
             return readResponseStream(checkNotNull(response.body).source(), subscription = true,
-                onDelta = { onOutput?.invoke(true) })
+                onDelta = { onOutput?.invoke(true) }, onPreview = onPreview)
         }
         val route = response.request.tag(FreeModelAdmission.Route::class.java)
             ?: admission.routeForHost(response.request.url.host)
@@ -221,7 +234,7 @@ internal object SelectedModelTransport : LlmPort {
             ?.equals("text/event-stream", ignoreCase = true) == true
         if (responses && eventStream) {
             check(wire == Wire.RESPONSES_SSE) { "선택한 JSON API 형식과 응답 형식이 다릅니다" }
-            val answer = readResponseStream(source, subscription = false, onDelta = { onOutput?.invoke(true) })
+            val answer = readResponseStream(source, subscription = false, onDelta = { onOutput?.invoke(true) }, onPreview = onPreview)
             admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), answer.usage)
             admission.noteRateLimitHeaders(route, rateLimitHeaders(response))
             return answer
@@ -329,7 +342,9 @@ internal object SelectedModelTransport : LlmPort {
      * Ordinary SSE never promotes a partial delta to a tool proposal or saved answer.
      * Subscription retains its existing terminal-without-output compatibility. */
     private fun readResponseStream(source: okio.BufferedSource, subscription: Boolean,
-                                   onDelta: (() -> Unit)? = null): LlmPort.Answer {
+                                   onDelta: (() -> Unit)? = null,
+                                   onPreview: ((String) -> Unit)? = null): LlmPort.Answer {
+        val prefix = onPreview?.let { HintStreamPolicy.Prefix() }
         var remaining = MAX_RESPONSE_BYTES
         val data = StringBuilder()
         val delta = StringBuilder()
@@ -354,11 +369,20 @@ internal object SelectedModelTransport : LlmPort {
                 "response.output_text.delta" -> {
                     val text = event.opt("delta") as? String ?: error("AI 응답 형식 오류")
                     if (subscription) { delta.append(text); check(delta.length <= MAX_RESPONSE_BYTES) }
-                    if (text.isNotEmpty()) onDelta?.invoke()
+                    if (text.isNotEmpty()) {
+                        onDelta?.invoke()
+                        if (name == null || name == "message" || name == type) {
+                            prefix?.append(text, event.opt("item_id") as? String,
+                                tokenCount(event.opt("output_index")), tokenCount(event.opt("content_index")),
+                                tokenCount(event.opt("sequence_number")))?.let { onPreview?.invoke(it) }
+                        } else prefix?.stop()
+                    }
                     null
                 }
                 "response.failed", "response.incomplete", "response.cancelled", "error" -> fail(type, event)
                 "response.output_item.added", "response.output_item.done" -> {
+                    if (event.optJSONObject("item")?.opt("type") !in setOf("message", "reasoning"))
+                        prefix?.stop()
                     if (!subscription) {
                         val item = event.optJSONObject("item") ?: error("AI 출력 항목 형식 오류")
                         check(item.opt("type") in setOf("message", "reasoning")) { "지원되지 않는 AI 출력" }
@@ -367,6 +391,7 @@ internal object SelectedModelTransport : LlmPort {
                 }
                 "response.function_call_arguments.delta", "response.function_call_arguments.done",
                 "response.refusal.delta", "response.refusal.done" -> {
+                    prefix?.stop()
                     check(subscription) { "지원되지 않는 AI 출력 또는 요청 거부" }
                     null
                 }
