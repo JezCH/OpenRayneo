@@ -189,7 +189,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 // The command core is optical artwork, not fabricated telemetry.
                 // Preserve a compact recovery/activity surface when a task owns the device.
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val wide = maxWidth >= OpticalMetrics.pairedLayoutWidth &&
+                    val availableWidth = maxWidth
+                    val wide = availableWidth >= OpticalMetrics.pairedLayoutWidth &&
                         LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
                     if (idleCommand) {
                         val ai = selectedAiStatus(model)
@@ -245,7 +246,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                                 // primary and reserve the same slot during draft/IME changes.
                                 val activeSlot = !blocked && !s.aiHasWorkAttention &&
                                     c.error == null && activityActions.size == 1 &&
-                                    maxWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 800 &&
+                                    availableWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 800 &&
                                     (requesting || s.audioLevels.active)
                                 val expressive = activeSlot && model.phoneDraft.isBlank() &&
                                     WindowInsets.ime.getBottom(LocalDensity.current) == 0
