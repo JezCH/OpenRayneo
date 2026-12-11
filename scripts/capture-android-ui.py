@@ -809,6 +809,13 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-catalog-feature-B07",size)
         node,root = nexus_seek(root,["nexus-graph-selection"],size,-1)
         assert "B07" in nexus_text(node), "selected graph feature did not change"
+        root = nexus_tap(root,"nexus-coverage-toggle",size,-1)
+        coverage,root = nexus_seek(root,["nexus-coverage-summary"],size)
+        assert "등록 20/51개" in nexus_text(coverage) and "미등록 31개" in nexus_text(coverage), "registry coverage must match design catalog"
+        selection,root = nexus_seek(root,["nexus-coverage-selection"],size,-1)
+        assert re.search(r"상태 행 [0-6]/6",nexus_text(selection)), "B07 row presence must have six registered IDs"
+        save_check(out,case+"-nexus-coverage",tree()[0])
+        root = nexus_tap(root,"nexus-coverage-toggle",size)
         root = nexus_tap(root,"nexus-graph-mode-downstream",size)
         summary,root = nexus_seek(root,["nexus-graph-summary"],size)
         assert "선택 범위 37개" in nexus_text(summary), "B07 downstream closure not shown"

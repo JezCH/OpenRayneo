@@ -618,6 +618,18 @@ private fun NexusDesignGraph(
     val traceEndpoints = if (pathNodes.isNotEmpty()) pathEndpointIds
         else traceEdge?.let { setOf(it.first, it.second) }.orEmpty()
     val isolating = traceEdge != null || selectedPathEdges.isNotEmpty()
+    // Coverage is registry/row presence only, not actual runtime success.
+    // Never recolor historical evidence or change the issue navigation.
+    var coverageRequested by rememberSaveable { mutableStateOf(false) }
+    val coverageMode = coverageRequested && snapshot != null && historicalIds == null
+    val coverage = catalog.features.associate { feature ->
+        val registered = feature.statusIds.distinct()
+        feature.id to (registered.count { snapshot?.row(it) != null } to registered.size)
+    }
+    fun coverageLabel(id: String): String {
+        val (present, registered) = coverage.getValue(id)
+        return if (registered == 0) "진단 미등록" else "상태 행 $present/$registered"
+    }
     val flags = catalog.features.associate { it.id to flag(it) }
     val issueNodes = catalog.features.filter { f ->
         flags.getValue(f.id).second in setOf(OpticalStatusTone.ERROR, OpticalStatusTone.ACTION)
@@ -629,6 +641,16 @@ private fun NexusDesignGraph(
         OpticalStatusTone.ACTIVE -> colors.primary
         OpticalStatusTone.WAITING -> colors.secondary
         else -> colors.onSurfaceVariant
+    }
+    fun displayInk(id: String): Color {
+        if (!coverageMode) return nodeInk(flags.getValue(id).second)
+        val (present, registered) = coverage.getValue(id)
+        return when {
+            registered == 0 -> colors.outline
+            present == 0 -> colors.secondary
+            present < registered -> colors.tertiary
+            else -> colors.primary
+        }
     }
     suspend fun centerNode(id: String) {
         val (x, y) = positions[id] ?: return
@@ -668,6 +690,36 @@ private fun NexusDesignGraph(
             modifier = Modifier.testTag("nexus-graph-selection"))
         val (label, tone) = flag(it)
         OpticalStateLine(label, tone)
+        if (coverageMode) Text(coverageLabel(it.id), modifier = Modifier.testTag("nexus-coverage-selection"),
+            style = MaterialTheme.typography.labelLarge, color = displayInk(it.id))
+    }
+    if (snapshot != null && historicalIds == null) {
+        ToolOutlinedButton(onClick = { coverageRequested = !coverageRequested },
+            modifier = Modifier.fillMaxWidth().semantics {
+                stateDescription = if (coverageMode) "진단 연결 범위" else "관련 상태"
+            }.testTag("nexus-coverage-toggle")) {
+            Text(if (coverageMode) "관련 상태 지도 보기" else "진단 연결 범위 보기")
+        }
+        if (coverageMode) {
+            val unregistered = coverage.values.count { (_, total) -> total == 0 }
+            val absent = coverage.values.count { (present, total) -> total > 0 && present == 0 }
+            val partial = coverage.values.count { (present, total) -> present in 1 until total }
+            val present = coverage.values.count { (count, total) -> total > 0 && count == total }
+            Text("등록 ${coverage.size - unregistered}/${coverage.size}개 · 미등록 ${unregistered}개",
+                style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("nexus-coverage-summary"))
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                listOf(Triple("미등록", unregistered, colors.outline),
+                    Triple("등록 · 행 없음", absent, colors.secondary),
+                    Triple("일부 행 있음", partial, colors.tertiary),
+                    Triple("등록 행 모두 있음", present, colors.primary)).forEach { (name, count, ink) ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(9.dp).background(ink, androidx.compose.foundation.shape.CircleShape))
+                        Text("$name · ${count}개", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            Note("등록과 현재 상태 행의 존재만 표시합니다. 정상 작동·실제 관측·복구 성공을 뜻하지 않습니다.")
+        }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ToolOutlinedButton(onClick = { pinchAnchor = null; zoomIndex-- }, enabled = zoomIndex > 0,
@@ -772,7 +824,7 @@ private fun NexusDesignGraph(
     // Independent axes preserve scroll fractions in the compressed overview.
     // A tap moves the viewport; it never selects or runs a feature.
     Text("전체 위치 · 탭하여 이동", style = MaterialTheme.typography.labelMedium)
-    Note("점선: 설계 관계 · 노드 색: 관련 상태 · 계층 내 위치는 가독성 순서")
+    Note(if (coverageMode) "점선: 설계 관계 · 노드 색: 진단 연결 범위" else "점선: 설계 관계 · 노드 색: 관련 상태 · 계층 내 위치는 가독성 순서")
     Box(Modifier.fillMaxWidth().height(116.dp).clip(OpticalControlShape)
         .background(colors.surface).border(1.dp, colors.outlineVariant, OpticalControlShape)
         .semantics {
@@ -817,11 +869,12 @@ private fun NexusDesignGraph(
                 val tone = flags.getValue(f.id).second
                 val inSample = historicalIds?.contains(f.id) == true
                 val ink = when {
+                    coverageMode -> displayInk(f.id)
                     tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION -> nodeInk(tone)
                     f.id == selectedId || inSample || f.id in traceEndpoints -> colors.primary
                     else -> nodeInk(tone)
                 }
-                drawRect(ink.copy(alpha = if (f.id == selectedId || inSample || f.id in traceEndpoints || tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION) 0.9f
+                drawRect(ink.copy(alpha = if (coverageMode || f.id == selectedId || inSample || f.id in traceEndpoints || tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION) 0.9f
                     else if (!isolating && f.id in related) 0.55f else 0.18f),start,extent)
                 if (f.id == selectedId || f.id in traceEndpoints) drawRect(colors.primary,start,extent,
                     style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.5.dp.toPx()))
@@ -930,10 +983,11 @@ private fun NexusDesignGraph(
         }) {
             catalog.features.forEach { f ->
                 val (x, y) = positions.getValue(f.id)
-                val (label, tone) = flags.getValue(f.id)
+                val (stateLabel, tone) = flags.getValue(f.id)
+                val label = if (coverageMode) coverageLabel(f.id) else stateLabel
                 val chosen = f.id == selectedId
                 val inSample = historicalIds?.contains(f.id) == true
-                val ink = if (inSample && tone == OpticalStatusTone.NEUTRAL) colors.primary else nodeInk(tone)
+                val ink = if (coverageMode) displayInk(f.id) else if (inSample && tone == OpticalStatusTone.NEUTRAL) colors.primary else nodeInk(tone)
                 Column(Modifier.offset(x = inset + stepX * x, y = inset + stepY * y)
                     .size(nodeWidth, nodeHeight)
                     .clip(OpticalControlShape)
@@ -978,7 +1032,7 @@ private fun NexusDesignGraph(
             } else Note("연결된 전달 경계·자원 관측 없음")
         } else if (historicalIds != null) Note("선택한 과거 표본의 연관 표시만 · 당시 경계·자원 상태는 복원하지 않음")
     }
-    Note("왼쪽 선행 → 오른쪽 후속 · 모든 연결선은 설계 관계입니다. 색은 노드 관련 상태만 표시합니다.")
+    Note(if (coverageMode) "왼쪽 선행 → 오른쪽 후속 · 모든 연결선은 설계 관계입니다. 색은 진단 연결 범위만 표시합니다." else "왼쪽 선행 → 오른쪽 후속 · 모든 연결선은 설계 관계입니다. 색은 노드 관련 상태만 표시합니다.")
     if (issueNodes.isNotEmpty()) {
         Note((if (historicalIds == null) "확인 필요 기능" else "표본의 문제 표식 관련 기능") +
             " ${issueNodes.size}개 · 공유 상태 중복 가능" +
