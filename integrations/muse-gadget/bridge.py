@@ -11,7 +11,10 @@ import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 MAX_REQUEST = 8192
-MAX_SDK_RESPONSE = 65536
+# The official Linux SDK buffers a reply up to 1 MiB (linux/README.md: "Buffered
+# SDK replies are limited to 1 MiB") and answers with one JSON line, so a smaller
+# read bound would drop a reply the SDK did deliver and report it as unknown.
+MAX_SDK_RESPONSE = 1024 * 1024 + 4096
 SDK_SOCKET = '/run/musegadget/musegadget.sock'
 
 
