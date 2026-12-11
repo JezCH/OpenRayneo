@@ -17,13 +17,20 @@ internal object LocalScheduleRead {
     fun briefing(text: String): Boolean {
         if (text.length > 120 || text.any { it.isISOControl() }) return false
         val value = KoreanLanguage.normalize(text).filterNot(Char::isWhitespace)
-            .trimEnd('?', '？', '.', '。', '!', '！').removePrefix("이디스")
-        return value in setOf("오늘브리핑", "오늘브리핑해줘", "오늘브리핑해줘요", "오늘브리핑알려줘",
-            "아침브리핑", "아침브리핑해줘", "아침브리핑알려줘", "오늘업무브리핑해줘")
+            .trimEnd('?', '？', '.', '。', '!', '！')
+            .replaceFirst(Regex("^이디스[,，]?"), "")
+        return value in setOf("오늘브리핑", "오늘브리핑해줘", "오늘브리핑해줘요", "오늘브리핑해주세요",
+            "오늘브리핑알려줘", "오늘브리핑알려주세요", "아침브리핑", "아침브리핑해줘", "아침브리핑해줘요",
+            "아침브리핑해주세요", "아침브리핑알려줘", "아침브리핑알려주세요",
+            "오늘업무브리핑해줘", "오늘업무브리핑해주세요")
     }
-    fun briefingAnswer(schedule: String, pendingTodos: Int, unknownTodos: Int): String =
-        schedule + "\n기기 미완료 할 일 ${pendingTodos}개" +
-            if (unknownTodos > 0) " · 변경 결과 미확인 ${unknownTodos}개" else ""
+    /** A missing section is not a successfully observed empty list. */
+    fun briefingAnswer(schedule: String?, pendingTodos: Int?, unknownTodos: Int?): String {
+        val todos = pendingTodos?.let { "기기 미완료 할 일 ${it}개" } ?: "기기 할 일 조회 미완료"
+        val unknown = if (pendingTodos != null && unknownTodos != null && unknownTodos > 0)
+            " · 변경 결과 미확인 ${unknownTodos}개" else ""
+        return (schedule ?: "오늘 안경 일정 조회 미완료") + "\n" + todos + unknown
+    }
     fun parse(text: String): Day? {
         if (text.length > 120 || text.any { it.isISOControl() }) return null
         val value = KoreanLanguage.normalize(text).filterNot(Char::isWhitespace)

@@ -31,13 +31,14 @@ internal object NativeStatusQuestion {
         if (text.length > 120 || text.any { it.isISOControl() }) return false
         val normalized = KoreanLanguage.normalize(text).filterNot(Char::isWhitespace)
             .trimEnd('?', '？', '.', '!', '。', '！')
+            .replaceFirst(Regex("^이디스[,，]?"), "")
         return normalized in setOf("결정할일알려줘", "결정할일알려주세요", "승인대기알려줘",
-            "승인대기알려주세요", "승인대기몇건이야", "결정대기알려줘", "결정대기확인해줘",
-            "이디스결정할일알려줘", "이디스승인대기알려줘")
+            "승인대기알려주세요", "승인대기몇건이야", "승인대기건수알려줘", "승인대기건수알려주세요",
+            "결정대기알려줘", "결정대기알려주세요", "결정대기확인해줘", "결정대기확인해주세요")
     }
 
-    fun decisionAnswer(appPending: Int, pcPending: Int?): String =
-        "앱 AI 승인 대기 ${appPending}건\n" +
+    fun decisionAnswer(appPending: Int, pcPending: Int?, attention: Int): String =
+        "앱 AI 승인 대기 ${appPending}건 · 재확인 ${attention}건\n" +
             (pcPending?.let { "PC 승인·응답 대기 ${it}건" } ?: "PC 미연결 · 현재 승인 상태 미확인") +
             "\n휴대폰 AI 작업함에서 확인하세요."
 

@@ -33,12 +33,12 @@ import kotlinx.coroutines.delay
 
 @Composable
 internal fun PersonalizationScreen() {
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OpticalPanel {
-            SectionLabel("개인화와 자동 참조")
+        OpticalHeroPanel {
+            Text("개인화와 자동 참조", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+            OrdinaryContextButton(prominent = true)
             Note("직접 입력한 개인화 정보와 자동 추출된 기억은 별개입니다. AI에 자동 첨부할 범위는 따로 지정합니다.")
-            OrdinaryContextButton()
         }
         AboutYouSection()
     }
