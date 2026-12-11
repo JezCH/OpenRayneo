@@ -37,6 +37,7 @@ internal fun EdithPrecisionCore(
     compact: Boolean = false,
     motionAllowed: Boolean = true,
     requesting: Boolean = false,
+    playing: Boolean = false,
     audioModel: AppModel? = null,
     audioSession: Long = 0L,
 ) {
@@ -47,7 +48,8 @@ internal fun EdithPrecisionCore(
     // Preserve only the current pose between effect restarts; never retain PCM.
     val pose = remember(light, compact, staticOnly, visible, audioSession) { DoubleArray(9) }
     val alignment = remember(light, compact, staticOnly, visible) { EdithSpectrum.Motion() }
-    LaunchedEffect(light, compact, visible, requesting, audioModel, audioSession, staticOnly) {
+    val activityMotion = remember(light, compact, staticOnly, visible) { EdithPrecisionGeometry.ActivityMotion() }
+    LaunchedEffect(light, compact, visible, requesting, playing, audioModel, audioSession, staticOnly) {
         if (!visible) return@LaunchedEffect
         val motion = ValueAnimator.areAnimatorsEnabled() && !staticOnly
         val qTarget = if(staticOnly) 0.0 else if(requesting) 1.0 else 0.0
@@ -74,16 +76,17 @@ internal fun EdithPrecisionCore(
                 if(abs(target[i]-pose[i])<.012)pose[i]=if(motion)target[i]else 0.0
             }
             val settling = motion && (!alignment.settled(qTarget) || (1 until pose.size).any { abs(target[it]-pose[it]) >= .012 })
-            val dynamic = motion && (live || settling)
+            val activity = activityMotion.step(!staticOnly && requesting, !staticOnly && playing, dt, motion)
+            val dynamic = motion && (live || settling || activity.active)
             // Quantization avoids rebuilding the same image while a decoder is silent.
-            val key = pose.map { (it*64).roundToInt() } + (if(compact) { if(dynamic) 144 else 192 } else if(dynamic) 240 else 384)
+            val key = pose.map { (it*64).roundToInt() } + listOf((activity.sweep*64).roundToInt(), (activity.playback*64).roundToInt()) + (if(compact) { if(dynamic) 144 else 192 } else if(dynamic) 240 else 384)
             if(key!=previousKey){
                 val size=key.last()
                 artwork=withContext(Dispatchers.Default){
                     val pixels=EdithPrecisionGeometry.render(size,light,key[0]/64.0,
                         EdithPrecisionGeometry.Signal(key[1]/64.0,key[2]/64.0,
                             EdithSpectrum.Bands(key[3]/64.0,key[4]/64.0,key[5]/64.0),
-                            EdithSpectrum.Bands(key[6]/64.0,key[7]/64.0,key[8]/64.0)),compact,antialiasStatic=!dynamic)
+                            EdithSpectrum.Bands(key[6]/64.0,key[7]/64.0,key[8]/64.0)),compact,antialiasStatic=!dynamic,sweep=key[9]/64.0,playback=key[10]/64.0)
                     Bitmap.createBitmap(pixels,size,size,Bitmap.Config.ARGB_8888).asImageBitmap()
                 }
                 previousKey=key
@@ -92,9 +95,10 @@ internal fun EdithPrecisionCore(
             if(!ValueAnimator.areAnimatorsEnabled()) {
                 // Finish once in the static state rather than leaving a moving pose.
                 alignment.snap(qTarget);pose.fill(0.0);pose[0]=qTarget
+                val stopped = activityMotion.step(false, !staticOnly && playing, 0.0, false)
                 artwork=withContext(Dispatchers.Default){
                     val size=if(compact)192 else 384
-                    Bitmap.createBitmap(EdithPrecisionGeometry.render(size,light,qTarget,compact=compact,antialiasStatic=true),size,size,Bitmap.Config.ARGB_8888).asImageBitmap()
+                    Bitmap.createBitmap(EdithPrecisionGeometry.render(size,light,qTarget,compact=compact,antialiasStatic=true,playback=stopped.playback),size,size,Bitmap.Config.ARGB_8888).asImageBitmap()
                 }
                 break
             }

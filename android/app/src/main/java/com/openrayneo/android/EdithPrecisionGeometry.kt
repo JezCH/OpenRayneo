@@ -20,6 +20,30 @@ internal object EdithPrecisionGeometry {
         val l = level(left)
         return Signal(l, if (channels == 1) l else level(right))
     }
+    /** State-driven optical movement, not synthetic audio or model progress.
+     * Only real request/playback activity sustains the slow reciprocal sweep. */
+    class ActivityMotion {
+        data class Frame(val sweep:Double=0.0,val playback:Double=0.0,val active:Boolean=false)
+        private var phase=0.0
+        private var energy=0.0
+        private var playback=0.0
+        fun step(requesting:Boolean,playing:Boolean,dtMs:Double,enabled:Boolean):Frame {
+            val target=if(requesting||playing)1.0 else 0.0
+            val output=if(playing)1.0 else 0.0
+            if(!enabled){phase=0.0;energy=0.0;playback=output;return Frame(playback=output)}
+            val dt=dtMs.takeIf{it.isFinite()}?.coerceIn(0.0,100.0)?:0.0
+            fun approach(value:Double,to:Double,tau:Double):Double {
+                val next=to+(value-to)*exp(-dt/tau)
+                return if(abs(next-to)<.008)to else next
+            }
+            energy=approach(energy,target,if(target>energy)240.0 else 180.0)
+            playback=approach(playback,output,if(output>playback)220.0 else 190.0)
+            val active=target>0||energy>0||playback>0
+            if(!active){phase=0.0;return Frame()}
+            phase=(phase+dt*2*PI/2800.0)%(2*PI)
+            return Frame(sin(phase)*energy,playback,true)
+        }
+    }
     private const val F = 900.0
     private const val RAD = PI/180
     private data class V(val x: Double, val y: Double, val z: Double) {
@@ -111,10 +135,12 @@ internal object EdithPrecisionGeometry {
     }
     private data class Tri(val a:V,val b:V,val c:V,val ca:C,val cb:C,val cc:C,val solid:Boolean,
                            val coating:Coating?=null) { val depth get()=(a.z+b.z+c.z)/3 }
-    private fun scene(light:Boolean, request:Double, signal:Signal, compact:Boolean):List<Tri> {
+    private fun scene(light:Boolean, request:Double, signal:Signal, compact:Boolean, sweep:Double, playback:Double):List<Tri> {
         val q=request.takeIf{it.isFinite()}?.coerceIn(0.0,1.0)?:0.0
         val l=signal.left.takeIf{it.isFinite()}?.coerceIn(0.0,1.0)?:0.0
         val r=signal.right.takeIf{it.isFinite()}?.coerceIn(0.0,1.0)?:0.0
+        val flow=sweep.takeIf{it.isFinite()}?.coerceIn(-1.0,1.0)?:0.0
+        val output=playback.takeIf{it.isFinite()}?.coerceIn(0.0,1.0)?:0.0
         val p=if(light)day else dark;val solid=ArrayList<Tri>();val translucent=ArrayList<Tri>()
         fun tri(a:V,b:V,c:V,ca:C,cb:C=ca,cc:C=ca,opaque:Boolean=false,coating:Coating?=null){(if(opaque)solid else translucent).add(Tri(a,b,c,ca,cb,cc,opaque,coating))}
         fun quad(a:V,b:V,c:V,d:V,ca:C,cb:C=ca,cc:C=ca,cd:C=ca,opaque:Boolean=false){tri(a,b,c,ca,cb,cc,opaque);tri(a,c,d,ca,cc,cd,opaque)}
@@ -127,9 +153,13 @@ internal object EdithPrecisionGeometry {
         val low=band(lb.low)+band(rb.low)
         val mid=band(lb.mid)+band(rb.mid)
         val high=band(lb.high)-band(rb.high)
-        val move=doubleArrayOf(low*1.8,q*4.8+(l+r)*4.5+mid*2.4,-q*7.5+(l-r)*8.2+high*3.0)
+        // Counter-rotation for pending requests; a gentler coherent sweep and
+        // outward alignment for actual speech playback. Idle geometry is exact.
+        val move=doubleArrayOf(low*1.8+flow*(2.8-1.6*output),
+            q*4.8+(l+r)*4.5+mid*2.4+flow*(-4.2+6.6*output),
+            -q*7.5+(l-r)*8.2+high*3.0+flow*(5.6-2.4*output))
         fun ring(a:Ring,k:Int,under:Boolean=false) {
-            val radius=a.r+(if(a.full)0.0 else sign(a.r-110)*q*1.6)
+            val radius=a.r+(if(a.full)0.0 else sign(a.r-110)*q*1.6+output*1.4)
             val shift=if(a.full)0.0 else move[if(a.r<100)0 else if(a.r<140)1 else 2]
             val start=(a.a+shift)*RAD;val end=(a.b+shift)*RAD;val z=depths[k]
             val w=if(compact)max(a.w,if(a.metal)14.0 else 5.0)else a.w
@@ -183,7 +213,7 @@ internal object EdithPrecisionGeometry {
             val bands=if(b.side<0)lb else rb
             val spectral=band(when { b.id.contains("top") -> bands.high; b.id.contains("bottom") || b.id.contains("lower") -> bands.low; else -> bands.mid })
             val sx=b.side*(if(b.front).23 else .14);val sy=if(b.id.contains("top"))-.10 else .07
-            val h=b.side*(.115*a+.05*q+.065*spectral)*(if(b.front)1.0 else .6);val cs=cos(h);val sn=sin(h);val offset=b.side*(9.5*a-5.2*q+2.5*spectral)
+            val h=b.side*(.115*a+.05*q+.065*spectral)*(if(b.front)1.0 else .6);val cs=cos(h);val sn=sin(h);val offset=b.side*(9.5*a-5.2*q+2.5*spectral+output*(3.8+1.2*flow))
             val normal=V(-sx*cs+sn,-sy,sx*sn+cs).unit()
             val pts=b.pts.map { t -> val k=sx*t.x+sy*t.y;val z=(b.z+k)/(1+k/F);val v=lift(t.x,t.y,z);val dx=v.x-b.side*90;V(dx*cs+(z-b.z)*sn+b.side*90+offset,v.y*(1+.012*a-.008*q),-dx*sn+(z-b.z)*cs+b.z+15*a) }
             val back=pts.map{it-normal*3.5};val shine=max(0.0,normal.dot(half)).pow(20)
@@ -206,12 +236,12 @@ internal object EdithPrecisionGeometry {
     /** Straight ARGB result; internal blending uses premultiplied channels.
      * The central aperture and background remain transparent on any native surface. */
     fun render(size:Int,light:Boolean,request:Double=0.0,signal:Signal=Signal(),compact:Boolean=false,
-               antialiasStatic:Boolean=false):IntArray {
+               antialiasStatic:Boolean=false,sweep:Double=0.0,playback:Double=0.0):IntArray {
         require(size in 32..480)
         // Only settled artwork uses 2x coverage. Live motion keeps its existing
         // raster budget. Resolve in premultiplied alpha, not straight RGB.
-        if(!antialiasStatic || size>384) return raster(size,light,request,signal,compact)
-        val samples=raster(size*2,light,request,signal,compact,includeGuides=false)
+        if(!antialiasStatic || size>384) return raster(size,light,request,signal,compact,sweep,playback)
+        val samples=raster(size*2,light,request,signal,compact,sweep,playback,includeGuides=false)
         val out=IntArray(size*size);val stride=size*2
         val u=size/570.0;val ink=if(light)day.ink else dark.ink
         for(y in 0 until size) for(x in 0 until size){
@@ -232,8 +262,8 @@ internal object EdithPrecisionGeometry {
         return if((abs(dy)<max(.5,.375*u)&&abs(dx) in 48*u..265*u)||(abs(dx)<max(.5,.375*u)&&abs(dy) in 49*u..270*u))
             (92 shl 24) or (byte(ink.r) shl 16) or (byte(ink.g) shl 8) or byte(ink.b) else 0
     }
-    private fun raster(size:Int,light:Boolean,request:Double,signal:Signal,compact:Boolean,includeGuides:Boolean=true):IntArray {
-        val tris=scene(light,request,signal,compact);val u=size/570.0
+    private fun raster(size:Int,light:Boolean,request:Double,signal:Signal,compact:Boolean,sweep:Double,playback:Double,includeGuides:Boolean=true):IntArray {
+        val tris=scene(light,request,signal,compact,sweep,playback);val u=size/570.0
         val rgba=FloatArray(size*size*4);val depth=FloatArray(size*size){Float.NEGATIVE_INFINITY}
         data class S(val x:Double,val y:Double,val z:Double,val inv:Double)
         fun project(v:V):S {val inv=1/(1-v.z/F);return S(size/2.0+v.x*u*inv,size/2.0+v.y*u*inv,v.z*inv,inv)}

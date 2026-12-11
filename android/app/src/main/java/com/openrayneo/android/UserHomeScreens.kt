@@ -234,6 +234,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                             if (wide) {
                                 val blocked = !s.available || s.aiApprovalCount > 0 || c.stopping || c.reprocessing
                                 val requesting = !blocked && (s.phoneRunning || s.computerRunning)
+                                val playing = !blocked && s.speechPlaying
                                 val source = model.takeIf { !blocked && s.audioLevels.active && coreVisible }
                                 val coreTone = when {
                                     s.aiApprovalCount > 0 -> OpticalStatusTone.ACTION
@@ -247,14 +248,14 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                                 val activeSlot = !blocked && !s.aiHasWorkAttention &&
                                     c.error == null && activityActions.size == 1 &&
                                     availableWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 800 &&
-                                    (requesting || s.audioLevels.active)
+                                    (requesting || playing || s.audioLevels.active)
                                 val expressive = activeSlot && model.phoneDraft.isBlank() &&
                                     WindowInsets.ime.getBottom(LocalDensity.current) == 0
                                 val slot = if (activeSlot) 96.dp else 64.dp
                                 Box(Modifier.size(slot), contentAlignment = Alignment.CenterEnd) {
                                     EdithPrecisionCore(Modifier.size(if (expressive) slot else 64.dp),
                                         coreTone, coreVisible, compact = !expressive,
-                                        motionAllowed = !blocked, requesting = requesting, audioModel = source,
+                                        motionAllowed = !blocked, requesting = requesting, playing = playing, audioModel = source,
                                         audioSession = if (source == null) 0L else s.audioLevels.startedAt)
                                 }
                             }
