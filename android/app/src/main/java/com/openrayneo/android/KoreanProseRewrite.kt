@@ -49,29 +49,7 @@ internal object KoreanProseRewrite {
     private val whitespace = Regex("""\s+""")
 
 
-    // Only the four inspected high-priority entries, not the full 197-entry lexicon.
-    // Match hints are advisory; no unconditional search/replace.
-    private data class LexicalRule(val id: String, val pattern: Regex, val exclude: Regex?, val hint: String)
-    private val lexicalRules = listOf(
-        LexicalRule("WEB-018", Regex("""(?:로|으로)\s?읽(?:힌다|힙니다|혀|히는|힐|혔|히며|히고|히기)"""), Regex("""책|소설|글자|문자|바코드|QR|센서|카드|스캐너|발음|음독|훈독|한자"""), "해석된다·보인다를 '~로 읽힌다'로 쓸 때. 유지: 실제 읽기(글자·카드·센서), 비평에서 한 번 쓴 해석."),
-        LexicalRule("WEB-024", Regex("""까닭"""), null, "설명·업무 글에서 '이유' 대신 '까닭'을 쓸 때. 유지: 문학적 산문, 인용, 옛글."),
-        LexicalRule("ISS-001", Regex("""다음\s?걸음"""), Regex("""발걸음|내딛|걸었|걸어가|한\s?걸음"""), "'다음 단계'라는 뜻으로 '다음 걸음'을 쓸 때(영어 next step 직역). 유지: 실제로 걷는 걸음을 말할 때."),
-        LexicalRule("ISS-003", Regex("""(?:범위|요구\s?사항|스펙|사양|일정|버전|결정|설계|계획)(?:을|를)?\s?잠[그가갔근글급]"""), null, "범위·일정·결정을 '잠그다'로 쓸 때(lock in 직역). 유지: 파일·계정·화면을 실제로 잠그는 경우."),
-    )
-
-    fun lexicalHints(source: String): String {
-        val outside = quotes.replace(source) { " ".repeat(it.value.length) }
-        val hits = lexicalRules.filter { rule ->
-            rule.pattern.findAll(outside).any { m ->
-                val window = outside.substring((m.range.first - 12).coerceAtLeast(0),
-                    (m.range.last + 13).coerceAtMost(outside.length))
-                rule.exclude?.containsMatchIn(window) != true
-            }
-        }
-        if (hits.isEmpty()) return ""
-        return "\n[어휘 점검] 아래 항목은 원문에서 확인된 후보입니다. 문맥에 맞을 때만 고치고 기계적으로 치환하지 마세요. " +
-            hits.joinToString(" / ") { it.id + ": " + it.hint }
-    }
+    fun lexicalHints(source: String): String = KoreanRewriteLexicon.hints(source)
 
     internal fun thresholds(source: String): Pair<Double, Double> {
         val compact = whitespace.replace(source, "")
