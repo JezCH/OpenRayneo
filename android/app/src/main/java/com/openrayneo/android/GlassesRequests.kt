@@ -45,10 +45,14 @@ internal class GlassesRequests(private val main: Handler,
             dispatched = true
             return true
         }
+        @Synchronized fun closeAndWasDispatched(): Boolean {
+            closed = true
+            return dispatched
+        }
         fun await(latch: CountDownLatch): Boolean = try {
             latch.await((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
         } finally {
-            synchronized(this) { closed = true }
+            closeAndWasDispatched()
         }
     }
     private data class Pending(val protocol: Int, val type: Int, val route: String, val id: Long, val generation: Int,
@@ -59,6 +63,16 @@ internal class GlassesRequests(private val main: Handler,
         runCatching { diagnostic("op=${op.id} requestGeneration=${op.generation} protocol=${op.protocol} type=${op.type} txRoute=${op.route} event=$event " + (op.weatherCommand?.let { "weatherCmd=$it " } ?: "") + detail) }
     }
     private var pending: Pending? = null
+
+    /** One main-thread retirement owner, even if timeout, write failure and
+     * SPP loss race. Only requests that actually attempted transport owe a reply. */
+    private fun retirePending(operation: Pending, preserveReplyDebt: Boolean) {
+        val dispatched = operation.window.closeAndWasDispatched()
+        if (pending !== operation) return
+        pending = null
+        if (preserveReplyDebt && dispatched)
+            correlation.unanswered(operation.correlationKey, SystemClock.elapsedRealtime(), operation.sawReply)
+    }
     var observe: (Int, Int, JSONObject) -> Unit = { _, _, _ -> }
     fun <T> perform(work: () -> T, completion: (Result<T>) -> Unit) {
         val token = generation; val allowed = schedulingAllowed
@@ -138,21 +152,11 @@ internal class GlassesRequests(private val main: Handler,
         }) { "기기 전송 대기열을 사용할 수 없음" }
         val replied = try { window.await(operation.latch) } finally {
             main.post {
-                if (pending === operation) pending = null
+                retirePending(operation, preserveReplyDebt = operation.generation == generation)
             }
         }
         if (!replied) {
-            main.post {
-                trace(operation, "timeout", "dispatchAttempted=${window.dispatched}")
-                // A dispatched request may be answered later; the next attempt of the same
-                // request must not treat that reply as its own (A05). An attempt whose reply
-                // arrived but could not be attributed already consumed that possibility.
-                // This Runnable can be posted after disconnected() has cleared
-                // correlation for the old authenticated link. Never recreate an
-                // old unanswered attempt in the new generation's ledger.
-                if (operation.generation == generation && window.dispatched && !operation.sawReply)
-                    correlation.unanswered(operation.correlationKey, SystemClock.elapsedRealtime())
-            }
+            main.post { trace(operation, "timeout", "dispatchAttempted=${window.dispatched}") }
             throw IllegalStateException(if (window.dispatched) "기기가 제때 응답하지 않았습니다. 변경 결과는 재조회 확인 대기"
                 else "기기 요청 대기 시간이 초과되었습니다. 전송이 시작되지 않았습니다")
         }
@@ -199,7 +203,8 @@ internal class GlassesRequests(private val main: Handler,
         val current = pending ?: return
         if (!current.window.valid(generation) || current.latch.count == 0L) {
             trace(current, "reply-outside-window", "rxRoute=$source replyType=${message.type}")
-            if (pending === current) pending = null
+            // Retirement belongs to the waiter or link-cancel path. Clearing
+            // here would discard a dispatched request's late-reply uncertainty.
             return
         }
         if (!current.window.dispatched) {
@@ -236,11 +241,25 @@ internal class GlassesRequests(private val main: Handler,
             } else trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
         }
     }
-    fun disconnected() {
+    /** The earlier BLE probe may answer after FULL over either route.
+     * Called before the normal request worker is given this link's initial reads. */
+    fun prepareAuthenticatedLink(bleGeneration: Int?, expiresAt: Long?) {
+        correlation.enterScope(bleGeneration)
+        if (bleGeneration != null && expiresAt != null)
+            correlation.importPrior(RequestCorrelation.Key(0x0f, 1), SystemClock.elapsedRealtime(), expiresAt)
+    }
+
+    fun disconnected(bleGeneration: Int? = null) {
+        val preserve = correlation.enterScope(bleGeneration)
+        // Close the window before changing the operation generation, so an
+        // IO-thread transport claim racing cancellation is accounted for once.
+        pending?.let {
+            retirePending(it, preserveReplyDebt = preserve)
+            trace(it, "link-cancel")
+            it.error = IllegalStateException("안경 연결이 끊김")
+            it.latch.countDown()
+        }
         generation++
-        pending?.let { trace(it, "link-cancel"); it.error = IllegalStateException("안경 연결이 끊김"); it.latch.countDown() }
-        pending = null
-        correlation.clear()
     }
     fun close() { disconnected(); worker.shutdownNow() }
 }

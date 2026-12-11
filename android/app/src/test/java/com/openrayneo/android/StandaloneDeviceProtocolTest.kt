@@ -756,6 +756,27 @@ class StandaloneDeviceProtocolTest {
         assertNull(ProtocolCodec.pairingStatusBytes(byteArrayOf(31, 0, 1, 2)))
         assertNull(ProtocolCodec.pairingStatusBytes(byteArrayOf(23, 0, 1, 2, 0)))
     }
+    @Test fun crownWakeUsesVerifiedGamesAndPreservesReportedUnsupportedSelection() {
+        val policy = CrownWakePolicy
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), policy.choices(0, "1.0.7.15").map { it.first })
+        for (version in listOf(null, "1.0.7.22", "1.0.7.14")) {
+            assertEquals(listOf(0, 1, 2, 3), policy.choices(0, version).map { it.first })
+            assertFalse(policy.canSelect(4, 0, version))
+            assertFalse(policy.canSelect(5, 0, version))
+            assertTrue(policy.canSelect(4, 4, version))
+            assertTrue(policy.canSelect(5, 5, version))
+            assertTrue(policy.choices(4, version).any { it.first == 4 && it.second.contains("지원 미확인") })
+            assertTrue(policy.choices(5, version).any { it.first == 5 && it.second.contains("지원 미확인") })
+        }
+        assertFalse(policy.canSelect(6, 0, "1.0.7.15"))
+        assertTrue(policy.canSelect(6, 6, "1.0.7.15"))
+        assertTrue(policy.choices(6, null).any { it.first == 6 && it.second.contains("호스트 미지원") })
+        assertTrue(policy.canSelect(0, 6, null))
+        assertFalse(policy.canSelect(7, 0, "1.0.7.15"))
+        assertFalse(policy.canSelect(-1, -1, "1.0.7.15"))
+        assertTrue(policy.canSelect(4, 0, "1.0.7.15"))
+        assertTrue(policy.canSelect(5, 0, "1.0.7.15"))
+    }
     @Test fun bleControlAllowsOnlyReadAndExplicitWakeEnable() {
         assertTrue(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 0, 0, ""))
         assertFalse(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 1, 0, ""))

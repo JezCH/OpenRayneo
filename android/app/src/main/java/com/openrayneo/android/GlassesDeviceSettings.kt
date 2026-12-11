@@ -327,17 +327,45 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }
     }
     fun autoLock(seconds: Int) { require(seconds in listOf(5,10,15,25,40,60,120)); apply("auto_lock_time", 5, 6, payload(seconds), "autoLockTime") { it.settings.deviceInt("autoLockTime") == seconds } }
-    fun headup(enabled: Boolean) {
-        val wake = checkNotNull(state.settings.optJSONObject("wakeupConfig"))
-        val data = JSONObject().put("headup_switch", if (enabled) 1 else 0)
-            .put("headup_degree", wake.getInt("headupDegree")).put("crown_switch", wake.getInt("crownSwitch"))
-        apply("wakeup_config", 5, 6, payload(data = data.toString()), "wakeupConfig") { it.settings.optJSONObject("wakeupConfig")?.deviceFlag("headupSwitch") == enabled }
+    private data class WakeupValues(val enabled: Boolean, val angle: Int, val crown: Int)
+    private fun wakeupValues(settings: JSONObject?): WakeupValues? {
+        val wake = settings?.optJSONObject("wakeupConfig") ?: return null
+        val enabled = wake.deviceFlag("headupSwitch") ?: return null
+        val angle = exactInt(wake.opt("headupDegree"))?.takeIf { it in 0..90 } ?: return null
+        val crown = exactInt(wake.opt("crownSwitch"))?.takeIf { it >= 0 } ?: return null
+        return WakeupValues(enabled, angle, crown)
     }
+    private fun readWakeupValues(): WakeupValues? = wakeupValues(
+        readLauncherSnapshot(4, "request_general_settings", "generalSettings",
+            prefer = { wakeupValues(it) != null }))
+    fun headup(enabled: Boolean) = updateWakeup(enabled, null, null)
     fun wakeup(enabled: Boolean, angle: Int, crown: Int) {
-        require(angle in 0..90 && crown in 0..3)
-        val data = JSONObject().put("headup_switch", if (enabled) 1 else 0).put("headup_degree", angle).put("crown_switch", crown)
-        apply("wakeup_config", 5, 6, payload(data = data.toString()), "wakeupConfig") { s -> s.settings.optJSONObject("wakeupConfig")?.let {
-            it.deviceFlag("headupSwitch") == enabled && it.deviceInt("headupDegree") == angle && it.deviceInt("crownSwitch") == crown } == true }
+        require(angle in 0..90 && crown >= 0)
+        updateWakeup(enabled, angle, crown)
+    }
+    // Stock writes all three values together. Read them together, preserve an
+    // existing unsupported crown selection on head-up edits, and confirm only
+    // from a complete fresh reply (not the recursively merged settings cache).
+    private fun updateWakeup(enabled: Boolean, angle: Int?, crown: Int?) {
+        check(state.loaded)
+        perform {
+            val before = readWakeupValues() ?: error("깨우기 설정의 전체 값을 확인하지 못해 변경하지 않았습니다.")
+            val target = WakeupValues(enabled, angle ?: before.angle, crown ?: before.crown)
+            check(CrownWakePolicy.canSelect(target.crown, before.crown, state.initialization.firmwareVersion)) {
+                "현재 펌웨어에서 확인되지 않은 다이얼 동작입니다. 변경하지 않았습니다."
+            }
+            if (before == target) return@perform "깨우기 설정이 이미 요청값과 일치합니다."
+            val data = JSONObject().put("headup_switch", if (target.enabled) 1 else 0)
+                .put("headup_degree", target.angle).put("crown_switch", target.crown)
+            val missing = sendSettingChange("wakeup_config", 5, 6, payload(data = data.toString()))
+            val actual = readWakeupValues()
+            when {
+                actual == null -> "깨우기 설정을 전송했으나 전체 재조회 값 미확인"
+                actual == target -> "깨우기 설정 재조회 일치 · 실제 다이얼 동작은 별도 확인"
+                missing -> "변경 응답 미수신 · 재조회 값이 요청과 다릅니다."
+                else -> "기기 재조회 값이 요청과 다릅니다."
+            }
+        }
     }
     fun headGestures(enabled: Boolean, mode: Int) {
         require(mode in 0..1)
