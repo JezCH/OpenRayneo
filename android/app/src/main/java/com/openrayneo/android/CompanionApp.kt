@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.collect
 @Composable
 internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: String? = null, statusOpenRequest: Int = 0) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var homeQuestionRequested by rememberSaveable { mutableStateOf(false) }
     var routeStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val pages = rememberSaveableStateHolder()
     val route = routeStack.lastOrNull().orEmpty()
@@ -48,7 +49,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
     fun changeRoutes(next: List<String>) {
         // Preserve existing rememberSaveable scroll/selection state only while
         // a detail remains on the back stack. Popped routes start fresh.
-        CompanionRoutePolicy.removed(routeStack, next).forEach { pages.removeState("route:$it") }
+        CompanionRoutePolicy.removed(routeStack, next).filterNot(CompanionRoutePolicy::retainDetailState)
+            .forEach { pages.removeState(CompanionRoutePolicy.detailStateKey(it)) }
         routeStack = ArrayList(next)
     }
     fun openRoute(target: String) {
@@ -141,19 +143,24 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-            if (route.isNotEmpty()) pages.SaveableStateProvider("route:$route") {
+            if (route.isNotEmpty()) pages.SaveableStateProvider(CompanionRoutePolicy.detailStateKey(route)) {
                 when (route) {
                 "settings" ->
                     SettingsScreen(
                         model,
                         actions,
                         { openRoute(it) },
-                        { tab = it; closeRoutes() },
+                        { destination ->
+                            val detail = CompanionRoutePolicy.searchTabRoute(destination)
+                            if (detail != null) openRoute(detail)
+                            else { tab = destination; closeRoutes() }
+                        },
                         {
                             model.replaySetup()
                             closeRoutes()
                         },
                     )
+                "memory-library" -> ConversationScreen(model, actions, { openRoute(it) })
                 "system-status" -> SystemStatusScreen(model, phoneInput,
                     { tab = it; closeRoutes() }, { openRoute(it) }, { devices = true })
                 "feature-controls" -> LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -199,8 +206,12 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
             } else {
                 pages.SaveableStateProvider(tab) {
                     when (tab) {
-                        0 -> HomeScreen(model, { tab = it }, { openRoute(it) }, { devices = true })
-                        1 -> AssistantScreen(model, actions, keyboardVisible, openMemory = { source ->
+                        0 -> HomeScreen(model, { tab = it }, { openRoute(it) }, { devices = true }) {
+                            homeQuestionRequested = true
+                            tab = 1
+                        }
+                        1 -> AssistantScreen(model, actions, keyboardVisible, homeQuestionRequested = homeQuestionRequested,
+                            onHomeQuestionOpened = { homeQuestionRequested = false }, openMemory = { source ->
                             model.memorySourceOpenRequested = source
                             tab = 2
                         }) { openRoute(it) }
@@ -1161,6 +1172,9 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) model.importWalkingCourse(uri)
     }
+    val mapPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) model.selectBasemap(uri)
+    }
     val course = model.walkingCourse
     val offline = model.offlineWalkingRoute
     var offlineExpanded by remember { mutableStateOf(false) }
@@ -1174,6 +1188,25 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
     var end by remember { mutableStateOf("") }
     ContentCard {
         Text("도보 경로 데이터", style = MaterialTheme.typography.titleMedium)
+        Text("오프라인 도로 배경지도", style = MaterialTheme.typography.titleSmall)
+        ToolOutlinedButton(onClick = { mapPicker.launch("*/*") },
+            enabled = !model.basemapBusy && !model.state.nativeRoutePending,
+            modifier = Modifier.fillMaxWidth()) {
+            Text(if (model.basemapAvailable) "오프라인 지도 교체" else "오프라인 .map 파일 가져오기")
+        }
+        if (model.basemapBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        OpticalCheckRow(model.basemapEnabled, enabled = model.basemapAvailable &&
+            !model.basemapBusy && !model.state.nativeRoutePending,
+            onCheckedChange = { model.enableBasemap(it) }) {
+            Text("새 BRouter·GPX 안경 안내에서 배경지도 사용")
+        }
+        Note("로컬 .map 파일만 사용 · 최대 1GiB · 원본 보존 · 카카오/TMAP 제외")
+        Note("© OpenStreetMap contributors · ODbL · openstreetmap.org/copyright")
+        var mapDetails by remember { mutableStateOf(false) }
+        ToolOutlinedButton(onClick = { mapDetails = !mapDetails }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (mapDetails) "지도 상세 접기" else "지도 형식 및 라이선스")
+        }
+        if (mapDetails) Note("Mapsforge 0.25.0 · LGPL v3 (제4(d)/(e) 예외) · github.com/mapsforge/mapsforge/tree/0.25.0 · 앱 내 assets/licenses/mapsforge 라이선스 원문. 지도 없음·범위 밖·로딩 중에는 ROUTE ONLY 표시와 실제 경로선을 유지합니다.")
         Note("네이버지도 저장 코스 등 실제 GPX를 선택하세요. 좌표가 충분히 촘촘한 연속 코스는 실측 GPS로 따라갈 수 있습니다. 회전 지시·ETA·자동 재탐색은 없으며 출처와 보행 가능 여부를 직접 확인해야 합니다.")
         ToolButton(onClick = { picker.launch("*/*") }, enabled = !model.walkingCourseBusy, modifier = Modifier.fillMaxWidth()) { Text("GPX 코스 가져오기") }
         ToolOutlinedButton(onClick = { offlineExpanded = !offlineExpanded }, enabled = !model.walkingCourseBusy,
@@ -1240,7 +1273,7 @@ private fun NaverWalkingCourseSettings(model: AppModel) {
                     Text(if (offline.provider == "gpx") "GPX 코스 따라가기 · 안경 시작" else "계산한 경로로 안경 순정 도보 내비 시작")
                 }
                 Note(if (wireReady)
-                    "선택한 실제 경로와 실측 GPS를 사용합니다. 전경 위치 서비스가 필요하며 수동 시험에서는 자동 재탐색·배경지도를 제공하지 않습니다. GPX는 회전 지시·ETA가 없습니다."
+                    "선택한 실제 경로와 실측 GPS를 사용합니다. 전경 위치 서비스가 필요합니다. 수동 시험에서는 자동 재탐색을 제공하지 않습니다. 배경지도는 BRouter·GPX 안경 화면에만 표시됩니다. GPX는 회전 지시·ETA가 없습니다."
                     else "순정 도보 이동수단·안내 상태의 정확한 통신값 확인 전에는 안경 전송을 차단합니다.")
                 if(model.offlineTracking && model.offlineLiveMini==null) Note("유효한 경로상 GPS 위치 대기 중")
                 model.offlineLiveMini?.let { bytes ->

@@ -36,6 +36,12 @@ internal object SummaryConservation {
         "불가", "말고", "빼고", "제외", "없이", "없어야", "하지 않", "쓰지 않",
     )
     private val obligations = listOf("반드시", "꼭 ", "필수", "해야", "하여야", "까지 제출", "까지 보내", "까지 마무리", "까지 완료")
+    // A short instruction can specify an output format without an obligation verb. Keep these
+    // narrow standalone forms as evidence, never as permission or a confirmed user rule.
+    private val formatDirectives = listOf(
+        Regex("^(?:보고서|답변|응답|문서|결과|설명|정리)(?:은|는|를|을)?\\s+(?:표로|존댓말로|반말로|목록으로|한국어로|영어로)(?:\\s*[,，]\\s*(?:표로|존댓말로|반말로|목록으로|한국어로|영어로))*[.!?。？！]?$"),
+        Regex("^(?:숫자|수치|통계|금액|사실|주장|인용)(?:마다|은|는|를|을)?\\s+(?:출처와 함께|출처 포함|근거와 함께)[.!?。？！]?$"),
+    )
     private val identifiers = listOf(
         Regex("https?://\\S+"),
         Regex("[\\w.+-]+@[\\w-]+\\.[\\w.]+"),
@@ -57,29 +63,26 @@ internal object SummaryConservation {
      * the record means; identifiers can be found again in the record.
      */
     fun extract(segments: List<SpeechSegment>, limit: Int = MAX_ITEMS): Extracted {
-        val constraints = LinkedHashSet<String>()
         val found = LinkedHashMap<String, Item>()
         for (segment in segments) {
             for (clause in clauses(segment.text)) {
                 val quote = normalize(clause)
                 if (quote.isEmpty()) continue
-                val isConstraint = prohibitions.any { quote.contains(it) } || obligations.any { quote.contains(it) }
+                val isConstraint = prohibitions.any { quote.contains(it) } || obligations.any { quote.contains(it) } ||
+                    formatDirectives.any { it.matches(quote) }
                 val key = segment.id + "\u0000" + quote
                 if (isConstraint) {
-                    constraints += key
                     found[key] = Item(Kind.CONSTRAINT, segment.id, quote)
                 } else if (!found.containsKey(key) && identifiers.any { it.containsMatchIn(quote) }) {
                     found[key] = Item(Kind.IDENTIFIER, segment.id, quote)
                 }
             }
         }
-        val ordered = found.values.toList()
+        // Repeated identical quotes must not consume the quota for distinct later evidence.
+        val ordered = found.values.distinctBy { it.kind to it.quote }
         val kept = if (ordered.size <= limit) ordered else
-            ordered.filter { it.kind == Kind.CONSTRAINT }.take(limit) +
-                ordered.filter { it.kind == Kind.IDENTIFIER }.take((limit - minOf(limit, constraints.size)).coerceAtLeast(0))
-        val unique = LinkedHashMap<String, Item>()
-        for (item in kept) unique.putIfAbsent(item.kind.name + "\u0000" + item.quote, item)
-        return Extracted(unique.values.toList(), (ordered.size - unique.size).coerceAtLeast(0))
+            (ordered.filter { it.kind == Kind.CONSTRAINT } + ordered.filter { it.kind == Kind.IDENTIFIER }).take(limit)
+        return Extracted(kept, ordered.size - kept.size)
     }
 
     /**
@@ -101,8 +104,13 @@ internal object SummaryConservation {
         }
     }
 
+    /** Attach evidence without another model call; the original transcript stays authoritative. */
+    fun appendTo(summary: String, segments: List<SpeechSegment>, labelOf: (String) -> String?): String =
+        render(extract(segments), labelOf)?.let { summary.trimEnd() + "\n\n" + it } ?: summary
+
     /** The line that starts the appended block, so a reader (and [narrative]) can tell it apart. */
-    const val HEADER = "원문 그대로 보존 (나눠 요약하며 요약문에서 빠질 수 있는 제약·식별자):"
+    const val HEADER = "원문 그대로 보존 (요약문에서 빠질 수 있는 제약·식별자):"
+    private const val LEGACY_HEADER = "원문 그대로 보존 (나눠 요약하며 요약문에서 빠질 수 있는 제약·식별자):"
 
     /**
      * A summary without the block it appended, which is what another summary reads.
@@ -113,8 +121,25 @@ internal object SummaryConservation {
      * block exists to prevent.
      */
     fun narrative(summary: String): String {
-        val at = summary.lastIndexOf(HEADER)
-        return if (at < 0) summary.trim() else summary.substring(0, at).trimEnd()
+        if (!summary.contains(HEADER) && !summary.contains(LEGACY_HEADER)) return summary.trim()
+        val lines = summary.lines()
+        val kept = ArrayList<String>(lines.size)
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            // Running summaries can contain one evidence block per committed part.
+            // Strip only that block, not the narrative of the following part.
+            if ((line == HEADER || line == LEGACY_HEADER) &&
+                lines.getOrNull(i + 1)?.startsWith("- ") == true) {
+                i++
+                while (i < lines.size && lines[i].startsWith("- ")) i++
+                if (i < lines.size && lines[i].isBlank() && kept.lastOrNull()?.isBlank() == true) i++
+            } else {
+                kept += line
+                i++
+            }
+        }
+        return kept.joinToString("\n").trim()
     }
 
     /** Sentences of one utterance; a quote never crosses a sentence the speaker ended. */

@@ -35,10 +35,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var memoryAllowed: (() -> Boolean)? = null,
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false,
         /** Whether an answer may be kept at all: memory-attached and no-history questions never are. */
-        var answerRetained: Boolean = true, private val restoredRow: Boolean = false) {
+        var answerRetained: Boolean = true, private val restoredRow: Boolean = false,
+        private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null,
+        val diagnosticTextAllowed: Boolean = true) {
         val evidence = RelayDiagnosticExport.Evidence(restoredRow)
         fun diagnosticMetadata() = evidence.render(RelayDiagnosticExport.source(kind, input != null,
-            input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty()))
+            input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty(), wakeEntry))
         val durableTask: Boolean get() = kind == "task" && hintDeadline == 0L && !direct
         val persistedRow: Boolean get() = hintDeadline == 0L && !direct
         val interactiveQuestion: Boolean get() = kind == "hint" && input?.optString("purpose") in setOf("korean_wake", "explicit_question")
@@ -169,8 +171,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                automaticContext: (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? = null, toolPermission: (() -> Boolean)? = null,
                memoryAllowed: (() -> Boolean)? = null,
                observeToolResult: ((String, Result<JSONObject>) -> Unit)? = null,
+               diagnosticWakeEntry: RelayDiagnosticExport.WakeEntry? = null,
+               diagnosticTextAllowed: Boolean = true,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
+        // This exclusion is a live-only policy; never admit an excluded row to durable storage.
+        require(diagnosticTextAllowed || (kind == "hint" && hintLifetimeMs > 0L))
         // Ordinary explicit chat may need a longer reasoning window; passive hints still expire in 60s.
         val ordinaryChat = kind == "hint" && input?.optString("purpose") == "explicit_question" && input.optJSONArray("history") != null
         require(automaticContext == null || OrdinaryContextPolicy.eligible(kind, input?.optString("purpose").orEmpty(),
@@ -209,7 +215,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val request = Request(id, text, context, complete, kind, input,
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
             automaticContext = automaticContext, memoryAllowed = memoryAllowed, direct = useDirect,
-            state = if (useDirect) "running" else "queued", answerRetained = answerRetained)
+            state = if (useDirect) "running" else "queued", answerRetained = answerRetained && diagnosticTextAllowed,
+            wakeEntry = diagnosticWakeEntry, diagnosticTextAllowed = diagnosticTextAllowed)
         synchronized(lock) {
             check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
             expireHints()
@@ -263,7 +270,11 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         else request.evidence.startTool(name, name in ToolSchemaScope.ALL ||
                             name in setOf(PcDelegation.TASK, RemoteMcpTurn.OFFER, RemoteMcpTurn.CALL))
                     }
-                    selectedTool(name, origin.attach(args), { allowed() && owner() }) { result ->
+                    val returned = java.util.concurrent.atomic.AtomicBoolean(false)
+                    selectedTool(name, origin.attach(args), { allowed() && owner() }, callback@{ result ->
+                        // A duplicate callback must not revive a result observer or replace
+                        // the first settled tool answer. The receipt owner settles separately.
+                        if (!returned.compareAndSet(false, true)) return@callback
                         synchronized(lock) {
                             if (current() && requests[id] === request) {
                                 val flags = RelayDiagnosticExport.FLAG_NAMES.mapNotNull { key ->
@@ -280,7 +291,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             }.onFailure { diagnostic("selected-tool-observer-failed") }
                         }
                         completion(result)
-                    }
+                    })
                 }
             }
             // Only connections the user saved can take over a free turn whose provider ran out of
@@ -288,8 +299,21 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val alternates = if (input?.optString("purpose") == "navigation_recovery") emptyList()
                 else runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
                     .getOrDefault(emptyList<AiModelSelection.Profile>())
+            val directPreview: ((String) -> Unit)? =
+                if (preview != null && executor == null && automaticContext == null && memoryAllowed == null &&
+                    input?.optString("source") == "REALTIME" && input.optBoolean("realtimeHint") &&
+                    input.optBoolean("streamHint") && !input.optBoolean("replyCoach")) { text ->
+                    val accepted = synchronized(lock) {
+                        if (requests[id] !== request || request.state != "running") null
+                        else request.previewGate.accept(text, SystemClock.elapsedRealtime())
+                    }
+                    if (accepted != null) main.post {
+                        // Recheck exact request, expiry, selected model and UI ownership.
+                        if (valid()) request.preview?.invoke(accepted)
+                    }
+                } else null
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
-                alternates = alternates) { rawResult ->
+                alternates = alternates, timing = request.evidence.modelTiming, preview = directPreview) { rawResult ->
                 main.post {
                     // The repository/consent can change after the inference worker finishes
                     // but before this posted callback delivers a reply to the phone or HUD.
@@ -305,6 +329,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         else {
                             val completed = result.getOrNull()
                             request.state = if (result.isSuccess) "completed" else "failed"
+                            request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
                             result.exceptionOrNull()?.let(request.evidence::failed)
                             // Link the answer to the row exactly where the external-Agent branch
                             // keeps it. A direct row is never persisted, so this stays in memory
@@ -367,7 +392,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     } }
     // Call only under lock. Transient hints never survive a service restart.
     private fun cancelHint(request: Request, reason: String = "선제 힌트 만료 또는 대체") {
-        if (request.direct) directInference.cancel(request.id)
+        if (request.direct) {
+            request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
+            directInference.cancel(request.id)
+        }
         request.state = "cancelled"
         request.automaticContext = null
         request.memoryAllowed = null
@@ -655,18 +683,25 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     }
     /** Explicit export only. Never include input/context, IDs, references,
      * automatic/passive hints or no-retention questions. Does not mutate outbox. */
+    fun latestInteractiveFinding(): String = synchronized(lock) {
+        val row = requests.values.lastOrNull { it.interactiveQuestion }
+            ?: return@synchronized "No retained interactive request; past outcome unavailable."
+        "at=${row.createdAt} state=${row.state} direct=${row.direct} delivered=${row.delivered} " +
+            row.diagnosticMetadata() + "\nFinding: " + row.evidence.finding(row.state, row.delivered)
+    }
+
     fun diagnosticRequests(includeText: Boolean): String = synchronized(lock) {
         val rows = requests.values.toList().takeLast(40)
         val selected = if (!includeText) rows else rows.filter { r ->
             val input = r.input
-            RelayDiagnosticExport.exportable(r.kind, input == null, input?.optString("source").orEmpty(),
+            RelayDiagnosticExport.exportable(r.kind, input != null, input?.optString("source").orEmpty(),
                 input?.optBoolean("backfill") == true, input?.optString("purpose").orEmpty(),
-                input?.optJSONArray("history") != null)
+                input?.optJSONArray("history") != null, r.diagnosticTextAllowed)
         }
         buildString {
             appendLine("[AI request evidence] retained=${requests.size} window=${rows.size} exported=${selected.size} " +
                 "outsideWindow=${requests.size - rows.size}; older pruned requests unavailable; " +
-                "tool callbacks and delivered do not prove device execution or physical HUD; live tool trace is not persisted")
+                "tool callbacks and delivered do not prove device execution or physical HUD; live tool and model timing traces are not persisted")
             selected.forEach { r ->
                 val metadata = r.diagnosticMetadata()
                 if (includeText) appendLine(RelayDiagnosticExport.turn(r.createdAt, r.kind, r.state, r.direct, r.delivered,
@@ -713,7 +748,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     // unknown outcome instead of being reported as cancelled.
     private fun stop(request: Request, failure: IllegalStateException) {
         val claimed = request.state == RelayOutboxPolicy.RUNNING
-        if (request.direct) directInference.cancel(request.id)
+        if (request.direct) {
+            request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
+            directInference.cancel(request.id)
+        }
         if (request.hintDeadline == 0L && request.kind == "task")
             receipts().ended(request.id, executed = claimed)
         // A transient hint has no durable task outcome to reconcile. Once stopped,

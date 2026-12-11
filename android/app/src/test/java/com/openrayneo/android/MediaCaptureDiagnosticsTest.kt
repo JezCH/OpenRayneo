@@ -23,6 +23,20 @@ class MediaCaptureDiagnosticsTest {
         assertTrue(cleared.options == state.options)
     }
 
+    @Test fun peerInterruptedIsNotUserStopOrBackendFailure() {
+        val state = capturing(96_000, 0, 312, true).copy(peerInterruptedReason = 3)
+        val (line, closed) = MediaCaptureDiagnostics.close(state, 7L, 4, null)
+        assertTrue(line, line.contains("end=peer-interrupted peerReason=3"))
+        assertEquals(MediaCapturePhase.IDLE, closed.phase)
+        assertEquals(3, closed.peerInterruptedReason)
+        assertTrue(closed.detail.contains("원인 미확인"))
+        assertNull(closed.id)
+        val (failure, errored) = MediaCaptureDiagnostics.close(state, 7L, 4, "내부 재생음 읽기 오류 (-3)")
+        assertTrue(failure, failure.contains("end=error peerReason=3"))
+        assertEquals(MediaCapturePhase.ERROR, errored.phase)
+        assertNull(errored.peerInterruptedReason)
+        assertEquals("내부 재생음 읽기 오류 (-3)", errored.detail)
+    }
     @Test fun revokedBeforeFirstPcmAndStartTimeoutAreDistinguishable() {
         // Same counters for both cases: the end category is the only difference, so it
         // must be part of the row rather than implied by a silence of evidence.

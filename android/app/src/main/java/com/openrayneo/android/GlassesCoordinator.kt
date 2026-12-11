@@ -24,7 +24,8 @@ internal object GlassesCoordinator {
         fun setIntent(intent: DisplayIntent) {
             cancelRestore()
             state = state.copy(intent = intent, revision = state.revision + 1,
-                ownership = DisplayOwnership.APP, nativeHintEnded = false, nativeNavigationClosePending = false, answerPermit = null, blockedRevision = null, error = null,
+                ownership = DisplayOwnership.APP, nativeHintEnded = false, nativeNavigationClosePending = false,
+                mediaSubtitleInterrupted = false, answerPermit = null, blockedRevision = null, error = null,
                 captionMode = intent == DisplayIntent.Translation && state.captionMode,
                 mediaCaptionMode = intent == DisplayIntent.Translation && state.mediaCaptionMode,
                 translation = if (intent == DisplayIntent.Translation) state.translation else TranslationView())
@@ -36,6 +37,7 @@ internal object GlassesCoordinator {
             setIntent(intent)
             if (before.ownership == DisplayOwnership.YIELDED)
                 state = state.copy(ownership = before.ownership, nativeHintEnded = before.nativeHintEnded,
+                    mediaSubtitleInterrupted = before.mediaSubtitleInterrupted,
                     nativeNavigationClosePending = before.nativeNavigationClosePending,
                     error = before.error)
         }
@@ -76,8 +78,13 @@ internal object GlassesCoordinator {
                     // Navigation is an explicitly selected ongoing feed. A stale answer,
                     // capture page or blank prompt must not reopen on automatic reconnect.
                     val resumeNavigation = state.intent == DisplayIntent.Navigation && state.navigation.enabled
+                    // Ownership is local to the lost link just like its close tickets.
+                    // APP is admission for a future fresh start, not evidence of HUD idle.
+                    // Any new peer page activity will yield again before a start.
                     state = state.copy(intent = if (resumeNavigation) DisplayIntent.Navigation else DisplayIntent.Idle,
-                        captionMode = false, mediaCaptionMode = false, nativeHintEnded = false, nativeNavigationClosePending = false, translation = TranslationView(), standby = TranslationView(),
+                        ownership = DisplayOwnership.APP,
+                        captionMode = false, mediaCaptionMode = false, nativeHintEnded = false, nativeNavigationClosePending = false,
+                        mediaSubtitleInterrupted = false, translation = TranslationView(), standby = TranslationView(),
                         revision = state.revision + 1, answerPermit = null, blockedRevision = null, error = null)
                 }
                 state = state.copy(link = event.state)
@@ -104,6 +111,9 @@ internal object GlassesCoordinator {
                     state.ownership == DisplayOwnership.YIELDED && state.intent == DisplayIntent.Idle &&
                     state.session == null && !state.navigation.enabled)
                     setIntent(DisplayIntent.Idle)
+            }
+            GlassesEvent.ReselectAfterMediaSubtitle -> {
+                if (state.canReselectMediaSubtitle) setIntent(DisplayIntent.Idle)
             }
             GlassesEvent.ReserveNativeNavigation -> {
                 if (state.link.phase == LinkPhase.FULL && !state.disconnecting &&
@@ -238,7 +248,10 @@ internal object GlassesCoordinator {
                         resetSession()
                         setIntent(DisplayIntent.Idle)
                         state = state.copy(ownership = DisplayOwnership.YIELDED, error = signal.message,
-                            nativeHintEnded = signal.nativeHintClosed && session.nativeHint != null)
+                            nativeHintEnded = signal.nativeHintClosed && session.nativeHint != null,
+                            mediaSubtitleInterrupted = signal.mediaPeerEndReason == 3 &&
+                                signal.message == null && session.nativeSubtitle?.phoneOriginated == true &&
+                                !session.receivesGlassesAudio)
                     }
                     else -> if (session.phase != PagePhase.CLOSING) when (signal) {
                         PageSignal.NativePaused -> if ((session.nativeSubtitle != null || session.nativeHint != null) && !session.nativePaused) {
@@ -308,7 +321,7 @@ internal object GlassesCoordinator {
             is GlassesEvent.ExternalPage -> {
                 if (state.ownership == DisplayOwnership.YIELDED && state.session == null && state.intent == DisplayIntent.Idle)
                     return GlassesTransition(state.copy(nativeHintEnded = false, nativeNavigationClosePending = false,
-                        error = event.description), emptyList())
+                        mediaSubtitleInterrupted = false, error = event.description), emptyList())
                 resetSession()
                 setIntent(DisplayIntent.Idle)
                 state = state.copy(ownership = DisplayOwnership.YIELDED, error = event.description)

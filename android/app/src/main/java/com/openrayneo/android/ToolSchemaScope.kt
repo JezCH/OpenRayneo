@@ -50,7 +50,7 @@ internal object ToolSchemaScope {
         }.toTypedArray()
     )
 
-    /** The complete allowlist, unchanged from the previous single-scope contract (28 names). */
+    /** Complete allowlist, including the metadata-only self-status read. */
     val ALL: Set<String> = ToolCatalogIndex.entries.map { it.name }.toSet()
 
     /** Canonical prompt order: declaration order in the catalog. */
@@ -72,6 +72,7 @@ internal object ToolSchemaScope {
     private val CUES: Map<Group, List<String>> = linkedMapOf(
         Group.DEVICE to listOf(
             "밝기", "밝게", "어둡게", "화면 높", "화면 거리", "안경 상태", "안경 설정",
+            "시스템 상태", "자기진단", "이디스 상태", "자체 상태", "system status", "self diagnostics",
             "기기 상태", "배터리", "홈 화면", "홈화면", "위젯", "대시보드",
             "안내 시작", "안내 중지", "추종", "글래스",
             "brightness", "battery", "widget", "dashboard", "navigation", "navigate", "glasses"

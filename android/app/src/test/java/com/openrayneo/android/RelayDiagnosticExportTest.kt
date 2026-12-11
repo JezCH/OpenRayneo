@@ -91,6 +91,30 @@ class RelayDiagnosticExportTest {
         assertTrue(row.endsWith("A: ${RelayDiagnosticExport.UNKEPT} · 요청 실패"))
     }
 
+    @Test fun modelTimingSeparatesHeadersFirstDeltaFinalAndTurnCancellation() {
+        var now = 100L
+        val timing = RelayDiagnosticExport.ModelTiming { now }
+        val first = timing.begin()
+        now += 20L; timing.headers(first)
+        now += 30L; timing.output(first, true)
+        now += 40L; timing.output(first, false); timing.end(first, success = true, cancelled = false)
+        val second = timing.begin()
+        now += 15L; timing.headers(second)
+        timing.endTurn(150L)
+        now += 10L; timing.end(second, success = false, cancelled = true)
+        timing.end(first, success = false, cancelled = true)
+        timing.endTurn(500L)
+        assertTrue(timing.begin() == null)
+        val row = timing.render()
+        assertTrue(row.contains("modelCalls=2 modelCallsOmitted=0 directTurnMs=150"))
+        assertTrue(row.contains("modelCall1=response-validated(headersMs=20,firstOutputMs=50,outputKind=delta,totalMs=90)"))
+        assertTrue(row.contains("modelCall2=cancelled(headersMs=15,firstOutputMs=unobserved,outputKind=none,totalMs=25)"))
+        val other = RelayDiagnosticExport.ModelTiming { now }
+        repeat(15) { other.begin() }
+        assertTrue(other.render().contains("modelCalls=12 modelCallsOmitted=3"))
+        assertFalse(RelayDiagnosticExport.Evidence(true).render("other").contains("modelCalls="))
+    }
+
     @Test fun evidenceBoundAndUnknownToolDoNotExposeTextOrClaimExecution() {
         val evidence = RelayDiagnosticExport.Evidence()
         val step = evidence.startTool("private payload", false)
@@ -104,13 +128,38 @@ class RelayDiagnosticExportTest {
         assertTrue(RelayDiagnosticExport.Evidence(true).render("other").contains("restored-no-live-trace"))
     }
 
+    @Test fun mixedOrUnknownNativeSpeechStaysMetadataOnlyDespiteHistoryEnvelope() {
+        assertFalse(RelayDiagnosticExport.exportable("hint", true, "NATIVE", false, "explicit_question", true, textAllowed = false))
+        assertTrue(RelayDiagnosticExport.exportable("hint", true, "NATIVE", false, "explicit_question", true, textAllowed = true))
+        assertFalse(RelayDiagnosticExport.exportable("task", true, "NATIVE", false, "", false, textAllowed = false))
+        assertTrue(RelayDiagnosticExport.exportable("task", false, "", false, "", false))
+        assertFalse(RelayDiagnosticExport.exportable("task", true, "AGENT", false, "", false))
+    }
+
     @Test fun explicitExportRejectsBackfillAndNonExplicitSourceEvenWithHistory() {
         assertFalse(RelayDiagnosticExport.exportable("hint", true, "NATIVE", true, "explicit_question", true))
         assertFalse(RelayDiagnosticExport.exportable("hint", true, "REALTIME", false, "explicit_question", true))
         assertTrue(RelayDiagnosticExport.exportable("hint", true, "", false, "explicit_question", true))
-        assertEquals("glasses-korean-wake", RelayDiagnosticExport.source("hint", true, "", "korean_wake"))
+        assertEquals("korean-wake-entry-unknown", RelayDiagnosticExport.source("hint", true, "", "korean_wake"))
+        assertEquals("glasses-korean-wake", RelayDiagnosticExport.source("hint", true, "", "korean_wake", RelayDiagnosticExport.WakeEntry.DEDICATED))
+        assertEquals("ambient-explicit-wake", RelayDiagnosticExport.source("hint", true, "", "korean_wake", RelayDiagnosticExport.WakeEntry.AMBIENT))
         assertEquals("phone-explicit", RelayDiagnosticExport.source("hint", true, "", "explicit_question"))
         assertEquals("task-no-source", RelayDiagnosticExport.source("task", false, "", ""))
+    }
+
+    @Test fun localFindingSeparatesReplyCompletionFromToolEffectsAndFailure() {
+        val evidence = RelayDiagnosticExport.Evidence()
+        assertTrue(evidence.finding("completed", false).contains("delivery not observed"))
+        assertTrue(evidence.finding("completed", true).contains("physical HUD"))
+        val step = evidence.startTool("native_navigation_start", true)
+        assertTrue(evidence.finding("completed", true).contains("incomplete"))
+        evidence.toolReturned(step, false, emptyMap())
+        assertTrue(evidence.finding("completed", true).contains("failed or was rejected"))
+        evidence.failed(IllegalStateException("HTTP 429 private text"))
+        assertTrue(evidence.finding("failed", false).contains("quota"))
+        assertFalse(evidence.finding("failed", false).contains("private text"))
+        assertTrue(evidence.finding("unknown", false).contains("before any retry"))
+        assertTrue(evidence.finding("cancelled", false).contains("may still have executed"))
     }
 
     @Test fun theStageLineKeepsItsFixedVocabulary() {

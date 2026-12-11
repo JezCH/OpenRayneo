@@ -7,7 +7,8 @@ import java.util.Locale
  * a model's reply, an ambient recording, or a bare item number as a mutation. */
 internal object LocalTodoPolicy {
     enum class Kind { READ, ADD, COMPLETE, RESTORE }
-    data class Command(val kind: Kind, val title: String = "")
+    enum class PageAction { RESET, NEXT, PREVIOUS, CURRENT }
+    data class Command(val kind: Kind, val title: String = "", val pageAction: PageAction = PageAction.RESET)
     data class Entry(val id: Long, val title: String, val status: Int, val unknown: Boolean)
     sealed interface Selection {
         data class Found(val id: Long) : Selection
@@ -33,6 +34,17 @@ internal object LocalTodoPolicy {
         val readKey = compact.replaceFirst("안경의", "안경").replaceFirst("레이네오의", "레이네오")
             .replace("보여주세요", "보여줘").replace("알려주세요", "알려줘")
         if (readKey in read) return Command(Kind.READ)
+        // Require the checklist namespace, never interpret an unrelated "next" as a todo command.
+        val navigation = readKey.removePrefix("안경할일").takeIf { it != readKey }
+            ?: readKey.removePrefix("레이네오할일").takeIf { it != readKey }
+        val pageAction = when (navigation) {
+            "다음페이지", "다음페이지보여줘", "다음쪽", "다음쪽보여줘" -> PageAction.NEXT
+            "이전페이지", "이전페이지보여줘", "이전쪽", "이전쪽보여줘" -> PageAction.PREVIOUS
+            "현재페이지", "현재페이지보여줘", "다시표시", "다시보여줘" -> PageAction.CURRENT
+            "새로고침", "목록새로고침", "목록다시읽어줘", "다시읽어줘" -> PageAction.RESET
+            else -> null
+        }
+        if (pageAction != null) return Command(Kind.READ, pageAction = pageAction)
         if (clean.endsWith('?') || clean.endsWith('？') || ambiguous.containsMatchIn(clean) ||
             clean.any { it.isISOControl() || it in charArrayOf('"', '\u201c', '\u201d', '\u2018', '\u2019') }) return null
         val head = prefix.find(clean) ?: return null

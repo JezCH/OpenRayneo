@@ -21,6 +21,11 @@ internal data class NativeNavigationCapabilities(
             (raster?.let { " · PNG 프레임 ${it.mini.width}×${it.mini.height}/${it.overview.width}×${it.overview.height} · 조각 ${it.fragmentBytes}B" }
                 ?: " · 원격 PNG 세부 규격 미확인")
 
+    // Only a positive guidance/map claim with missing PNG details merits a
+    // bounded automatic retry. Explicitly unsupported capabilities stay blocked.
+    fun shouldRetryIncompleteRaster(attempts: Int) =
+        attempts == 1 && phoneGuidance && guidance && maps && raster == null
+
     internal data class ViewLimits(val width: Int, val height: Int, val maxBytes: Int, val maxFragments: Int)
     internal data class RasterLimits(val fragmentBytes: Int, val mini: ViewLimits, val overview: ViewLimits)
     
@@ -116,5 +121,25 @@ internal data class NativeNavigationCapabilities(
             return NativeNavigationCapabilities("PHONE_GUIDANCE_V1" in profiles, "AMAP_PB_V1" in profiles, guidance, maps,
                 rasterLimits(body).takeIf { "PHONE_GUIDANCE_V1" in profiles && guidance && maps })
         }
+    }
+}
+
+
+/** The last report is useful diagnostic evidence, but only the newest accepted
+ * query may authorize a mutation. A timeout, explicit reject, malformed reply,
+ * or link change must not revive an older PNG profile. Main-thread owned. */
+internal class NativeNavigationCapabilityReceipt {
+    var reported: NativeNavigationCapabilities? = null
+        private set
+    var verified: NativeNavigationCapabilities? = null
+        private set
+    fun beginQuery() { verified = null }
+    fun accept(reply: NativeNavigationCapabilities?) {
+        verified = reply
+        if (reply != null) reported = reply
+    }
+    fun reset() {
+        verified = null
+        reported = null
     }
 }

@@ -20,18 +20,22 @@ internal object RelayDiagnosticExport {
     const val ANSWER_CHARS = 6000
 
     /**
-     * Which rows the explicit export may show. Kept identical to the previous inline predicate:
-     * a native task, or an explicit question the caller chose to keep history for. Passive and
-     * ambient hints, no-retention questions and backfill never appear with their text.
+     * Which rows the explicit export may show: a native task, or an explicit question
+     * with a history envelope and a permitted local entry path. The history envelope
+     * alone is not consent: native mixed/unknown speech also uses an empty history.
+     * Passive/ambient hints, no-retention questions and backfill stay metadata-only.
      */
     fun exportable(kind: String, hasInput: Boolean, source: String, backfill: Boolean,
-                   purpose: String, hasHistory: Boolean): Boolean =
-        !backfill && ((kind == "task" && (!hasInput || source == "NATIVE")) ||
+                   purpose: String, hasHistory: Boolean, textAllowed: Boolean = true): Boolean =
+        textAllowed && !backfill && ((kind == "task" && (!hasInput || source == "NATIVE")) ||
             (purpose == "explicit_question" && hasHistory && source in setOf("", "NATIVE")))
 
     /** Labels describe the actual entry path, not inferred speakers or provider identity. */
-    fun source(kind: String, hasInput: Boolean, source: String, purpose: String): String = when {
-        purpose == "korean_wake" -> "glasses-korean-wake"
+    enum class WakeEntry(val label: String) {
+        DEDICATED("glasses-korean-wake"), AMBIENT("ambient-explicit-wake")
+    }
+    fun source(kind: String, hasInput: Boolean, source: String, purpose: String, wakeEntry: WakeEntry? = null): String = when {
+        purpose == "korean_wake" -> wakeEntry?.label ?: "korean-wake-entry-unknown"
         source == "NATIVE" -> "glasses-native"
         purpose == "explicit_question" && source.isEmpty() -> "phone-explicit"
         kind == "task" && !hasInput -> "task-no-source"
@@ -41,6 +45,7 @@ internal object RelayDiagnosticExport {
 
     /** Keep the existing failure taxonomy; never retain the exception message or server body. */
     fun failureCategory(error: Throwable): String {
+        if (error is SubscriptionResponseException) return error.reason.category
         val message = error.message.orEmpty()
         val status = Regex("HTTP ([1-5][0-9]{2})").find(message)?.groupValues?.get(1)
         return when {
@@ -57,6 +62,57 @@ internal object RelayDiagnosticExport {
         }
     }
 
+    /** Per admitted relay request; monotonic observations, never provider text.
+     * Worker updates and relay export can run concurrently. No reverse relay lock acquisition. */
+    class ModelTiming(private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
+        class Attempt internal constructor(internal val started: Long) {
+            internal var headers: Long? = null
+            internal var firstOutput: Long? = null
+            internal var outputKind = "none"
+            internal var total: Long? = null
+            internal var outcome = "pending"
+        }
+        private val attempts = mutableListOf<Attempt>()
+        private var omitted = 0
+        private var turnMs: Long? = null
+
+        @Synchronized fun begin(): Attempt? {
+            if (turnMs != null) return null
+            if (attempts.size >= 12) { omitted++; return null }
+            return Attempt(clockMs()).also { attempts.add(it) }
+        }
+        private fun elapsed(attempt: Attempt): Long = (clockMs() - attempt.started).coerceAtLeast(0L)
+        @Synchronized fun headers(attempt: Attempt?) {
+            if (attempt == null || attempt !in attempts || attempt.total != null || attempt.headers != null) return
+            attempt.headers = elapsed(attempt)
+        }
+        @Synchronized fun output(attempt: Attempt?, delta: Boolean) {
+            if (attempt == null || attempt !in attempts || attempt.total != null || attempt.firstOutput != null) return
+            attempt.firstOutput = elapsed(attempt)
+            attempt.outputKind = if (delta) "delta" else "validated-final"
+        }
+        @Synchronized fun end(attempt: Attempt?, success: Boolean, cancelled: Boolean) {
+            if (attempt == null || attempt !in attempts || attempt.total != null) return
+            attempt.total = elapsed(attempt)
+            attempt.outcome = if (cancelled) "cancelled" else if (success) "response-validated" else "failed"
+        }
+        @Synchronized fun endTurn(elapsedMs: Long) {
+            if (turnMs == null) turnMs = elapsedMs.coerceAtLeast(0L)
+        }
+        @Synchronized fun render(): String = buildString {
+            if (attempts.isEmpty() && omitted == 0 && turnMs == null) return@buildString
+            append(" modelCalls=").append(attempts.size).append(" modelCallsOmitted=").append(omitted)
+            append(" directTurnMs=").append(turnMs ?: "unobserved")
+            attempts.forEachIndexed { i, a ->
+                append(" modelCall").append(i + 1).append("=").append(a.outcome)
+                append("(headersMs=").append(a.headers ?: "unobserved")
+                append(",firstOutputMs=").append(a.firstOutput ?: "unobserved")
+                append(",outputKind=").append(a.outputKind)
+                append(",totalMs=").append(a.total ?: "unobserved").append(")")
+            }
+        }
+    }
+
     /** Per-request, live-memory metadata only. Owned by DshRelay's existing lock.
      * No request IDs, raw arguments/results, free-text errors or persistent new journal.
      * A returned callback is not proof of execution, readback or physical HUD output. */
@@ -68,6 +124,7 @@ internal object RelayDiagnosticExport {
         private val steps = mutableListOf<Step>()
         private var omitted = 0
         private var failure = "unobserved"
+        val modelTiming = ModelTiming()
         fun startTool(name: String, known: Boolean): Step? {
             if (steps.size >= 12) { omitted++; return null }
             val label = if (known && name.matches(Regex("[a-z_]{1,64}"))) name else "other"
@@ -79,10 +136,36 @@ internal object RelayDiagnosticExport {
             step.flags = FLAG_NAMES.mapNotNull { key -> flags[key]?.let { "$key=$it" } }.joinToString(",")
         }
         fun failed(error: Throwable) { failure = failureCategory(error) }
+
+        /** Local triage of a retained row. It says what was observed, not why a
+         * provider, device or user behaved that way. Never recommends replaying work. */
+        fun finding(state: String, delivered: Boolean): String = when {
+            state == "queued" -> "queued; admission to executor not established"
+            state == "running" -> "running; terminal outcome not observed"
+            state == "unknown" -> "execution outcome unknown; inspect existing receipt before any retry"
+            state == "cancelled" -> "cancelled; previously approved work may still have executed"
+            state == "failed" -> when {
+                failure == "http-429" || failure == "subscription-limit" ->
+                    "AI request reported a limit; inspect selected service quota"
+                failure == "timeout" || failure == "transport" ->
+                    "AI transport failure observed; inspect connectivity and existing work results"
+                steps.any { it.callback == "failure-or-rejected" } ->
+                    "tool failure or rejection observed; inspect existing work result, do not replay automatically"
+                else -> "request failed; inspect recorded failure category; cause unconfirmed"
+            }
+            state == "completed" && !delivered -> "request completed; callback delivery not observed"
+            state == "completed" && steps.any { it.callback == "failure-or-rejected" } ->
+                "reply completed but at least one tool failed or was rejected; inspect existing work result"
+            state == "completed" && steps.any { it.callback == "pending-or-unobserved" } ->
+                "reply completed; tool callback evidence incomplete"
+            state == "completed" -> "reply callback returned; physical HUD and tool effects not established"
+            else -> "request outcome unconfirmed"
+        }
         fun render(source: String): String = buildString {
             append("source=").append(source)
             append(" trace=").append(if (restored) "restored-no-live-trace" else "live-retained")
             append(" directFailure=").append(failure)
+            append(modelTiming.render())
             append(" toolSteps=").append(steps.size).append(" toolStepsOmitted=").append(omitted)
             steps.forEachIndexed { index, step ->
                 append(" step").append(index + 1).append('=').append(step.name).append(':').append(step.callback)

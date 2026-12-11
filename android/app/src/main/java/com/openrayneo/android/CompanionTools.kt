@@ -15,6 +15,7 @@ internal object CompanionTools {
             .put("parameters", JSONObject().put("type", "object").put("properties", JSONObject().apply { properties.forEach { put(it.first, it.second) }; if (mutates(name)) put("request_id", field("string", "같은 쓰기를 재시도할 때는 같은 ID 사용. 외부 Agent는 필수, 휴대폰 Agent는 자동 제공")) })
                 .put("required", JSONArray(required)).put("additionalProperties", false)))
     fun definitions(): JSONArray = JSONArray().apply {
+        put(definition("system_status_read", "EDITH 자체 상태와 권한·안경·AI·PC·기록의 관측값 조회. 원문·위치·인증정보 없음. 상태와 실제 작동을 구별하고 관측되지 않은 원인은 단정하지 말 것"))
         put(definition("navigation_status", "순정 내비 세션과 별도 네이버 알림 HUD 상태 조회. 경로는 추론하지 않음"))
         put(definition("native_navigation_start", "사용자가 명시적으로 요청한 안경 순정 내비 시작. 휴대폰 지도 앱을 열지 않으며 started 및 status 실제 결과를 그대로 전달. 목적지가 없으면 필요한 조건을 확인.", emptyList(),
             "destination" to field("string", "명시된 실제 목적지 또는 집/회사 별칭. 없으면 생략")))
@@ -64,7 +65,7 @@ internal object CompanionTools {
         put(definition("teleprompter_control", "이 앱이 시작한 프롬프터 제어", listOf("action"), "action" to field("string", "pause、resume、stop")))
     }
     // Explicit allowlist: unknown future tools fail closed into local review.
-    fun requiresReview(name: String) = name !in setOf("navigation_status", "device_read", "todo_read", "schedule_read",
+    fun requiresReview(name: String) = name !in setOf("system_status_read", "navigation_status", "device_read", "todo_read", "schedule_read",
         "location_current", "weather_current", "weather_search_cities", "dashboard_read",
         "record_query", "about_you_read", "memory_search", "memory_reference")
     // Only reads inspected at the actual executor boundary. No sensitive read, write,

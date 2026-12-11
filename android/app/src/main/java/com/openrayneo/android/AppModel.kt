@@ -39,6 +39,7 @@ internal data class CompanionState(
     val chatContinuity: ChatContinuity.State = ChatContinuity.State(),
     val chatContinuityError: String = "",
     val chatContinuityBusy: Boolean = false,
+    val developmentReportRequest: String? = null,
     /** A11: what the last open of the Agent outbox had to set aside or retry. */
     val outboxRecovery: RelayOutboxRecovery = RelayOutboxRecovery(),
     val nativeWakeAvailable: Boolean = false,
@@ -59,9 +60,12 @@ internal data class CompanionState(
     val nativeStartTestCanRun: Boolean = false,
     val nativeRouteCanPrepare: Boolean = false,
     val nativeStartTestPending: Boolean = false,
+    /** A pending start that already owns the route, unlike the read-only capability wait. */
+    val nativeRoutePending: Boolean = false,
     val nativeCandidateProvider: String = "",
     val kakaoCandidateToken: String = "",
     val phoneNavigationCandidateToken: String = "",
+    val phoneNavigationCandidateTurn: Int? = null,
     val phoneNavigationPending: Boolean = false,
     val kakaoCandidates: List<KakaoWalkingRoute.Candidate> = emptyList(),
     val navigationStatus: String = "네이버지도에서 길 안내를 시작하세요",
@@ -315,16 +319,32 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         private set
     val reviewedHudBusy: Boolean get() = externalHudTransfer.busy || todoHudTransfer.busy
 
+    var todoHudDisplay by mutableStateOf(TodoHudPages.Display(
+        mode = runCatching { TodoHudPages.Mode.valueOf(preferences.getString("todoHudMode", "PAGED").orEmpty()) }
+            .getOrDefault(TodoHudPages.Mode.PAGED),
+        rows = preferences.getInt("todoHudRows", 3).coerceIn(2, 10),
+        pushOnPage = preferences.getBoolean("todoHudPushOnPage", false),
+        focusRows = preferences.getInt("todoHudFocusRows", 1).coerceIn(1, 3)
+    ))
+        private set
+    fun updateTodoHudDisplay(value: TodoHudPages.Display) {
+        val safe = value.copy(rows = value.rows.coerceIn(2, 10), focusRows = value.focusRows.coerceIn(1, 3))
+        todoHudDisplay = safe
+        preferences.edit().putString("todoHudMode", safe.mode.name).putInt("todoHudRows", safe.rows)
+            .putBoolean("todoHudPushOnPage", safe.pushOnPage).putInt("todoHudFocusRows", safe.focusRows).apply()
+    }
+
     // The checklist owns its reviewed pages; never overwrite a user's external text draft.
     fun sendTodoHudPage(page: Int, text: String, device: String, owner: CompanionContent,
-                        revision: Long, reviewed: List<TodoHudItem>) = attempt {
+                        revision: Long, reviewed: List<TodoHudItem>, display: TodoHudPages.Display = TodoHudPages.Display()) = attempt {
         check(!reviewedHudBusy) { "현재 HUD 전송 결과를 먼저 기다리세요." }
         todoHudTransfer = ExternalHudTransfer()
-        require(ExternalHudText.validPage(text))
+        require(ExternalHudText.validPage(text) && TodoHudPages.build(reviewed, display).getOrNull(page)?.text == text) { "검토한 할 일 페이지를 다시 확인하세요." }
         val current = service()
         check(current.authenticatedNavigationDevice == device) { "안경 연결이 변경되었습니다." }
         check(current.content === owner && owner.todoReviewRevision == revision && !owner.state.busy &&
-            TodoHudItem.snapshot(owner.state.todos) == reviewed) { "할 일 목록이 변경되었습니다. 다시 읽으세요." }
+            TodoHudItem.snapshot(owner.state.todos) == reviewed &&
+            owner.state.todoCursor == TodoHudPages.Cursor(revision, reviewed, display.copy(pushOnPage = false), page)) { "할 일 목록 또는 페이지가 변경되었습니다. 다시 읽으세요." }
         current.checkExternalHudReady()
         todoHudTransfer = ExternalHudTransfer(page, ExternalHudTransfer.Phase.WRITING)
         try {
@@ -656,6 +676,27 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     var walkingCourseBusy by mutableStateOf(false)
         private set
     private var walkingCourseGeneration = 0L
+    var basemapAvailable by mutableStateOf(OfflineBasemap.available(context)); private set
+    var basemapEnabled by mutableStateOf(OfflineBasemap.enabled(context)); private set
+    var basemapBusy by mutableStateOf(false); private set
+    fun selectBasemap(uri: android.net.Uri) = attempt {
+        check(!basemapBusy && !state.nativeRoutePending) { "길 안내 종료 후 지도를 선택하세요." }
+        basemapBusy = true
+        files.execute {
+            val result = runCatching { OfflineBasemap.importPack(context, uri) }
+            main.post {
+                basemapBusy = false
+                basemapAvailable = OfflineBasemap.available(context)
+                basemapEnabled = OfflineBasemap.enabled(context)
+                if (result.isFailure) error = "지도 가져오기 실패 · 로컬 Mapsforge .map 파일과 저장 공간을 확인하세요."
+            }
+        }
+    }
+    fun enableBasemap(value: Boolean) = attempt {
+        check(!basemapBusy && !state.nativeRoutePending) { "길 안내 종료 후 지도를 변경하세요." }
+        OfflineBasemap.setEnabled(context, value)
+        basemapEnabled = OfflineBasemap.enabled(context)
+    }
     fun importWalkingCourse(uri: android.net.Uri) {
         if (walkingCourseBusy) return
         stopOfflineTracking()
@@ -799,11 +840,21 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private val observer: () -> Unit = {
         if (uiVisible || bridge?.mediaCaptionState?.busy != true) refresh()
     }
+    // READY subtitle content changes only: keep other UI fields on the normal
+    // publication path, and do not rebuild an invisible phone screen.
+    private val captionContentObserver: () -> Unit = {
+        val s = bridge
+        if (uiVisible && s != null) {
+            if (state.available) state = state.copy(glasses = s.state)
+            else refresh()
+        }
+    }
     private val connection =
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 bridge = (binder as BridgeService.LocalBinder).service
                 bridge!!.observers.add(observer)
+                bridge!!.captionContentObservers[observer] = captionContentObserver
                 bridge!!.setHostVisible(hostVisible)
                 refresh()
                 if (bluetoothAllowed) runCatching { bridge!!.connection.showBonded() }
@@ -902,6 +953,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 chatContinuity = s.chatContinuity.state,
                 chatContinuityError = s.chatContinuity.error,
                 chatContinuityBusy = s.chatContinuityBusy,
+                developmentReportRequest = s.developmentReportRequest,
                 outboxRecovery = s.agent.harness.recovery,
                 nativeWakeAvailable = s.voiceTransport.nativeActive,
                 nativeWakeObserved = s.voiceTransport.nativeWakeObserved,
@@ -921,9 +973,11 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 nativeStartTestCanRun = s.nativeStartTestCanRun,
                 nativeRouteCanPrepare = s.nativeRouteCanPrepare,
                 nativeStartTestPending = s.nativeStartTestPending,
+                nativeRoutePending = s.nativeRoutePending,
                 nativeCandidateProvider = s.nativeCandidateProvider,
                 kakaoCandidateToken = s.kakaoCandidateToken,
                 phoneNavigationCandidateToken = s.phoneNavigationCandidateToken,
+                phoneNavigationCandidateTurn = s.phoneNavigationCandidateTurn,
                 phoneNavigationPending = s.phoneNavigationPending,
                 kakaoCandidates = s.kakaoCandidates,
                 navigationStatus = s.navigation.status,
@@ -1045,6 +1099,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             require(AiModelSelection.legacy(updated) || AiModelSelection.direct(updated) != null)
         }
         val mobileChanged = old.optString("mobileAgentBackend") != updated.optString("mobileAgentBackend")
+        // Keep the existing archive intact until the user explicitly starts a
+        // new conversation. There must be no in-flight reply or second storage
+        // commit needed after the backend setting has been saved.
+        if (mobileChanged) {
+            check(bridge?.chatContinuityBusy != true) { "현재 AI 질문을 마친 뒤 연결 방식을 변경하세요" }
+            (bridge?.chatContinuity ?: ChatContinuityStore.open(context)).prepareBackendChange()
+        }
         val computerChanged =
             listOf("codexUrl", "codexToken", "codexCwd").any {
                 old.optString(it) != updated.optString(it)
@@ -1072,10 +1133,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             current.remove("amapKey"); current.remove("amapConsent")
         })
         config = committed
-        // Only clear the old conversation after the configuration change is saved.
-        if (mobileChanged) {
-            if (bridge != null) service().clearAgent() else ChatContinuityStore.open(context).clear()
-        }
+        // Persistent context was already confirmed empty, and old tickets
+        // retired before the commit. Reset only transient session state here.
+        if (mobileChanged) bridge?.clearAgent(resetContext = false)
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
         if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
         if (listOf("fastRealtimeHints", ReplyCoachPolicy.KEY, "answerLanguage", "answerMaxChars")
@@ -1190,6 +1250,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         cancelSubscription()
         subscriptionWorker.shutdown()
         updateCheck.close()
+        bridge?.captionContentObservers?.remove(observer)
         bridge?.observers?.remove(observer)
         if (bound) context.unbindService(connection)
         files.shutdown()

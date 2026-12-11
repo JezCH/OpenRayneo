@@ -135,6 +135,9 @@ internal object ToolCatalogIndex {
             "위젯순서", "위젯설정", "위젯바꿔", "홈모드변경", "홈화면설정", "dashboardupdate", "reorderwidgets"
         ), subjects = listOf("위젯", "홈화면", "홈모드", "dashboard", "widget"),
             verbs = listOf("바꿔", "변경", "설정", "순서", "옮겨", "reorder", "change"), companions = listOf("dashboard_read")),
+        Entry("system_status_read", ToolSchemaScope.Group.DEVICE, aliases = listOf(
+            "시스템상태", "자기진단", "이디스상태", "네상태", "자체상태", "systemstatus", "selfdiagnostics"
+        )),
         Entry("navigation_status", ToolSchemaScope.Group.DEVICE, aliases = listOf(
             "내비상태", "내비게이션상태", "길안내상태", "경로상태", "navigationstatus", "navstatus"
         )),
@@ -175,7 +178,7 @@ internal object ToolCatalogIndex {
             companions = listOf("weather_get")),
         Entry("weather_get", ToolSchemaScope.Group.CONTEXT, aliases = listOf(
             "도시날씨", "지정도시", "그도시", "도시설정", "cityweather", "weatherforcity", "setcityweather"
-        )),
+        ), companions = listOf("weather_search_cities")),
         Entry("weather_push", ToolSchemaScope.Group.CONTEXT, aliases = listOf(
             "날씨동기화", "날씨새로", "홈날씨", "새로고침", "날씨업데이트", "pushweather", "syncweather", "refreshweather"
         ), subjects = listOf("날씨", "weather"), verbs = listOf("동기화", "새로", "업데이트", "refresh", "sync", "update")),

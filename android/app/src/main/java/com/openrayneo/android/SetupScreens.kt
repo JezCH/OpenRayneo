@@ -401,7 +401,7 @@ private data class SettingsDestination(
 private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.small,
+        shape = OpticalFrameShape,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
@@ -615,7 +615,7 @@ internal fun DiagnosticsScreen(model: AppModel, actions: UiActions, phoneInput: 
             Text(if (showExport) "고급 내보내기 접기" else "고급 내보내기 및 진단 이력 관리")
         }
         // Keep export drafts, launcher and confirmation composed across disclosure.
-        DiagnosticExportPanel(model, visible = showExport)
+        DiagnosticExportPanel(model, visible = showExport, phoneInput = phoneInput)
         ContentCard {
             Text("알림 읽기", style = MaterialTheme.typography.titleMedium)
             Note(if (model.notificationAllowed) "시스템 권한 허용됨" else "시스템 권한 미허용")
@@ -759,11 +759,33 @@ internal fun UnifiedDiagnosticCopyButton(model: AppModel, phoneInput: String? = 
 // User explicitly previews the exact export. No automatic transfer, storage
 // permission, microphone recording, extra endpoint or new AI history retention.
 @Composable
-private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
+internal fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true,
+    directRequest: String? = null, phoneInput: String? = null) {
     val context = LocalContext.current
     var includeDetails by remember { mutableStateOf(false) }
     var includeAi by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<String?>(null) }
+    var directPreview by remember { mutableStateOf(false) }
+    var previewDetails by remember { mutableStateOf(false) }
+    var previewAi by remember { mutableStateOf(false) }
+    fun generatePreview() {
+        val report = unifiedDiagnosticReport(model, phoneInput, includeDetails = includeDetails, includeAi = includeAi, compact = false)
+        previewDetails = includeDetails
+        previewAi = includeAi
+        preview = report
+    }
+    // Do not replace an open preview or automatically select any original text.
+    // A background wake can only request this local preview, never start an activity.
+    LaunchedEffect(directRequest, preview == null) {
+        if (directRequest != null && preview == null) model.attempt {
+            if (model.service().consumeDevelopmentReportRequest(directRequest)) {
+                includeDetails = false
+                includeAi = false
+                directPreview = true
+                generatePreview()
+            }
+        }
+    }
     var pendingFile by remember { mutableStateOf<String?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -789,7 +811,7 @@ private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
         }
         Note("선택 항목에는 개인 정보가 있을 수 있으므로 미리보기를 확인한 뒤 직접 저장하세요. 기존 로그의 오류 내용에 민감 정보가 남아 있을 수 있습니다. 기록하지 않도록 설정한 질문과 원본 녹음은 새로 저장하지 않습니다.")
         ToolButton(onClick = {
-            model.attempt { preview = model.diagnosticReport(includeDetails, includeAi) }
+            model.attempt { directPreview = false; generatePreview() }
         }) { Text("진단 보고서 미리보기") }
         TextButton(enabled = model.state.available, onClick = { confirmClear = true }) { Text("진단 이력만 초기화") }
     }
@@ -800,14 +822,31 @@ private fun DiagnosticExportPanel(model: AppModel, visible: Boolean = true) {
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("취소") } })
     preview?.let { report ->
         AlertDialog(onDismissRequest = { preview = null },
-            title = { Text("전송 전 보고서 확인") },
+            title = { Text(if (directPreview) "개발 리포트 확인" else "전송 전 보고서 확인") },
             text = {
                 val parts = remember(report) { report.lines().flatMap { line -> if (line.isEmpty()) listOf("") else line.chunked(3000) } }
                 androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    if (directPreview) item {
+                        Column {
+                            Note("휴대폰에서 읽은 현재 상태입니다. 요청 이후 상태가 바뀔 수 있습니다. AI 자동 전송 없음.")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(includeDetails, { includeDetails = it })
+                                Text("상세 오류·기존 로그 포함")
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(includeAi, { includeAi = it })
+                                Text("기존 AI 대화 원문 포함")
+                            }
+                            Note("원문에는 개인정보가 있을 수 있습니다. 선택 변경 후 다시 생성하고 실제 미리보기를 확인하세요.")
+                            if (previewDetails != includeDetails || previewAi != includeAi)
+                                ToolOutlinedButton(onClick = { model.attempt { generatePreview() } }) { Text("선택 반영 · 다시 생성") }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+                    }
                     items(parts.size) { index -> Text(parts[index], style = MaterialTheme.typography.bodySmall) }
                 }
             },
-            confirmButton = { TextButton(onClick = {
+            confirmButton = { TextButton(enabled = previewDetails == includeDetails && previewAi == includeAi, onClick = {
                 pendingFile = report
                 launcher.launch("OpenRayneo-diagnostics-${System.currentTimeMillis()}.txt")
             }) { Text("파일 저장") } },

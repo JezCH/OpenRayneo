@@ -17,6 +17,110 @@ class SelectedModelTransportTest {
     private val profile = AiModelSelection.Profile(
         "custom-12345678-1234-1234-1234-123456789abc", "Local", "http://127.0.0.1:9/v1", "test-model", "")
 
+    @Test fun explicitResponsesProfileUsesExistingTransportWithoutSubscriptionOrFallback() {
+        val server = MockWebServer()
+        val complete = """{"status":"completed","model":"m","output":[{"type":"reasoning"},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":11,"output_tokens":3}}"""
+        server.enqueue(MockResponse().setBody(complete))
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString(), apiProtocol = AiModelSelection.ApiProtocol.RESPONSES)
+            val messages = JSONArray().put(JSONObject().put("role", "system").put("content", "instruction"))
+                .put(JSONObject().put("role", "user").put("content", "hi"))
+            val request = SelectedModelTransport.request(chosen, messages)
+            assertEquals("/v1/responses", request.url.encodedPath)
+            assertNull(request.header("Authorization"))
+            assertNull(request.tag(FreeModelAdmission.Reservation::class.java))
+            val body = JSONObject(bodyOf(request))
+            assertEquals(setOf("model", "stream", "store", "input", "max_output_tokens"), body.keys().asSequence().toSet())
+            assertEquals("developer", body.getJSONArray("input").getJSONObject(0).getString("role"))
+            assertEquals(false, body.getBoolean("stream"))
+            assertEquals(false, body.getBoolean("store"))
+            assertEquals(512, body.getInt("max_output_tokens"))
+            OkHttpClient().newCall(request).execute().use {
+                val answer = SelectedModelTransport.read(it)
+                assertEquals("ok", answer.text)
+                assertEquals(14, answer.usage?.total)
+            }
+            for (bad in listOf(complete.replace("\"status\":\"completed\"", "\"status\":\"incomplete\""),
+                """{"status":"completed","output":[{"type":"function_call"}]}""",
+                """{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"no"}]}]}""",
+                """{"status":"completed","output":[]}""", """{"status":"completed"}""")) {
+                server.enqueue(MockResponse().setBody(bad))
+                OkHttpClient().newCall(SelectedModelTransport.request(chosen, messages)).execute().use {
+                    assertTrue(runCatching { SelectedModelTransport.read(it) }.isFailure)
+                }
+            }
+            val free = chosen.copy(url = "https://api.groq.com/openai/v1", model = "openai/gpt-oss-120b", key = "test-key")
+            assertEquals(FreeModelAdmission.Kind.BLOCKED, SelectedModelTransport.routeOf(free).kind)
+            assertTrue(runCatching { SelectedModelTransport.request(free, messages) }.isFailure)
+            assertTrue(runCatching { chosen.copy(url = "https://example.com/v1/chat/completions", key = "test-key").requestUrl() }.isFailure)
+            val directGpt = chosen.copy(id = AiModelSelection.GPT, url = AiModelSelection.GPT_URL, key = "test-key")
+            assertEquals("Bearer test-key", SelectedModelTransport.request(directGpt, messages).header("Authorization"))
+        } finally { server.shutdown() }
+    }
+
+    @Test fun ordinaryResponsesSseUsesTerminalOutputAndNeverReplaysTheRequest() {
+        val server = MockWebServer()
+        val complete = """{"status":"completed","model":"m","output":[{"type":"reasoning"},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"최종"}]}],"usage":{"input_tokens":11,"output_tokens":3}}"""
+        val partial = """{"type":"response.output_text.delta","delta":"discarded draft"}"""
+        val terminal = """{"type":"response.completed","response":$complete}"""
+        fun frame(event: String) = "data: $event\r\n\r\n"
+        fun sse(value: String) = MockResponse().setHeader("Content-Type", "text/event-stream; charset=utf-8").setBody(value)
+        server.start()
+        try {
+            val chosen = profile.copy(url = server.url("/v1").toString(), apiProtocol = AiModelSelection.ApiProtocol.RESPONSES_SSE)
+            val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "hi"))
+            val client = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+            val request = SelectedModelTransport.request(chosen, messages)
+            assertEquals("/v1/responses", request.url.encodedPath)
+            assertEquals("text/event-stream, application/json", request.header("Accept"))
+            assertTrue(JSONObject(bodyOf(request)).getBoolean("stream"))
+            server.enqueue(sse(": heartbeat\r\n\r\n" + frame(partial) + "event: response.completed\r\n" + frame(terminal)))
+            client.newCall(request).execute().use {
+                val observed = mutableListOf<Boolean>()
+                val answer = SelectedModelTransport.read(it) { delta -> observed.add(delta) }
+                assertEquals(listOf(true, false), observed)
+                assertEquals("최종", answer.text)
+                assertEquals(14, answer.usage?.total)
+            }
+            // JSON fallback is a complete response to the same request, not another call.
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(complete))
+            client.newCall(SelectedModelTransport.request(chosen, messages)).execute().use {
+                val observed = mutableListOf<Boolean>()
+                assertEquals("최종", SelectedModelTransport.read(it) { delta -> observed.add(delta) }.text)
+                assertEquals(listOf(false), observed)
+            }
+            val rejected = listOf(
+                frame(partial),
+                frame(partial) + frame("""{"type":"response.completed","response":{"status":"completed"}}"""),
+                frame(partial) + frame("""{"type":"response.incomplete"}"""),
+                frame(partial) + frame("""{"type":"response.cancelled"}"""),
+                frame(partial) + frame("""{"type":"response.failed","response":{"error":{"message":"private-example"}}}"""),
+                frame(partial) + frame("""{"type":"response.output_item.added","item":{"type":"function_call"}}""") + frame(terminal),
+                frame(partial) + "event: response.failed\r\n" + frame(terminal),
+                frame("""{"type":"response.output_text.delta","delta":42}""") + frame(terminal),
+                frame(partial) + frame(terminal.replace("\"status\":\"completed\"", "\"status\":\"incomplete\"")),
+                frame(partial) + frame(terminal.replace("\"output\":[", "\"output\":null,\"output\":[")),
+                frame(partial) + "data: $terminal\r\n"
+            )
+            for (bad in rejected) {
+                server.enqueue(sse(bad))
+                client.newCall(SelectedModelTransport.request(chosen, messages)).execute().use {
+                    val failure = runCatching { SelectedModelTransport.read(it) }.exceptionOrNull()
+                    assertTrue(bad, failure != null)
+                    assertTrue(!failure?.message.orEmpty().contains("private-example"))
+                }
+            }
+            val invalidBytes = okio.Buffer().writeUtf8("data: {\"type\":\"response.output_text.delta\",\"delta\":\"")
+                .writeByte(0xc3).writeByte(0x28).writeUtf8("\"}\n\n" + frame(terminal))
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(invalidBytes))
+            client.newCall(SelectedModelTransport.request(chosen, messages)).execute().use {
+                assertTrue(runCatching { SelectedModelTransport.read(it) }.isFailure)
+            }
+            assertEquals(3 + rejected.size, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
     @Test fun unmanagedEndpointCarriesNoReservationAndReportsUsage() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody("""{"model":"m","choices":[{"finish_reason":"stop",""" +
@@ -312,7 +416,24 @@ class SelectedModelTransportTest {
             """{"type":"response.cancelled"}"""
         )
         for (end in bad) assertTrue(end, runCatching { SelectedModelTransport.readSubscription(stream(partial, end)) }.isFailure)
-        assertTrue(runCatching { SelectedModelTransport.readSubscription(stream(partial)) }.isFailure)
+        val terminalFailures = listOf(
+            """{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}""" to "subscription-output-limit",
+            """{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}""" to "subscription-content-filter",
+            """{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_messages"}}}""" to "subscription-message-limit",
+            """{"type":"response.failed","response":{"error":{"code":"server_error","message":"private-example"}}}""" to "subscription-server-error",
+            """{"type":"error","error":{"code":"subscription_sharing_usage_limit_exceeded"}}""" to "subscription-limit",
+            """{"type":"response.cancelled"}""" to "subscription-cancelled",
+            """{"type":"response.completed","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}""" to "subscription-output-limit",
+            """{"type":"response.failed","response":{"error":{"code":"unknown-example","message":"private-example"}}}""" to "subscription-failed"
+        )
+        for ((event, category) in terminalFailures) {
+            val error = checkNotNull(runCatching { SelectedModelTransport.readSubscription(stream(partial, event)) }.exceptionOrNull())
+            assertEquals(category, RelayDiagnosticExport.failureCategory(error))
+            assertTrue(!error.message.orEmpty().contains("private-example"))
+            assertTrue(!error.message.orEmpty().contains("unknown-example"))
+        }
+        val earlyEnd = checkNotNull(runCatching { SelectedModelTransport.readSubscription(stream(partial)) }.exceptionOrNull())
+        assertEquals("subscription-stream-ended", RelayDiagnosticExport.failureCategory(earlyEnd))
         assertTrue(runCatching { SelectedModelTransport.readSubscription(stream("""{"type":"response.output_text.delta","delta":42}""", terminal)) }.isFailure)
         // Preserve the compatible terminal-without-output route, not a plain EOF.
         assertEquals("partial", SelectedModelTransport.readSubscription(stream(partial,

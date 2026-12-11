@@ -273,7 +273,9 @@ internal fun compactDiagnosticEvidence(report: String, budget: Int = 150_000): S
 }
 
 /** Read-only current state plus existing privacy-minimized diagnostic history. */
-internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null): String = buildString {
+internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null,
+    includeDetails: Boolean = false, includeAi: Boolean = false, compact: Boolean = true): String = buildString {
+    require(!compact || (!includeDetails && !includeAi)) { "민감한 내용은 미리보기 후 파일로만 저장하세요." }
     val s = model.state
     appendLine("OpenRayneo unified status v1")
     appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
@@ -283,7 +285,14 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
     appendLine("[Current permissions and update]")
     val app = model.getApplication<android.app.Application>()
     fun permitted(permission: String) = app.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    appendLine("microphone=${permitted(android.Manifest.permission.RECORD_AUDIO)} preciseLocation=${permitted(android.Manifest.permission.ACCESS_FINE_LOCATION)} coarseLocation=${permitted(android.Manifest.permission.ACCESS_COARSE_LOCATION)} installPackages=${app.packageManager.canRequestPackageInstalls()}")
+    // Only the validation package declares REQUEST_INSTALL_PACKAGES. A read-only
+    // report must remain available in debug/release, without adding that permission.
+    val installPackages = if (!AppUpdate.supported) "n/a" else try {
+        app.packageManager.canRequestPackageInstalls().toString()
+    } catch (_: SecurityException) {
+        "unknown"
+    }
+    appendLine("microphone=${permitted(android.Manifest.permission.RECORD_AUDIO)} preciseLocation=${permitted(android.Manifest.permission.ACCESS_FINE_LOCATION)} coarseLocation=${permitted(android.Manifest.permission.ACCESS_COARSE_LOCATION)} installPackages=$installPackages")
     appendLine("bluetooth=${model.bluetoothAllowed} notificationAccess=${model.notificationAllowed} backgroundNotifications=${model.backgroundNotifications} shizuku=${ShizukuPlayback.status().name}")
     appendLine("updateSupported=${AppUpdate.supported} checking=${update.checking} candidate=${update.candidate?.code ?: "none"} downloading=${update.downloading} bytes=${update.downloadProgress}/${update.downloadTotal} installStage=${AppUpdateInstall.stage} checkError=${update.error.isNotBlank()}")
     val ai = when (AiModelSelection.selected(model.config)) {
@@ -310,20 +319,24 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
         appendLine("hudOwnership=${g.ownership} pageMode=${g.session?.mode} pagePhase=${g.session?.phase} paused=${g.session?.nativePaused} writeMatches=${g.session?.let { it.writtenContent == it.content }} hudError=${g.error != null} nativeNavigation=${g.intent == DisplayIntent.NativeNavigation}")
         appendLine("audio=${g.audio.phase} nativeWakeObserved=${s.nativeWakeObserved} captionActive=${s.captionActive} translationActive=${s.translationActive} offlineReady=${s.offlineReady} offlinePreparing=${s.offlinePreparing}")
         val media = s.mediaCaption
-        appendLine("mediaPhase=${media.phase} backend=${media.options.backend} scope=${media.options.scope} language=${media.options.language} translate=${media.options.translateToKorean} model=${media.options.koreanModel} twoPass=${media.options.twoPass} samples=${media.samples} dropped=${media.dropped} firstPcmMs=${media.firstPcmMs} nonzero=${media.heardNonzero} finalCount=${s.mediaFinalCount}")
-        appendLine("navigationEnabled=${g.navigation.enabled} notificationsConnected=${s.notificationConnected} notificationPhase=${s.notificationReadPhase} sources=${s.navigationEntries.size} switchPending=${s.navigationSwitchPending} routeCanPrepare=${s.nativeRouteCanPrepare} nativeStartCanRun=${s.nativeStartTestCanRun} nativeStartPending=${s.nativeStartTestPending} presetHandoff=${s.nativePresetHandoffEnabled} presetPending=${s.nativePresetPending} presetCanSync=${s.nativePresetCanSync}")
+        appendLine("mediaPhase=${media.phase} backend=${media.options.backend} scope=${media.options.scope} language=${media.options.language} translate=${media.options.translateToKorean} model=${media.options.koreanModel} twoPass=${media.options.twoPass} samples=${media.samples} dropped=${media.dropped} firstPcmMs=${media.firstPcmMs} nonzero=${media.heardNonzero} finalCount=${if (media.id != null) s.mediaFinalCount else -1}")
+        appendLine("navigationEnabled=${g.navigation.enabled} notificationsConnected=${s.notificationConnected} notificationPhase=${s.notificationReadPhase} sources=${s.navigationEntries.size} switchPending=${s.navigationSwitchPending} routeCanPrepare=${s.nativeRouteCanPrepare} nativeStartCanRun=${s.nativeStartTestCanRun} nativeStartPending=${s.nativeStartTestPending} routePending=${s.nativeRoutePending} presetHandoff=${s.nativePresetHandoffEnabled} presetPending=${s.nativePresetPending} presetCanSync=${s.nativePresetCanSync}")
         s.navigationEvidence.forEach { e ->
             appendLine("navigationSource=${if (e.packageName == NavigationFeed.PACKAGE) "naver" else "other"} observed=${e.observed} recognized=${e.recognized} unrecognized=${e.unrecognized} walkSteps=${e.walkSteps} nowBarSteps=${e.nowBarSteps} nowBarProgress=${e.nowBarProgress}")
         }
         appendLine("recording=${s.conversation.running} source=${s.conversation.source} mode=${s.conversation.mode} modelReady=${s.conversation.modelReady} recordError=${s.conversation.error != null} resumePending=${s.alwaysOnResumePending}")
         appendLine("phoneAiRunning=${s.phoneRunning} voiceAiPending=${s.voiceAiPending} computerConnected=${s.computerConnected} approvals=${s.aiApprovalCount} activeTasks=${s.aiActiveToolCount} attentionTasks=${s.aiAttentionCount}")
         appendLine("assistantQuestionActive=${s.assistantQuestion != null} assistantQuestionInput=${s.assistantQuestion?.let { if (it.fromVoice) "VOICE" else "PHONE" } ?: "NONE"}")
+        appendLine("sharedChatEnabled=${s.chatContinuity.enabled} sharedTurns=${s.chatContinuity.turns.size} wakeArchiveEnabled=${s.chatContinuity.wakeArchiveEnabled} wakeArchiveTurns=${s.chatContinuity.wakeTurns.size} sharedChatError=${s.chatContinuityError.isNotBlank()}")
         appendLine("activeLinkTrial=${s.activeLinkTrial ?: "none"} rawLogCount=${s.logs.size} uiErrorPresent=${model.error != null}")
     } else appendLine("Service unavailable: live device facts unknown; retained evidence follows.")
     appendLine("[Recent diagnostic evidence / labelled comparisons]")
-    append(compactDiagnosticEvidence(model.diagnosticReport(false, false)))
+    val evidence = model.diagnosticReport(includeDetails, includeAi)
+    append(if (compact) compactDiagnosticEvidence(evidence) else evidence)
     appendLine()
-    appendLine("[Privacy] Raw logs, free-text errors, conversation/recording contents, route coordinates and credentials are not requested by this copy. Optional sensitive detail is available in advanced file export.")
+    appendLine("[Export scope] details=$includeDetails ai=$includeAi compact=$compact. Only retained evidence; unavailable and expired history cannot be reconstructed.")
+    if (includeDetails || includeAi) appendLine("[Privacy] Optional text may contain private or sensitive information. Review before sharing. No new recording or automatic upload.")
+    else appendLine("[Privacy] Raw logs, free-text errors, conversation/recording contents, route coordinates and credentials are not requested by this export.")
 }
 
 internal fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
@@ -480,6 +493,9 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
                 Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.semantics { heading() })
                 UnifiedDiagnosticCopyButton(model, phoneInput)
+                ToolOutlinedButton(onClick = { open("diagnostics") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("진단 파일·상세 이력")
+                }
                 StatusFilterBank(data.size, active, attention, filter, ::selectFilter)
                 if (visible.isEmpty()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

@@ -206,7 +206,8 @@ internal class TaskReceiptBook(
             val current = receipts[taskId] ?: return false
             val approval = current.approval ?: return false
             if (approval.targetFingerprint == newTargetFingerprint) return false
-            if (current.execution.terminal) return false
+            // Changing a pending approval must never reopen work that may have run.
+            if (current.execution != Execution.WAITING_APPROVAL) return false
             val next = current.copy(approval = null, verification = Verification.NOT_CHECKED,
                 execution = Execution.WAITING_APPROVAL, updatedAt = now, finishedAt = null)
             receipts[taskId] = next
@@ -216,6 +217,15 @@ internal class TaskReceiptBook(
             }
             return true
         }
+    }
+
+    /** Prepare a content reference only while the exact admitted operation is running. */
+    fun bindContentIntent(taskId: String, name: String, reference: String): Boolean = synchronized(lock) {
+        if (!ContentReceiptIdentity.isIntent(reference) || ContentReceiptIdentity.type(name) == null) return@synchronized false
+        val current = receipts[taskId] ?: return@synchronized false
+        if (current.execution != Execution.RUNNING || current.executor != "phone-tools" ||
+            current.contextId !in setOf("model:" + name, "agent:" + name)) return@synchronized false
+        bindResultRef(taskId, reference)
     }
 
     /** Bind an already admitted remote execution to its opaque result reference once. */
@@ -240,8 +250,9 @@ internal class TaskReceiptBook(
             if (receiptBroken) return false
             val current = receipts[taskId] ?: return false
             if (current.execution != Execution.OUTCOME_UNKNOWN) return false
-            // Re-query may settle only the bound execution, never substitute another result.
-            if (current.resultRef != null && resultRef != null && current.resultRef != resultRef) return false
+            // A bound execution requires its exact reference, not just the absence of a mismatch.
+            // Legacy unbound relay receipts may still settle by their original task ID.
+            if (current.resultRef != null && current.resultRef != resultRef) return false
             val next = current.copy(
                 execution = if (completed) Execution.COMPLETED else Execution.FAILED,
                 resultRef = resultRef ?: current.resultRef, updatedAt = now, finishedAt = now)
@@ -285,8 +296,8 @@ internal class TaskReceiptBook(
         Execution.WAITING_APPROVAL -> to in setOf(Execution.RUNNING, Execution.FAILED, Execution.CANCELLED)
         Execution.WAITING_QUOTA -> to in setOf(Execution.QUEUED, Execution.RUNNING, Execution.FAILED,
             Execution.CANCELLED)
-        // An unknown outcome is decided by re-query only: no path back to RUNNING.
-        Execution.OUTCOME_UNKNOWN -> to in setOf(Execution.COMPLETED, Execution.FAILED)
+        // Settlement is only through resolveOutcomeUnknown; ordinary transitions cannot bypass it.
+        Execution.OUTCOME_UNKNOWN -> false
         Execution.COMPLETED, Execution.FAILED, Execution.CANCELLED -> false
     }
 

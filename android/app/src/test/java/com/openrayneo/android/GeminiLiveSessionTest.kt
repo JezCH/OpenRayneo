@@ -43,17 +43,74 @@ class GeminiLiveSessionTest {
 
     @Test fun theFirstFrameIsSetupAndAudioWaitsForSetupComplete() {
         val s = session(listOf("ko-KR"))
-        s.onOpen()
+        s.connecting(); s.onOpen()
         assertEquals(1, sent.size)
         assertTrue(sent.first().startsWith("{\"setup\""))
+        assertTrue(s.canAcceptAudio())
+        assertFalse(s.readyForReplay())
         s.onServerMessage("""{"setupComplete":{}}""")
         assertTrue(s.canAcceptAudio())
+        assertTrue(s.readyForReplay())
         assertEquals(1, sent.size)
+    }
+
+    @Test fun startupAudioIsCopiedAndFlushedInOrderOnlyAfterSetup() {
+        val s = session()
+        s.connecting()
+        val first = FloatArray(1600) { 0.25f }
+        s.append(first); first.fill(0f)
+        s.onOpen()
+        s.append(FloatArray(1600) { -0.5f })
+        assertEquals(1, sent.size)
+        s.onServerMessage("""{"setupComplete":{}}""")
+        assertEquals(2, audioFrames().size)
+        assertTrue(audioFrames()[0].contentEquals(Pcm16.bytes(FloatArray(1600) { 0.25f })))
+        assertTrue(audioFrames()[1].contentEquals(Pcm16.bytes(FloatArray(1600) { -0.5f })))
+        s.onServerMessage("""{"setupComplete":{}}""")
+        assertEquals(2, audioFrames().size)
+        s.onServerMessage("""{"serverContent":{"inputTranscription":{"text":"시험"}}}""")
+        assertEquals(Triple("시험", 0L, 200L), finals.single())
+    }
+
+    @Test fun startupOverflowFailsWithoutUploadingOrRetrying() {
+        val s = session(); s.connecting(); s.onOpen()
+        s.append(FloatArray(64000)); s.append(FloatArray(1))
+        assertFalse(s.canAcceptAudio())
+        s.onServerMessage("""{"setupComplete":{}}""")
+        s.setupTimeout()
+        assertEquals(1, failures.size)
+        assertTrue(audioFrames().isEmpty())
+    }
+
+    @Test fun timeoutAndStopBeforeSetupDoNotReleaseDeferredAudio() {
+        val s = session(); s.connecting(); s.onOpen(); s.append(FloatArray(1600))
+        s.setupTimeout(); s.onServerMessage("""{"setupComplete":{}}""")
+        assertEquals(1, failures.size)
+        val stopped = session(); stopped.connecting(); stopped.onOpen(); stopped.append(FloatArray(1600))
+        stopped.finish(); stopped.onServerMessage("""{"setupComplete":{}}""")
+        assertEquals(2, failures.size)
+        assertTrue(audioFrames().isEmpty())
+    }
+
+    @Test fun refusalAndSetupInSameFrameNeverUploadBufferedAudio() {
+        val s = session(); s.connecting(); s.onOpen(); s.append(FloatArray(1600))
+        s.onServerMessage("""{"setupComplete":{},"error":{"code":429}}""")
+        assertEquals(1, failures.size)
+        assertTrue(audioFrames().isEmpty())
+    }
+
+    @Test fun terminalSignalWithSetupNeverReleasesStartupAudio() {
+        val s = session(); s.connecting(); s.onOpen(); s.append(FloatArray(1600))
+        s.onServerMessage("""{"setupComplete":{},"goAway":{"timeLeft":"0s"}}""")
+        assertEquals(1, failures.size)
+        assertEquals(0, completed)
+        assertTrue(audioFrames().isEmpty())
+        assertFalse(s.readyForReplay())
     }
 
     @Test fun oneHundredMillisecondsIsOneFrame() {
         val s = session()
-        s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
+        s.connecting(); s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
         s.append(FloatArray(1599) { 0.1f })
         assertTrue(audioFrames().isEmpty())
         s.append(FloatArray(1) { 0.1f })
@@ -63,7 +120,7 @@ class GeminiLiveSessionTest {
 
     @Test fun finishFlushesTheRemainderAndAsksForFinalization() {
         val s = session()
-        s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
+        s.connecting(); s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
         s.append(FloatArray(1000) { 0f })
         s.finish()
         assertEquals(1, audioFrames().size)
@@ -74,7 +131,7 @@ class GeminiLiveSessionTest {
 
     @Test fun aFinalWithoutOffsetsUsesTheAudioClock() {
         val s = session()
-        s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
+        s.connecting(); s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
         s.append(FloatArray(16000) { 0f })
         s.onServerMessage("""{"serverContent":{"inputTranscription":{"text":"첫 문장","languageCode":"ko-KR"}}}""")
         assertEquals(Triple("첫 문장", 0L, 1000L), finals.single())
@@ -84,7 +141,7 @@ class GeminiLiveSessionTest {
 
     @Test fun interimsAreForwardedButNeverFinalized() {
         val s = session()
-        s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
+        s.connecting(); s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
         s.onServerMessage("""{"serverContent":{"interimInputTranscription":{"text":"안녕"}}}""")
         s.onServerMessage("""{"serverContent":{"interimInputTranscription":{"text":"안녕하세요"}}}""")
         assertEquals(listOf("안녕", "안녕하세요"), interims)
@@ -93,7 +150,7 @@ class GeminiLiveSessionTest {
 
     @Test fun aFinishedTurnCompletesOnceAndStopsTakingAudio() {
         val s = session()
-        s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
+        s.connecting(); s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
         s.onServerMessage("""{"serverContent":{"inputTranscription":{"text":"끝"},"turnComplete":true}}""")
         s.onServerMessage("""{"serverContent":{"turnComplete":true}}""")
         assertEquals(1, completed)
@@ -104,14 +161,14 @@ class GeminiLiveSessionTest {
 
     @Test fun aGoAwayEndsTheRoundSoTheCallerReopensIt() {
         val s = session()
-        s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
+        s.connecting(); s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
         s.onServerMessage("""{"goAway":{"timeLeft":"2s"}}""")
         assertEquals(1, completed)
     }
 
     @Test fun aQuotaErrorFailsWithAnExplanationNotARetry() {
         val s = session()
-        s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
+        s.connecting(); s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
         s.onServerMessage("""{"error":{"code":429}}""")
         assertEquals(1, failures.size)
         assertTrue(failures.single().contains("무료 한도"))
@@ -120,21 +177,21 @@ class GeminiLiveSessionTest {
 
     @Test fun aCloseAfterFinishIsACompletionButACloseBeforeSetupIsAFailure() {
         val done = session()
-        done.onOpen()
+        done.connecting(); done.onOpen()
         done.onServerMessage("""{"setupComplete":{}}""")
         done.finish()
         done.onClosed(1000, "done")
         assertEquals(1, completed)
 
         val broken = session()
-        broken.onOpen()
+        broken.connecting(); broken.onOpen()
         broken.onClosed(1011, "server")
         assertEquals(1, failures.size)
     }
 
     @Test fun cancelStopsEverythingSilently() {
         val s = session()
-        s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
+        s.connecting(); s.onOpen(); s.onServerMessage("""{"setupComplete":{}}""")
         s.cancel()
         assertFalse(s.canAcceptAudio())
         s.onServerMessage("""{"serverContent":{"turnComplete":true}}""")

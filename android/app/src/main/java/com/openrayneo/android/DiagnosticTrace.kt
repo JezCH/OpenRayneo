@@ -83,7 +83,8 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
         // accept/reject counts are the only evidence that separates "no advertisement"
         // from "scan never registered", so the window bound must not delete it first.
         private val STRUCTURAL = setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase", "link-presence",
-            "native-gate", "hint-result", "voice-delivery", "route-provider", "navigation-result", "navigation-handoff")
+            "native-gate", "hint-result", "voice-delivery", "route-provider", "navigation-result", "navigation-handoff",
+            "navigation-wire", "navigation-reply", "navigation-schema")
         private val PROGRESS = setOf("caption-latency", "media-asr-timing", "caption-session")
     }
 }
