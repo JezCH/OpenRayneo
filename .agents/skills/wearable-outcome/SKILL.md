@@ -1,0 +1,57 @@
+---
+name: wearable-outcome
+description: Apply a RayNeo or EDITH feature from existing code, reproduce a device defect, or learn a verified repair procedure. Use for source absorption, independent device behavior, shared AI tasks, and repeat failures; not for unrelated routine edits.
+---
+
+# Wearable outcome workflow
+
+Read the root AGENTS.md first. Use the existing arch-grower focus for the affected node; do not rebuild the graph or load all history. The current source, .arch/ground_truth.md, and applicable contract (docs/protocol.md, docs/record-sync-contract.md, docs/runbook.md) are the technical authorities. In Notion, the wearable project's 01 contains user decisions, 04 the current work, 03 the feature state, 05 the defect, and 07 physical observations. Use only relevant parts when access exists; missing access is not evidence of completion.
+
+## Choose the execution method
+
+- For a known repeatable procedure follow the relevant existing contract and executable steps; do not invent another SOP.
+- For a new or ambiguous method derive a compact brief: user outcome and why; observable acceptance and regression behavior; available tools and current source; delegated choices and approval limits; verification. Plan only as much as risk/dependencies justify; execute within existing authorization.
+- For external source absorption pin the upstream revision, identify the actual entry-to-effect path and license, compare existing functionality and dependencies, then adapt only the missing behavior to the existing owner. Unlicensed/closed code is not copied. Do not equate a README, protocol guess, or an imported repository with a working feature.
+- For a defect reproduce the earliest failed boundary using an existing test, trace replay, or minimal discriminating experiment; compare a working case if available. Distinguish actual observations from hypotheses. If device evidence is missing, do not manufacture a reproduction; finish independent authorized work and preserve the exact missing evidence.
+- For a shared AI work request verify actual task identity, approved scope, persisted effect/receipt and output delivery, not just generated answer text. Do not merge accounts or histories by assumption.
+
+## Accumulate and integrate PRs without omissions
+
+Before staging, CI scope decisions, review, or promotion, read [the existing integration and verification policy](references/integration.md). The root gates always apply; unrelated development does not need this reference.
+
+Use the root policy and `scripts/pr-batch.mjs` (Node 20+, Git, authenticated gh CLI). This is a manual on-demand process, not a new CI workflow or model invocation. Example from a correct clone:
+
+```sh
+node scripts/pr-batch.mjs inventory JezCH/OpenRayneo /tmp/edith-batch.json
+# Review every deferred row and selected source scope; adjust include/defer + reason.
+# Draft/non-main/closed PRs remain visible; reopen a closed candidate only after explicit decision.
+node scripts/pr-batch.mjs stage /tmp/edith-batch.json ../edith-batch-worktree batch/edith-20261208
+node scripts/pr-batch.mjs publish /tmp/edith-batch.json ../edith-batch-worktree
+# Set BATCH_PR to the integration PR number returned by publish.
+node scripts/pr-batch.mjs verify /tmp/edith-batch.json ../edith-batch-worktree "$BATCH_PR"
+# Existing independent review/CI/approval gates must pass before the single merge.
+# Re-run verify immediately before authorized merge; use a merge commit, not squash/rebase.
+node scripts/pr-batch.mjs reconcile /tmp/edith-batch.json "$BATCH_PR"
+```
+
+Save the plan outside the repository; it includes all PR numbers, exact heads, target/status and dispositions. The CLI refuses drift, incomplete/duplicate records, dirty worktrees, and missing ancestry. A conflict leaves a local worktree for explicit resolution, not a partial remote merge. On a changed snapshot re-enumerate and retain previous decisions only if still applicable. The integration PR carries included/deferred exact heads; original PRs are not automatically closed. If a batch is merged with a squash/rebase or a source head changed, reconcile must not treat that source as covered without proof. Review unresolved/covered-open/closed-unmerged rows after merge; only close confirmed duplicates with recorded evidence and recheck their live head. No duplicate batch while one is open. The script does not claim CI, review, release or physical acceptance.
+
+## Context and handoff
+
+- Default to one responsible executor and the existing deterministic tool or skill. Delegate only a separable task with a capability, context-isolation or independent-review benefit; do not routinely fan every request out to researcher/writer/reviewer or multiple models. Read-only evidence gathering may run concurrently; give each writer disjoint paths or a separate worktree, and one integration owner for shared contracts. If no authorized independent executor is available, continue useful direct work and disclose the missing review; never simulate a second agent.
+- For an actual delegation send only the necessary current goal, acceptance, exact revision/source links, allowed tools/write paths, forbidden actions, expected artifact or receipt, and stop/budget boundary. Accept back changed paths/commit, evidence, failed or unresolved conditions and next action; validate against the original goal before integration. Do not send full personal memory, secrets, unrelated logs, or credentials. Stop redundant workers when the result is established; do not retry uncertain side effects. Use another provider only through an authorized official runtime/interface with a verified account and quota policy; no credential reuse, automatic paid fallback or background fan-out. This is a delegation contract for existing tools, not permission to install or invoke additional agents.
+
+- Load only the relevant live decision, code/contract, device evidence and skill. Use the actual tool schema and returned validation errors rather than repeating tool examples in global instructions. Reuse already verified evidence while its inputs and scope match. Keep long logs in the existing ignored `analysis/` location or link the existing CI artifact; inspect only the relevant error or assertion, and do not expose private data.
+- At a real phase or ownership change, update the existing task/PR or Notion current-work record with the user outcome and acceptance, exact repository/base/head and affected paths, verified decisions, checks and remaining blocker/next action. Do not create a new handoff file for every turn. A fresh session can resume from those references; use a separate context for independent work without duplicating ownership. Preserve exact paths and approved boundaries if summarization is unavoidable. Do not treat a handoff as evidence of completion.
+
+## Verify and reuse experience
+
+Run the existing relevant checks; where practical compare the same observable condition on the old and new implementation. Before writing, compare live main, the intended PR head and overlapping active changes. If a current candidate already contains the needed behavior, reuse it rather than producing a competing implementation. The Android UI evidence workflow supersedes older runs of the same PR. Preserve a running candidate when no material defect or required integration blocks acceptance; group necessary changes, recheck expected heads before writing, and do not force-push, repeatedly rebase for cosmetic changes, or rerun an unchanged successful check. A genuine defect or required integration takes precedence over preserving a run.
+
+Inspect relevant job steps and executed assertions, not only a green workflow label. On pull requests the Android APK workflow may compile variants without assembling, signing or publishing an installation APK. Record the tested source/merge revision and distinguish compilation, actual debug UI interactions, signed installation artifact, deployment, physical-device acceptance and independent review. A cancelled/skipped check is not a pass, and an old head's success is not evidence for a changed candidate. Use existing release and review gates; no new cost, permissions, firmware changes, release or recurring job is authorized by this skill.
+
+When a correction reveals a generalizable cause, update the closest existing contract, workflow or executable behavior in place. Record the exact evidence and what the next execution must do differently. Preserve counterexamples and unresolved hypotheses as such; never promote a one-off unverified fix to a universal rule. Replace an obsolete step rather than append redundant rules. Avoid per-round reports, automatic self-modification, model calls or new evaluation infrastructure. Reuse a verified procedure only when its preconditions match.
+
+Evaluate the workflow by actual feature completion, repeat failures/rework and unnecessary user corrections; do not invent improvement metrics. Stop adding steps if they do not change outcomes.
+
+Method references (read only if needed): [Agent Skills specification](https://agentskills.io/specification), [Claude skills](https://code.claude.com/docs/en/skills), [Codex development workflows](https://developers.openai.com/cookbook/examples/codex/iterating-development-workflows-with-codex), [skill evaluation](https://developers.openai.com/blog/eval-skills).
