@@ -5196,6 +5196,31 @@ internal class BridgeService : Service() {
         }
     }
     fun pausePrompt() { stopConversation(); dispatch(GlassesEvent.PauseDisplay) }
+
+    /** Explicit caption entry may release a passive app-owned prompt, not a
+     * native Assistant/recording/unknown peer page. The caption gate remains
+     * closed until the coordinator retires the exact old page. No auto-start. */
+    fun captionPromptToRelease(): Long? {
+        if (destroyed || !foreground || nativeStartProbe != null || nativeRouteWaiting ||
+            phoneNavigationHandoff != null || phoneCapabilityWait != null ||
+            pendingNativeHint != null || prompterReserved || migration.state.busy ||
+            mediaCaptionState.busy || translator.active || reconnectCapture.pending ||
+            voiceAlwaysOnStart.pending || wakePending || agent.running || codex.running ||
+            speechOutput.speaking || deviceSettings.state.initialization.recorder.occupied) return null
+        val page = state.session ?: return null
+        if (page.nativeHint != null) return null
+        val captureBusy = conversations.state.running || conversations.state.stopping ||
+            voiceTransport.source != null || voiceTransport.nativeActive || voiceTransport.peerVoiceOpen
+        return page.id.takeIf { NavigationEntryPolicy.canReleasePassivePrompt(state, captureBusy) }
+    }
+
+    fun releasePromptForCaption(expectedPageId: Long) {
+        check(captionPromptToRelease() == expectedPageId) { "안경 화면 상태가 바뀌었습니다. 다시 확인하세요." }
+        // Do not call pausePrompt(): that cancels recording/recovery and other
+        // user requests. Close just the verified passive display and its audio.
+        dispatch(GlassesEvent.PauseDisplay)
+    }
+
     fun checkRealtimeCaption(request: RealtimeCaptionRequest, requirePrepared: Boolean = true) {
         when (request) {
             RealtimeCaptionRequest.AmbientOriginal, RealtimeCaptionRequest.AmbientKorean -> {
@@ -5515,8 +5540,16 @@ internal class BridgeService : Service() {
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
             "안경 미디어 자막 연결 필요: " + state.link.detail + (state.link.lastFailure?.let { " · 최근 원인: $it" } ?: "")
         }
-        check(!mediaCaptionState.busy && state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
-            audioOwner == null &&
+        check(state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen)) {
+            when {
+                voiceTransport.peerVoiceOpen -> "안경 AI 대화 화면을 종료한 후 다시 시작하세요"
+                state.session?.phase == PagePhase.CLOSING -> "기존 안경 화면 종료 대기 중"
+                captionPromptToRelease() != null -> "기존 안경 화면을 종료하면 자막을 시작할 수 있습니다"
+                state.session != null -> "현재 안경 화면을 종료한 후 다시 시작하세요"
+                else -> "안경 화면 소유 상태를 확인한 후 다시 시작하세요"
+            }
+        }
+        check(!mediaCaptionState.busy && audioOwner == null &&
             !conversations.state.running && !conversations.state.stopping && !reconnectCapture.pending &&
             voiceTransport.source == null && !voiceTransport.nativeActive && !translator.active && !prompterReserved &&
             !agent.running && !codex.running && !speechOutput.speaking && !migration.state.busy) {
