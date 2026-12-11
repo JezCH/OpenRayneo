@@ -36,7 +36,8 @@ internal object KoreanRewriteFootnotes {
     private val definitionPrefix = Regex("""^\s*\d{1,3}\)\s*""")
     private val ws = Regex("""\s+""")
     private val superDigits = "⁰¹²³⁴⁵⁶⁷⁸⁹"
-    private data class Marker(val id: String, val anchor: String?)
+    private enum class Kind { INLINE, SUPERSCRIPT, BRACKET }
+    private data class Marker(val id: String, val anchor: String?, val kind: Kind)
     private data class Snapshot(val markers: List<Marker>, val references: Set<String>,
                                 val definitions: Map<String, String>)
 
@@ -56,18 +57,21 @@ internal object KoreanRewriteFootnotes {
                     defs[mark.groupValues[1]] = content
                 }
             } else {
-                inline.findAll(line).forEach { match ->
-                    val id = match.groupValues[1]
-                    val pos = offset + (match.groups[1]?.range?.first ?: match.range.first)
-                    val anchor = numeric.findAll(text.substring((pos - 50).coerceAtLeast(0), pos))
+                fun add(id: String, pos: Int, kind: Kind) {
+                    val absolute = offset + pos
+                    val anchor = numeric.findAll(text.substring((absolute - 50).coerceAtLeast(0), absolute))
                         .lastOrNull()?.value
-                    markers += Marker(id, anchor)
+                    markers += Marker(id, anchor, kind)
                     refs += id
                 }
-                superscript.findAll(line).forEach { match ->
-                    refs += match.groupValues[1].map { superDigits.indexOf(it) }.joinToString("")
+                inline.findAll(line).forEach { match ->
+                    add(match.groupValues[1], match.groups[1]?.range?.first ?: match.range.first, Kind.INLINE)
                 }
-                bracket.findAll(line).forEach { refs += it.groupValues[1] }
+                superscript.findAll(line).forEach { match ->
+                    add(match.groupValues[1].map { superDigits.indexOf(it) }.joinToString(""),
+                        match.range.first, Kind.SUPERSCRIPT)
+                }
+                bracket.findAll(line).forEach { add(it.groupValues[1], it.range.first, Kind.BRACKET) }
             }
             offset += line.length + 1
         }
@@ -77,10 +81,15 @@ internal object KoreanRewriteFootnotes {
     fun preserves(source: String, edited: String): Boolean {
         val before = snapshot(source)
         val protectedDefs = before.definitions.filterKeys { it in before.references }
-        if (before.markers.isEmpty() && protectedDefs.isEmpty()) return true
+        // Bracket/superscript forms may be indices or units. Require an
+        // original matching definition before treating them as citations.
+        fun protectedMarkers(snapshot: Snapshot) = snapshot.markers
+            .filter { it.kind == Kind.INLINE || it.id in protectedDefs }
+            .groupBy { it.id to it.kind }
+        val oldMarkers = protectedMarkers(before)
+        if (oldMarkers.isEmpty() && protectedDefs.isEmpty()) return true
         val after = snapshot(edited)
-        val oldMarkers = before.markers.groupBy { it.id }
-        val newMarkers = after.markers.groupBy { it.id }
+        val newMarkers = protectedMarkers(after)
         if (oldMarkers.keys != newMarkers.keys) return false
         for ((id, originals) in oldMarkers) {
             val replacements = newMarkers.getValue(id)
