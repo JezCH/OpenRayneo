@@ -205,8 +205,34 @@ internal object EdithPrecisionGeometry {
     }
     /** Straight ARGB result; internal blending uses premultiplied channels.
      * The central aperture and background remain transparent on any native surface. */
-    fun render(size:Int,light:Boolean,request:Double=0.0,signal:Signal=Signal(),compact:Boolean=false):IntArray {
+    fun render(size:Int,light:Boolean,request:Double=0.0,signal:Signal=Signal(),compact:Boolean=false,
+               antialiasStatic:Boolean=false):IntArray {
         require(size in 32..480)
+        // Only settled artwork uses 2x coverage. Live motion keeps its existing
+        // raster budget. Resolve in premultiplied alpha, not straight RGB.
+        if(!antialiasStatic || size>384) return raster(size,light,request,signal,compact)
+        val samples=raster(size*2,light,request,signal,compact,includeGuides=false)
+        val out=IntArray(size*size);val stride=size*2
+        val u=size/570.0;val ink=if(light)day.ink else dark.ink
+        for(y in 0 until size) for(x in 0 until size){
+            val i=2*y*stride+2*x
+            var a=0;var r=0;var g=0;var b=0
+            for(k in 0..3){val c=samples[i+(k/2)*stride+k%2];val alpha=c ushr 24
+                a+=alpha;r+=((c ushr 16) and 255)*alpha;g+=((c ushr 8) and 255)*alpha;b+=(c and 255)*alpha}
+            if(a>0){val alpha=(a+2)/4
+                if(alpha>0)out[y*size+x]=(alpha shl 24) or (((r+a/2)/a) shl 16) or (((g+a/2)/a) shl 8) or ((b+a/2)/a)}
+            // Construction guides remain in output-pixel space. Do not make
+            // them appear or change weight merely because coverage is sampled.
+            if(!compact&&out[y*size+x]==0)out[y*size+x]=constructionGuide(x+.5-size/2.0,y+.5-size/2.0,u,ink)
+        }
+        return out
+    }
+    private fun constructionGuide(dx:Double,dy:Double,u:Double,ink:C):Int {
+        fun byte(x:Double)=(x*255).roundToInt().coerceIn(0,255)
+        return if((abs(dy)<max(.5,.375*u)&&abs(dx) in 48*u..265*u)||(abs(dx)<max(.5,.375*u)&&abs(dy) in 49*u..270*u))
+            (92 shl 24) or (byte(ink.r) shl 16) or (byte(ink.g) shl 8) or byte(ink.b) else 0
+    }
+    private fun raster(size:Int,light:Boolean,request:Double,signal:Signal,compact:Boolean,includeGuides:Boolean=true):IntArray {
         val tris=scene(light,request,signal,compact);val u=size/570.0
         val rgba=FloatArray(size*size*4);val depth=FloatArray(size*size){Float.NEGATIVE_INFINITY}
         data class S(val x:Double,val y:Double,val z:Double,val inv:Double)
@@ -247,7 +273,7 @@ internal object EdithPrecisionGeometry {
         fun byte(x:Double)=(x*255).roundToInt().coerceIn(0,255)
         for(y in 0 until size)for(x in 0 until size){val k=y*size+x;val dx=x+.5-size/2.0;val dy=y+.5-size/2.0;if(dx*dx+dy*dy<hole*hole)continue;val j=k*4;val a=rgba[j+3].toDouble();if(a>0)out[k]=(byte(a) shl 24) or (byte(rgba[j]/a) shl 16) or (byte(rgba[j+1]/a) shl 8) or byte(rgba[j+2]/a)
             // Same restrained construction guides as the 03 front view, no telemetry.
-            if(!compact&&((abs(dy)<max(.5,.375*u)&&abs(dx) in 48*u..265*u)||(abs(dx)<max(.5,.375*u)&&abs(dy) in 49*u..270*u))&&out[k]==0)out[k]=(92 shl 24) or (byte(ink.r) shl 16) or (byte(ink.g) shl 8) or byte(ink.b)
+            if(includeGuides&&!compact&&out[k]==0)out[k]=constructionGuide(dx,dy,u,ink)
         };return out
     }
 }

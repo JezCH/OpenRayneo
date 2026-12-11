@@ -83,7 +83,7 @@ internal fun EdithPrecisionCore(
                     val pixels=EdithPrecisionGeometry.render(size,light,key[0]/64.0,
                         EdithPrecisionGeometry.Signal(key[1]/64.0,key[2]/64.0,
                             EdithSpectrum.Bands(key[3]/64.0,key[4]/64.0,key[5]/64.0),
-                            EdithSpectrum.Bands(key[6]/64.0,key[7]/64.0,key[8]/64.0)),compact)
+                            EdithSpectrum.Bands(key[6]/64.0,key[7]/64.0,key[8]/64.0)),compact,antialiasStatic=!dynamic)
                     Bitmap.createBitmap(pixels,size,size,Bitmap.Config.ARGB_8888).asImageBitmap()
                 }
                 previousKey=key
@@ -94,7 +94,7 @@ internal fun EdithPrecisionCore(
                 alignment.snap(qTarget);pose.fill(0.0);pose[0]=qTarget
                 artwork=withContext(Dispatchers.Default){
                     val size=if(compact)192 else 384
-                    Bitmap.createBitmap(EdithPrecisionGeometry.render(size,light,qTarget,compact=compact),size,size,Bitmap.Config.ARGB_8888).asImageBitmap()
+                    Bitmap.createBitmap(EdithPrecisionGeometry.render(size,light,qTarget,compact=compact,antialiasStatic=true),size,size,Bitmap.Config.ARGB_8888).asImageBitmap()
                 }
                 break
             }
