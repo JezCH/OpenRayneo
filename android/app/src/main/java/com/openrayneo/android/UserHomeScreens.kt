@@ -192,73 +192,54 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     val availableWidth = maxWidth
                     val wide = availableWidth >= OpticalMetrics.pairedLayoutWidth &&
                         LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
-                    if (idleCommand) {
-                        val ai = selectedAiStatus(model)
-                        val tone = statusTone(ai.phase)
-                        // Reserve one stable inline artwork slot for the idle command.
-                        // Keyboard/draft changes may reduce artwork density, but must not
-                        // move the editable field inside the lazy item while it gains focus.
-                        val expressiveSlot = wide && !s.aiHasWorkAttention &&
-                            maxWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 640 &&
-                            tone != OpticalStatusTone.ACTION && tone != OpticalStatusTone.ERROR
-                        val slot = if (expressiveSlot) {
-                            if (LocalConfiguration.current.screenHeightDp >= 800) 120.dp else 112.dp
-                        } else 64.dp
-                        val expressive = expressiveSlot && model.phoneDraft.isBlank() &&
-                            WindowInsets.ime.getBottom(LocalDensity.current) == 0
-                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("질문하기", style = MaterialTheme.typography.titleLarge,
-                                        modifier = Modifier.semantics { heading() })
-                                    OpticalStateLine("AI · " + ai.label, tone)
-                                }
-                                if (wide) Box(Modifier.size(slot), contentAlignment = Alignment.CenterEnd) {
-                                    EdithPrecisionCore(
-                                        Modifier.size(if (expressive) slot else 64.dp),
-                                        tone, coreVisible, compact = !expressive)
-                                }
-                            }
-                        }
-                    } else {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                // Keep the active controls ahead of redundant brand artwork.
+                    // Keep one composition identity across idle/request/playback.
+                    // The remembered pose can settle on return to idle.
+                    val ai = if (idleCommand) selectedAiStatus(model) else null
+                    val blocked = !idleCommand &&
+                        (!s.available || s.aiApprovalCount > 0 || c.stopping || c.reprocessing)
+                    val requesting = !idleCommand && !blocked && (s.phoneRunning || s.computerRunning)
+                    val playing = !idleCommand && !blocked && s.speechPlaying
+                    val source = model.takeIf { !idleCommand && !blocked && s.audioLevels.active && coreVisible }
+                    val tone = if (ai != null) statusTone(ai.phase) else when {
+                        s.aiApprovalCount > 0 -> OpticalStatusTone.ACTION
+                        !s.available -> OpticalStatusTone.ERROR
+                        requesting -> OpticalStatusTone.WAITING
+                        else -> OpticalStatusTone.NEUTRAL
+                    }
+                    val idleSlot = idleCommand && wide && !s.aiHasWorkAttention &&
+                        availableWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 640 &&
+                        tone != OpticalStatusTone.ACTION && tone != OpticalStatusTone.ERROR
+                    val activeSlot = !idleCommand && !blocked && !s.aiHasWorkAttention &&
+                        c.error == null && activityActions.size == 1 &&
+                        availableWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 800 &&
+                        (requesting || playing || s.audioLevels.active)
+                    val slot = when {
+                        idleSlot -> if (LocalConfiguration.current.screenHeightDp >= 800) 120.dp else 112.dp
+                        activeSlot -> 96.dp
+                        else -> 64.dp
+                    }
+                    val expressive = (idleSlot || activeSlot) && model.phoneDraft.isBlank() &&
+                        WindowInsets.ime.getBottom(LocalDensity.current) == 0
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (ai != null) {
+                                Text("질문하기", style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.semantics { heading() })
+                                OpticalStateLine("AI · " + ai.label, tone)
+                            } else {
                                 Text("현재 활동", style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(activity, style = MaterialTheme.typography.headlineSmall,
                                     modifier = Modifier.semantics { heading() })
                             }
-                            if (wide) {
-                                val blocked = !s.available || s.aiApprovalCount > 0 || c.stopping || c.reprocessing
-                                val requesting = !blocked && (s.phoneRunning || s.computerRunning)
-                                val playing = !blocked && s.speechPlaying
-                                val source = model.takeIf { !blocked && s.audioLevels.active && coreVisible }
-                                val coreTone = when {
-                                    s.aiApprovalCount > 0 -> OpticalStatusTone.ACTION
-                                    !s.available -> OpticalStatusTone.ERROR
-                                    requesting -> OpticalStatusTone.WAITING
-                                    else -> OpticalStatusTone.NEUTRAL
-                                }
-                                // Let the full optical geometry actually respond to a live
-                                // session on a roomy screen. Keep stop/approval controls
-                                // primary and reserve the same slot during draft/IME changes.
-                                val activeSlot = !blocked && !s.aiHasWorkAttention &&
-                                    c.error == null && activityActions.size == 1 &&
-                                    availableWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 800 &&
-                                    (requesting || playing || s.audioLevels.active)
-                                val expressive = activeSlot && model.phoneDraft.isBlank() &&
-                                    WindowInsets.ime.getBottom(LocalDensity.current) == 0
-                                val slot = if (activeSlot) 96.dp else 64.dp
-                                Box(Modifier.size(slot), contentAlignment = Alignment.CenterEnd) {
-                                    EdithPrecisionCore(Modifier.size(if (expressive) slot else 64.dp),
-                                        coreTone, coreVisible, compact = !expressive,
-                                        motionAllowed = !blocked, requesting = requesting, playing = playing, audioModel = source,
-                                        audioSession = if (source == null) 0L else s.audioLevels.startedAt)
-                                }
-                            }
+                        }
+                        if (wide) Box(Modifier.size(slot), contentAlignment = Alignment.CenterEnd) {
+                            EdithPrecisionCore(
+                                Modifier.size(if (expressive) slot else 64.dp),
+                                tone, coreVisible, compact = !expressive,
+                                motionAllowed = !blocked, requesting = requesting, playing = playing,
+                                audioModel = source, audioSession = if (source == null) 0L else s.audioLevels.startedAt)
                         }
                     }
                 }
