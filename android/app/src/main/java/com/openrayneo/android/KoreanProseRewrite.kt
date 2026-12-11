@@ -45,8 +45,6 @@ internal object KoreanProseRewrite {
     private val deontic = Regex("""[$deonticStem]야\s*(?:한다|합니다|했다|하며|하고|하는|할|함|했어요|했어|해요|해서|해도|하지요|하죠|해|하므로|하지만|하면|하겠|하기|하였|하여)|[$deonticStem]야만|필요가\s*있|필요하다|필요합니다|필요해요|요구된다|요구됩니다|시급하다|시급합니다|바람직하다|바람직합니다|촉구한다|당부한다|[가-힣]지\s*않으면\s*안\s*(?:된다|됩니다|되며|돼|되)""")
     private val hedge = Regex("""수\s*있|것으로\s*(?:보인다|보입니다|전망|판단|추정|알려)|가능성[이도은을에]|[을ㄹ]\s*수도|수도\s*있|[로으]\s*보인다|[로으]\s*보입니다|판단된다|판단됩니다|여겨진다|여겨집니다|해석된다|추정된다|기대된다|우려된다|듯하|듯\s*싶|것\s*같(?:다|아요|습니다)|전망(?:이다|된다|한다|했다|입니다|이며|하고)|예상(?:된다|이다|한다|했다|됩니다)|단정하기|여지(?:도|가)?\s*있|배제할\s*수\s*없""")
     private val antithesis = Regex("""(?:가|이)\s*아니라|이기\s*이전에|되기\s*이전에|이기보다""")
-    // Stricter than upstream's attribution heuristic for short user-selected drafts.
-    private val quotes = Regex(""""[^"]+"|“[^”]+”|「[^」]+」|『[^』]+』""")
     private val whitespace = Regex("""\s+""")
     // C-11 (strip_injected_commas.py): only flag edited sentences; preserve the
     // author's original punctuation and direct quotations. The phone route
@@ -138,7 +136,6 @@ internal object KoreanProseRewrite {
     }
 
     private fun Regex.countIn(text: String) = findAll(text).count()
-    private fun quoteCounts(text: String) = quotes.findAll(text).map { it.value }.groupingBy { it }.eachCount()
 
 
     private fun losesModality(before: String, after: String) =
@@ -200,10 +197,6 @@ internal object KoreanProseRewrite {
         if (!KoreanRewriteQuantity.preserves(source, edited)) return Verdict.REJECT
         val structure = KoreanRewriteStructure.assess(source, edited)
         if (structure == KoreanRewriteStructure.Verdict.REJECT) return Verdict.REJECT
-        val originalQuotes = quoteCounts(source)
-        val newQuotes = quoteCounts(edited)
-        if (originalQuotes.any { (quote, count) -> (newQuotes[quote] ?: 0) < count })
-            return Verdict.REJECT
         val modality = modalityVerdict(source, edited)
         if (modality == Verdict.REJECT) return Verdict.REJECT
         if (antithesis.countIn(source) >= 5 && antithesis.countIn(edited) == 0) return Verdict.REJECT

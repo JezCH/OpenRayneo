@@ -55,7 +55,10 @@ internal object KoreanRewriteStructure {
     }
     private fun codes(text: String): List<String> = fencedCode.findAll(text).map { it.value }.toList() +
         inlineCode.findAll(mask(fencedCode, text)).map { it.value }.toList()
-    private fun body(text: String) = mask(quotes, mask(inlineCode, mask(fencedCode, text)))
+    private fun withoutCode(text: String) = mask(inlineCode, mask(fencedCode, text))
+    private fun quoteCounts(text: String) = quotes.findAll(withoutCode(text))
+        .map { it.value }.groupingBy { it }.eachCount()
+    private fun body(text: String) = mask(quotes, withoutCode(text))
     private fun headingKey(line: String) = norm(headingCliche.replace(norm(headingDecoration.replace(line, ""))) { it.groupValues[1] })
     private fun headings(text: String): List<String> = text.lineSequence().map { it.trim() }.filter { line ->
         headingPrefix.containsMatchIn(line) &&
@@ -65,6 +68,11 @@ internal object KoreanRewriteStructure {
 
     fun assess(source: String, edited: String): Verdict {
         if (codes(source) != codes(edited)) return Verdict.REJECT
+        // Preserve all original quotations, including single-quote forms.
+        // Code is already protected exactly; exclude it from quote matching.
+        val oldQuotes = quoteCounts(source)
+        val newQuotes = quoteCounts(edited)
+        if (oldQuotes.any { (quote, count) -> (newQuotes[quote] ?: 0) < count }) return Verdict.REJECT
         // Compare headings in order, including duplicates and Markdown depth.
         // For short phone drafts, explicit Markdown headings are always structural.
         val a = headings(mask(fencedCode, source))
