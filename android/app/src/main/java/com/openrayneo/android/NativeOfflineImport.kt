@@ -10,11 +10,12 @@ import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteOrder
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 
 /** One explicitly requested offline recording. No source deletion or automatic replay.
- * The bounded in-memory staging buffer deliberately does not survive process death.
+ * The encrypted temporary staging file deliberately does not survive process death.
  * Only authenticated, selected UUID ranges may contribute to the completed record. */
 internal class NativeOfflineImport(
     context: Context, private val main: Handler, private val requests: GlassesRequests,
@@ -22,23 +23,32 @@ internal class NativeOfflineImport(
     private val refresh: () -> Unit
 ) {
     companion object {
-        const val MAX_BYTES = 8 * 1024 * 1024
+        const val MAX_BYTES = 64 * 1024 * 1024
+        private const val MAX_PENDING_BYTES = 2 * 1024 * 1024
+        private const val MAX_PENDING_EVENTS = 512
         fun supports(item: NativeOfflineRecording) =
             item.uuid.matches(Regex("[A-Za-z0-9-]{1,80}")) &&
                 item.reportedBytes?.let { it in 240L..MAX_BYTES.toLong() && it % 240L == 0L } == true
     }
+    private val staging = context.cacheDir
+    private val audioDirectory = context.filesDir
     private val audio = MeetingAudioStore(context.applicationContext)
     private val worker = Executors.newSingleThreadExecutor()
     private class Transfer(val item: NativeOfflineRecording, val id: String, val allowed: () -> Boolean) {
-        val coverage = NativeRecordingCoverage(checkNotNull(item.reportedBytes).toInt())
-        val bytes get() = coverage.bytes
+        lateinit var coverage: NativeRecordingCoverage
+        fun closeCoverage() { if (::coverage.isInitialized) coverage.close() }
+        val size = checkNotNull(item.reportedBytes).toInt()
         var completed = false
+        var fullCoverage = false
+        var pendingBytes = 0
+        var pendingEvents = 0
+        var cleanupQueued = false
         @Volatile var dispatched = false
         var writeConfirmed = false
         @Volatile var decoding = false
         @Volatile var cancelled = false
         var lastProgress = SystemClock.elapsedRealtime()
-        fun ready() = writeConfirmed && completed && coverage.complete
+        fun ready() = writeConfirmed && completed && fullCoverage && pendingEvents == 0
     }
     @Volatile private var active: Transfer? = null
     @Volatile private var closed = false
@@ -48,9 +58,28 @@ internal class NativeOfflineImport(
         val id = UUID.nameUUIDFromBytes(("rayneo-offline:" + device + ":" + item.uuid).toByteArray(Charsets.UTF_8)).toString()
         check(!repository.hasRecord(id)) { "이미 저장된 안경 녹음입니다" }
         val job = Transfer(item, id, allowed)
+        // Raw staging plus 16 kHz stereo PCM and bounded overhead.
+        val reserve = 16L * 1024 * 1024
+        val pcmBytes = job.size.toLong() / 240 * 1280
+        check(staging.usableSpace > job.size.toLong() + pcmBytes + reserve &&
+            audioDirectory.usableSpace > pcmBytes + reserve) { "녹음 저장 공간이 부족합니다" }
         active = job
+        changed(true, "암호화 임시 저장소 준비 중")
+        worker.execute {
+            val prepared = runCatching { job.coverage = NativeRecordingCoverage(job.size, staging) }
+            main.post {
+                if (active === job && !job.cancelled && !closed) {
+                    if (prepared.isFailure) fail(job, "녹음 임시 저장소 준비 실패 · 원본 유지")
+                    else request(job)
+                }
+            }
+        }
+    }
+
+    private fun request(job: Transfer) {
+        val item = job.item
+        val permitted = { !closed && active === job && !job.cancelled && job.allowed() }
         changed(true, "안경 녹음 상태와 선택한 항목 재확인 중")
-        val permitted = { !closed && active === job && !job.cancelled && allowed() }
         requests.withPermission(permitted) { requests.perform({
             val status = requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
                 NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
@@ -87,20 +116,44 @@ internal class NativeOfflineImport(
         if (message.version != 1 || message.type !in setOf(3, 6)) return
         val body = runCatching { JSONObject(message.json ?: "") }.getOrNull() ?: return
         if (body.opt("uuid") != job.item.uuid) return
-        try {
-            val progress = if (message.type == 3) {
-                val offset = when (val n = body.opt("offset")) {
-                    is Int -> n
-                    is Long -> n.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
-                    else -> null
+        if (message.type == 6 && body.opt("completed") != true) return
+        val data = if (message.type == 3) message.audio else null
+        val offset = if (message.type == 3) when (val n = body.opt("offset")) {
+            is Int -> n
+            is Long -> n.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
+            else -> null
+        } else null
+        if (message.type == 3 && (data == null || data.isEmpty() || offset == null ||
+                offset < 0 || offset > job.size - data.size)) {
+            fail(job, "녹음 데이터 범위 오류 · 원본 유지"); return
+        }
+        val bytes = data?.size ?: 0
+        if (job.pendingEvents >= MAX_PENDING_EVENTS || bytes > MAX_PENDING_BYTES - job.pendingBytes) {
+            fail(job, "녹음 저장 대기 한도 초과 · 원본 유지, 다시 시도"); return
+        }
+        job.pendingEvents++
+        job.pendingBytes += bytes
+        worker.execute {
+            val result = runCatching {
+                if (job.cancelled || closed) false
+                else if (data != null) job.coverage.add(checkNotNull(offset), data) else false
+            }
+            val full = !job.cancelled && !closed && result.isSuccess && job.coverage.complete
+            main.post {
+                job.pendingEvents--
+                job.pendingBytes -= bytes
+                if (active === job && !job.cancelled && !closed) {
+                    if (result.isFailure) fail(job, "녹음 중복 내용 또는 임시 저장 오류 · 원본 유지")
+                    else {
+                        if (result.getOrDefault(false) || (message.type == 6 && !job.completed))
+                            job.lastProgress = SystemClock.elapsedRealtime()
+                        if (message.type == 6) job.completed = true
+                        job.fullCoverage = full
+                        finishIfReady(job)
+                    }
                 }
-                job.coverage.add(checkNotNull(offset), checkNotNull(message.audio))
-            } else if (body.opt("completed") == true && !job.completed) {
-                job.completed = true; true
-            } else false
-            if (progress) job.lastProgress = SystemClock.elapsedRealtime()
-            finishIfReady(job)
-        } catch (_: Exception) { fail(job, "녹음 데이터 범위 또는 중복 내용 불일치 · 원본 유지") }
+            }
+        }
     }
     fun poll() {
         val job = active ?: return
@@ -111,10 +164,23 @@ internal class NativeOfflineImport(
     }
     fun cancel() { active?.let { fail(it, "가져오기 중지 · 안경 원본 유지") } }
     private fun fail(job: Transfer, notice: String) {
-        if (active !== job) return
+        if (active !== job || job.cancelled) return
         job.cancelled = true
-        if (job.decoding) changed(true, "가져오기 정리 중 · 안경 원본 유지")
-        else { active = null; changed(false, notice) }
+        changed(true, "가져오기 정리 중 · 안경 원본 유지")
+        if (!job.decoding) queueCleanup(job, notice)
+    }
+    private fun queueCleanup(job: Transfer, notice: String) {
+        if (job.cleanupQueued) return
+        job.cleanupQueued = true
+        worker.execute {
+            val cleaned = runCatching { job.closeCoverage() }.isSuccess
+            main.post {
+                if (active === job) {
+                    active = null
+                    if (!closed) changed(false, if (cleaned) notice else "임시 암호화 파일 정리 실패 · 안경 원본 유지")
+                }
+            }
+        }
     }
     private fun finishIfReady(job: Transfer) {
         if (active !== job || job.cancelled || job.decoding || !job.ready()) return
@@ -128,8 +194,9 @@ internal class NativeOfflineImport(
             fun running() = !closed && !job.cancelled && active === job
             try {
                 check(running())
+                job.coverage.flush()
                 audio.start(audioId, 2); started = true
-                val frames = decode(job.bytes, ::running) { pcm -> audio.appendChannels(pcm) }
+                val frames = decode(job.coverage, ::running) { pcm -> audio.appendChannels(pcm) }
                 check(running())
                 check(audio.finish() == frames)
                 val now = System.currentTimeMillis()
@@ -148,9 +215,11 @@ internal class NativeOfflineImport(
             } finally {
                 if (!committed && started) {
                     runCatching { audio.abandonWrite() }
-                    if (runCatching { audio.discardUncommittedImport(audioId) }.isFailure)
+                    if (!runCatching { audio.discardUncommittedImport(audioId) }.getOrDefault(false))
                         notice = "가져오기 실패 · 미완성 휴대폰 저장 파일 정리 필요 · 안경 원본 유지"
                 }
+                if (runCatching { job.closeCoverage() }.isFailure)
+                    notice += " · 임시 암호화 파일 정리 실패"
                 main.post {
                     if (active === job) { active = null; if (!closed) { changed(false, notice); refresh() } }
                 }
@@ -158,13 +227,17 @@ internal class NativeOfflineImport(
         }
     }
     fun close() {
-        closed = true; active?.cancelled = true
+        closed = true
+        active?.let { job ->
+            job.cancelled = true
+            if (!job.decoding) queueCleanup(job, "서비스 종료")
+        }
         worker.shutdown()
     }
 
     /** Offline MediaCodec drain with EOS. The live decoder's dropping queue is
      * deliberately not used for an archive. Preserve independent channel filters. */
-    private fun decode(bytes: ByteArray, running: () -> Boolean, consume: (ConversationPCM) -> Unit): Long {
+    private fun decode(source: NativeRecordingCoverage, running: () -> Boolean, consume: (ConversationPCM) -> Unit): Long {
         val format = glassesOpusFormat(2)
         val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
         try {
@@ -176,7 +249,8 @@ internal class NativeOfflineImport(
             var eosOut = false
             var rawFrames = 0L
             var savedFrames = 0L
-            val expected = bytes.size.toLong() / 240 * 960
+            val expected = source.size.toLong() / 240 * 960
+            val packet = ByteArray(240)
             var lastProgress = SystemClock.elapsedRealtime()
             while (!eosOut) {
                 check(running() && SystemClock.elapsedRealtime() - lastProgress < 10_000L) { "녹음 디코딩 중단 또는 지연" }
@@ -184,12 +258,13 @@ internal class NativeOfflineImport(
                     val index = decoder.dequeueInputBuffer(1_000)
                     if (index >= 0) {
                         val pts = offset.toLong() / 240 * 20_000
-                        if (offset == bytes.size) {
+                        if (offset == source.size) {
                             decoder.queueInputBuffer(index, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             eosIn = true
                         } else {
-                            check(opusPacketDurationUs(bytes, offset, 240) == 20_000L) { "녹음 Opus 패킷 길이 불일치" }
-                            decoder.getInputBuffer(index)!!.apply { clear(); put(bytes, offset, 240) }
+                            source.read(offset, packet)
+                            check(opusPacketDurationUs(packet) == 20_000L) { "녹음 Opus 패킷 길이 불일치" }
+                            decoder.getInputBuffer(index)!!.apply { clear(); put(packet) }
                             decoder.queueInputBuffer(index, 0, 240, pts, 0)
                             offset += 240
                         }

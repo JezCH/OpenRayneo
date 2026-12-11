@@ -228,7 +228,7 @@ internal class MeetingAudioStore(context: Context) {
             }
         } catch (error: Exception) { target.delete(); throw error }
     }
-    fun discardUncommittedImport(id: String) { file(id).delete() }
+    fun discardUncommittedImport(id: String): Boolean = file(id).let { !it.exists() || it.delete() }
     private fun existingKey(): SecretKey? =
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey("openrayneo.meeting-audio", null) as? SecretKey
     private fun key(): SecretKey = synchronized(keyLock) {

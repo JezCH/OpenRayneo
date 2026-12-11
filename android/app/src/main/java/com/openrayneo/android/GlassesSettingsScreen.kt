@@ -79,7 +79,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                             ToolOutlinedButton(onClick = { selected = item },
                                 enabled = !snapshot.busy && !snapshot.offlineImportBusy,
                                 modifier = Modifier.fillMaxWidth()) { Text("기억 보관함으로 가져오기") }
-                        } else Note("크기 미확인 또는 8MiB 제한 초과 · 가져오기 불가")
+                        } else Note("크기 미확인 또는 64MiB 제한 초과 · 가져오기 불가")
                     }
                 }
                 selected?.let { item ->
