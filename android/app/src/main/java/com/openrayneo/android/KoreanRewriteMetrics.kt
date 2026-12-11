@@ -34,7 +34,7 @@ internal object KoreanRewriteMetrics {
         val declarativeConcentration: Double, val daStreaks: Int,
         val counts: Map<String, Int>, val active: List<String>)
     private val quotes = Regex("""("[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|『[^』\n]+』|(?<![A-Za-z0-9])'[^'\n]+'(?![A-Za-z0-9]))""")
-    private val protected = Regex("(?:\u0060{3})[\\s\\S]*?(?:\u0060{3}|$)|\u0060[^\u0060\\n]+\u0060|https?://\\S+")
+    private val protectedSpans = Regex("(?:\u0060{3})[\\s\\S]*?(?:\u0060{3}|$)|\u0060[^\u0060\\n]+\u0060|https?://\\S+")
     private val sentenceSplit = Regex("""(?<=[.!?。])\s+|\n""")
     private val paragraphSplit = Regex("""\n\s*\n""")
     private val whitespace = Regex("""\s+""")
@@ -51,7 +51,7 @@ internal object KoreanRewriteMetrics {
     private val byPassive = Regex("""에\s*의(?:해|하여)[^\S\n]+""" + passiveGap + """\S*?(?:""" +
         """(?:되|받|당하)(?:다|었|았|어|는|은|을|고|며|면|지|기|까|던|자|어서)|된다|됐|당한다|당했|됩니다|됩니까""" +
         """|(?:됨|된|될|되어|당한|당할|""" + passiveSurfaces + """)(?:지|고|며|까|으로써|으로|지만|데)?""" + passiveBoundary +
-        """|(?: """ .trimEnd() + passiveSurfaces + """)(?:다|는|던|자|기|까|고|며|면|서|음|었|았|지|만))""")
+        """|(?:""" + passiveSurfaces + """)(?:다|는|던|자|기|까|고|며|면|서|음|었|았|지|만))""")
     private val antithesis = Regex("""(?:가|이)\s*아니라|이기\s*이전에|되기\s*이전에|이기보다""")
     private val ending = Regex("""([가-힣]{1,2})[.!?]\s*$""")
     private val progressive = Regex("""(?:되|지)고\s*있(?:다|으며|고|는)""")
@@ -77,7 +77,7 @@ internal object KoreanRewriteMetrics {
 
     private fun mask(text: String): String {
         fun blank(value: String) = value.map { if (it == '\n') '\n' else ' ' }.joinToString("")
-        return quotes.replace(protected.replace(text) { blank(it.value) }) { blank(it.value) }
+        return quotes.replace(protectedSpans.replace(text) { blank(it.value) }) { blank(it.value) }
     }
     private fun tokens(text: String) = whitespace.split(text.trim()).filter { it.isNotEmpty() }
     private fun words(text: String) = tokens(text).map { punctuation.replace(it, "") }.filter { it.isNotEmpty() }
@@ -98,12 +98,14 @@ internal object KoreanRewriteMetrics {
     }
 
     fun measure(source: String): Snapshot {
-        val text = digitComma.replace(mask(source), "")
+        val text = mask(source)
+        val commaText = digitComma.replace(text, "")
         val sentences = sentenceSplit.split(text.trim()).map { it.trim() }.filter { it.isNotEmpty() }
         val paragraphs = paragraphSplit.split(text).filter { it.isNotBlank() }
         val allWords = words(text)
         val ends = sentences.mapNotNull { ending.find(it)?.groupValues?.get(1) }
-        val segments = sentences.flatMap { it.split(',') }.filter { it.isNotBlank() }.map { tokens(it).size }
+        val commaSentences = sentenceSplit.split(commaText.trim()).filter { it.isNotBlank() }
+        val segments = commaSentences.flatMap { it.split(',') }.filter { it.isNotBlank() }.map { tokens(it).size }
         val nominalizers = allWords.count { it.length >= 2 && it.last() in "성적화" &&
             it !in setOf("있는화", "되는화", "맞아", "와서") }
         val declarative = sentences.count { words(it).lastOrNull()?.let { w ->
@@ -123,7 +125,7 @@ internal object KoreanRewriteMetrics {
             "double_particle" to doubleParticle.count(text),
             "conclusion_pivot" to occurrences(text, pivots),
             "safe_balance" to occurrences(text, balance),
-            "connective_comma" to endingComma.count(text),
+            "connective_comma" to endingComma.count(commaText),
             "antithesis" to antithesis.count(text),
             "pronoun" to pronoun.count(text),
             "inanimate_plural" to allWords.count { w -> deul.any { d ->
@@ -164,9 +166,9 @@ internal object KoreanRewriteMetrics {
         if (streaks > 0) active.add("E-2")
         // A-17 and G-3 are held upstream. Pronoun, ordinal and heading counters
         // are observations only, not automatic permission to rewrite.
-        return Snapshot(sentences.size, ratio(sentences.count { ',' in it }, sentences.size),
-            ratio(sentences.sumOf { s -> s.count { it == ',' } }, sentences.size),
-            ratio(counts.getValue("connective_comma"), connective.count(text)),
+        return Snapshot(sentences.size, ratio(commaSentences.count { ',' in it }, commaSentences.size),
+            ratio(commaSentences.sumOf { s -> s.count { it == ',' } }, commaSentences.size),
+            ratio(counts.getValue("connective_comma"), connective.count(commaText)),
             if (segments.isEmpty()) 0.0 else segments.average(),
             ratio(allWords.toSet().size, allWords.size), ratio(nominalizers, allWords.size),
             ratio(ends.toSet().size, ends.size), ratio(declarative, sentences.size),
