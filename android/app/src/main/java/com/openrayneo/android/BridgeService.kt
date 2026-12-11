@@ -2311,6 +2311,8 @@ internal class BridgeService : Service() {
             else ::nativeLiveControlAllowed)
     }
 
+    fun markNativeLiveRecording() { nativeLiveRecorder.mark(::nativeLiveStopAllowed) }
+
     fun releaseNativeLiveRecording() { nativeLiveRecorder.release(::nativeLiveStopAllowed) }
 
     private fun requireNativeRecorderFree() {
@@ -2562,7 +2564,7 @@ internal class BridgeService : Service() {
                 requests.receive(frame, source)
                 if (::nativeOfflineImport.isInitialized && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                     nativeOfflineImport.receive(frame)
-                    nativeLiveRecorder.receive(frame)
+                    nativeLiveRecorder.receive(frame, ::nativeLiveStopAllowed)
                 }
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
                 if (frame.protocol == 0x0d) frame.decodedMessage.let { m ->

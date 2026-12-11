@@ -75,6 +75,10 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                     ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(5) } },
                         enabled = liveEnabled && live.prepared, modifier = Modifier.fillMaxWidth()) { Text("녹음 상태 확인") }
                     if (live.confirmed.occupied) {
+                        ToolOutlinedButton(onClick = { model.attempt { model.service().markNativeLiveRecording() } },
+                            enabled = liveEnabled && !live.markerBusy, modifier = Modifier.fillMaxWidth()) {
+                            Text("마커 추가 · ${live.markerCount}개")
+                        }
                         ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(4) } },
                             enabled = liveEnabled, modifier = Modifier.fillMaxWidth()) { Text("녹음 정지") }
                         ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(
@@ -92,6 +96,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                             enabled = liveEnabled, modifier = Modifier.fillMaxWidth()) { Text("수신 세션 종료 · 데이터 보존") }
                     }
                 }
+                if (live.markerNotice.isNotBlank()) Note(live.markerNotice)
                 if (live.notice.isNotBlank()) Note(live.notice)
                 startMode?.let { mode ->
                     AlertDialog(onDismissRequest = { startMode = null },

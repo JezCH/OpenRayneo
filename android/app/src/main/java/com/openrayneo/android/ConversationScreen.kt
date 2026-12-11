@@ -587,6 +587,22 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                     TextButton(onClick = { model.attempt { model.service().retranscribe(record.id) } }, enabled = !state.running && !state.stopping) { Text("원본 오디오에서 누락 구간 보충") }
                 }
             }
+            if (record.nativeMarkers.isNotEmpty()) {
+                SectionLabel("녹음 마커 ${record.nativeMarkers.size}개")
+                record.nativeMarkers.forEach { marker ->
+                    val seconds = marker.positionSeconds
+                    val time = String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+                    Text("$time · " + if (marker.source == "glasses") "안경" else "휴대폰",
+                        style = MaterialTheme.typography.bodyMedium)
+                    if (marker.content.isNotBlank()) Text(marker.content)
+                    Note(when {
+                        seconds > record.audioSamples / 16000 -> "녹음 범위 밖 · 위치 미확인"
+                        marker.timeBasis == "received_contiguous_opus" -> "수신된 연속 음성 기준 · 추정 위치"
+                        marker.timeBasis == "glasses_status_time_extrapolated" -> "안경 보고 시간 보정 · 추정 위치"
+                        else -> "안경 보고 시간 기준"
+                    })
+                }
+            }
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
         item { FollowUpSection(model, record) }

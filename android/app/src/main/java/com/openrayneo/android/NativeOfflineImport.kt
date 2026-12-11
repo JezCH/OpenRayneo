@@ -86,6 +86,7 @@ internal class NativeOfflineImport(
         @Volatile var committing = false
         var lastProgress = SystemClock.elapsedRealtime()
         var coveredBytes = 0
+        var markers = emptyList<NativeRecordingMarker>()
         var lastUi = 0L
         fun ready() = writeConfirmed && completed && fullCoverage && pendingEvents == 0
     }
@@ -112,7 +113,12 @@ internal class NativeOfflineImport(
                 val liveId = liveIdentity(job.id)
                 val liveDir = File(staging, liveId)
                 if (File(liveDir, "coverage.enc").isFile) {
-                    NativeRecordingCoverage(MAX_BYTES, liveDir, liveId, key).use { it.mergeInto(job.coverage) }
+                    NativeRecordingCoverage(MAX_BYTES, liveDir, liveId, key).use {
+                        it.mergeInto(job.coverage)
+                        job.markers = it.loadMarkerPayload()?.let { payload ->
+                            NativeRecordingMarker.parseList(JSONArray(payload.toString(Charsets.UTF_8)))
+                        } ?: emptyList()
+                    }
                 }
                 job.coverage.count
             }
@@ -292,7 +298,7 @@ internal class NativeOfflineImport(
                     title = "안경 오프라인 녹음 · 가져온 시각", createdAt = now, endedAt = now,
                     source = ConversationSource.NATIVE, audioId = audioId, audioSamples = frames,
                     audioChannels = 2, channelPolicy = SpeakerChannelPolicy.FULL_SPEAKER,
-                    transcriptIncomplete = true)
+                    transcriptIncomplete = true, nativeMarkers = job.markers)
                 // Cancellation and the irreversible metadata commit have one
                 // explicit boundary. A later cancel cannot claim to undo it.
                 synchronized(job) {

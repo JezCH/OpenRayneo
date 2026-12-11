@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.SystemClock
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -28,6 +29,10 @@ internal class NativeLiveRecorder(
         var pendingBytes = 0
         var coveredBytes = 0
         var completionSeen = false
+        var markers = emptyList<NativeRecordingMarker>() // worker-owned
+        var markerCount = 0
+        var markerPending = 0
+        var markerNotice = ""
         var lastUi = 0L
         var prepared = false
         var controlBusy = true
@@ -40,20 +45,24 @@ internal class NativeLiveRecorder(
     @Volatile private var closed = false
     @Volatile private var wireRevision = 0L
     @Volatile private var observed: Report? = null
-    private data class Report(val state: NativeRecorderState, val uuid: String?, val mode: Int?)
+    private var observedAt = 0L
+    private data class Report(val state: NativeRecorderState, val uuid: String?, val mode: Int?,
+                              val seconds: Double?)
     private fun parseReport(type: Int, body: JSONObject): Report? {
         val state = NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state"))
         if (!state.confirmed) return null
         val uuid = (body.opt("uuid") as? String)?.takeIf { it.isNotBlank() }
         val mode = (body.opt("mode") as? Int)?.takeIf { it in 1..2 }
-        return Report(state, uuid, mode)
+        val seconds = (body.opt("time") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0 }
+        return Report(state, uuid, mode, seconds)
     }
     val busy get() = session != null
     private fun publish(s: Session?, message: String) {
         if (closed) return
         changed(if (s == null) NativeLiveRecorderView(notice = message)
             else NativeLiveRecorderView(true, s.prepared, s.controlBusy || s.closing,
-                s.confirmed, s.reportedMode, s.coveredBytes.toLong(), s.failed, s.completionSeen, message))
+                s.confirmed, s.reportedMode, s.coveredBytes.toLong(), s.failed, s.completionSeen, message,
+                markerCount = s.markerCount, markerBusy = s.markerPending > 0, markerNotice = s.markerNotice))
     }
     private fun stored(device: String): Session? {
         val raw = receipts.getString(device, null) ?: return null
@@ -86,17 +95,21 @@ internal class NativeLiveRecorder(
                 val directory = File(staging, identity)
                 val key = NativeOfflineImport.stagingKey(staging)
                 s.coverage = NativeRecordingCoverage(NativeOfflineImport.MAX_BYTES, directory, identity, key)
+                s.markers = s.coverage.loadMarkerPayload()?.let {
+                    NativeRecordingMarker.parseList(JSONArray(it.toString(Charsets.UTF_8)))
+                } ?: emptyList()
                 // Durable identity and a prepared writer precede any start.
                 if (start) check(receipts.edit().putString(s.device, JSONObject().put("uuid", s.uuid)
                     .put("sid", s.sid).put("mode", s.mode).toString()).commit())
-                s.coverage.count
+                s.coverage.count to s.markers.size
             }
             main.post {
                 if (session === s && !s.closing && !closed) {
                     if (result.isFailure) finish(s, false, "녹음 저장 준비 실패 · 안경 명령 미전송")
                     else {
                         s.prepared = true
-                        s.coveredBytes = result.getOrThrow()
+                        s.coveredBytes = result.getOrThrow().first
+                        s.markerCount = result.getOrThrow().second
                         // Recovered UUID is already durably owned. Accept its
                         // in-flight ranges while the fresh readback settles.
                         if (!start) s.accepting = true
@@ -204,6 +217,7 @@ internal class NativeLiveRecorder(
         val report = parseReport(type, body)
         if (report != null) {
             observed = report
+            observedAt = SystemClock.elapsedRealtime()
             wireRevision++
         } else if (NativeRecorderState.controlHint(type, body.opt("action")) || type == 10) {
             observed = null
@@ -223,12 +237,81 @@ internal class NativeLiveRecorder(
             }
         }
     }
-    fun receive(frame: ProtocolCodec.Frame) {
+    /** Code 1 means durable local storage, never merely a wire write. */
+    fun mark(allowed: () -> Boolean) {
+        val s = checkNotNull(session)
+        check(s.prepared && s.accepting && !s.closing && !s.controlBusy && s.markerPending == 0 && allowed())
+        check(observed?.let { it.uuid == s.uuid && it.state.occupied } == true) { "녹음 상태를 다시 확인하세요" }
+        queueMarker(s, "phone", allowed)
+    }
+
+    private fun queueMarker(s: Session, source: String, allowed: () -> Boolean) {
+        if (s.markerPending >= 8 || s.closing || !s.prepared || !allowed()) return
+        val report = observed?.takeIf { it.uuid == s.uuid && it.state.occupied }
+        val elapsed = SystemClock.elapsedRealtime() - observedAt
+        val created = System.currentTimeMillis()
+        val inherited = requests.permission()
+        val permitted = { inherited() && !closed && session === s && !s.closing && allowed() }
+        s.markerPending++
+        s.markerNotice = "마커 저장 중"
+        publish(s, s.confirmed.label)
+        worker.execute {
+            val result = runCatching {
+                val position = report?.let {
+                    NativeMarkerPolicy.position(it.seconds, elapsed, it.state == NativeRecorderState.RECORDING,
+                        s.coverage.contiguousBytes)
+                }
+                if (position == null) 3 else {
+                    val code = NativeMarkerPolicy.admission(s.markers.lastOrNull()?.positionSeconds, position.seconds)
+                    if (code == 1) {
+                        val next = s.markers + NativeRecordingMarker(positionSeconds = position.seconds,
+                            source = source, timeBasis = position.basis, createdAt = created)
+                        s.coverage.saveMarkerPayload(JSONArray(next.map { it.json() }).toString().toByteArray(Charsets.UTF_8))
+                        s.markers = next
+                    }
+                    code
+                }
+            }
+            val code = result.getOrDefault(3)
+            val count = s.markers.size
+            main.post {
+                s.markerPending--
+                if (session === s && !s.closing && !closed) {
+                    s.markerCount = count
+                    val notice = when (code) {
+                        1 -> "마커 저장됨"
+                        2 -> "마커 간격 5초 미만 또는 이전 위치"
+                        else -> "마커 저장 실패 · 녹음 상태 확인"
+                    }
+                    s.markerNotice = notice
+                    publish(s, s.confirmed.label)
+                    if (permitted()) requests.withPermission(permitted) { requests.perform({
+                        requests.request(0x0e, 11, JSONObject().put("uuid", s.uuid)
+                            .put("code", code).put("action", 2), wait = false)
+                    }) { sent ->
+                        if (session === s && !s.closing && !closed && sent.isFailure) {
+                            s.markerNotice = notice + " · 안경 결과 전송 미확인"
+                            publish(s, s.confirmed.label)
+                        }
+                    } }
+                }
+            }
+        }
+    }
+
+    fun receive(frame: ProtocolCodec.Frame, allowed: () -> Boolean) {
         val s = session ?: return
         if (!s.accepting || s.closing || frame.protocol != 0x0e || frame.acknowledgement) return
         val m = frame.decodedMessage
-        if (m.version != 1 || m.type !in setOf(3, 6)) return
+        if (m.version != 1 || m.type !in setOf(3, 6, 11)) return
         val body = runCatching { JSONObject(m.json ?: "") }.getOrNull() ?: return
+        if (m.type == 11) {
+            val supplied = (body.opt("uuid") as? String)?.takeIf { it.isNotBlank() }
+            if (body.opt("action") == 1 && (supplied == s.uuid ||
+                    supplied == null && observed?.let { it.uuid == s.uuid && it.state.occupied } == true))
+                queueMarker(s, "glasses", allowed)
+            return
+        }
         if (body.opt("uuid") != s.uuid) return
         if (m.type == 6) {
             if (body.opt("completed") == true) {
@@ -307,5 +390,6 @@ internal data class NativeLiveRecorderView(
     val attached: Boolean = false, val prepared: Boolean = false, val busy: Boolean = false,
     val confirmed: NativeRecorderState = NativeRecorderState.UNKNOWN, val mode: Int? = null,
     val receivedBytes: Long = 0, val storageFailed: Boolean = false,
-    val completionSeen: Boolean = false, val notice: String = ""
+    val completionSeen: Boolean = false, val notice: String = "",
+    val markerCount: Int = 0, val markerBusy: Boolean = false, val markerNotice: String = ""
 )

@@ -28,6 +28,8 @@ internal class NativeRecordingCoverage(
         private const val IV = 12
         private const val TAG = 16
         private const val MANIFEST = -1
+        private const val MARKERS = -2
+        private const val MAX_MARKER_BYTES = 512 * 1024
     }
     init {
         require(size > 0 && identity.matches(Regex("[A-Za-z0-9-]{1,100}")))
@@ -169,6 +171,20 @@ internal class NativeRecordingCoverage(
         return fresh > 0
     }
 
+    val contiguousBytes: Int get() = covered.nextClearBit(0).coerceAtMost(size)
+
+    /** Marker metadata uses the same recording identity, lock and encryption. */
+    fun loadMarkerPayload(): ByteArray? {
+        check(!closed)
+        val file = File(directory, "markers.enc")
+        return if (file.exists()) readEncrypted(file, MARKERS, MAX_MARKER_BYTES) else null
+    }
+
+    fun saveMarkerPayload(payload: ByteArray) {
+        check(!closed && payload.size <= MAX_MARKER_BYTES)
+        writeEncrypted(File(directory, "markers.enc"), MARKERS, payload)
+    }
+
     /** A live session has an upper bound, not a known final length. Copy
      * only authenticated covered ranges into a separately sized inventory
      * archive. A contradictory reported length is not silently truncated. */
@@ -220,7 +236,7 @@ internal class NativeRecordingCoverage(
         check(!closed)
         val files = checkNotNull(directory.listFiles())
         for (file in files) {
-            if (file.name == "coverage.enc" || file.name == "coverage.enc.new" ||
+            if (file.name in setOf("coverage.enc", "coverage.enc.new", "markers.enc", "markers.enc.new") ||
                 file.name.matches(Regex("page-[0-9]+\\.enc(\\.new)?"))) {
                 check(file.delete() || !file.exists()) { "수신 데이터 정리 실패" }
             }
