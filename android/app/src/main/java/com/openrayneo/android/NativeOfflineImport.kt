@@ -7,14 +7,22 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.SystemClock
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteOrder
+import java.io.File
+import java.security.KeyStore
+import java.util.BitSet
 import java.util.UUID
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import java.util.concurrent.Executors
 
 /** One explicitly requested offline recording. No source deletion or automatic replay.
- * The encrypted temporary staging file deliberately does not survive process death.
+ * Authenticated staging checkpoints survive service/process interruption.
+ * Re-entry requires a fresh explicit selection and device inventory; no auto replay.
  * Only authenticated, selected UUID ranges may contribute to the completed record. */
 internal class NativeOfflineImport(
     context: Context, private val main: Handler, private val requests: GlassesRequests,
@@ -25,17 +33,43 @@ internal class NativeOfflineImport(
         const val MAX_BYTES = 64 * 1024 * 1024
         private const val MAX_PENDING_BYTES = 2 * 1024 * 1024
         private const val MAX_PENDING_EVENTS = 512
+        private const val STAGING_KEY = "openrayneo.native-recording-staging"
+        private val keyLock = Any()
+        private fun stagingKey(root: File): SecretKey = synchronized(keyLock) {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (store.getKey(STAGING_KEY, null) as? SecretKey)?.let { return@synchronized it }
+            // A missing key must not be silently replaced if old encrypted
+            // pages exist, even if an earlier process did not finish decoding.
+            check(root.listFiles()?.none { dir -> dir.isDirectory &&
+                dir.listFiles()?.any { it.name.endsWith(".enc") || it.name.endsWith(".enc.new") } == true } == true) {
+                "이전 녹음의 암호화 키를 확인할 수 없습니다"
+            }
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(STAGING_KEY,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            }.generateKey()
+        }
         fun supports(item: NativeOfflineRecording) =
             item.uuid.matches(Regex("[A-Za-z0-9-]{1,80}")) &&
                 item.reportedBytes?.let { it in 240L..MAX_BYTES.toLong() && it % 240L == 0L } == true
     }
-    private val staging = context.cacheDir
+    private val staging = File(context.noBackupFilesDir, "native-recording-staging").apply { mkdirs() }
     private val audioDirectory = context.filesDir
     private val audio = MeetingAudioStore(context.applicationContext)
     private val worker = Executors.newSingleThreadExecutor()
     private class Transfer(val item: NativeOfflineRecording, val id: String, val allowed: () -> Boolean) {
         lateinit var coverage: NativeRecordingCoverage
-        fun closeCoverage() { if (::coverage.isInitialized) coverage.close() }
+        fun closeCoverage(checkpoint: Boolean = false, committed: Boolean = false) {
+            if (::coverage.isInitialized) {
+                try {
+                    if (committed) coverage.discardCommitted()
+                    else if (checkpoint) coverage.flush()
+                } finally { coverage.close() }
+            }
+        }
+        val attemptCoverage = BitSet()
         val size = checkNotNull(item.reportedBytes).toInt()
         var completed = false
         var fullCoverage = false
@@ -64,22 +98,30 @@ internal class NativeOfflineImport(
         check(staging.usableSpace > job.size.toLong() + pcmBytes + reserve &&
             audioDirectory.usableSpace > pcmBytes + reserve) { "녹음 저장 공간이 부족합니다" }
         active = job
-        changed(true, "암호화 임시 저장소 준비 중")
+        changed(true, "암호화 녹음 저장소 확인 중")
         worker.execute {
-            val prepared = runCatching { job.coverage = NativeRecordingCoverage(job.size, staging) }
+            val prepared = runCatching {
+                val identity = job.id + "-" + job.size
+                job.coverage = NativeRecordingCoverage(job.size, File(staging, identity), identity, stagingKey(staging))
+                job.coverage.count
+            }
             main.post {
                 if (active === job && !job.cancelled && !closed) {
-                    if (prepared.isFailure) fail(job, "녹음 임시 저장소 준비 실패 · 원본 유지")
-                    else request(job)
+                    if (prepared.isFailure) fail(job, "녹음 복구 저장소 준비 실패 · 안경 원본 유지")
+                    else {
+                        job.fullCoverage = prepared.getOrThrow() == job.size
+                        request(job, prepared.getOrThrow())
+                    }
                 }
             }
         }
     }
 
-    private fun request(job: Transfer) {
+    private fun request(job: Transfer, recoveredBytes: Int) {
         val item = job.item
         val permitted = { !closed && active === job && !job.cancelled && job.allowed() }
-        changed(true, "안경 녹음 상태와 선택한 항목 재확인 중")
+        changed(true, if (recoveredBytes > 0) "이전 수신 데이터 복구 · 안경 상태 재확인 중"
+            else "안경 녹음 상태와 선택한 항목 재확인 중")
         requests.withPermission(permitted) { requests.perform({
             val status = requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
                 NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
@@ -136,7 +178,17 @@ internal class NativeOfflineImport(
         worker.execute {
             val result = runCatching {
                 if (job.cancelled || closed) false
-                else if (data != null) job.coverage.add(checkNotNull(offset), data) else false
+                else if (data != null) {
+                    val from = checkNotNull(offset)
+                    val added = job.coverage.add(from, data)
+                    // A whole-item replay can legitimately deliver bytes from
+                    // a prior checkpoint for a long time. Count unique bytes
+                    // in this attempt too, not repeated copies of one packet.
+                    val attemptProgress = job.attemptCoverage.nextClearBit(from) < from + data.size
+                    job.attemptCoverage.set(from, from + data.size)
+                    job.coverage.checkpointIfDue()
+                    added || attemptProgress
+                } else false
             }
             val full = !job.cancelled && !closed && result.isSuccess && job.coverage.complete
             main.post {
@@ -183,11 +235,12 @@ internal class NativeOfflineImport(
         if (job.cleanupQueued) return
         job.cleanupQueued = true
         worker.execute {
-            val cleaned = runCatching { job.closeCoverage() }.isSuccess
+            val cleaned = runCatching { job.closeCoverage(checkpoint = true) }.isSuccess
             main.post {
                 if (active === job) {
                     active = null
-                    if (!closed) changed(false, if (cleaned) notice else "임시 암호화 파일 정리 실패 · 안경 원본 유지")
+                    if (!closed) changed(false, if (cleaned) "$notice · 받은 데이터 보존, 같은 항목 재선택"
+                        else "녹음 복구 저장 실패 · 이전 저장분 및 안경 원본 유지")
                 }
             }
         }
@@ -236,8 +289,9 @@ internal class NativeOfflineImport(
                     if (!runCatching { audio.discardUncommittedImport(audioId) }.getOrDefault(false))
                         notice = "가져오기 실패 · 미완성 휴대폰 저장 파일 정리 필요 · 안경 원본 유지"
                 }
-                if (runCatching { job.closeCoverage() }.isFailure)
-                    notice += " · 임시 암호화 파일 정리 실패"
+                if (runCatching { job.closeCoverage(checkpoint = !committed, committed = committed) }.isFailure)
+                    notice += " · 수신 데이터 저장소 처리 실패"
+                else if (!committed) notice += " · 받은 데이터 보존, 같은 항목 재선택"
                 main.post {
                     if (active === job) { active = null; if (!closed) { changed(false, notice); refresh() } }
                 }
