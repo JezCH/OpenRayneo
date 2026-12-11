@@ -3017,7 +3017,8 @@ internal class BridgeService : Service() {
         when (effect) {
             is GlassesEffect.StartPage -> display.start(effect.session)
             is GlassesEffect.UpdatePage -> display.update(effect.id, effect.content)
-            is GlassesEffect.ClosePage -> display.stop(effect.id, awaitNavigationClose = phoneNavigationHandoff?.pageId == effect.id)
+            is GlassesEffect.ClosePage -> display.stop(effect.id, awaitNavigationClose = phoneNavigationHandoff?.pageId == effect.id ||
+                state.session?.let { it.id == effect.id && it.captionCloseRequiresPeer } == true)
             GlassesEffect.ResetPage -> display.reset()
             is GlassesEffect.StartAudio -> { audioOwner = effect.id; audio.start(effect.channels) }
             GlassesEffect.StopAudio -> { audioOwner = null; audio.stop() }
@@ -3034,7 +3035,8 @@ internal class BridgeService : Service() {
                 // For the explicit hint handoff, keep the SID alive for the existing
                 // navigation write + peer-reply budget, rather than dropping a queued
                 // close after the legacy page UI timeout. No other close is changed.
-                val timeout = if (phoneNavigationHandoff?.pageId == effect.id)
+                val timeout = if (phoneNavigationHandoff?.pageId == effect.id ||
+                    state.session?.let { it.id == effect.id && it.captionCloseRequiresPeer } == true)
                     NativeNavigationStartup.WriteDeadline.WRITE_MS + NativeNavigationStartup.WriteDeadline.REPLY_MS else 1_500L
                 closeTask = Runnable { dispatch(GlassesEvent.CloseTimedOut(effect.id)) }.also { main.postDelayed(it, timeout) }
             }
@@ -5218,7 +5220,7 @@ internal class BridgeService : Service() {
         check(captionPromptToRelease() == expectedPageId) { "안경 화면 상태가 바뀌었습니다. 다시 확인하세요." }
         // Do not call pausePrompt(): that cancels recording/recovery and other
         // user requests. Close just the verified passive display and its audio.
-        dispatch(GlassesEvent.PauseDisplay)
+        dispatch(GlassesEvent.ClosePassivePromptForCaption(expectedPageId))
     }
 
     fun checkRealtimeCaption(request: RealtimeCaptionRequest, requirePrepared: Boolean = true) {

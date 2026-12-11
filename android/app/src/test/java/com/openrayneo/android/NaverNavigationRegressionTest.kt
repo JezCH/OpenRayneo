@@ -31,6 +31,32 @@ class NaverNavigationRegressionTest {
             DisplayIntent.Answer(AnswerRef(AnswerSource.MOBILE_AGENT, 1L), ReturnTarget.NAVIGATION)), false))
     }
 
+    @Test fun explicitCaptionPromptCloseRequiresCurrentPageAndDoesNotAdmitUnconfirmedClose() {
+        val page = PageSession(7L, PageMode.PROMPT, PagePhase.READY, PageContent("answer", "text"))
+        val ready = GlassesState(link = LinkState(LinkPhase.FULL), session = page,
+            intent = DisplayIntent.Answer(AnswerRef(AnswerSource.MOBILE_AGENT, 1L), ReturnTarget.IDLE))
+        val stale = GlassesCoordinator.reduce(ready, GlassesEvent.ClosePassivePromptForCaption(6L))
+        assertEquals(ready, stale.state)
+        assertFalse(stale.effects.any { it is GlassesEffect.ClosePage })
+        val close = GlassesCoordinator.reduce(ready, GlassesEvent.ClosePassivePromptForCaption(7L))
+        assertEquals(PagePhase.CLOSING, close.state.session?.phase)
+        assertTrue(close.state.session?.captionCloseRequiresPeer == true)
+        assertTrue(close.effects.any { it is GlassesEffect.ClosePage })
+        assertFalse(close.state.canSelectPhoneCaption(false))
+        val unrelated = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(6L, PageSignal.Closed()))
+        assertEquals(close.state, unrelated.state)
+        val confirmed = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed()))
+        assertTrue(confirmed.state.canSelectPhoneCaption(false))
+        assertFalse(confirmed.state.canSelectPhoneCaption(true))
+        val failed = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed("write failed")))
+        val timedOut = GlassesCoordinator.reduce(close.state, GlassesEvent.CloseTimedOut(7L))
+        for (result in listOf(failed, timedOut)) {
+            assertEquals(DisplayOwnership.YIELDED, result.state.ownership)
+            assertFalse(result.state.canSelectPhoneCaption(false))
+            assertFalse(result.effects.any { it is GlassesEffect.StartPage })
+        }
+    }
+
     @Test fun nativeReplyHandoffNeedsOwnedCompletedTurnAndNoCompetingPage() {
         val idle = GlassesState(link = LinkState(LinkPhase.FULL))
         val p = NavigationEntryPolicy

@@ -30,6 +30,8 @@ internal data class PageSession(
     val nativeSubtitle: NativeSubtitleStart? = null,
     val nativeHint: NativeHintStart? = null,
     val nativePaused: Boolean = false,
+    // Explicit caption handoff requires matching peer terminal, not socket write.
+    val captionCloseRequiresPeer: Boolean = false,
 )
 internal data class TranslationView(val source: String = "", val target: String = "", val final: Boolean = true)
 internal data class NavigationState(val enabled: Boolean = false, val key: String? = null, val frame: String? = null)
@@ -134,6 +136,7 @@ internal sealed interface GlassesEvent {
     data object NativeNavigationPeerClosed : GlassesEvent
     data object ReselectAfterNativeNavigation : GlassesEvent
     data object PauseDisplay : GlassesEvent
+    data class ClosePassivePromptForCaption(val id: Long) : GlassesEvent
     /** Explicit document selection, not a generic display cleanup. */
     data object PreparePrompter : GlassesEvent
     data object OpenStandby : GlassesEvent

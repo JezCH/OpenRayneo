@@ -163,6 +163,14 @@ internal object GlassesCoordinator {
                 if (intent?.ref?.source == event.source) setIntent(returnIntent(intent.returnTo))
             }
             GlassesEvent.PauseDisplay -> cleanupIntent(DisplayIntent.Idle)
+            is GlassesEvent.ClosePassivePromptForCaption -> {
+                val page = state.session
+                if (page?.id == event.id && page.nativeHint == null &&
+                    NavigationEntryPolicy.canReleasePassivePrompt(state, captureBusy = false)) {
+                    cleanupIntent(DisplayIntent.Idle)
+                    state = state.copy(session = page.copy(captionCloseRequiresPeer = true))
+                }
+            }
             GlassesEvent.PreparePrompter -> {
                 // Explicit user choice, unlike PauseDisplay. Never discard
                 // a pending stock navigation close to open a document.
@@ -234,7 +242,8 @@ internal object GlassesCoordinator {
                     is PageSignal.Closed -> if (session.phase == PagePhase.CLOSING) {
                         effects += GlassesEffect.CancelCloseTimeout
                         state = state.copy(session = null)
-                        if (signal.error != null) state = state.copy(error = signal.error, blockedRevision = state.revision)
+                        if (signal.error != null) state = state.copy(error = signal.error, blockedRevision = state.revision,
+                            ownership = if (session.captionCloseRequiresPeer) DisplayOwnership.YIELDED else state.ownership)
                     }
                     PageSignal.PeerSubtitleClosed -> {
                         // A matched terminal subtitle releases only this local page.
@@ -315,8 +324,10 @@ internal object GlassesCoordinator {
                 }
             }
             is GlassesEvent.CloseTimedOut -> if (state.session?.id == event.id && state.session?.phase == PagePhase.CLOSING) {
+                val requiresPeer = state.session?.captionCloseRequiresPeer == true
                 resetSession()
-                state = state.copy(error = "페이지 닫기가 완료되지 않았습니다. 다시 시도하세요. 안경의 실제 페이지는 알 수 없습니다", blockedRevision = state.revision)
+                state = state.copy(error = "페이지 닫기가 완료되지 않았습니다. 다시 시도하세요. 안경의 실제 페이지는 알 수 없습니다", blockedRevision = state.revision,
+                    ownership = if (requiresPeer) DisplayOwnership.YIELDED else state.ownership)
             }
             is GlassesEvent.ExternalPage -> {
                 if (state.ownership == DisplayOwnership.YIELDED && state.session == null && state.intent == DisplayIntent.Idle)
