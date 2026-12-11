@@ -94,7 +94,7 @@ internal fun DraftRewriteDialog(
                     Text("편집 결과 · 사실과 수치를 확인하세요", style = MaterialTheme.typography.labelLarge)
                     if (preset == DraftRewritePreset.HUMANIZE && remember(original, it) {
                             KoreanProseRewrite.assess(original, it) == KoreanProseRewrite.Verdict.REVIEW
-                        }) Text("변경 폭이 큽니다. 원문과 의미를 대조한 뒤 적용하세요.", color = MaterialTheme.colorScheme.error)
+                        }) Text("변경 폭이 크거나 의미 보존을 확인하기 어렵습니다. 원문과 대조한 뒤 적용하세요.", color = MaterialTheme.colorScheme.error)
                     SelectionContainer { Text(it) }
                 }
             }

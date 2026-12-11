@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Adapted from epoko77-ai/im-not-ai at 06e8c3d63007343b04bc2640420b551dce3d27c0:
 // quick-rules.md (A-8, C-8, D-1/D-2, E-7, G-1/G-2), metrics_v2.py,
-// verify_change_rate.py and verify_gates.py (P2/P5), lexical_layer.py, lexicon.json.
+// verify_change_rate.py and verify_gates.py (P2/P5), lexical_layer.py, lexicon.json,
+// metrics.py and restore_modality.py (sentence splitting, similarity and alignment).
 /*
 MIT License
 
@@ -132,6 +133,81 @@ internal object KoreanProseRewrite {
     private fun Regex.countIn(text: String) = findAll(text).count()
     private fun quoteCounts(text: String) = quotes.findAll(text).map { it.value }.groupingBy { it }.eachCount()
 
+
+    // restore_modality.py: character-bigram Dice and Needleman-Wunsch alignment.
+    // Unlike the CLI, the Android draft route never silently replaces aligned sentences.
+    private val sentenceSplit = Regex("""(?<=[.!?。])\s+|\n""")
+    private data class Sentence(val bigrams: Map<Long, Int>, val size: Int, val duty: Boolean, val uncertain: Boolean)
+
+    private fun sentences(text: String): List<Sentence> = sentenceSplit.split(text.trim())
+        .map { it.trim() }.filter { it.isNotEmpty() }.map { sentence ->
+            val letters = sentence.codePoints().filter { Character.isLetterOrDigit(it) }.toArray()
+            val counts = HashMap<Long, Int>()
+            for (i in 0 until letters.lastIndex) {
+                val key = (letters[i].toLong() shl 32) or letters[i + 1].toLong()
+                counts[key] = (counts[key] ?: 0) + 1
+            }
+            Sentence(counts, (letters.size - 1).coerceAtLeast(0),
+                deontic.containsMatchIn(sentence), hedge.containsMatchIn(sentence))
+        }
+
+    private fun similarity(a: Sentence, b: Sentence): Double {
+        if (a.size == 0 || b.size == 0) return 0.0
+        val (small, large) = if (a.bigrams.size <= b.bigrams.size)
+            a.bigrams to b.bigrams else b.bigrams to a.bigrams
+        val shared = small.entries.sumOf { (key, count) -> minOf(count, large[key] ?: 0) }
+        return 2.0 * shared / (a.size + b.size)
+    }
+
+    private fun losesModality(a: Sentence, b: Sentence) =
+        (a.duty && !b.duty) || (a.uncertain && !b.uncertain)
+
+    internal fun modalityVerdict(source: String, edited: String): Verdict {
+        if (!deontic.containsMatchIn(source) && !hedge.containsMatchIn(source)) return Verdict.ACCEPT
+        val before = sentences(source)
+        val after = sentences(edited)
+        val n = before.size
+        val m = after.size
+        // Keep the interactive phone route bounded; dense sentence lists need manual review.
+        if (n == 0 || m == 0 || n.toLong() * m > 16_384) return Verdict.REVIEW
+        val gap = -0.4
+        val score = Array(n + 1) { DoubleArray(m + 1) }
+        for (i in 1..n) score[i][0] = score[i - 1][0] + gap
+        for (j in 1..m) score[0][j] = score[0][j - 1] + gap
+        for (i in 1..n) for (j in 1..m) {
+            score[i][j] = maxOf(
+                score[i - 1][j - 1] + similarity(before[i - 1], after[j - 1]),
+                score[i - 1][j] + gap, score[i][j - 1] + gap
+            )
+        }
+        var i = n
+        var j = m
+        var review = false
+        while (i > 0 || j > 0) {
+            val sim = if (i > 0 && j > 0) similarity(before[i - 1], after[j - 1]) else 0.0
+            if (i > 0 && j > 0 &&
+                kotlin.math.abs(score[i][j] - (score[i - 1][j - 1] + sim)) < 1e-9) {
+                if (losesModality(before[i - 1], after[j - 1])) {
+                    if (sim >= 0.35) return Verdict.REJECT
+                    review = true
+                }
+                i--
+                j--
+            } else if (i > 0 &&
+                kotlin.math.abs(score[i][j] - (score[i - 1][j] + gap)) < 1e-9) {
+                if (before[i - 1].duty || before[i - 1].uncertain) review = true
+                i--
+            } else {
+                j--
+            }
+        }
+        // Counts remain a conservative review signal for splits, merges and missed alignments.
+        // They are not a hard failure: equivalent wording may use fewer markers.
+        if (deontic.countIn(edited) < deontic.countIn(source) ||
+            hedge.countIn(edited) < hedge.countIn(source)) review = true
+        return if (review) Verdict.REVIEW else Verdict.ACCEPT
+    }
+
     fun assess(source: String, edited: String): Verdict {
         if (source.isBlank() || edited.isBlank() || source.length > 2000 || edited.length > 6000)
             return Verdict.REJECT
@@ -141,9 +217,8 @@ internal object KoreanProseRewrite {
         val newQuotes = quoteCounts(edited)
         if (originalQuotes.any { (quote, count) -> (newQuotes[quote] ?: 0) < count })
             return Verdict.REJECT
-        // A coarse document-level P5 gate, not upstream's sentence alignment or semantic verification.
-        if (deontic.countIn(edited) < deontic.countIn(source) || hedge.countIn(edited) < hedge.countIn(source))
-            return Verdict.REJECT
+        val modality = modalityVerdict(source, edited)
+        if (modality == Verdict.REJECT) return Verdict.REJECT
         if (antithesis.countIn(source) >= 5 && antithesis.countIn(edited) == 0) return Verdict.REJECT
         val (warn, abort) = thresholds(source)
         val n = source.trim().codePointCount(0, source.trim().length)
@@ -153,7 +228,7 @@ internal object KoreanProseRewrite {
         val change = changeRate(source, edited)
         return when {
             change >= abort -> Verdict.REJECT
-            change >= warn -> Verdict.REVIEW
+            change >= warn || modality == Verdict.REVIEW -> Verdict.REVIEW
             else -> Verdict.ACCEPT
         }
     }
