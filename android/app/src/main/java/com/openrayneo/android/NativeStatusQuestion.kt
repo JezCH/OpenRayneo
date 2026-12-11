@@ -26,9 +26,25 @@ internal object NativeStatusQuestion {
         if (source != ConversationSource.NATIVE || backfill) return null
         return parseExplicit(text)
     }
+    /** Explicit read-only decision inbox, never a request to approve or execute. */
+    fun decisionBrief(text: String): Boolean {
+        if (text.length > 120 || text.any { it.isISOControl() }) return false
+        val normalized = KoreanLanguage.normalize(text).filterNot(Char::isWhitespace)
+            .trimEnd('?', '？', '.', '!', '。', '！')
+        return normalized in setOf("결정할일알려줘", "결정할일알려주세요", "승인대기알려줘",
+            "승인대기알려주세요", "승인대기몇건이야", "결정대기알려줘", "결정대기확인해줘",
+            "이디스결정할일알려줘", "이디스승인대기알려줘")
+    }
+
+    fun decisionAnswer(appPending: Int, pcPending: Int?): String =
+        "앱 AI 승인 대기 ${appPending}건\n" +
+            (pcPending?.let { "PC 승인·응답 대기 ${it}건" } ?: "PC 미연결 · 현재 승인 상태 미확인") +
+            "\n휴대폰 AI 작업함에서 확인하세요."
+
     fun parseExplicit(text: String): Kind? {
         val normalized = KoreanLanguage.normalize(text).filterNot { it.isWhitespace() }.trimEnd('?', '？', '.', '!', '。', '！')
         return when {
+            decisionBrief(text) -> Kind.WORK
             normalized.replace(",", "").replace("，", "") in setOf(
                 "개발용리포트만들어줘", "개발리포트만들어줘", "개발용보고서만들어줘",
                 "진단보고서만들어줘", "진단리포트만들어줘", "개발용리포트생성해줘",

@@ -2956,7 +2956,7 @@ internal class BridgeService : Service() {
                     // Authenticated BLE can report settings before FULL. Never
                     // reuse a microphone flag from an aborted pre-FULL link or
                     // an earlier BLE-only diagnostic when opening a new link.
-                    requests.disconnected()
+                    requests.disconnected(connection.authenticatedBleGeneration.takeIf { !state.disconnecting })
                     deviceSettings.disconnected()
                 }
                 if (previous.link.phase == LinkPhase.CONNECTING &&
@@ -3016,7 +3016,9 @@ internal class BridgeService : Service() {
                     cancelVoiceAlwaysOnStart()
                     conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop()
                     wakeOwnership.linkChanged()
-                    requests.disconnected(); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
+                    requests.disconnected(connection.authenticatedBleGeneration.takeIf {
+                        state.link.phase == LinkPhase.CONNECTING && !state.disconnecting
+                    }); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
                 }
                 if (previous.link.phase != LinkPhase.FULL && state.link.phase == LinkPhase.FULL) {
                     // Clear once on the new connection, not after an authenticated
@@ -3025,6 +3027,9 @@ internal class BridgeService : Service() {
                         nativeSubtitleRequests.clear()
                         nativeHintRequests.clear()
                     }
+                    // The pre-FULL BLE Launcher probe has no separate wire request ID.
+                    // Import its still-possible late response before admitting any normal reads.
+                    requests.prepareAuthenticatedLink(connection.authenticatedBleGeneration, connection.handoffInitialLauncherProbe())
                     nativeWakeStatus = "현재 연결에서 아직 안경 깨우기 이벤트 없음"
                     capabilityStatus = "현재 연결의 SPP 협상 요청 미수신"
                     // A configured real phone navigation capability must be
@@ -4733,7 +4738,7 @@ internal class BridgeService : Service() {
                         ?.let { "현재 연결된 안경 펌웨어는 $it 입니다." }
                         ?: "현재 연결에서 펌웨어 버전 회신을 확인하지 못했습니다."
                     NativeStatusQuestion.Kind.NAVIGATION -> nativeNavigationVoiceStatus()
-                    NativeStatusQuestion.Kind.WORK -> sharedWorkStatus()
+                    NativeStatusQuestion.Kind.WORK -> if (NativeStatusQuestion.decisionBrief(request.text)) decisionStatus() else sharedWorkStatus()
                     NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                     NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
                     NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
@@ -4742,7 +4747,8 @@ internal class BridgeService : Service() {
                 }
                 if (statusQuestion == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER ||
                     statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER || statusQuestion == NativeStatusQuestion.Kind.SELF_STATUS ||
-                    statusQuestion == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
+                    statusQuestion == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT ||
+                    (statusQuestion == NativeStatusQuestion.Kind.WORK && NativeStatusQuestion.decisionBrief(request.text))) {
                     // Explicit read in the current native wake only; no derived
                     // record, shared memory, provider context or delayed notification.
                     val accepted = voiceTransport.reply(answer, request.text, wake)
@@ -4788,9 +4794,10 @@ internal class BridgeService : Service() {
         // Never forward a recognized command to a model when the wake has expired.
         val scheduleRead = if (request.source == ConversationSource.NATIVE && !request.backfill)
             LocalScheduleRead.parse(request.text) else null
+        val briefing = request.source == ConversationSource.NATIVE && !request.backfill && LocalScheduleRead.briefing(request.text)
         val todoCommand = LocalTodoPolicy.parse(request.text, request.source, request.backfill)
-        if (todoCommand != null || scheduleRead != null) {
-            if (scheduleRead != null) request.retainInAgentContext = false
+        if (todoCommand != null || scheduleRead != null || briefing) {
+            if (scheduleRead != null || briefing) request.retainInAgentContext = false
             val wake = request.wakeId
             val contextKey = identity.getString("conversationKey")
             val inheritedPermission = requests.permission()
@@ -4808,21 +4815,24 @@ internal class BridgeService : Service() {
                     runCatching { inheritedPermission() && settings.read().optString("nativeConversationKey") == contextKey }.getOrDefault(false)
             }
             if (allowed()) {
-                if (scheduleRead == null) input.put("derivedId", java.util.UUID.randomUUID().toString())
+                if (scheduleRead == null && !briefing) input.put("derivedId", java.util.UUID.randomUUID().toString())
                 fun answer(message: String) {
                     if (!allowed()) return
-                    if (scheduleRead != null) voiceTransport.reply(message, request.text, checkNotNull(wake))
+                    if (scheduleRead != null || briefing) voiceTransport.reply(message, request.text, checkNotNull(wake))
                     else deliverExternalVoice(request.text, message, input)
                 }
                 if (content.state.busy) answer("현재 안경 콘텐츠 작업을 기다리세요.")
                 else requests.withPermission(allowed) {
                     content.runWithResult({
-                        if (scheduleRead != null) content.localSchedule(scheduleRead)
+                        if (briefing) content.localBriefing()
+                        else if (scheduleRead != null) content.localSchedule(scheduleRead)
                         else content.localTodo(checkNotNull(todoCommand), "native-todo:$serviceInstance:$wake")
                     }) { result ->
                         answer(result.fold(
-                            { it.optString("message", "조회 또는 처리 결과 확인 필요") },
-                            { if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
+                            { if (briefing && allowed()) dailyBriefingStatus(it.optString("message")) else it.optString("message", "조회 또는 처리 결과 확인 필요") },
+                            { if (briefing && allowed()) dailyBriefingStatus("안경 일정·할 일 조회 미완료")
+                              else if (briefing) "안경 일정·할 일 조회 미완료"
+                              else if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
                               else "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." }))
                     }
                 }
@@ -6081,7 +6091,7 @@ internal class BridgeService : Service() {
                 NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                 NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
                 NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
-                else -> sharedWorkStatus()
+                else -> if (NativeStatusQuestion.decisionBrief(question)) decisionStatus() else sharedWorkStatus()
             }
             runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
             notifyUI()
@@ -6122,8 +6132,9 @@ internal class BridgeService : Service() {
             return
         }
         val scheduleRead = LocalScheduleRead.parse(question)
+        val briefing = LocalScheduleRead.briefing(question)
         val todoCommand = LocalTodoPolicy.parseExplicit(question)
-        if (todoCommand != null || scheduleRead != null) {
+        if (todoCommand != null || scheduleRead != null || briefing) {
             val token = ++wakeGeneration
             val epoch = linkEpoch
             val deadline = SystemClock.elapsedRealtime() + 30_000L
@@ -6140,16 +6151,19 @@ internal class BridgeService : Service() {
                 notifyUI()
                 return
             }
-            wakeResult = if (scheduleRead != null) "안경 일정 읽는 중" else "할 일 직접 처리 중"
+            wakeResult = if (briefing) "오늘 일정·할 일 읽는 중" else if (scheduleRead != null) "안경 일정 읽는 중" else "할 일 직접 처리 중"
             notifyUI()
             requests.withPermission(allowed) {
                 content.runWithResult({
-                    if (scheduleRead != null) content.localSchedule(scheduleRead)
+                    if (briefing) content.localBriefing()
+                    else if (scheduleRead != null) content.localSchedule(scheduleRead)
                     else content.localTodo(checkNotNull(todoCommand), "korean-todo:$serviceInstance:$token")
                 }) { result ->
                     if (allowed()) {
-                        wakeResult = result.fold({ it.optString("message", "조회 또는 처리 결과 확인 필요") },
-                            { if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
+                        wakeResult = result.fold({ if (briefing) dailyBriefingStatus(it.optString("message")) else it.optString("message", "조회 또는 처리 결과 확인 필요") },
+                            { if (briefing && allowed()) dailyBriefingStatus("안경 일정·할 일 조회 미완료")
+                              else if (briefing) "안경 일정·할 일 조회 미완료"
+                              else if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
                               else "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." })
                         runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
                         notifyUI()
@@ -6828,9 +6842,72 @@ internal class BridgeService : Service() {
 
     private fun sharedWorkStatus(): String = agentServer.workStatus() + "\n" + codex.workStatus()
 
+    private fun decisionStatus(): String = NativeStatusQuestion.decisionAnswer(
+        agentServer.reviews.size, if (codex.connected) codex.requests.size else null)
+
+    // Use the same live review/receipt projection as the existing phone work queue.
+    private fun dailyBriefingStatus(contentSummary: String): String {
+        val rows = agentServer.receipts
+        val pending = agentServer.reviews.size
+        val active = rows.count { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
+        val attention = rows.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
+        val pc = if (codex.connected) "PC 대기 ${codex.requests.size}건" else "PC 미조회"
+        return contentSummary + "\n앱 승인 ${pending}건 · 실행 ${active}건 · 재확인 ${attention}건\n" + pc
+    }
+
+    private fun submitPhoneBriefing(text: String) {
+        check(!agent.running && assistantQuestion == null) { "현재 AI 질문을 먼저 종료하세요." }
+        phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
+        invalidateAnswer(AnswerSource.MOBILE_AGENT); voiceReply = null
+        val target = content.receiptTarget()
+        val unavailable = when {
+            target == null || !foregroundRunning -> "안경 미연결 · 일정·할 일 미조회"
+            content.state.busy || assistantToolBlock.isNotBlank() -> "안경 사용 중 · 일정·할 일 미조회"
+            else -> null
+        }
+        if (unavailable != null) {
+            agent.completeLocal(text, dailyBriefingStatus(unavailable), retainHistory = false)
+            return
+        }
+        val inheritedPermission = requests.permission()
+        val deadline = SystemClock.elapsedRealtime() + 30_000L
+        val owner = agent.beginLocalRead(text)
+        val allowed = { agent.ownsLocalRead(owner) && !destroyed && foregroundRunning &&
+            content.receiptTarget() == target && assistantToolBlock.isBlank() &&
+            SystemClock.elapsedRealtime() < deadline && runCatching { inheritedPermission() }.getOrDefault(false) }
+        fun finish(summary: String) {
+            if (agent.ownsLocalRead(owner) && !destroyed)
+                agent.finishLocalRead(owner, dailyBriefingStatus(summary))
+        }
+        try {
+            requests.withPermission(allowed) {
+                content.runWithResult({ content.localBriefing() }) { result ->
+                    finish(if (allowed() && result.isSuccess)
+                        result.getOrThrow().optString("message", "안경 일정·할 일 조회 미완료")
+                    else "안경 일정·할 일 조회 미완료 · 다시 요청하세요")
+                }
+            }
+        } catch (_: Exception) {
+            finish("안경 일정·할 일 조회 미완료 · 다시 요청하세요")
+        }
+    }
+
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         val workRead = NativeStatusQuestion.parseExplicit(text)
+        if (source == AnswerSource.MOBILE_AGENT && LocalScheduleRead.briefing(text)) {
+            check(references == null && memoryAllowed == null) { "브리핑은 기억 첨부 없이 직접 조회하세요." }
+            submitPhoneBriefing(text)
+            return
+        }
+        if (source == AnswerSource.MOBILE_AGENT && NativeStatusQuestion.decisionBrief(text)) {
+            check(references == null && memoryAllowed == null) { "승인 대기는 기억 첨부 없이 직접 조회하세요." }
+            check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
+            phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
+            invalidateAnswer(source); voiceReply = null
+            agent.completeLocal(text, decisionStatus(), retainHistory = false)
+            return
+        }
         if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
             check(references == null && memoryAllowed == null) { "개발 리포트는 기억 첨부 없이 요청하세요." }
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
@@ -7098,6 +7175,9 @@ internal class BridgeService : Service() {
         check(LocalMediaPolicy.parse(question) != LocalMediaPolicy.Action.SEARCH) {
             "음악 검색 재생은 기억 첨부 없이 업무 실행 모드 또는 미디어 화면에서 요청하세요."
         }
+        check(!LocalScheduleRead.briefing(question) && !NativeStatusQuestion.decisionBrief(question)) {
+            "브리핑과 승인 대기는 기억 첨부 없이 직접 조회하세요."
+        }
         val localKind = NativeStatusQuestion.parseExplicit(question)
         check(localKind != NativeStatusQuestion.Kind.SHARED_ANSWER) {
             "공유 답변 재표시는 기억 첨부 없이 요청하세요."
@@ -7131,6 +7211,11 @@ internal class BridgeService : Service() {
         main.post { notifyUI() }
     }
     fun cancelAnswer(source: AnswerSource) {
+        if (source == AnswerSource.MOBILE_AGENT && agent.localReadRunning) {
+            // A local briefing cancellation must not cancel unrelated legacy Agent work.
+            agent.cancel()
+            return
+        }
         if (source == AnswerSource.MOBILE_AGENT) { phoneNavigationContext = null; cancelPhoneNavigationHandoff() }
         invalidateAnswer(source)
         when (source) {

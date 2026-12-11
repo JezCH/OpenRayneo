@@ -13,6 +13,17 @@ internal object LocalScheduleRead {
     private val endings = setOf("일정알려줘", "일정알려주세요", "일정보여줘", "일정보여주세요",
         "일정확인해줘", "일정확인해주세요", "일정뭐있어", "일정있어", "일정목록",
         "일정목록알려줘", "일정목록보여줘")
+    /** An explicit, read-only request; never infer a briefing from a passive transcript. */
+    fun briefing(text: String): Boolean {
+        if (text.length > 120 || text.any { it.isISOControl() }) return false
+        val value = KoreanLanguage.normalize(text).filterNot(Char::isWhitespace)
+            .trimEnd('?', '？', '.', '。', '!', '！').removePrefix("이디스")
+        return value in setOf("오늘브리핑", "오늘브리핑해줘", "오늘브리핑해줘요", "오늘브리핑알려줘",
+            "아침브리핑", "아침브리핑해줘", "아침브리핑알려줘", "오늘업무브리핑해줘")
+    }
+    fun briefingAnswer(schedule: String, pendingTodos: Int, unknownTodos: Int): String =
+        schedule + "\n기기 미완료 할 일 ${pendingTodos}개" +
+            if (unknownTodos > 0) " · 변경 결과 미확인 ${unknownTodos}개" else ""
     fun parse(text: String): Day? {
         if (text.length > 120 || text.any { it.isISOControl() }) return null
         val value = KoreanLanguage.normalize(text).filterNot(Char::isWhitespace)
