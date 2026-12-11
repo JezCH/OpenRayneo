@@ -930,9 +930,12 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-shared-feature-U03",size)
         node,root = nexus_seek(root,["nexus-graph-selection"],size)
         assert "U03" in nexus_text(node), "shared membership did not open the selected design feature"
-        root = nexus_tap(root,"nexus-feature-shared-caption",size)
+        root = nexus_tap(root,"nexus-feature-shared-caption",size,-1)
+        _,root = nexus_seek(root,["nexus-evidence-title"],size,-1)
         summary,root = nexus_seek(root,["nexus-shared-summary"],size)
         assert "직접 연결 기능 2개" in nexus_text(summary), "feature shortcut did not open focused shared topology"
+        _,root = nexus_seek(root,["nexus-shared-status-caption"],size,-1)
+        save_check(out,case+"-nexus-shared-roundtrip",tree()[0])
         root = nexus_tap(root,"nexus-shared-feature-U03",size)
         root = nexus_tap(root,"nexus-components-open",size,-1)
         title,root = nexus_seek(root,["nexus-components-title"],size)
@@ -946,7 +949,8 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-components-return",size,-1)
         node,root = nexus_seek(root,["nexus-graph-selection"],size)
         assert "U03" in nexus_text(node), "component return lost selection"
-        root = nexus_tap(root,"nexus-feature-shared-caption",size)
+        root = nexus_tap(root,"nexus-feature-shared-caption",size,-1)
+        _,root = nexus_seek(root,["nexus-evidence-title"],size,-1)
         root = nexus_tap(root,"nexus-shared-feature-U02",size)
         root = nexus_tap(root,"nexus-components-open",size,-1)
         root = nexus_tap(root,"nexus-components-mode-caption",size)
@@ -983,6 +987,7 @@ def check_nexus(root, size, out, case):
                 "design_edge_trace":True,"trace_from":trace_from,"trace_to":trace_to,
                 "design_path_branches":True,
                 "shared_status_membership":True,
+                "shared_status_roundtrip":True,
                 "feature_components":True,
                 "graph_height_normal":normal_height,"graph_height_large":large_height,
                 "pinch_verified":False,

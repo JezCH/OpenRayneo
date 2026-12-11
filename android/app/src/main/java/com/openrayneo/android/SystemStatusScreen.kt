@@ -1041,6 +1041,16 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
         modifier = Modifier.fillMaxWidth().testTag("nexus-components-open")) {
         Text("${current.id} ${current.title} · 내부 구성 지도")
     }
+    // Shared status is a selected-feature action, not a footer of its long
+    // diagnostics. Keep the same exact status IDs close to the entry action,
+    // especially when font scaling makes the graph several screens tall.
+    current.statusIds.distinct().forEach { id ->
+        val sharedCount = catalog.forStatus(id).size
+        if (sharedCount > 1) ToolOutlinedButton(onClick = { openSharedStatus(id) },
+            modifier = Modifier.fillMaxWidth().testTag("nexus-feature-shared-$id")) {
+            Text("${snapshot.row(id)?.title ?: id} · 공유 상태 지도 (${sharedCount}개 기능)")
+        }
+    }
     var graphOpen by rememberSaveable { mutableStateOf(true) }
     ToolOutlinedButton(onClick = { graphOpen = !graphOpen }, modifier = Modifier.fillMaxWidth()) {
         Text(if (graphOpen) "공간형 지도 접기" else "공간형 지도 열기")
@@ -1168,11 +1178,6 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 }
                 ToolOutlinedButton(onClick = { go(row.route) }) { Text("관련 기능 열기") }
-            }
-            val sharedCount = catalog.forStatus(id).size
-            if (sharedCount > 1) ToolOutlinedButton(onClick = { openSharedStatus(id) },
-                modifier = Modifier.fillMaxWidth().testTag("nexus-feature-shared-$id")) {
-                Text("공유 상태 지도 · ${sharedCount}개 기능")
             }
         }
     }
@@ -1827,7 +1832,8 @@ private fun NexusEvidenceNetwork(snapshot: NexusSnapshot, go: (String) -> Unit,
         }
         if (features.isEmpty()) Note("등록된 설계 기능 연결 없음")
     }
-    Text("관측 연결망", style = MaterialTheme.typography.titleSmall)
+    Text("관측 연결망", style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.testTag("nexus-evidence-title"))
     Note("현재 휴대폰 관측 경계·자원·공유 상태입니다. 동일 실행의 연속 경로나 인과관계는 확인되지 않았습니다.")
     ToolOutlinedButton(onClick = returnToDesign, modifier = Modifier.fillMaxWidth()) { Text("설계 관계도 전환") }
     if (focus != null) {
