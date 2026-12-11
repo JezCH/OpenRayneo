@@ -168,8 +168,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // worker and exposes its actual results without opening a second composer.
     val showSourceSelector = pcAccessible || !mobile
     rewriteSource?.let { (original, profile) ->
-        DraftRewriteDialog(original, profile, submit = { completion ->
-            model.service().rewriteDraft(original, profile, completion)
+        DraftRewriteDialog(original, profile, submit = { mode, completion ->
+            model.service().rewriteDraft(original, profile, mode, completion)
         }, onCopied = { model.notice = "편집 결과가 복사됨 · 원문 유지" },
             dismiss = { rewriteSource = null })
     }
