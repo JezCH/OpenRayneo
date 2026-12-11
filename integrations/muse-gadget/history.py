@@ -131,28 +131,57 @@ async def query(session_id, ids, vm_id, report=False):
     pairing = config.load_json(config.PAIRING_FILE)
     if config.pairing_problem(pairing) is not None:
         raise RuntimeError('pairing unavailable')
+    # New SDK guards each send under the transport lock against owner changes.
+    # Older SDKs lack this guard: retain exact snapshot checks before and after
+    # the read, accepting that token rotation can conservatively abort it.
+    owner_guard = getattr(config, 'pairing_is', None)
+    owner_of = getattr(config, 'pairing_owner', None)
+    guarded = callable(owner_guard) and callable(owner_of)
+    if guarded:
+        owner = owner_of(pairing)
+        if not owner:
+            raise RuntimeError('pairing owner unavailable')
+        def still_owned():
+            return owner_guard(owner)
+    else:
+        def still_owned():
+            return config.load_json(config.PAIRING_FILE) == pairing
+
+    def require_owner():
+        if not still_owned():
+            raise RuntimeError('pairing changed')
+
+    require_owner()
     vms, status = await asyncio.to_thread(muse_api.fetch_vms_with_status, pairing['access_token'],
                                          muse_api.api_root(pairing.get('api_url_v2', '')))
-    matches = [vm for vm in vms if vm['vm_id'] == vm_id] if status == 200 else []
+    require_owner()
+    session_id_of = getattr(muse_api, 'vm_session_id', lambda vm: vm.get('vm_id'))
+    matches = [vm for vm in vms if session_id_of(vm) == vm_id] if status == 200 else []
     if len(matches) != 1:
         raise RuntimeError('exact VM unavailable')
     vm = matches[0]
+    options = {'owner_guard': still_owned} if guarded else {}
     session = LinkSession(noise_host=server_hosts.noise_host(pairing.get('noise_host')),
                           vm_id=vm_id, vm_auth_token=vm['vm_auth_token'], app_id='hatch-web',
                           register_device=False,
                           device=DeviceDescription(pairing['node_id'], 'EDITH history', __version__, {}),
-                          run_command=lambda *unused: {'ok': False, 'error': 'unsupported command'})
+                          run_command=lambda *unused: {'ok': False, 'error': 'unsupported command'},
+                          **options)
     stop = asyncio.Event()
     connection = asyncio.create_task(session.run(stop))
     try:
         await session.wait_transport_ready(8)
+        require_owner()
         if report:
             from musegadget.noise import Header
             from report import read_report
-            return await asyncio.wait_for(read_report(session, session_id, Header), 5)
-        path = '/chat/history?' + urlencode({'limit': 1, 'session_id': session_id})
-        response = await session.request('GET', path, timeout=5)
-        return read_history_response(response, session_id, ids)
+            result = await asyncio.wait_for(read_report(session, session_id, Header), 5)
+        else:
+            path = '/chat/history?' + urlencode({'limit': 1, 'session_id': session_id})
+            response = await session.request('GET', path, timeout=5)
+            result = read_history_response(response, session_id, ids)
+        require_owner()
+        return result
     finally:
         stop.set()
         try:

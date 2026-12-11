@@ -263,9 +263,12 @@ def main():
     token = os.environ.get('EDITH_MUSE_BRIDGE_TOKEN', '')
     if not (32 <= len(token) <= 256 and token.isascii() and all(33 <= ord(c) <= 126 for c in token)):
         raise SystemExit('Set EDITH_MUSE_BRIDGE_TOKEN to a strong secret (32–256 printable ASCII characters).')
+    socket_path = os.environ.get('MUSEGADGET_SOCKET') or SDK_SOCKET
+    if not os.path.isabs(socket_path):
+        raise SystemExit('MUSEGADGET_SOCKET must be an absolute local Unix socket path.')
     # Never expose plaintext HTTP on a LAN. Existing approved TLS proxy is optional.
     with BridgeServer(('127.0.0.1', 8789), handler_for(
-            token, history_vm_id=os.environ.get('EDITH_MUSE_HISTORY_VM_ID'),
+            token, socket_path=socket_path, history_vm_id=os.environ.get('EDITH_MUSE_HISTORY_VM_ID'),
             history_signing_key=os.environ.get('EDITH_MUSE_HISTORY_SIGNING_KEY'),
             reports_enabled=os.environ.get('EDITH_MUSE_REPORTS') == '1')) as server:
         server.serve_forever()
