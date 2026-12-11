@@ -4607,7 +4607,7 @@ internal class BridgeService : Service() {
                         ?.let { "현재 연결된 안경 펌웨어는 $it 입니다." }
                         ?: "현재 연결에서 펌웨어 버전 회신을 확인하지 못했습니다."
                     NativeStatusQuestion.Kind.NAVIGATION -> nativeNavigationVoiceStatus()
-                    NativeStatusQuestion.Kind.WORK -> sharedWorkStatus()
+                    NativeStatusQuestion.Kind.WORK -> if (NativeStatusQuestion.decisionBrief(request.text)) decisionStatus() else sharedWorkStatus()
                     NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                     NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
                     NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
@@ -4616,7 +4616,8 @@ internal class BridgeService : Service() {
                 }
                 if (statusQuestion == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER ||
                     statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER || statusQuestion == NativeStatusQuestion.Kind.SELF_STATUS ||
-                    statusQuestion == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
+                    statusQuestion == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT ||
+                    (statusQuestion == NativeStatusQuestion.Kind.WORK && NativeStatusQuestion.decisionBrief(request.text))) {
                     // Explicit read in the current native wake only; no derived
                     // record, shared memory, provider context or delayed notification.
                     val accepted = voiceTransport.reply(answer, request.text, wake)
@@ -5915,7 +5916,7 @@ internal class BridgeService : Service() {
                 NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                 NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
                 NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
-                else -> sharedWorkStatus()
+                else -> if (NativeStatusQuestion.decisionBrief(question)) decisionStatus() else sharedWorkStatus()
             }
             runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
             notifyUI()
@@ -6662,9 +6663,20 @@ internal class BridgeService : Service() {
 
     private fun sharedWorkStatus(): String = agentServer.workStatus() + "\n" + codex.workStatus()
 
+    private fun decisionStatus(): String = NativeStatusQuestion.decisionAnswer(
+        agentServer.reviews.size, if (codex.connected) codex.requests.size else null)
+
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         val workRead = NativeStatusQuestion.parseExplicit(text)
+        if (source == AnswerSource.MOBILE_AGENT && NativeStatusQuestion.decisionBrief(text)) {
+            check(references == null && memoryAllowed == null) { "승인 대기는 기억 첨부 없이 직접 조회하세요." }
+            check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
+            phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
+            invalidateAnswer(source); voiceReply = null
+            agent.completeLocal(text, decisionStatus(), retainHistory = false)
+            return
+        }
         if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
             check(references == null && memoryAllowed == null) { "개발 리포트는 기억 첨부 없이 요청하세요." }
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
