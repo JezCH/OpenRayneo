@@ -4663,9 +4663,10 @@ internal class BridgeService : Service() {
         // Never forward a recognized command to a model when the wake has expired.
         val scheduleRead = if (request.source == ConversationSource.NATIVE && !request.backfill)
             LocalScheduleRead.parse(request.text) else null
+        val briefing = request.source == ConversationSource.NATIVE && !request.backfill && LocalScheduleRead.briefing(request.text)
         val todoCommand = LocalTodoPolicy.parse(request.text, request.source, request.backfill)
-        if (todoCommand != null || scheduleRead != null) {
-            if (scheduleRead != null) request.retainInAgentContext = false
+        if (todoCommand != null || scheduleRead != null || briefing) {
+            if (scheduleRead != null || briefing) request.retainInAgentContext = false
             val wake = request.wakeId
             val contextKey = identity.getString("conversationKey")
             val inheritedPermission = requests.permission()
@@ -4683,21 +4684,23 @@ internal class BridgeService : Service() {
                     runCatching { inheritedPermission() && settings.read().optString("nativeConversationKey") == contextKey }.getOrDefault(false)
             }
             if (allowed()) {
-                if (scheduleRead == null) input.put("derivedId", java.util.UUID.randomUUID().toString())
+                if (scheduleRead == null && !briefing) input.put("derivedId", java.util.UUID.randomUUID().toString())
                 fun answer(message: String) {
                     if (!allowed()) return
-                    if (scheduleRead != null) voiceTransport.reply(message, request.text, checkNotNull(wake))
+                    if (scheduleRead != null || briefing) voiceTransport.reply(message, request.text, checkNotNull(wake))
                     else deliverExternalVoice(request.text, message, input)
                 }
                 if (content.state.busy) answer("현재 안경 콘텐츠 작업을 기다리세요.")
                 else requests.withPermission(allowed) {
                     content.runWithResult({
-                        if (scheduleRead != null) content.localSchedule(scheduleRead)
+                        if (briefing) content.localBriefing()
+                        else if (scheduleRead != null) content.localSchedule(scheduleRead)
                         else content.localTodo(checkNotNull(todoCommand), "native-todo:$serviceInstance:$wake")
                     }) { result ->
                         answer(result.fold(
-                            { it.optString("message", "조회 또는 처리 결과 확인 필요") },
-                            { if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
+                            { if (briefing && allowed()) dailyBriefingStatus(it.optString("message")) else it.optString("message", "조회 또는 처리 결과 확인 필요") },
+                            { if (briefing) "안경 일정·할 일 조회 미완료. 다시 요청하세요."
+                              else if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
                               else "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." }))
                     }
                 }
@@ -5957,8 +5960,9 @@ internal class BridgeService : Service() {
             return
         }
         val scheduleRead = LocalScheduleRead.parse(question)
+        val briefing = LocalScheduleRead.briefing(question)
         val todoCommand = LocalTodoPolicy.parseExplicit(question)
-        if (todoCommand != null || scheduleRead != null) {
+        if (todoCommand != null || scheduleRead != null || briefing) {
             val token = ++wakeGeneration
             val epoch = linkEpoch
             val deadline = SystemClock.elapsedRealtime() + 30_000L
@@ -5975,16 +5979,18 @@ internal class BridgeService : Service() {
                 notifyUI()
                 return
             }
-            wakeResult = if (scheduleRead != null) "안경 일정 읽는 중" else "할 일 직접 처리 중"
+            wakeResult = if (briefing) "오늘 일정·할 일 읽는 중" else if (scheduleRead != null) "안경 일정 읽는 중" else "할 일 직접 처리 중"
             notifyUI()
             requests.withPermission(allowed) {
                 content.runWithResult({
-                    if (scheduleRead != null) content.localSchedule(scheduleRead)
+                    if (briefing) content.localBriefing()
+                    else if (scheduleRead != null) content.localSchedule(scheduleRead)
                     else content.localTodo(checkNotNull(todoCommand), "korean-todo:$serviceInstance:$token")
                 }) { result ->
                     if (allowed()) {
-                        wakeResult = result.fold({ it.optString("message", "조회 또는 처리 결과 확인 필요") },
-                            { if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
+                        wakeResult = result.fold({ if (briefing) dailyBriefingStatus(it.optString("message")) else it.optString("message", "조회 또는 처리 결과 확인 필요") },
+                            { if (briefing) "안경 일정·할 일 조회 미완료. 다시 요청하세요."
+                              else if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
                               else "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." })
                         runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
                         notifyUI()
@@ -6665,6 +6671,16 @@ internal class BridgeService : Service() {
 
     private fun decisionStatus(): String = NativeStatusQuestion.decisionAnswer(
         agentServer.reviews.size, if (codex.connected) codex.requests.size else null)
+
+    // Use the same live review/receipt projection as the existing phone work queue.
+    private fun dailyBriefingStatus(contentSummary: String): String {
+        val rows = agentServer.receipts
+        val pending = agentServer.reviews.size
+        val active = rows.count { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
+        val attention = rows.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
+        val pc = if (codex.connected) "PC 대기 ${codex.requests.size}건" else "PC 미조회"
+        return contentSummary + "\n앱 승인 ${pending}건 · 실행 ${active}건 · 재확인 ${attention}건\n" + pc
+    }
 
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
